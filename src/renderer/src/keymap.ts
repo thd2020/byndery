@@ -5,8 +5,8 @@ import { isMac } from './bridge'
  * scope; Settings can replace the keys of any action. A key goes to the most
  * specific scope that binds it: the focused pane first, then the window.
  *
- * Keys are written the way Electron accelerators are, with Mod for Ctrl on
- * Windows and Linux and Cmd on macOS: "Mod+Shift+P", "F1", "Mod+`".
+ * Keys use portable accelerator notation with Mod for Ctrl on Windows/Linux
+ * and Cmd on macOS: "Mod+Shift+P", "Alt+Shift+Equal", "Alt+ArrowLeft", "F1".
  */
 
 /** Where focus has to be for an action's keys to work. */
@@ -15,7 +15,8 @@ export type Scope = 'window' | 'terminal' | 'editor' | 'tree'
 export interface Action {
   id: string
   label: string
-  /** Default keys; the first one is shown in menus and the palette. */
+  category?: string
+  /** Default keys; the first one is shown in menus, tooltips and the palette. */
   keys: string[]
   scope: Scope
   run: () => void
@@ -44,6 +45,76 @@ const CODE_NAMES: Record<string, string> = {
   NumpadSubtract: '-'
 }
 
+const KEY_ALIASES: Record<string, string> = {
+  arrowup: 'Up',
+  up: 'Up',
+  arrowdown: 'Down',
+  down: 'Down',
+  arrowleft: 'Left',
+  left: 'Left',
+  arrowright: 'Right',
+  right: 'Right',
+  equal: '=',
+  plus: '=',
+  '=': '=',
+  minus: '-',
+  '-': '-',
+  backslash: '\\',
+  '\\': '\\',
+  backquote: '`',
+  '`': '`',
+  bracketleft: '[',
+  '[': '[',
+  bracketright: ']',
+  ']': ']',
+  semicolon: ';',
+  ';': ';',
+  quote: "'",
+  "'": "'",
+  comma: ',',
+  ',': ',',
+  period: '.',
+  '.': '.',
+  slash: '/',
+  '/': '/',
+  space: 'Space',
+  esc: 'Escape',
+  escape: 'Escape',
+  return: 'Enter',
+  enter: 'Enter',
+  del: 'Delete',
+  delete: 'Delete',
+  backspace: 'Backspace',
+  tab: 'Tab',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  home: 'Home',
+  end: 'End',
+  insert: 'Insert'
+}
+
+const MAC_KEY_SYMBOLS: Record<string, string> = {
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+  Enter: '↩',
+  Backspace: '⌫',
+  Delete: '⌦',
+  Escape: 'Esc',
+  Tab: '⇥',
+  PageUp: '⇞',
+  PageDown: '⇟',
+  Space: 'Space'
+}
+
+const WIN_KEY_LABELS: Record<string, string> = {
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→'
+}
+
 /** The key of an event, from its physical position, so Shift and keyboard layouts do not change it. */
 function keyName(e: KeyboardEvent): string | null {
   const c = e.code
@@ -69,28 +140,68 @@ export function chordOf(e: KeyboardEvent): string | null {
   return parts.join('+')
 }
 
-/** Puts modifiers in one order, so "Shift+Mod+p" and "Mod+Shift+P" compare equal. */
+/** Alias used by Settings shortcut recorder. */
+export const comboFromEvent = chordOf
+
+function canonicalKey(raw: string): string {
+  const alias = KEY_ALIASES[raw.toLowerCase()]
+  if (alias) return alias
+  if (raw.length === 1) return raw.toUpperCase()
+  if (/^f\d{1,2}$/i.test(raw)) return raw.toUpperCase()
+  return raw[0] ? raw[0].toUpperCase() + raw.slice(1) : ''
+}
+
+/** Puts modifiers and key aliases in one canonical order so "Alt+Shift+Equal" and "Shift+Alt+=" compare equal. */
 export function normalizeChord(s: string): string {
-  const parts = s.split('+').map((p) => p.trim()).filter(Boolean)
-  const key = parts.pop() ?? ''
+  const parts = s
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (!parts.length) return ''
+  const rawKey = parts.pop() ?? ''
   const mods = new Set(parts.map((p) => p.toLowerCase()))
   const out: string[] = []
-  if (mods.has('mod') || mods.has('cmdorctrl') || (!isMac && mods.has('ctrl')) || (isMac && mods.has('cmd'))) out.push('Mod')
-  if (isMac && mods.has('ctrl')) out.push('Ctrl')
+  if (
+    mods.has('mod') ||
+    mods.has('cmdorctrl') ||
+    mods.has('meta') ||
+    (!isMac && (mods.has('ctrl') || mods.has('control'))) ||
+    (isMac && (mods.has('cmd') || mods.has('command')))
+  ) {
+    out.push('Mod')
+  }
+  if (isMac && (mods.has('ctrl') || mods.has('control'))) out.push('Ctrl')
   if (mods.has('alt') || mods.has('option')) out.push('Alt')
   if (mods.has('shift')) out.push('Shift')
-  out.push(key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1))
+  out.push(canonicalKey(rawKey))
   return out.join('+')
 }
 
-/** "Ctrl+Shift+P" on Windows and Linux, "⇧⌘P" on macOS. */
-export function keyLabel(chord: string): string {
-  if (!isMac) return chord.replace(/Mod/g, 'Ctrl')
-  return chord.replace(/Mod\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥').replace(/Ctrl\+/g, '⌃')
+/** OS-aware shortcut label: "⇧⌘P" / "⌥←" on macOS, "Ctrl+Shift+P" / "Alt+←" elsewhere. */
+export function formatKey(combo: string): string {
+  const norm = normalizeChord(combo)
+  if (!norm) return ''
+  const parts = norm.split('+')
+  const key = parts.pop() ?? ''
+  if (isMac) {
+    const mods: string[] = []
+    if (parts.includes('Ctrl')) mods.push('⌃')
+    if (parts.includes('Alt')) mods.push('⌥')
+    if (parts.includes('Shift')) mods.push('⇧')
+    if (parts.includes('Mod')) mods.push('⌘')
+    return mods.join('') + (MAC_KEY_SYMBOLS[key] ?? key)
+  }
+  const mods = parts.map((m) => (m === 'Mod' ? 'Ctrl' : m))
+  return [...mods, WIN_KEY_LABELS[key] ?? key].join('+')
 }
 
-/** Electron accelerator syntax, for native menus. */
-export const accelOf = (chord: string): string => chord.replace(/Mod/g, 'CmdOrCtrl')
+/** Backwards-compatible alias for `formatKey`. */
+export const keyLabel = formatKey
+
+/** Native menu accelerator syntax (CmdOrCtrl). */
+export function accelOf(chord: string): string {
+  return normalizeChord(chord).replace(/\bMod\b/g, 'CmdOrCtrl')
+}
 
 export class Keymap {
   private actions = new Map<string, Action>()
@@ -125,6 +236,7 @@ export class Keymap {
     for (const a of this.actions.values()) {
       for (const k of this.keysOf(a.id)) {
         const c = normalizeChord(k)
+        if (!c) continue
         const list = this.index.get(c) ?? []
         list.push(a)
         this.index.set(c, list)
@@ -149,8 +261,11 @@ export class Keymap {
   conflicts(id: string): Action[] {
     const a = this.actions.get(id)
     if (!a) return []
-    const mine = new Set(this.keysOf(id).map(normalizeChord))
-    return this.all().filter((b) => b !== a && b.scope === a.scope && this.keysOf(b.id).some((k) => mine.has(normalizeChord(k))))
+    const mine = new Set(this.keysOf(id).map(normalizeChord).filter(Boolean))
+    if (!mine.size) return []
+    return this.all().filter(
+      (b) => b !== a && b.scope === a.scope && this.keysOf(b.id).some((k) => mine.has(normalizeChord(k)))
+    )
   }
 }
 
