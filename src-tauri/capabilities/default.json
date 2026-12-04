@@ -9,6 +9,7 @@
     "dialog:default",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-image",
     "opener:default",
     "opener:allow-reveal-item-in-dir",
     { "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] },

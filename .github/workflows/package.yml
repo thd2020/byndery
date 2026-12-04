@@ -110,15 +110,8 @@ jobs:
             release=src-tauri/target/release
             test -f "$release/handoff/byndery-handoff.exe" || { echo "::error::byndery-handoff.exe was not bundled"; exit 1; }
             "$release/handoff/byndery-handoff.exe" --status
-            if [ -f "$release/vendor/msys64.tar.zst" ]; then
-              # The installer's first step: unpack byndery's Linux tools, then use them.
-              "$release/byndery.exe" --seed-msys
-              msys="$LOCALAPPDATA/com.holarky.byndery/msys64"
-              test -f "$msys/usr/bin/zsh.exe" || { echo "::error::--seed-msys did not unpack MSYS2"; exit 1; }
-              MSYSTEM=UCRT64 "$msys/usr/bin/zsh.exe" -lc 'echo zsh $ZSH_VERSION; git --version; git init -q /tmp/t && git -C /tmp/t status --short && git clone -q /tmp/t /tmp/t2 && echo clone ok; command -v pacman zstd'
-              ls "$msys/usr/bin" | grep -c '^git-.*\.exe$' | sed 's/^/git-*.exe left: /'
-              du -sh "$msys" "$release/vendor/msys64.tar.zst"
-            fi
+            test -f "$release/byndery-cli.exe" || { echo "::error::byndery-cli.exe was not built"; exit 1; }
+            "$release/byndery-cli.exe" --version
             ls -la dist
           } 2>&1 | tee -a "$RUNNER_TEMP/package.log"
       - name: Write SHA-256 files and upload installers

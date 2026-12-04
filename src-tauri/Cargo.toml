@@ -1,25 +1,35 @@
 [package]
 name = "byndery"
-version = "0.0.2"
-description = "A terminal, file tree and editor in one window, built to sit beside terminal coding agents."
+version = "0.1.0"
+description = "A fast native terminal, file tree and WYSIWYG Markdown workspace built to replace your default terminal and sit beside coding agents and IDEs."
 authors = ["thd2020"]
 license = "MIT"
 repository = "https://github.com/thd2020/byndery"
 edition = "2021"
 rust-version = "1.80"
+default-run = "byndery"
 
 [lib]
 name = "byndery_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "byndery"
+path = "src/main.rs"
+
+[[bin]]
+name = "byndery-cli"
+path = "src/cli.rs"
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.12", features = ["devtools"] }
-tauri-plugin-dialog = "2.8"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
 tauri-plugin-opener = "2.7"
 tauri-plugin-clipboard-manager = "2.5"
+tauri-plugin-single-instance = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 portable-pty = "0.9"
@@ -32,17 +42,22 @@ sha2 = "0.10"
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+tokio-tungstenite = "0.30"
 zstd = "0.13"
 tar = "0.4"
+flate2 = "1.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 trash = "5"
 gethostname = "1"
-encoding_rs = "0.8"
-log = "0.4"
+fontdb = "0.24"
+similar = "3"
+base64 = "0.22"
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Security"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects"] }
 
 [profile.release]
 codegen-units = 1

@@ -1,156 +1,230 @@
-// byndery's settings, shared by the main process and the renderer.
+// byndery's settings model, shared between the Rust backend and the renderer.
 //
-// The model follows Windows Terminal and Konsole. Built-in defaults sit under
-// the user's settings.json, which holds only what the user changed. Terminal
-// settings live in profiles: every profile inherits from "Profile defaults"
-// and can override any field, and Settings shows a reset button on each
-// field a layer overrides.
+// Built-in defaults sit under the user's settings.json, which stores only
+// overrides. Every terminal profile inherits from `profileDefaults` and can
+// override typography, colors, backgrounds, cursor, bell, and shell behavior.
+// Each window runs rigorously one shell profile — there is no shell blending.
 
 import defaults from './default-settings.json' with { type: 'json' }
-
-export type SystemId = 'linux' | 'powershell' | 'cmd'
-export const SYSTEMS: SystemId[] = ['linux', 'powershell', 'cmd']
+import type { ColorScheme, TerminalPalette } from './schemes'
+import type { PackMirrorPreset } from './packs'
 
 export type CursorStyle = 'bar' | 'block' | 'underline'
-export type PromptStyle = 'rainbow' | 'lean' | 'own'
+export type PromptStyle = 'auto' | 'none' | 'starship' | 'rainbow' | 'lean'
+export type LayoutMode = 'workspace' | 'terminal' | 'reader' | 'companion'
+export type WindowMaterial = 'solid' | 'mica' | 'tabbed' | 'acrylic' | 'vibrancy'
+export type TabBarDensity = 'compact' | 'comfortable'
+export type UiFontMode = 'sans' | 'serif' | 'mono' | 'custom'
+export type ProseFontMode = 'serif' | 'sans' | 'mono'
+export type MarkdownViewMode = 'visual' | 'split' | 'source'
+export type BellStyle = 'none' | 'visual' | 'badge' | 'sound'
+export type Osc52Policy = 'write' | 'both' | 'off'
+export type HandoffWindowing = 'newWindow' | 'reuseSameShell'
+export type BackgroundStretch = 'cover' | 'contain' | 'fill' | 'none'
+export type BackgroundAlign =
+  | 'top-left' | 'top' | 'top-right'
+  | 'left' | 'center' | 'right'
+  | 'bottom-left' | 'bottom' | 'bottom-right'
 
-/** Terminal settings a profile can override. */
+export interface BackgroundSettings {
+  image: string
+  opacity: number
+  blur: number
+  stretch: BackgroundStretch
+  align: BackgroundAlign
+}
+
+/** Terminal settings that live in `profileDefaults` and can be overridden per profile. */
 export interface TerminalSettings {
   fontFamily: string
+  fallbackFonts: string[]
   fontSize: number
   lineHeight: number
+  letterSpacing: number
   fontWeight: number
+  fontWeightBold: number
+  ligatures: boolean
   cursorStyle: CursorStyle
   cursorBlink: boolean
+  cursorColor: string
   colorScheme: string
+  /** Optional explicit scheme when OS/app is in light mode. */
+  lightColorScheme: string
+  /** Optional explicit scheme when OS/app is in dark mode. */
+  darkColorScheme: string
+  customColors: Partial<TerminalPalette>
+  background: BackgroundSettings
   scrollback: number
+  scrollOnInput: boolean
   copyOnSelect: boolean
   rightClickPastes: boolean
-  /** Powerlevel10k layout for zsh profiles; "own" leaves the user's prompt alone. */
+  confirmMultilinePaste: boolean
+  trimTrailingWhitespace: boolean
+  bellStyle: BellStyle
+  osc52Clipboard: Osc52Policy
+  padding: number
+  unfocusedPaneDim: number
   promptStyle: PromptStyle
 }
 
-/** A profile as stored: identity and command, plus overrides of the defaults. */
-export interface ProfileEntry extends Partial<TerminalSettings> {
+/** A profile as stored in settings.json: identity + partial overrides of defaults. */
+export interface ProfileEntry extends DeepPartial<TerminalSettings> {
   name?: string
+  icon?: string
+  accent?: string
   /** Program to run; empty for a detected profile's own. */
   command?: string
   args?: string[]
-  /** Folder a new terminal starts in: "" for the tree's folder, "~" for home, or a path. */
+  /** Folder a new terminal starts in: "" for workspace folder, "~" for home, or a path. */
   startIn?: string
   env?: Record<string, string>
   hidden?: boolean
 }
 
-/** A profile ready to start: everything resolved. */
+export type ShellKind = 'zsh' | 'bash' | 'pwsh' | 'powershell' | 'cmd' | 'wsl' | 'fish' | 'nu' | 'sh' | 'custom'
+
+/** A fully resolved profile ready to launch a dedicated shell window. */
 export interface Profile extends TerminalSettings {
   id: string
   name: string
+  icon: string
+  accent: string
+  shellKind: ShellKind
   command: string
-  /** The program that runs: the command, or the detected shell's own. */
+  /** The program that runs: user's command override or the detected shell's path. */
   program: string
   args: string[]
   startIn: string
   env: Record<string, string>
   hidden: boolean
-  /** Found on this computer rather than made by the user. */
+  /** Detected on this machine (or provided by an installed pack) rather than user-created. */
   detected: boolean
-  /** The byndery zsh, whose prompt also takes PowerShell and cmd lines. */
-  routes: boolean
+  /** Optional pack id that provided this profile, if any. */
+  packId?: string
 }
 
-/** How the byndery zsh prompt picks a system for each line (Windows). */
-export interface RoutingSettings {
-  /** Earlier wins when a name exists in more than one system. */
-  order: SystemId[]
-  enabled: Record<SystemId, boolean>
-  /** A line starting with a prefix always goes to that system. */
-  prefixes: Record<SystemId, string>
-  /** A command name that always goes to one system. */
-  overrides: Record<string, SystemId>
-  /** $env:, $x = 1, [Type]::, Verb-Noun: PowerShell, whatever the order says. */
-  powershellSyntax: boolean
+export type ShellPlugin =
+  | 'autosuggestions'
+  | 'syntaxHighlighting'
+  | 'completions'
+  | 'historySubstringSearch'
+  | 'gitAliases'
+
+export const SHELL_PLUGINS: [ShellPlugin, string, string][] = [
+  ['autosuggestions', 'Suggestions as you type', 'Grey completions from history; right arrow accepts.'],
+  ['syntaxHighlighting', 'Syntax colours', 'Commands, strings, and errors highlighted as you type.'],
+  ['completions', 'Extra completions', 'Tab completion for hundreds of CLI tools.'],
+  ['historySubstringSearch', 'Arrow-key history search', 'Up and down filter earlier commands matching what you typed.'],
+  ['gitAliases', 'Git aliases', 'Short forms like gst, gco, gp when the zsh plugin pack is installed.']
+]
+
+export interface EditorSettings {
+  fontFamily: string
+  fontSize: number
+  tabSize: number
+  wordWrap: boolean
+  lineNumbers: boolean
+  proseFont: ProseFontMode
+  proseFontFamily: string
+  proseFontSize: number
+  proseLineHeight: number
+  proseMaxWidth: number
+  defaultMarkdownView: MarkdownViewMode
+  markdownAssetDir: string
+  markdownTypewriter: boolean
+  markdownFocus: boolean
+  markdownOutline: boolean
+  markdownAutoToc: boolean
+  markdownAlwaysDarkCode: boolean
+  autoReloadFollow: boolean
+}
+
+export interface IntegrationsSettings {
+  defaultIde: string
+  customIdeCommand: string
+  claudeIdeBridge: boolean
+  claudeRespectFocus: boolean
+  mcpServer: boolean
+  agentNotifications: boolean
+  longCommandNotifySeconds: number
+  explorerMenu: boolean
+  gitBashForApps: boolean
+  toolsOnPath: boolean
 }
 
 export interface Settings {
   general: {
     theme: 'system' | 'light' | 'dark'
+    uiFont: UiFontMode
+    uiFontFamily: string
+    accentColor: string
     defaultProfile: string
-    /** Ask before closing a terminal whose command is still running. */
+    handoffWindowing: HandoffWindowing
+    defaultLayout: LayoutMode
     confirmClose: boolean
+    restoreSession: boolean
+    singleTabBarHide: boolean
+  }
+  window: {
+    material: WindowMaterial
+    opacity: number
+    unfocusedDim: number
+    opaqueInAltScreen: boolean
+    tabBarDensity: TabBarDensity
+    padding: number
+    alwaysOnTop: boolean
   }
   profileDefaults: TerminalSettings
-  /** User-made profiles and overrides of detected ones, by id. */
   profiles: Record<string, ProfileEntry>
-  commands: RoutingSettings
+  schemes: Record<string, ColorScheme>
   files: {
-    /** Tree and terminal follow each other's folder. */
     sync: boolean
+    showHidden: boolean
+    confirmDelete: boolean
   }
-  editor: {
-    fontSize: number
-    tabSize: number
-    wordWrap: boolean
-    /** Markdown opens rendered; Ctrl+E shows the source. */
-    markdownPreview: boolean
+  editor: EditorSettings
+  integrations: IntegrationsSettings
+  packs: {
+    mirror: PackMirrorPreset
+    customMirrorUrl: string
+    addBinsToPath: boolean
+    customRegistries: string[]
   }
   history: {
-    /** Keep every command with its output. */
     enabled: boolean
+    captureOutput: boolean
+    maxOutputMb: number
   }
-  /** Key bindings that differ from the defaults, by action id. */
-  keys: Record<string, string[]>
-  /** zsh and bash setup, written to a file the shells read (Settings > Shell). */
   shell: {
     plugins: Record<ShellPlugin, boolean>
-    /** Offer to install a missing command with pacman (Windows). */
     offerInstall: boolean
     aliases: Record<string, string>
     env: Record<string, string>
-    /** Folders added to the end of PATH. */
     path: string[]
   }
-  /** byndery's tools for the rest of Windows (Settings > Tools). */
-  integration: {
-    /** "Open in byndery" in Explorer's folder menu. */
-    explorerMenu: boolean
-    /** Point Claude Code at byndery's bash (CLAUDE_CODE_GIT_BASH_PATH). */
-    gitBashForApps: boolean
-    /** Add byndery's Linux tools to the end of the user's PATH. */
-    toolsOnPath: boolean
-  }
+  keys: Record<string, string[]>
 }
 
-export type ShellPlugin = 'autosuggestions' | 'syntaxHighlighting' | 'completions' | 'historySubstringSearch' | 'gitAliases'
+export const DEFAULT_SETTINGS: Settings = defaults as unknown as Settings
 
-export const SHELL_PLUGINS: [ShellPlugin, string, string][] = [
-  ['autosuggestions', 'Suggestions as you type', 'Grey completions from your history; the right arrow accepts.'],
-  ['syntaxHighlighting', 'Syntax colours', 'Commands, strings and errors coloured as you type.'],
-  ['completions', 'Extra completions', 'Tab completion for hundreds more programs.'],
-  ['historySubstringSearch', 'History search on the arrow keys', 'Up and down find earlier commands containing what you typed.'],
-  ['gitAliases', 'Git aliases', 'Oh My Zsh\'s short forms: gst, gco, gp and the rest.']
-]
-
-// One file for the defaults, read by the renderer and built into the backend
-// (src-tauri/src/settings.rs), so the two never disagree. `dir` is pinned to
-// cmd: it is a GNU program too, but on Windows people mean cmd's.
-export const DEFAULT_SETTINGS: Settings = defaults as Settings
-
-export const SYSTEM_NAMES: Record<SystemId, string> = { linux: 'Linux', powershell: 'PowerShell', cmd: 'Command Prompt' }
-
-/** What the settings window reads: the merged result and the user's own layer. */
 export interface SettingsState {
   effective: Settings
   user: DeepPartial<Settings>
   profiles: Profile[]
   file: string
-  /** Set when settings.json could not be read; the last good settings stay in force. */
   error?: string
 }
 
-export type DeepPartial<T> = { [K in keyof T]?: T[K] extends Record<string, unknown> ? DeepPartial<T[K]> : T[K] }
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends Array<infer U>
+    ? Array<U>
+    : T[K] extends Record<string, unknown>
+      ? DeepPartial<T[K]>
+      : T[K]
+}
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /** Objects merge key by key; arrays and scalars from `over` replace. */
 export function merge<T>(base: T, over: unknown): T {
@@ -172,7 +246,6 @@ export function getPath(obj: unknown, path: string[]): unknown {
   return cur
 }
 
-/** Sets a value deep in a plain object, creating objects on the way. */
 export function setPath(obj: Record<string, unknown>, path: string[], value: unknown): void {
   let cur = obj
   for (const k of path.slice(0, -1)) {
@@ -182,7 +255,6 @@ export function setPath(obj: Record<string, unknown>, path: string[], value: unk
   cur[path[path.length - 1]] = value
 }
 
-/** Removes a value and any objects it leaves empty. */
 export function deletePath(obj: Record<string, unknown>, path: string[]): void {
   const stack: Record<string, unknown>[] = [obj]
   let cur = obj
@@ -198,63 +270,81 @@ export function deletePath(obj: Record<string, unknown>, path: string[]): void {
   }
 }
 
-/** Settings files from before profiles: { commands: { linux, powershell, cmd }, memory }. */
+/** Migrate legacy settings files (drops removed shell-blending `commands`, maps old keys). */
 export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...raw }
-  const c = out.commands
-  if (isObject(c) && typeof c.linux === 'boolean') {
-    out.commands = { enabled: { linux: c.linux, powershell: c.powershell !== false, cmd: c.cmd !== false } }
-  }
+  const out: Record<string, unknown> = { ...raw }
+  // Drop removed shell blending router section.
+  delete out.commands
   if (typeof out.memory === 'boolean') {
     out.history = { ...(isObject(out.history) ? out.history : {}), enabled: out.memory }
     delete out.memory
+  }
+  if (isObject(out.integration) && !isObject(out.integrations)) {
+    out.integrations = { ...out.integration }
+    delete out.integration
+  }
+  if (isObject(out.editor) && typeof out.editor.markdownPreview === 'boolean') {
+    const ed = { ...out.editor }
+    if (ed.defaultMarkdownView === undefined) {
+      ed.defaultMarkdownView = ed.markdownPreview ? 'visual' : 'source'
+    }
+    delete ed.markdownPreview
+    out.editor = ed
   }
   return out
 }
 
 /**
- * The routing file the byndery zsh reads on every Enter, one setting per
- * line, so a change applies to terminals that are already open.
+ * Strip `//` and `/* *\/` comments and trailing commas from JSONC, including
+ * when a trailing comma is followed by comments before `}` or `]`.
  */
-export function routingFile(r: RoutingSettings): string {
-  const lines = [
-    `order=${r.order.join(' ')}`,
-    `on=${r.order.filter((s) => r.enabled[s]).join(' ')}`,
-    `pssyntax=${r.powershellSyntax ? 1 : 0}`,
-    ...SYSTEMS.map((s) => `prefix.${s}=${r.prefixes[s] ?? ''}`),
-    ...Object.entries(r.overrides)
-      .filter(([name, sys]) => /^[\w.+-]+$/.test(name) && SYSTEMS.includes(sys))
-      .map(([name, sys]) => `override.${name.toLowerCase()}=${sys}`)
-  ]
-  return lines.join('\n') + '\n'
-}
-
-/** JSON with // and /* *\/ comments and trailing commas, as VS Code and Windows Terminal accept. */
 export function stripComments(text: string): string {
-  let out = ''
+  // Pass 1: strip comments while preserving strings and line structure.
+  let noComments = ''
   let inString = false
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
     if (inString) {
+      noComments += c
+      if (c === '\\') noComments += text[++i] ?? ''
+      else if (c === '"') inString = false
+    } else if (c === '"') {
+      inString = true
+      noComments += c
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      noComments += '\n'
+    } else if (c === '/' && text[i + 1] === '*') {
+      i += 2
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] === '\n') noComments += '\n'
+        i++
+      }
+      i++
+    } else {
+      noComments += c
+    }
+  }
+  // Pass 2: strip trailing commas before `}` or `]`.
+  let out = ''
+  inString = false
+  for (let i = 0; i < noComments.length; i++) {
+    const c = noComments[i]
+    if (inString) {
       out += c
-      if (c === '\\') out += text[++i] ?? ''
+      if (c === '\\') out += noComments[++i] ?? ''
       else if (c === '"') inString = false
     } else if (c === '"') {
       inString = true
       out += c
-    } else if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++
-      out += '\n'
-    } else if (c === '/' && text[i + 1] === '*') {
-      i += 2
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') out += '\n'
-        i++
-      }
-      i++
-    } else if (c === ',' && /^\s*[}\]]/.test(text.slice(i + 1, i + 200))) {
-      // A trailing comma before } or ].
-    } else out += c
+    } else if (c === ',') {
+      let j = i + 1
+      while (j < noComments.length && /\s/.test(noComments[j])) j++
+      if (noComments[j] === '}' || noComments[j] === ']') continue
+      out += c
+    } else {
+      out += c
+    }
   }
   return out
 }

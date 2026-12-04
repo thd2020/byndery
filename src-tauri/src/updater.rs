@@ -7,10 +7,11 @@
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const REPO: &str = "thd2020/byndery";
 
@@ -41,16 +42,59 @@ pub fn asset_name(version: &str, os: &str, arch: &str, kind: Kind) -> String {
     format!("byndery-{version}-{os}-{arch}.{ext}")
 }
 
-pub fn compare(a: &str, b: &str) -> std::cmp::Ordering {
-    let parse = |s: &str| s.trim_start_matches('v').split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (x, y) = (parse(a), parse(b));
+/// SemVer 2.0.0 version comparison: parses `major.minor.patch`, optional `-pre`
+/// identifiers (`0.1.0-beta.1 < 0.1.0`), and ignores `+build` metadata.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    fn split_semver(raw: &str) -> (Vec<u64>, Option<&str>) {
+        let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+        let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (c, Some(p)),
+            Some((c, _)) => (c, None),
+            None => (without_build, None),
+        };
+        let nums = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect();
+        (nums, pre)
+    }
+
+    fn cmp_pre(a: &str, b: &str) -> Ordering {
+        let mut ia = a.split('.');
+        let mut ib = b.split('.');
+        loop {
+            match (ia.next(), ib.next()) {
+                (None, None) => return Ordering::Equal,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (Some(pa), Some(pb)) => {
+                    let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                        (Ok(na), Ok(nb)) => na.cmp(&nb),
+                        // Numeric identifiers always have lower precedence than non-numeric.
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        (Err(_), Err(_)) => pa.cmp(pb),
+                    };
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+            }
+        }
+    }
+
+    let (x, pre_a) = split_semver(a);
+    let (y, pre_b) = split_semver(b);
     for i in 0..x.len().max(y.len()) {
         let o = x.get(i).unwrap_or(&0).cmp(y.get(i).unwrap_or(&0));
-        if o != std::cmp::Ordering::Equal {
+        if o != Ordering::Equal {
             return o;
         }
     }
-    std::cmp::Ordering::Equal
+    match (pre_a, pre_b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => cmp_pre(pa, pb),
+    }
 }
 
 pub struct Updater {
@@ -63,6 +107,12 @@ pub struct Updater {
 
 fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn find_asset(release: &Value, name: &str) -> Option<Value> {
+    release["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false)).cloned())
 }
 
 impl Updater {
@@ -80,6 +130,10 @@ impl Updater {
             "canInstall": false, "autoEnabled": auto, "error": null
         });
         Updater { state: Mutex::new(state), release: Mutex::new(None), installer: Mutex::new(None), checking: tokio::sync::Mutex::new(()), data }
+    }
+
+    pub fn updates_dir(&self) -> PathBuf {
+        self.data.join("updates")
     }
 
     pub fn get(&self) -> Value {
@@ -125,13 +179,13 @@ impl Updater {
         let tag = release["tag_name"].as_str().unwrap_or("").to_string();
         let ver = tag.trim_start_matches('v').to_string();
         let page = release["html_url"].clone();
-        if compare(&ver, &version()) != std::cmp::Ordering::Greater {
+        if compare(&ver, &version()) != Ordering::Greater {
             *self.release.lock().unwrap() = None;
             self.patch(app, json!({ "status": "idle", "availableVersion": null, "releasePage": page, "installSupported": false, "canInstall": false }));
             return Ok(());
         }
         let name = asset_name(&ver, os, arch, kind);
-        let asset = release["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.eq_ignore_ascii_case(&name)).unwrap_or(false)).cloned());
+        let asset = find_asset(&release, &name);
         *self.release.lock().unwrap() = Some(release.clone());
         let supported = kind != Kind::Manual && asset.is_some();
         self.patch(app, json!({ "availableVersion": ver, "releasePage": page, "installSupported": supported, "canInstall": false, "status": "idle", "progress": 0 }));
@@ -149,10 +203,11 @@ impl Updater {
             Some(d) => d.to_lowercase(),
             None => sidecar(&format!("https://github.com/{REPO}/releases/download/{tag}/{name}"), &name).await.ok_or(format!("No SHA-256 checksum was published for {name}"))?,
         };
-        let dir = self.data.join("updates");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dir = self.updates_dir();
+        tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+        cleanup_stale_updates(&dir, &name).await;
         let file = dir.join(&name);
-        if file.exists() && sha256_file(&file) == expected {
+        if tokio::fs::try_exists(&file).await.unwrap_or(false) && sha256_file_async(&file).await == expected {
             return Ok(self.ready(app, file));
         }
         let part = dir.join(format!("{name}.part"));
@@ -160,14 +215,14 @@ impl Updater {
         if !resp.status().is_success() {
             return Err(format!("Could not download {name}"));
         }
-        let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut out = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
         let mut hasher = Sha256::new();
         let mut got = 0u64;
         let mut last = 0f64;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| e.to_string())?;
-            out.write_all(&chunk).map_err(|e| e.to_string())?;
+            out.write_all(&chunk).await.map_err(|e| e.to_string())?;
             hasher.update(&chunk);
             got += chunk.len() as u64;
             let p = if size > 0 { got as f64 / size as f64 } else { 0.0 };
@@ -176,12 +231,13 @@ impl Updater {
                 self.patch(app, json!({ "status": "downloading", "progress": p.min(1.0) }));
             }
         }
+        out.flush().await.map_err(|e| e.to_string())?;
         drop(out);
         if hex::encode(hasher.finalize()) != expected {
-            let _ = std::fs::remove_file(&part);
+            let _ = tokio::fs::remove_file(&part).await;
             return Err(format!("Checksum mismatch for {name}"));
         }
-        std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+        tokio::fs::rename(&part, &file).await.map_err(|e| e.to_string())?;
         Ok(self.ready(app, file))
     }
 
@@ -206,7 +262,7 @@ impl Updater {
             let Some(release) = release else { return self.get() };
             let ver = s["availableVersion"].as_str().unwrap_or("").to_string();
             let name = asset_name(&ver, os, arch, kind);
-            let asset = release["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"] == json!(name)).cloned());
+            let asset = find_asset(&release, &name);
             let Some(asset) = asset else {
                 self.patch(app, json!({ "status": "error", "error": format!("The release has no installer for {os} {arch}") }));
                 return self.get();
@@ -257,6 +313,23 @@ impl Updater {
     }
 }
 
+/// Removes stale installer files and partial downloads from earlier updates.
+async fn cleanup_stale_updates(dir: &Path, keep_name: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.eq_ignore_ascii_case(keep_name) {
+            continue;
+        }
+        if let Ok(ft) = entry.file_type().await {
+            if ft.is_file() || ft.is_symlink() {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
+    }
+}
+
 /// Runs the installer silently: /UPDATE keeps the install folder and skips the
 /// uninstall pass, /R reopens byndery afterwards. The installer waits for byndery to quit.
 fn install_nsis(file: &Path, _exe: &Path, relaunch: bool) -> Result<(), String> {
@@ -272,11 +345,16 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().user_agent(format!("byndery/{}", version())).build().unwrap()
 }
 
-fn sha256_file(p: &Path) -> String {
-    let Ok(mut f) = std::fs::File::open(p) else { return String::new() };
+async fn sha256_file_async(p: &Path) -> String {
+    let Ok(mut f) = tokio::fs::File::open(p).await else { return String::new() };
     let mut h = Sha256::new();
-    if std::io::copy(&mut f, &mut h).is_err() {
-        return String::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match f.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(_) => return String::new(),
+        }
     }
     hex::encode(h.finalize())
 }
@@ -285,7 +363,7 @@ async fn sidecar(url: &str, name: &str) -> Option<String> {
     let text = client().get(format!("{url}.sha256")).send().await.ok()?.text().await.ok()?;
     let mut it = text.split_whitespace();
     let (hash, file) = (it.next()?, it.next()?.trim_start_matches('*'));
-    (hash.len() == 64 && file == name).then(|| hash.to_lowercase())
+    (hash.len() == 64 && file.eq_ignore_ascii_case(name)).then(|| hash.to_lowercase())
 }
 
 /// The latest release, from the API or, when it is rate-limited, from the release page and .sha256 files.
@@ -320,7 +398,54 @@ mod tests {
         assert_eq!(asset_name("0.0.2", "linux", "x64", Kind::AppImage), "byndery-0.0.2-linux-x86_64.AppImage");
         assert_eq!(asset_name("0.0.2", "linux", "arm64", Kind::AppImage), "byndery-0.0.2-linux-arm64.AppImage");
         assert_eq!(asset_name("0.0.2", "mac", "arm64", Kind::Manual), "byndery-0.0.2-mac-arm64.dmg");
-        assert_eq!(compare("0.0.10", "0.0.9"), std::cmp::Ordering::Greater);
-        assert_eq!(compare("v0.0.2", "0.0.2"), std::cmp::Ordering::Equal);
+        assert_eq!(compare("0.0.10", "0.0.9"), Ordering::Greater);
+        assert_eq!(compare("v0.0.2", "0.0.2"), Ordering::Equal);
+    }
+
+    #[test]
+    fn semver_prerelease_precedence() {
+        assert_eq!(compare("0.1.0-beta.1", "0.1.0"), Ordering::Less);
+        assert_eq!(compare("0.1.0", "0.1.0-beta.1"), Ordering::Greater);
+        assert_eq!(compare("0.1.0-alpha", "0.1.0-alpha.1"), Ordering::Less);
+        assert_eq!(compare("0.1.0-alpha.1", "0.1.0-alpha.beta"), Ordering::Less);
+        assert_eq!(compare("0.1.0-alpha.beta", "0.1.0-beta"), Ordering::Less);
+        assert_eq!(compare("0.1.0-beta", "0.1.0-beta.2"), Ordering::Less);
+        assert_eq!(compare("0.1.0-beta.2", "0.1.0-beta.11"), Ordering::Less);
+        assert_eq!(compare("0.1.0-beta.11", "0.1.0-rc.1"), Ordering::Less);
+        assert_eq!(compare("0.1.0-rc.1", "0.1.0"), Ordering::Less);
+        assert_eq!(compare("v0.2.0-rc.1+build.42", "0.2.0-rc.1+build.99"), Ordering::Equal);
+        assert_eq!(compare("0.1.0-beta.1", "0.0.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn case_insensitive_asset_lookup() {
+        let release = json!({
+            "assets": [
+                { "name": "Byndery-0.2.0-Win-X64.EXE", "browser_download_url": "https://example.com/a.exe" }
+            ]
+        });
+        assert!(find_asset(&release, "byndery-0.2.0-win-x64.exe").is_some());
+        assert!(find_asset(&release, "byndery-0.2.0-mac-arm64.dmg").is_none());
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_stale_installers() {
+        let tmp = std::env::temp_dir().join(format!("byndery-updater-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let keep = tmp.join("byndery-0.2.0-win-x64.exe");
+        let old = tmp.join("byndery-0.1.0-win-x64.exe");
+        let part = tmp.join("byndery-0.2.0-win-x64.exe.part");
+        tokio::fs::write(&keep, b"new").await.unwrap();
+        tokio::fs::write(&old, b"old").await.unwrap();
+        tokio::fs::write(&part, b"partial").await.unwrap();
+
+        cleanup_stale_updates(&tmp, "byndery-0.2.0-win-x64.exe").await;
+
+        assert!(tokio::fs::try_exists(&keep).await.unwrap());
+        assert!(!tokio::fs::try_exists(&old).await.unwrap());
+        assert!(!tokio::fs::try_exists(&part).await.unwrap());
+        assert_eq!(sha256_file_async(&keep).await.len(), 64);
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
     }
 }

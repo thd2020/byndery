@@ -29,13 +29,11 @@ __byndery_prompt_start() {
 
 # OSC 633;E carries the command line itself, escaped the way VS Code does:
 # backslash doubled, semicolon and control characters as \xNN. byndery keeps
-# it in its command memory. A line the router sent to PowerShell or cmd is
-# reported as it was typed ($__byndery_display, set by windows.zsh).
+# it in its command memory.
 __byndery_preexec() {
   setopt local_options extended_glob
   __byndery_running=1
-  local line=${__byndery_display:-$1}
-  __byndery_display=''
+  local line=$1
   line=${line//\\/\\\\}
   line=${line//;/\\x3b}
   # Every control character as \xNN, computed in place without a subprocess.

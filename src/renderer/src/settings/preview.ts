@@ -1,0 +1,445 @@
+import { contrastRatio, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
+import type { Profile, Settings, SettingsState, TerminalSettings } from '../../../shared/settings'
+import { api, h } from '../bridge'
+import { shellIconFor, svgIcon } from '../icons'
+import { hexWithAlpha, isDark, resolveProfilePalette } from '../theme'
+
+export type PreviewMode = 'terminal' | 'markdown'
+
+export interface PreviewContext {
+  state: SettingsState
+  profile: Profile | null
+  /** Optional temporary scheme override while browsing/editing in Color Schemes. */
+  previewScheme?: ColorScheme | null
+  /** Optional temporary palette override while dragging color pickers. */
+  previewPalette?: TerminalPalette | null
+}
+
+/**
+ * Sticky right-hand Live Terminal & Markdown Specimen preview panel.
+ * Updates DOM properties and CSS custom properties directly inside a single
+ * requestAnimationFrame so dragging sliders and color pickers stays at 60fps.
+ */
+export class SettingsPreview {
+  readonly el = h('aside', 'st-preview')
+  private mode: PreviewMode = 'terminal'
+  private userPinnedMode = false
+  private raf = 0
+  private pending: PreviewContext | null = null
+
+  private tabTerm: HTMLButtonElement
+  private tabMd: HTMLButtonElement
+  private contextPill = h('div', 'st-prev-context')
+
+  // Terminal specimen elements
+  private termStage = h('div', 'st-prev-stage')
+  private termWindow = h('div', 'st-prev-win')
+  private termTabBar = h('div', 'st-prev-tabbar')
+  private termTabDot = h('span', 'st-prev-tabdot')
+  private termTabIconSlot = h('span', 'st-prev-tabicon')
+  private termTabTitle = h('span', 'st-prev-tabtitle')
+  private termViewport = h('div', 'st-prev-term-vp')
+  private termBgImg = h('img', 'st-prev-bgimg')
+  private termSurface = h('div', 'st-prev-surface')
+  private termPrompt = h('div', 'st-prev-line st-prev-prompt')
+  private termOut1 = h('div', 'st-prev-line')
+  private termOut2 = h('div', 'st-prev-line')
+  private termOut3 = h('div', 'st-prev-line')
+  private termSelectLine = h('div', 'st-prev-line')
+  private termCursorLine = h('div', 'st-prev-line st-prev-cursor-line')
+  private termCursorEl = h('span', 'st-prev-cursor')
+  private termSplitDim = h('div', 'st-prev-split-dim')
+  private termAnsiBar = h('div', 'st-prev-ansi-bar')
+  private termAnsiChips: HTMLElement[] = []
+  private termMeta = h('div', 'st-prev-meta')
+
+  // Markdown specimen elements
+  private mdStage = h('div', 'st-prev-stage')
+  private mdCard = h('div', 'st-prev-md-card')
+  private mdModeBadge = h('span', 'st-prev-md-badge')
+  private mdMeasureBadge = h('span', 'st-prev-md-badge')
+  private mdArticle = h('div', 'st-prev-md-article')
+  private mdCodeBlock = h('pre', 'st-prev-md-code')
+  private mdCodeNums = h('div', 'st-prev-md-linenums')
+  private mdCodeText = h('code', 'st-prev-md-codetext')
+  private mdMeta = h('div', 'st-prev-meta')
+
+  constructor() {
+    this.el.setAttribute('aria-label', 'Live preview')
+
+    const header = h('div', 'st-prev-head')
+    const seg = h('div', 'st-prev-tabs')
+    seg.setAttribute('role', 'tablist')
+
+    this.tabTerm = h('button', 'st-prev-tab active', 'Terminal')
+    this.tabTerm.type = 'button'
+    this.tabTerm.setAttribute('role', 'tab')
+    this.tabTerm.setAttribute('aria-selected', 'true')
+    this.tabTerm.addEventListener('click', () => {
+      this.userPinnedMode = true
+      this.setMode('terminal')
+    })
+
+    this.tabMd = h('button', 'st-prev-tab', 'Markdown')
+    this.tabMd.type = 'button'
+    this.tabMd.setAttribute('role', 'tab')
+    this.tabMd.setAttribute('aria-selected', 'false')
+    this.tabMd.addEventListener('click', () => {
+      this.userPinnedMode = true
+      this.setMode('markdown')
+    })
+
+    seg.append(this.tabTerm, this.tabMd)
+    header.append(seg, this.contextPill)
+
+    this.buildTerminalSpecimen()
+    this.buildMarkdownSpecimen()
+    this.mdStage.hidden = true
+
+    this.el.append(header, this.termStage, this.mdStage)
+  }
+
+  private buildTerminalSpecimen(): void {
+    const dots = h('div', 'st-prev-dots')
+    dots.append(h('span'), h('span'), h('span'))
+
+    const activeTab = h('div', 'st-prev-tabpill')
+    activeTab.append(this.termTabDot, this.termTabIconSlot, this.termTabTitle)
+    this.termTabBar.append(dots, activeTab)
+
+    this.termBgImg.alt = ''
+    this.termBgImg.hidden = true
+
+    this.termViewport.append(this.termBgImg, this.termSurface)
+    this.termSurface.append(
+      this.termPrompt,
+      this.termOut1,
+      this.termOut2,
+      this.termOut3,
+      this.termSelectLine,
+      this.termCursorLine,
+      this.termSplitDim
+    )
+
+    for (let i = 0; i < 16; i++) {
+      const chip = h('span', 'st-prev-ansi-chip')
+      this.termAnsiChips.push(chip)
+      this.termAnsiBar.append(chip)
+    }
+
+    this.termWindow.append(this.termTabBar, this.termViewport, this.termAnsiBar)
+    this.termStage.append(this.termWindow, this.termMeta)
+  }
+
+  private buildMarkdownSpecimen(): void {
+    const bar = h('div', 'st-prev-md-bar')
+    bar.append(h('span', 'st-prev-md-file', 'README.md'), this.mdModeBadge, this.mdMeasureBadge)
+
+    const h1 = h('div', 'st-prev-md-h1', 'Workspace Notes')
+    const p = h('p', 'st-prev-md-p')
+    p.append(
+      document.createTextNode('One shell per window keeps paths, '),
+      h('strong', '', 'prompts'),
+      document.createTextNode(', and '),
+      h('code', 'st-prev-md-inline', 'PATH'),
+      document.createTextNode(' predictable.')
+    )
+
+    const callout = h('div', 'st-prev-md-callout')
+    callout.append(h('div', 'st-prev-md-callout-title', 'TIP'), h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to send lines to your agent.'))
+
+    this.mdCodeNums.textContent = '1\n2\n3'
+    this.mdCodeText.textContent = 'const fn = (a, b) => a !== b\nexport const ready = true\nreturn fn(1, 2)'
+    this.mdCodeBlock.append(this.mdCodeNums, this.mdCodeText)
+
+    this.mdArticle.append(h1, p, callout, this.mdCodeBlock)
+    this.mdCard.append(bar, this.mdArticle)
+    this.mdStage.append(this.mdCard, this.mdMeta)
+  }
+
+  setVisible(visible: boolean): void {
+    this.el.hidden = !visible
+  }
+
+  suggestMode(mode: PreviewMode): void {
+    if (!this.userPinnedMode) this.setMode(mode)
+  }
+
+  resetUserPin(): void {
+    this.userPinnedMode = false
+  }
+
+  setMode(mode: PreviewMode): void {
+    this.mode = mode
+    this.tabTerm.classList.toggle('active', mode === 'terminal')
+    this.tabTerm.setAttribute('aria-selected', String(mode === 'terminal'))
+    this.tabMd.classList.toggle('active', mode === 'markdown')
+    this.tabMd.setAttribute('aria-selected', String(mode === 'markdown'))
+    this.termStage.hidden = mode !== 'terminal'
+    this.mdStage.hidden = mode !== 'markdown'
+    if (this.pending) this.scheduleRender()
+  }
+
+  update(ctx: PreviewContext): void {
+    this.pending = ctx
+    this.scheduleRender()
+  }
+
+  private scheduleRender(): void {
+    if (this.raf) return
+    this.raf = requestAnimationFrame(() => {
+      this.raf = 0
+      if (this.pending) this.renderNow(this.pending)
+    })
+  }
+
+  private renderNow(ctx: PreviewContext): void {
+    const { state, profile, previewScheme, previewPalette } = ctx
+    const eff = state.effective
+    const termCfg: TerminalSettings = profile ?? eff.profileDefaults
+
+    const dark = eff.general.theme === 'dark' ? true : eff.general.theme === 'light' ? false : isDark()
+    let palette: TerminalPalette
+    if (previewPalette) {
+      palette = previewPalette
+    } else if (previewScheme) {
+      palette = previewScheme.appearance === 'adaptive' && !dark && previewScheme.lightPalette
+        ? previewScheme.lightPalette
+        : previewScheme.palette
+    } else {
+      palette = resolveProfilePalette(termCfg, eff.schemes)
+    }
+
+    const schemeLabel = previewScheme?.name || termCfg.colorScheme || 'byndery'
+    const profLabel = profile ? profile.name : 'Profile Defaults'
+    this.contextPill.textContent = this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${eff.editor.defaultMarkdownView}`
+
+    this.renderTerminal(eff, profile, termCfg, palette)
+    this.renderMarkdown(eff, dark)
+  }
+
+  private renderTerminal(eff: Settings, profile: Profile | null, cfg: TerminalSettings, p: TerminalPalette): void {
+    const win = eff.window
+    const translucent = win.opacity < 0.99 || win.material !== 'solid'
+    this.termWindow.classList.toggle('translucent', translucent)
+    this.termWindow.dataset.material = win.material
+    this.termWindow.dataset.density = win.tabBarDensity
+
+    this.termTabDot.style.background = profile?.accent || eff.general.accentColor || '#2bb68b'
+    this.termTabIconSlot.replaceChildren(svgIcon(shellIconFor(profile?.shellKind ?? 'zsh'), 'st-ic-xs'))
+    this.termTabTitle.textContent = profile?.name ?? 'Terminal'
+
+    // Background transparency + material visual hint
+    const bgAlpha = win.material !== 'solid' ? Math.min(win.opacity, 0.84) : win.opacity
+    this.termViewport.style.background = translucent ? hexWithAlpha(p.background, bgAlpha) : p.background
+    this.termViewport.style.color = p.foreground
+
+    // Background image layer
+    const bg = cfg.background
+    if (bg.image && bg.image.trim()) {
+      const url = bg.image.startsWith('data:') || /^https?:/i.test(bg.image) ? bg.image : api.fileUrl(bg.image)
+      if (this.termBgImg.dataset.src !== url) {
+        this.termBgImg.dataset.src = url
+        this.termBgImg.src = url
+      }
+      this.termBgImg.hidden = false
+      this.termBgImg.style.opacity = String(Math.max(0, Math.min(1, bg.opacity)))
+      this.termBgImg.style.filter = bg.blur > 0 ? `blur(${bg.blur}px)` : ''
+      this.termBgImg.style.objectFit = bg.stretch
+      this.termBgImg.style.objectPosition = alignToCss(bg.align)
+    } else {
+      this.termBgImg.hidden = true
+    }
+
+    // Typography CSS variables
+    const fontStack = [cfg.fontFamily, ...(cfg.fallbackFonts ?? [])]
+      .filter((f) => f && f.trim())
+      .map((f) => (f.includes(' ') || !/^[a-z-]+$/i.test(f) ? `"${f.replace(/"/g, '\\"')}"` : f))
+      .join(', ')
+    const previewSize = Math.max(10, Math.min(18, cfg.fontSize * 0.92))
+    const pad = Math.max(6, Math.min(20, Math.round(cfg.padding * 0.85)))
+    this.termSurface.style.fontFamily = fontStack || 'var(--font-mono)'
+    this.termSurface.style.fontSize = `${previewSize.toFixed(1)}px`
+    this.termSurface.style.lineHeight = String(cfg.lineHeight)
+    this.termSurface.style.letterSpacing = `${cfg.letterSpacing}px`
+    this.termSurface.style.fontWeight = String(cfg.fontWeight)
+    this.termSurface.style.padding = `${pad}px`
+    this.termSurface.style.fontVariantLigatures = cfg.ligatures ? 'normal' : 'none'
+    this.termSurface.style.setProperty('--bold-weight', String(cfg.fontWeightBold))
+
+    // Prompt style sample
+    this.termPrompt.replaceChildren()
+    if (cfg.promptStyle === 'rainbow') {
+      const seg1 = h('span', 'st-prev-pill', ' ~/byndery ')
+      seg1.style.background = p.blue
+      seg1.style.color = p.background
+      const seg2 = h('span', 'st-prev-pill', ' main ')
+      seg2.style.background = p.green
+      seg2.style.color = p.background
+      const cmd = h('span', '', ' rg "=> !== ==="')
+      cmd.style.color = p.foreground
+      this.termPrompt.append(seg1, seg2, cmd)
+    } else if (cfg.promptStyle === 'starship') {
+      const dir = h('span', 'st-prev-bold', 'byndery')
+      dir.style.color = p.cyan
+      const on = h('span', '', ' on ')
+      on.style.color = p.brightBlack
+      const br = h('span', 'st-prev-bold', 'main')
+      br.style.color = p.magenta
+      const sym = h('span', '', ' ❯ ')
+      sym.style.color = p.green
+      const cmd = h('span', '', 'rg "=> !== ==="')
+      cmd.style.color = p.foreground
+      this.termPrompt.append(dir, on, br, sym, cmd)
+    } else if (cfg.promptStyle === 'none') {
+      const sym = h('span', '', '$ ')
+      sym.style.color = p.brightBlack
+      const cmd = h('span', '', 'rg "=> !== ===" src/')
+      cmd.style.color = p.foreground
+      this.termPrompt.append(sym, cmd)
+    } else {
+      const arrow = h('span', '', '➜ ')
+      arrow.style.color = p.green
+      const dir = h('span', 'st-prev-bold', 'byndery')
+      dir.style.color = p.blue
+      const git = h('span', '', ' (main) ')
+      git.style.color = p.yellow
+      const cmd = h('span', '', 'rg "=> !== ==="')
+      cmd.style.color = p.foreground
+      this.termPrompt.append(arrow, dir, git, cmd)
+    }
+
+    // ANSI output lines
+    this.termOut1.replaceChildren()
+    const ok = h('span', 'st-prev-bold', '✓ ')
+    ok.style.color = p.brightGreen
+    const pathSpan = h('span', 'st-prev-underline', 'src/terminal.ts:42')
+    pathSpan.style.color = p.cyan
+    const matchSpan = h('span', '', '  a !== b && c >= 0')
+    matchSpan.style.color = p.foreground
+    this.termOut1.append(ok, pathSpan, matchSpan)
+
+    this.termOut2.replaceChildren()
+    const warn = h('span', '', '▲ ')
+    warn.style.color = p.yellow
+    const italic = h('span', 'st-prev-italic', '2 warnings')
+    italic.style.color = p.brightYellow
+    const err = h('span', '', ' · 0 errors')
+    err.style.color = p.red
+    this.termOut2.append(warn, italic, err)
+
+    this.termOut3.replaceChildren()
+    const dim = h('span', '', '  ligatures: ')
+    dim.style.color = p.brightBlack
+    const lig = h('span', '', '-> => !== === <= >=')
+    lig.style.color = p.magenta
+    this.termOut3.append(dim, lig)
+
+    this.termSelectLine.replaceChildren()
+    const pre = h('span', '', '  selected: ')
+    pre.style.color = p.brightBlack
+    const sel = h('span', 'st-prev-sel', 'highlight token')
+    sel.style.background = p.selectionBackground
+    sel.style.color = p.foreground
+    this.termSelectLine.append(pre, sel)
+
+    // Cursor line
+    this.termCursorLine.replaceChildren()
+    const p2 = h('span', '', '➜ ')
+    p2.style.color = p.green
+    const typed = h('span', '', 'git status ')
+    typed.style.color = p.foreground
+    this.termCursorEl.className = `st-prev-cursor style-${cfg.cursorStyle}${cfg.cursorBlink ? ' blink' : ''}`
+    this.termCursorEl.style.setProperty('--cur', cfg.cursorColor?.trim() || p.cursor)
+    this.termCursorEl.style.setProperty('--cur-fg', p.cursorAccent)
+    this.termCursorEl.textContent = cfg.cursorStyle === 'block' ? ' ' : ''
+    this.termCursorLine.append(p2, typed, this.termCursorEl)
+
+    // Unfocused pane dim preview strip
+    if (cfg.unfocusedPaneDim > 0.01) {
+      this.termSplitDim.hidden = false
+      this.termSplitDim.style.opacity = String(Math.max(0.25, 1 - cfg.unfocusedPaneDim))
+      this.termSplitDim.style.borderTopColor = hexWithAlpha(p.foreground, 0.14)
+      this.termSplitDim.textContent = `Inactive split (${Math.round(cfg.unfocusedPaneDim * 100)}% dimmed)`
+    } else {
+      this.termSplitDim.hidden = true
+    }
+
+    // 16 ANSI color chips
+    const ansiVals = [
+      p.black, p.red, p.green, p.yellow, p.blue, p.magenta, p.cyan, p.white,
+      p.brightBlack, p.brightRed, p.brightGreen, p.brightYellow, p.brightBlue, p.brightMagenta, p.brightCyan, p.brightWhite
+    ]
+    for (let i = 0; i < 16; i++) {
+      this.termAnsiChips[i].style.background = ansiVals[i]
+    }
+    this.termAnsiBar.style.background = p.background
+
+    // Metadata & WCAG contrast pill
+    const ratio = contrastRatio(p.foreground, p.background)
+    const grade = ratio == null ? '' : ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : 'Low'
+    const gradeCls = ratio == null ? '' : ratio >= 4.5 ? 'ok' : 'warn'
+    this.termMeta.replaceChildren()
+    this.termMeta.append(
+      h('span', 'st-prev-stat', `${cfg.fontFamily} · ${cfg.fontSize}px`),
+      h('span', 'st-prev-stat', `LH ${cfg.lineHeight.toFixed(2)}`)
+    )
+    if (ratio != null) {
+      const badge = h('span', `st-prev-wcag ${gradeCls}`, `${ratio.toFixed(1)}:1 ${grade}`)
+      badge.title = 'WCAG 2.1 contrast ratio between foreground and background'
+      this.termMeta.append(badge)
+    }
+  }
+
+  private renderMarkdown(eff: Settings, dark: boolean): void {
+    const ed = eff.editor
+    const accent = eff.general.accentColor || '#2bb68b'
+    this.mdCard.style.setProperty('--accent', accent)
+    this.mdCard.style.setProperty('--accent-soft', hexWithAlpha(accent, dark ? 0.16 : 0.12))
+    this.mdModeBadge.textContent = ed.defaultMarkdownView.toUpperCase()
+    this.mdMeasureBadge.textContent = ed.proseMaxWidth > 0 ? `${ed.proseMaxWidth}px` : 'Full'
+
+    let proseStack = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
+    if (ed.proseFont === 'sans') proseStack = "var(--font-ui)"
+    else if (ed.proseFont === 'mono') proseStack = "var(--font-mono)"
+    if (ed.proseFontFamily.trim()) proseStack = `"${ed.proseFontFamily.trim()}", ${proseStack}`
+
+    const scaledSize = Math.max(11, Math.min(17, ed.proseFontSize * 0.82))
+    this.mdArticle.style.fontFamily = proseStack
+    this.mdArticle.style.fontSize = `${scaledSize.toFixed(1)}px`
+    this.mdArticle.style.lineHeight = String(ed.proseLineHeight)
+
+    const measurePct = ed.proseMaxWidth === 0 ? 100 : Math.max(72, Math.min(100, Math.round((ed.proseMaxWidth / 1040) * 100)))
+    this.mdArticle.style.maxWidth = `${measurePct}%`
+
+    this.mdCodeBlock.classList.toggle('force-dark', ed.markdownAlwaysDarkCode && !dark)
+    this.mdCodeBlock.style.fontFamily = ed.fontFamily || 'var(--font-mono)'
+    this.mdCodeBlock.style.fontSize = `${Math.max(10, Math.min(14, ed.fontSize * 0.84)).toFixed(1)}px`
+    this.mdCodeNums.hidden = !ed.lineNumbers
+
+    this.mdMeta.replaceChildren(
+      h('span', 'st-prev-stat', `Prose ${ed.proseFontSize}px / ${ed.proseLineHeight.toFixed(2)}`),
+      h('span', 'st-prev-stat', `Code ${ed.fontSize}px · Tab ${ed.tabSize}`)
+    )
+  }
+
+  dispose(): void {
+    if (this.raf) cancelAnimationFrame(this.raf)
+    this.raf = 0
+  }
+}
+
+function alignToCss(align: string): string {
+  const map: Record<string, string> = {
+    'top-left': '0% 0%',
+    top: '50% 0%',
+    'top-right': '100% 0%',
+    left: '0% 50%',
+    center: '50% 50%',
+    right: '100% 50%',
+    'bottom-left': '0% 100%',
+    bottom: '50% 100%',
+    'bottom-right': '100% 100%'
+  }
+  return map[align] ?? '50% 50%'
+}

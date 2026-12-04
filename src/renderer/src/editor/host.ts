@@ -1,0 +1,1755 @@
+// Editor host & mode registry wiring.
+// Manages tab lifecycle, lazy Editor Mode loading, lossless BOM/EOL persistence,
+// agent external-reload notices & conflict resolution, --wait tracking, and
+// safe Claude Code openDiff lifecycles.
+
+import type {
+  FileChange,
+  OpenEditorInfo,
+  SelectionSnapshot
+} from '../../../shared/api'
+import { basename, dirname, normalize, relative, relativeFrom } from '../../../shared/paths'
+import type { Settings } from '../../../shared/settings'
+import { api, Emitter, h } from '../bridge'
+import { fileIconFor, svgIcon } from '../icons'
+import { isDark, onThemeChange } from '../theme'
+import { showToast } from '../toast'
+import {
+  EditorModeRegistry,
+  extensionOf,
+  type EditorDocument,
+  type EditorModeContribution,
+  type EditorModeInstance,
+  type ModeChromeSlots,
+  type ModeCommand,
+  type ModeHostContext
+} from './modes'
+
+export interface OpenOptions {
+  line?: number
+  col?: number
+  pin?: boolean
+  mode?: string
+  waitId?: string
+}
+
+export interface OpenDiffRequest {
+  tabName: string
+  filePath: string
+  originalText: string
+  proposedText: string
+  source: 'claude' | 'mcp' | 'cli' | 'git' | 'session'
+  editable?: boolean
+  waitId?: string
+}
+
+interface EditorTab {
+  id: number
+  doc: EditorDocument
+  modeId: string
+  instance: EditorModeInstance | null
+  mounted: boolean
+  stashed: unknown
+  preview: boolean
+  dirty: boolean
+  closed: boolean
+  el: HTMLDivElement
+  waitIds: Set<string>
+  diffResolved: boolean
+  prevDiskText: string | null
+  reloadSeq: number
+  conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r' }
+  externalNoticeTimer?: number
+  externalNoticeVisible: boolean
+}
+
+const EXTERNAL_NOTICE_MS = 6500
+
+function samePath(a: string, b: string): boolean {
+  const na = normalize(a)
+  const nb = normalize(b)
+  return api.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
+}
+
+function normalizeRequestedMode(mode?: string): { modeId?: string; split?: boolean } {
+  if (!mode || mode === 'default') return {}
+  const lower = mode.toLowerCase()
+  if (lower === 'source' || lower === 'code') return { modeId: 'code' }
+  if (lower === 'markdown' || lower === 'visual') return { modeId: 'markdown' }
+  if (lower === 'split') return { modeId: 'markdown', split: true }
+  return { modeId: lower }
+}
+
+function guessLanguageId(path: string, modeId: string): string | undefined {
+  if (modeId === 'diff') return 'diff'
+  const ext = extensionOf(path)
+  if (!ext) return undefined
+  if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'markdown'
+  if (ext === 'ts' || ext === 'mts' || ext === 'cts') return 'typescript'
+  if (ext === 'tsx') return 'typescriptreact'
+  if (ext === 'js' || ext === 'mjs' || ext === 'cjs') return 'javascript'
+  if (ext === 'jsx') return 'javascriptreact'
+  if (ext === 'rs') return 'rust'
+  if (ext === 'py') return 'python'
+  if (ext === 'json' || ext === 'jsonc') return 'json'
+  if (ext === 'yml' || ext === 'yaml') return 'yaml'
+  return ext
+}
+
+export class EditorArea {
+  readonly registry = new EditorModeRegistry()
+
+  readonly onVisibility = new Emitter<boolean>()
+  readonly onSend = new Emitter<string>()
+  readonly onSelectionChange = new Emitter<SelectionSnapshot | null>()
+  readonly onTabsChange = new Emitter<OpenEditorInfo[]>()
+  readonly onOpenInIde = new Emitter<{ path: string; line?: number; col?: number }>()
+
+  private readonly tabs: EditorTab[] = []
+  private active: EditorTab | null = null
+  private nextTabId = 1
+  private untitledCount = 0
+  private activateSeq = 0
+  private readonly opening = new Map<string, Promise<void>>()
+
+  private readonly noticeEl: HTMLDivElement
+  private readonly modeMountEl: HTMLDivElement
+  private readonly emptyEl: HTMLDivElement
+  private readonly modeToolbarSlot: HTMLDivElement
+  private readonly modeSwitcherEl: HTMLDivElement
+
+  private readonly unsubTheme: () => void
+  private readonly onBeforeUnload: () => void
+
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly tabsEl: HTMLElement,
+    private readonly hostEl: HTMLElement,
+    private readonly toolbarEl: HTMLElement,
+    private readonly railEl: HTMLElement,
+    private readonly statusEl: HTMLElement,
+    private readonly root: () => string,
+    private readonly settings: () => Settings
+  ) {
+    this.registerBuiltinModes()
+
+    // Setup accessible tablist
+    this.tabsEl.setAttribute('role', 'tablist')
+    this.tabsEl.setAttribute('aria-label', 'Open editors')
+    this.tabsEl.addEventListener('keydown', (e) => this.handleTablistKeydown(e))
+
+    // Partition hostEl so modes never overwrite notice or empty/unreadable states.
+    this.hostEl.classList.add('ed-host-root')
+    this.noticeEl = h('div', 'ed-notice')
+    this.noticeEl.hidden = true
+    this.modeMountEl = h('div', 'ed-mode-mount')
+    this.emptyEl = h('div', 'ed-empty')
+    this.emptyEl.hidden = true
+    this.hostEl.replaceChildren(this.noticeEl, this.modeMountEl, this.emptyEl)
+
+    // Partition toolbarEl into mode-owned slot + host mode switcher pill.
+    this.toolbarEl.classList.add('ed-toolbar-root')
+    this.modeToolbarSlot = h('div', 'ed-mode-toolbar')
+    this.modeSwitcherEl = h('div', 'ed-mode-switcher')
+    this.modeSwitcherEl.hidden = true
+    this.toolbarEl.replaceChildren(this.modeToolbarSlot, this.modeSwitcherEl)
+
+    this.railEl.hidden = true
+
+    // Listen for Open-in-IDE events bubbled from mode toolbars/commands.
+    this.el.addEventListener('byndery:open-in-ide', (ev) => {
+      const detail = (ev as CustomEvent<{ path: string; line?: number; col?: number }>).detail
+      if (detail?.path) this.onOpenInIde.emit(detail)
+    })
+
+    this.unsubTheme = onThemeChange(() => this.applySettings())
+
+    // Ensure closing the window never leaves Claude openDiff or --wait hanging.
+    this.onBeforeUnload = () => {
+      for (const tab of this.tabs) {
+        this.finalizeExternalHandles(tab)
+      }
+    }
+    window.addEventListener('beforeunload', this.onBeforeUnload)
+
+    this.renderEmptyState()
+  }
+
+  private registerBuiltinModes(): void {
+    const diffDescriptor: EditorModeContribution = {
+      id: 'diff',
+      label: 'Diff Review',
+      kind: 'text',
+      priority: 200,
+      matches: (_path, _ext, doc) => !!doc?.diff,
+      load: async () => (await import('./modes/diff')).createDiffMode
+    }
+
+    const markdownDescriptor: EditorModeContribution = {
+      id: 'markdown',
+      label: 'Markdown',
+      kind: 'text',
+      priority: 100,
+      matches: (_path, ext) => /^(md|markdown|mdx)$/i.test(ext),
+      load: async () => (await import('./modes/markdown/index')).createMarkdownMode
+    }
+
+    const codeDescriptor: EditorModeContribution = {
+      id: 'code',
+      label: 'Source Code',
+      kind: 'text',
+      priority: 0,
+      matches: () => true,
+      load: async () => (await import('./modes/code')).createCodeMode
+    }
+
+    this.registry.register(diffDescriptor)
+    this.registry.register(markdownDescriptor)
+    this.registry.register(codeDescriptor)
+  }
+
+  // ── Getters ────────────────────────────────────────────────────────────────
+
+  get visible(): boolean {
+    return !this.el.hidden
+  }
+
+  get activePath(): string | null {
+    const tab = this.active
+    if (!tab) return null
+    if (tab.doc.diff) return tab.doc.diff.filePath || null
+    if (tab.doc.untitled) return null
+    return tab.doc.path
+  }
+
+  get activeSelection(): SelectionSnapshot | null {
+    return this.buildSelectionSnapshot()
+  }
+
+  // ── Opening files & diffs ──────────────────────────────────────────────────
+
+  async open(path: string, opts: OpenOptions = {}): Promise<void> {
+    const normPath = normalize(path)
+    const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
+
+    const pending = this.opening.get(key)
+    if (pending) {
+      await pending
+      return this.open(normPath, opts)
+    }
+
+    const existing = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath))
+    if (existing) {
+      if (opts.waitId) existing.waitIds.add(opts.waitId)
+      if (opts.pin) this.pin(existing)
+      const reqMode = normalizeRequestedMode(opts.mode)
+      if (reqMode.modeId && reqMode.modeId !== existing.modeId && this.registry.get(reqMode.modeId)) {
+        await this.switchTabMode(existing, reqMode.modeId)
+      } else {
+        await this.activate(existing)
+      }
+      if (opts.line) existing.instance?.goto(opts.line, opts.col)
+      return
+    }
+
+    const p = this.openNewFile(normPath, opts)
+    this.opening.set(key, p)
+    try {
+      await p
+    } finally {
+      this.opening.delete(key)
+    }
+  }
+
+  private async openNewFile(normPath: string, opts: OpenOptions): Promise<void> {
+    const r = await api.fs.read(normPath)
+    if (r.text != null) {
+      void api.fs.captureBaseline(normPath, r.text).catch(() => {})
+    }
+
+    const doc: EditorDocument = {
+      path: normPath,
+      kind: 'text',
+      text: r.text,
+      savedText: r.text,
+      bom: !!r.bom,
+      eol: r.eol ?? '\n',
+      mtime: r.mtime,
+      unreadable: r.text == null ? (r.reason ?? 'missing') : undefined
+    }
+
+    const reqMode = normalizeRequestedMode(opts.mode)
+    const chosenMode =
+      (reqMode.modeId && this.registry.get(reqMode.modeId)) || this.registry.resolve(normPath, doc)
+
+    const tab = this.createTab(doc, chosenMode.id, !opts.pin && !opts.waitId)
+    if (opts.waitId) tab.waitIds.add(opts.waitId)
+
+    this.insertTab(tab)
+    await this.activate(tab)
+
+    if (reqMode.split && tab.modeId === 'markdown' && this.settings().editor.defaultMarkdownView !== 'split') {
+      tab.instance?.handleAction?.('editor.toggleSplit')
+    }
+    if (opts.line && !doc.unreadable) {
+      tab.instance?.goto(opts.line, opts.col)
+    }
+  }
+
+  async openDiff(req: OpenDiffRequest): Promise<void> {
+    const normFile = normalize(req.filePath)
+    const existing = this.tabs.find((t) => t.doc.diff?.tabName === req.tabName)
+    if (existing) {
+      // Update existing diff tab in place so repeated updates reuse the tab cleanly.
+      if (req.waitId) existing.waitIds.add(req.waitId)
+      existing.diffResolved = false
+      existing.doc.diff = {
+        tabName: req.tabName,
+        filePath: normFile,
+        originalText: req.originalText,
+        proposedText: req.proposedText,
+        source: req.source,
+        editable: req.editable ?? true
+      }
+      existing.doc.text = req.proposedText
+      existing.doc.savedText = req.proposedText
+      if (existing.instance) {
+        if (existing.mounted) {
+          existing.instance.unmount()
+          existing.mounted = false
+        }
+        existing.instance.dispose()
+        existing.instance = null
+        existing.stashed = undefined
+      }
+      this.renderTab(existing)
+      await this.activate(existing)
+      return
+    }
+
+    const doc: EditorDocument = {
+      path: `diff:${req.tabName}`,
+      kind: 'text',
+      text: req.proposedText,
+      savedText: req.proposedText,
+      bom: false,
+      eol: '\n',
+      mtime: Date.now(),
+      diff: {
+        tabName: req.tabName,
+        filePath: normFile,
+        originalText: req.originalText,
+        proposedText: req.proposedText,
+        source: req.source,
+        editable: req.editable ?? true
+      }
+    }
+
+    const tab = this.createTab(doc, 'diff', false)
+    if (req.waitId) tab.waitIds.add(req.waitId)
+    this.insertTab(tab)
+    await this.activate(tab)
+  }
+
+  closeDiff(tabName: string | null): void {
+    const targets =
+      tabName === null
+        ? this.tabs.filter((t) => !!t.doc.diff)
+        : this.tabs.filter((t) => t.doc.diff?.tabName === tabName)
+
+    for (const tab of targets) {
+      // Remote side initiated close; don't emit a redundant 'closed' response.
+      tab.diffResolved = true
+      void this.closeTab(tab, { force: true })
+    }
+  }
+
+  async newUntitled(name?: string, content = ''): Promise<void> {
+    const n = ++this.untitledCount
+    const label = name?.trim() || `Untitled-${n}.md`
+    const virtualPath = `untitled:${n}/${label}`
+    const doc: EditorDocument = {
+      path: virtualPath,
+      untitled: label,
+      kind: 'text',
+      text: content,
+      savedText: content,
+      bom: false,
+      eol: '\n',
+      mtime: 0
+    }
+
+    const mode = this.registry.resolve(virtualPath, doc)
+    const tab = this.createTab(doc, mode.id, false)
+    this.insertTab(tab)
+    await this.activate(tab)
+    this.focus()
+  }
+
+  // ── Saving ─────────────────────────────────────────────────────────────────
+
+  async save(): Promise<void> {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable) return
+
+    // In an editable diff tab (e.g. Claude Code openDiff), Ctrl+S accepts/applies!
+    if (tab.doc.diff) {
+      if (tab.doc.diff.editable || tab.doc.diff.source === 'claude' || tab.doc.diff.source === 'mcp') {
+        const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+        await this.resolveDiffTab(tab, 'accept', text)
+      }
+      return
+    }
+
+    if (tab.doc.untitled) {
+      await this.saveAs()
+      return
+    }
+
+    const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+    tab.reloadSeq++
+    try {
+      const mtime = await api.fs.write(tab.doc.path, text, {
+        bom: tab.doc.bom,
+        eol: tab.doc.eol
+      })
+      tab.reloadSeq++
+      tab.doc.mtime = mtime
+      tab.doc.text = text
+      tab.doc.savedText = text
+      tab.doc.conflict = undefined
+      tab.conflictMeta = undefined
+      this.clearExternalNotice(tab)
+      tab.dirty = false
+      tab.instance?.markSaved(text)
+      this.pin(tab)
+      this.renderTab(tab)
+      this.renderChrome()
+      this.emitTabs()
+    } catch (err) {
+      showToast(`Could not save ${this.titleOf(tab)}`, 'error', { detail: String(err) })
+    }
+  }
+
+  async saveAs(): Promise<void> {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable || tab.doc.diff) return
+
+    const defaultPath = tab.doc.untitled
+      ? `${this.root()}/${tab.doc.untitled}`
+      : tab.doc.path
+    const dest = await api.workspace.saveAs(defaultPath)
+    if (!dest) return
+
+    const normDest = normalize(dest)
+    const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+    tab.reloadSeq++
+    try {
+      const mtime = await api.fs.write(normDest, text, {
+        bom: tab.doc.bom,
+        eol: tab.doc.eol
+      })
+      tab.reloadSeq++
+      tab.doc.path = normDest
+      tab.doc.untitled = undefined
+      tab.doc.mtime = mtime
+      tab.doc.text = text
+      tab.doc.savedText = text
+      tab.doc.conflict = undefined
+      tab.conflictMeta = undefined
+      tab.dirty = false
+      this.clearExternalNotice(tab)
+      this.pin(tab)
+
+      void api.fs.captureBaseline(normDest, text).catch(() => {})
+
+      const resolvedMode = this.registry.resolve(normDest, tab.doc)
+      if (resolvedMode.id !== tab.modeId) {
+        await this.switchTabMode(tab, resolvedMode.id)
+      } else {
+        tab.instance?.markSaved(text)
+      }
+
+      this.renderAllTabs()
+      this.renderChrome()
+      this.emitTabs()
+      this.emitSelection()
+    } catch (err) {
+      showToast('Could not save file', 'error', { detail: String(err) })
+    }
+  }
+
+  // ── Tab navigation, visibility, closing ────────────────────────────────────
+
+  close(index?: number): void {
+    const tab = index !== undefined ? this.tabs[index] : this.active
+    if (!tab) return
+    void this.closeTab(tab)
+  }
+
+  private async closeTab(tab: EditorTab, opts?: { force?: boolean }): Promise<boolean> {
+    if (tab.closed) return true
+    if (!opts?.force && tab.doc.diff && !tab.diffResolved && this.isTabDirty(tab)) {
+      if (this.active !== tab) await this.activate(tab)
+      const isAgent = tab.doc.diff.source === 'claude' || tab.doc.diff.source === 'mcp'
+      const applyLabel = isAgent ? 'Accept' : 'Apply'
+      const choice = await api.confirm(
+        `Discard edits in ${this.titleOf(tab)}?`,
+        'You edited this diff. Closing without applying will discard your edits.',
+        [applyLabel, 'Discard', 'Cancel']
+      )
+      if (choice === 2) return false
+      if (choice === 0) {
+        const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+        await this.resolveDiffTab(tab, 'accept', text)
+        return tab.closed
+      }
+    } else if (!opts?.force && !tab.doc.diff && this.isTabDirty(tab)) {
+      if (this.active !== tab) await this.activate(tab)
+      const choice = await api.confirm(
+        `Save changes to ${this.titleOf(tab)}?`,
+        'Your changes will be lost if you close without saving.',
+        ['Save', "Don't Save", 'Cancel']
+      )
+      if (choice === 2) return false
+      if (choice === 0) {
+        await this.save()
+        if (this.isTabDirty(tab)) return false
+      }
+    }
+
+    tab.closed = true
+    this.clearExternalNotice(tab)
+    this.finalizeExternalHandles(tab)
+
+    if (tab.instance) {
+      if (tab.mounted) {
+        tab.instance.unmount()
+        tab.mounted = false
+      }
+      tab.instance.dispose()
+      tab.instance = null
+    }
+
+    const idx = this.tabs.indexOf(tab)
+    if (idx >= 0) this.tabs.splice(idx, 1)
+    tab.el.remove()
+
+    if (this.active === tab) {
+      this.active = null
+      const neighbor = this.tabs[Math.min(idx, this.tabs.length - 1)]
+      if (neighbor) {
+        await this.activate(neighbor)
+      } else {
+        this.clearModeChrome()
+        this.renderEmptyState()
+        this.show(false)
+        this.emitSelection()
+      }
+    }
+
+    this.renderAllTabs()
+    this.emitTabs()
+    return true
+  }
+
+  private finalizeExternalHandles(tab: EditorTab): void {
+    // Guarantee Claude Code / MCP / CLI openDiff never hangs when user closes tab with X or Ctrl+W.
+    if (tab.doc.diff && !tab.diffResolved) {
+      tab.diffResolved = true
+      if (
+        tab.doc.diff.source === 'claude' ||
+        tab.doc.diff.source === 'mcp' ||
+        tab.doc.diff.source === 'cli'
+      ) {
+        void api.integrations.resolveDiff(tab.doc.diff.tabName, 'closed').catch(() => {})
+      }
+    }
+    // Guarantee byndery-cli --wait unblocks cleanly when the tab closes.
+    if (tab.waitIds.size > 0) {
+      for (const waitId of tab.waitIds) {
+        api.integrations.completeWait(waitId)
+      }
+      tab.waitIds.clear()
+    }
+  }
+
+  next(): void {
+    this.cycle(1)
+  }
+
+  prev(): void {
+    this.cycle(-1)
+  }
+
+  private cycle(dir: 1 | -1): void {
+    if (!this.active || this.tabs.length < 2) return
+    const i = this.tabs.indexOf(this.active)
+    const target = this.tabs[(i + dir + this.tabs.length) % this.tabs.length]
+    void this.activate(target).then(() => this.focus())
+  }
+
+  hide(): void {
+    this.show(false)
+  }
+
+  reopen(): void {
+    if (!this.active) this.renderEmptyState()
+    this.show(true)
+  }
+
+  private show(on: boolean): void {
+    if (this.el.hidden === !on) return
+    this.el.hidden = !on
+    this.onVisibility.emit(on)
+  }
+
+  focus(): void {
+    if (this.active && !this.active.doc.unreadable) {
+      this.active.instance?.focus()
+    }
+  }
+
+  goto(line: number, col = 1): void {
+    if (!this.active || this.active.doc.unreadable) return
+    this.active.instance?.goto(line, col)
+  }
+
+  // ── Selection send & mode actions ──────────────────────────────────────────
+
+  sendSelection(): void {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable || tab.doc.untitled) return
+    const filePath = tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path
+    if (!filePath) return
+    const rel = relativeFrom(this.root(), filePath) ?? filePath
+    let ref = `@${rel.includes(' ') ? `"${rel}"` : rel}`
+    const sel = tab.instance?.getSelectionRange()
+    if (sel && !sel.isEmpty) {
+      ref += sel.startLine === sel.endLine ? `#L${sel.startLine}` : `#L${sel.startLine}-${sel.endLine}`
+    }
+    this.onSend.emit(ref)
+  }
+
+  toggleMode(): void {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable || tab.doc.diff) return
+    if (tab.instance?.handleAction?.('editor.toggleMarkdown')) return
+
+    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+    if (modes.length < 2) return
+    const curIdx = modes.findIndex((m) => m.id === tab.modeId)
+    const next = modes[(curIdx + 1) % modes.length]
+    void this.switchTabMode(tab, next.id)
+  }
+
+  handleAction(actionId: string): boolean {
+    const tab = this.active
+    if (tab?.instance?.handleAction?.(actionId)) return true
+    if (actionId === 'editor.toggleMarkdown' || actionId === 'editor.source') {
+      if (tab && !tab.doc.unreadable && !tab.doc.diff) {
+        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+        if (modes.length > 1) {
+          this.toggleMode()
+          return true
+        }
+      }
+      return false
+    }
+    if (actionId === 'editor.save') {
+      void this.save()
+      return true
+    }
+    if (actionId === 'editor.saveAs') {
+      void this.saveAs()
+      return true
+    }
+    if (actionId === 'editor.new') {
+      void this.newUntitled()
+      return true
+    }
+    return false
+  }
+
+  // ── External disk changes ──────────────────────────────────────────────────
+
+  onDiskChanges(changes: FileChange[]): void {
+    const paths = changes.map((c) => normalize(c.path))
+    if (paths.length === 0) return
+    for (const tab of this.tabs) {
+      if (tab.doc.diff || tab.doc.untitled) continue
+      if (!paths.some((p) => samePath(p, tab.doc.path))) continue
+      void this.reconcileDiskChange(tab)
+    }
+  }
+
+  private async reconcileDiskChange(tab: EditorTab): Promise<void> {
+    const seq = ++tab.reloadSeq
+    const r = await api.fs.read(tab.doc.path)
+    if (tab.closed || seq !== tab.reloadSeq) return
+
+    if (r.text == null) {
+      if (r.reason === 'missing') {
+        tab.doc.unreadable = 'missing'
+        this.renderTab(tab)
+        if (tab === this.active) this.renderChrome()
+      }
+      return
+    }
+
+    const wasMissing = tab.doc.unreadable === 'missing'
+    if (wasMissing) {
+      tab.doc.unreadable = undefined
+    }
+
+    // Ignore self-save watcher echoes (even if the user has already typed newer edits).
+    if (!wasMissing && (r.text === tab.doc.savedText || (tab.doc.mtime > 0 && r.mtime === tab.doc.mtime))) {
+      if (r.text === tab.doc.savedText && tab.doc.conflict != null) {
+        tab.doc.conflict = undefined
+        tab.conflictMeta = undefined
+        this.renderTab(tab)
+        if (tab === this.active) this.renderChrome()
+      }
+      return
+    }
+
+    const currentText = tab.instance ? tab.instance.getText() : (tab.doc.text ?? '')
+    if (currentText === r.text) {
+      tab.doc.mtime = r.mtime
+      tab.doc.bom = !!r.bom
+      tab.doc.eol = r.eol ?? '\n'
+      tab.doc.savedText = r.text
+      tab.doc.conflict = undefined
+      tab.conflictMeta = undefined
+      tab.dirty = false
+      tab.instance?.markSaved(r.text)
+      this.renderTab(tab)
+      if (tab === this.active) {
+        if (wasMissing) await this.activate(tab)
+        else this.renderChrome()
+      }
+      this.emitTabs()
+      return
+    }
+
+    if (this.isTabDirty(tab)) {
+      tab.doc.conflict = r.text
+      tab.conflictMeta = { mtime: r.mtime, bom: !!r.bom, eol: r.eol ?? '\n' }
+      this.renderTab(tab)
+      if (tab === this.active) this.renderChrome()
+      return
+    }
+
+    // Clean tab: smoothly auto-reload with minimal splice & flash.
+    tab.prevDiskText = currentText
+    tab.doc.mtime = r.mtime
+    tab.doc.bom = !!r.bom
+    tab.doc.eol = r.eol ?? '\n'
+    tab.doc.text = r.text
+    tab.doc.savedText = r.text
+    tab.doc.conflict = undefined
+    tab.conflictMeta = undefined
+    tab.dirty = false
+
+    if (tab.instance) {
+      tab.instance.applyExternalChange(r.text, { flash: true })
+    }
+    this.showExternalNotice(tab)
+    this.renderTab(tab)
+    if (tab === this.active) {
+      if (wasMissing) await this.activate(tab)
+      else this.renderChrome()
+    }
+    this.emitTabs()
+  }
+
+  private showExternalNotice(tab: EditorTab): void {
+    this.clearExternalNotice(tab)
+    tab.externalNoticeVisible = true
+    tab.externalNoticeTimer = window.setTimeout(() => {
+      tab.externalNoticeTimer = undefined
+      tab.externalNoticeVisible = false
+      if (this.active === tab) this.renderNoticeBar()
+    }, EXTERNAL_NOTICE_MS)
+  }
+
+  private clearExternalNotice(tab: EditorTab): void {
+    if (tab.externalNoticeTimer !== undefined) {
+      window.clearTimeout(tab.externalNoticeTimer)
+      tab.externalNoticeTimer = undefined
+    }
+    tab.externalNoticeVisible = false
+  }
+
+  // ── Settings, commands, introspection ──────────────────────────────────────
+
+  applySettings(): void {
+    const edSettings = this.settings().editor
+    const dark = isDark()
+    for (const tab of this.tabs) {
+      tab.instance?.configure(edSettings, dark)
+    }
+  }
+
+  getCommands(): ModeCommand[] {
+    const cmds: ModeCommand[] = []
+    const tab = this.active
+    if (tab && !tab.doc.unreadable) {
+      if (tab.instance) cmds.push(...tab.instance.getCommands())
+
+      if (!tab.doc.diff) {
+        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+        for (const m of modes) {
+          if (m.id === tab.modeId) continue
+          cmds.push({
+            id: `editor.reopenWith.${m.id}`,
+            label: `Reopen With ${m.label}`,
+            category: 'Editor',
+            run: () => void this.switchTabMode(tab, m.id)
+          })
+        }
+
+        if (!tab.doc.untitled) {
+          cmds.push({
+            id: 'editor.compareGitHead',
+            label: 'Compare Active File with Git HEAD',
+            category: 'Diff',
+            run: () => void this.openGitHeadDiff(tab)
+          })
+          cmds.push({
+            id: 'editor.compareBaseline',
+            label: 'Compare Active File with Agent Baseline',
+            category: 'Diff',
+            run: () => void this.openBaselineDiff(tab)
+          })
+        }
+
+        cmds.push({
+          id: 'editor.saveAs',
+          label: 'Save File As…',
+          category: 'File',
+          run: () => void this.saveAs()
+        })
+      }
+    }
+    return cmds
+  }
+
+  getOpenTabs(): OpenEditorInfo[] {
+    return this.tabs.map((tab) => ({
+      path: tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path,
+      label: this.titleOf(tab),
+      isActive: tab === this.active,
+      isDirty: this.isTabDirty(tab),
+      languageId: guessLanguageId(tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path, tab.modeId)
+    }))
+  }
+
+  hasDirty(): boolean {
+    return this.tabs.some((t) => !t.doc.diff && this.isTabDirty(t))
+  }
+
+  dispose(): void {
+    this.unsubTheme()
+    window.removeEventListener('beforeunload', this.onBeforeUnload)
+    for (const tab of [...this.tabs]) {
+      this.clearExternalNotice(tab)
+      this.finalizeExternalHandles(tab)
+      tab.instance?.dispose()
+      tab.instance = null
+    }
+    this.tabs.length = 0
+    this.active = null
+  }
+
+  // ── Internal tab management & mode mounting ────────────────────────────────
+
+  private createTab(doc: EditorDocument, modeId: string, preview: boolean): EditorTab {
+    const el = h('div', 'tab')
+    el.setAttribute('role', 'tab')
+    el.setAttribute('aria-selected', 'false')
+    el.tabIndex = -1
+
+    const tab: EditorTab = {
+      id: this.nextTabId++,
+      doc,
+      modeId,
+      instance: null,
+      mounted: false,
+      stashed: undefined,
+      preview,
+      dirty: false,
+      closed: false,
+      el,
+      waitIds: new Set(),
+      diffResolved: false,
+      prevDiskText: null,
+      reloadSeq: 0,
+      externalNoticeVisible: false
+    }
+
+    el.addEventListener('click', () => void this.activate(tab))
+    el.addEventListener('dblclick', () => this.pin(tab))
+    el.addEventListener('mousedown', (e) => {
+      if (e.button === 1) {
+        e.preventDefault()
+        void this.closeTab(tab)
+      }
+    })
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      void this.showTabContextMenu(tab)
+    })
+
+    return tab
+  }
+
+  private insertTab(tab: EditorTab): void {
+    // Replace an existing clean preview tab (never replace diff tabs or --wait tabs).
+    const oldPreview = tab.preview
+      ? this.tabs.find((t) => t.preview && !t.dirty && !t.doc.diff && t.waitIds.size === 0)
+      : undefined
+
+    if (oldPreview) {
+      this.clearExternalNotice(oldPreview)
+      oldPreview.closed = true
+      if (oldPreview.instance) {
+        if (oldPreview.mounted) {
+          oldPreview.instance.unmount()
+          oldPreview.mounted = false
+        }
+        oldPreview.instance.dispose()
+        oldPreview.instance = null
+      }
+      const idx = this.tabs.indexOf(oldPreview)
+      this.tabs.splice(idx, 1, tab)
+      oldPreview.el.replaceWith(tab.el)
+      if (this.active === oldPreview) this.active = null
+    } else {
+      this.tabs.push(tab)
+      this.tabsEl.append(tab.el)
+    }
+
+    this.renderAllTabs()
+    this.emitTabs()
+  }
+
+  private async activate(tab: EditorTab): Promise<void> {
+    if (tab.closed) return
+    const seq = ++this.activateSeq
+    const switching = this.active !== tab
+
+    if (switching && this.active?.instance && this.active.mounted) {
+      this.active.stashed = this.active.instance.stashState()
+      this.active.doc.text = this.active.instance.getText()
+      this.active.instance.unmount()
+      this.active.mounted = false
+    }
+
+    this.active = tab
+    this.show(true)
+    this.updateTabSelectionClasses()
+    tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    this.renderChrome()
+
+    if (tab.doc.unreadable) {
+      if (tab.instance && tab.mounted) {
+        tab.stashed = tab.instance.stashState()
+        tab.instance.unmount()
+        tab.mounted = false
+      }
+      this.clearModeChrome()
+      this.emitTabs()
+      this.emitSelection()
+      return
+    }
+
+    if (switching || !tab.instance || !tab.mounted) {
+      if (!tab.instance) {
+        const desc = this.registry.get(tab.modeId) ?? this.registry.resolve(tab.doc.path, tab.doc)
+        tab.modeId = desc.id
+        let factory: (ctx: ModeHostContext) => EditorModeInstance
+        try {
+          factory = await desc.load()
+        } catch (err) {
+          if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
+          showToast(`Could not load ${desc.label} mode`, 'error', { detail: String(err) })
+          if (desc.id !== 'code') {
+            tab.modeId = 'code'
+            const fallback = this.registry.get('code')
+            if (!fallback) return
+            factory = await fallback.load()
+          } else {
+            return
+          }
+        }
+        if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
+        tab.instance = factory(this.makeContext(tab))
+        if (tab.stashed !== undefined) {
+          tab.instance.restoreState(tab.stashed)
+        }
+      }
+
+      if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
+      tab.instance.mount(this.modeMountEl, this.modeSlots())
+      tab.mounted = true
+    }
+
+    this.renderChrome()
+    this.emitTabs()
+    this.emitSelection()
+  }
+
+  private async switchTabMode(tab: EditorTab, nextModeId: string): Promise<void> {
+    const desc = this.registry.get(nextModeId)
+    if (!desc || tab.modeId === nextModeId) return
+
+    const currentText = tab.instance?.getText() ?? tab.doc.text ?? ''
+    const prevSel = tab.instance?.getSelectionRange()
+
+    if (tab.instance) {
+      if (tab.mounted) {
+        tab.instance.unmount()
+        tab.mounted = false
+      }
+      tab.instance.dispose()
+      tab.instance = null
+    }
+
+    // Preserve unsaved edits and savedText across mode switches.
+    tab.doc.text = currentText
+    tab.stashed = undefined
+    tab.modeId = nextModeId
+
+    const wasActive = this.active === tab
+    if (wasActive) {
+      this.active = null
+    }
+    await this.activate(tab)
+    const mountedInstance = tab.instance as EditorModeInstance | null
+    if (prevSel && mountedInstance) {
+      mountedInstance.goto(prevSel.startLine, prevSel.startCol)
+    }
+    if (wasActive) this.focus()
+  }
+
+  private makeContext(tab: EditorTab): ModeHostContext {
+    return {
+      doc: tab.doc,
+      root: () => this.root(),
+      settings: () => this.settings().editor,
+      isDark: () => isDark(),
+      openFile: (p, opts) => this.open(p, opts),
+      openExternal: (url) => {
+        if (/^(https?:|mailto:)/i.test(url)) window.open(url)
+        else api.fs.openExternal(url)
+      },
+      saveAsset: async (bytes, suggestedName) => {
+        try {
+          const docPath = tab.doc.untitled
+            ? `${this.root()}/${tab.doc.untitled}`
+            : tab.doc.path
+          return await api.fs.saveAsset(
+            docPath,
+            bytes,
+            suggestedName,
+            this.settings().editor.markdownAssetDir
+          )
+        } catch (err) {
+          showToast('Could not save image asset', 'error', { detail: String(err) })
+          return null
+        }
+      },
+      exportHtml: async (suggestedName, html) => {
+        try {
+          const baseDir = tab.doc.untitled ? this.root() : dirname(tab.doc.path)
+          const saved = await api.fs.exportFile(`${baseDir}/${suggestedName}`, html)
+          if (saved) showToast(`Exported ${basename(saved)}`, 'success')
+          return saved
+        } catch (err) {
+          showToast('Export failed', 'error', { detail: String(err) })
+          return null
+        }
+      },
+      notify: (message, kind) => showToast(message, kind),
+      onDirtyChange: (dirty) => {
+        if (tab.closed) return
+        const changed = tab.dirty !== dirty
+        tab.dirty = dirty
+        if (dirty && tab.preview) this.pin(tab)
+        if (changed) {
+          this.renderTab(tab)
+          this.emitTabs()
+        }
+      },
+      onSelectionChange: () => {
+        if (tab === this.active && !tab.closed) {
+          this.emitSelection()
+        }
+      },
+      onCommandsChange: () => {
+        // Commands are queried on demand via getCommands().
+      },
+      onDiffResolve: (decision, finalContents) => {
+        void this.resolveDiffTab(tab, decision, finalContents)
+      }
+    }
+  }
+
+  private modeSlots(): ModeChromeSlots {
+    return {
+      toolbar: this.modeToolbarSlot,
+      rail: this.railEl,
+      status: this.statusEl
+    }
+  }
+
+  private clearModeChrome(): void {
+    this.modeToolbarSlot.replaceChildren()
+    this.modeSwitcherEl.replaceChildren()
+    this.modeSwitcherEl.hidden = true
+    this.railEl.replaceChildren()
+    this.railEl.hidden = true
+    this.statusEl.replaceChildren()
+    this.noticeEl.replaceChildren()
+    this.noticeEl.hidden = true
+  }
+
+  // ── Diff Resolution ────────────────────────────────────────────────────────
+
+  private async readPreservedFormat(
+    filePath: string,
+    openTab?: EditorTab
+  ): Promise<{ bom?: boolean; eol?: '\n' | '\r\n' | '\r' }> {
+    if (openTab) {
+      return { bom: openTab.doc.bom, eol: openTab.doc.eol }
+    }
+    const existing = await api.fs.read(filePath).catch(() => null)
+    if (existing && existing.text != null) {
+      return { bom: !!existing.bom, eol: existing.eol ?? '\n' }
+    }
+    return {}
+  }
+
+  private async resolveDiffTab(
+    tab: EditorTab,
+    decision: 'accept' | 'reject',
+    finalContents?: string
+  ): Promise<void> {
+    const diff = tab.doc.diff
+    if (!diff || tab.diffResolved) return
+    tab.diffResolved = true
+
+    if (diff.source === 'claude') {
+      try {
+        await api.integrations.resolveDiff(
+          diff.tabName,
+          decision,
+          decision === 'accept' ? (finalContents ?? tab.instance?.getText() ?? '') : undefined
+        )
+      } catch (err) {
+        showToast('Could not send diff decision to Claude Code', 'error', { detail: String(err) })
+      }
+      showToast(decision === 'accept' ? 'Accepted changes' : 'Rejected changes', 'info')
+      await this.closeTab(tab, { force: true })
+      return
+    }
+
+    if (diff.source === 'mcp') {
+      const content = finalContents ?? tab.instance?.getText() ?? ''
+      await api.integrations
+        .resolveDiff(diff.tabName, decision, decision === 'accept' ? content : undefined)
+        .catch(() => {})
+      if (decision === 'accept' && diff.editable && diff.filePath) {
+        await this.writeDiffResultToDisk(diff.filePath, content)
+      }
+      await this.closeTab(tab, { force: true })
+      return
+    }
+
+    if (diff.source === 'cli') {
+      const content = finalContents ?? tab.instance?.getText() ?? ''
+      if (decision === 'accept' && diff.editable && diff.filePath) {
+        const ok = await this.writeDiffResultToDisk(diff.filePath, content)
+        if (!ok) {
+          tab.diffResolved = false
+          return
+        }
+      }
+      await api.integrations
+        .resolveDiff(diff.tabName, decision, decision === 'accept' ? content : undefined)
+        .catch(() => {})
+      await this.closeTab(tab, { force: true })
+      return
+    }
+
+    if (decision === 'accept') {
+      const content = finalContents ?? tab.instance?.getText() ?? ''
+      if (diff.editable && diff.filePath) {
+        const ok = await this.writeDiffResultToDisk(diff.filePath, content)
+        if (!ok) {
+          tab.diffResolved = false
+          return
+        }
+      }
+      await this.closeTab(tab, { force: true })
+      return
+    }
+
+    // Reject / Revert for local diffs (git / session)
+    const name = basename(diff.filePath)
+    const detail =
+      diff.source === 'git'
+        ? 'Local changes will be replaced with Git HEAD.'
+        : 'Local changes will be replaced with the session snapshot.'
+    const choice = await api.confirm(`Revert ${name}?`, detail, ['Revert', 'Cancel'])
+    if (choice !== 0) {
+      tab.diffResolved = false
+      return
+    }
+
+    try {
+      const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, diff.filePath))
+      const format = await this.readPreservedFormat(diff.filePath, openTab)
+      if (diff.source === 'git') {
+        try {
+          await api.git.revertFile(diff.filePath)
+        } catch {
+          await api.fs.write(diff.filePath, diff.originalText, format)
+        }
+      } else {
+        await api.fs.write(diff.filePath, diff.originalText, format)
+      }
+      await this.syncOpenFileTabFromDisk(diff.filePath)
+      showToast(`Reverted ${name}`, 'info')
+      await this.closeTab(tab, { force: true })
+    } catch (err) {
+      tab.diffResolved = false
+      showToast(`Could not revert ${name}`, 'error', { detail: String(err) })
+    }
+  }
+
+  private async writeDiffResultToDisk(filePath: string, content: string): Promise<boolean> {
+    const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath))
+    try {
+      const format = await this.readPreservedFormat(filePath, openTab)
+      if (openTab) openTab.reloadSeq++
+      const mtime = await api.fs.write(filePath, content, format)
+      if (openTab) {
+        openTab.reloadSeq++
+        openTab.doc.mtime = mtime
+        openTab.doc.text = content
+        openTab.doc.savedText = content
+        openTab.doc.conflict = undefined
+        openTab.conflictMeta = undefined
+        openTab.dirty = false
+        openTab.instance?.applyExternalChange(content, { flash: true })
+        this.renderTab(openTab)
+        if (this.active === openTab) this.renderChrome()
+        this.emitTabs()
+      }
+      showToast(`Applied changes to ${basename(filePath)}`, 'success')
+      return true
+    } catch (err) {
+      showToast(`Could not write ${basename(filePath)}`, 'error', { detail: String(err) })
+      return false
+    }
+  }
+
+  private async syncOpenFileTabFromDisk(filePath: string): Promise<void> {
+    const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath))
+    if (!openTab) return
+    const seq = ++openTab.reloadSeq
+    const r = await api.fs.read(filePath)
+    if (openTab.closed || seq !== openTab.reloadSeq || r.text == null) return
+    openTab.doc.mtime = r.mtime
+    openTab.doc.bom = !!r.bom
+    openTab.doc.eol = r.eol ?? '\n'
+    openTab.doc.text = r.text
+    openTab.doc.savedText = r.text
+    openTab.doc.conflict = undefined
+    openTab.conflictMeta = undefined
+    openTab.dirty = false
+    openTab.instance?.applyExternalChange(r.text, { flash: true })
+    this.renderTab(openTab)
+    this.emitTabs()
+  }
+
+  private async openGitHeadDiff(tab: EditorTab): Promise<void> {
+    const head = await api.git.show(tab.doc.path)
+    if (head == null) {
+      showToast(`No Git HEAD version found for ${this.titleOf(tab)}`, 'info')
+      return
+    }
+    const current = tab.instance?.getText() ?? tab.doc.text ?? ''
+    await this.openDiff({
+      tabName: `git:${tab.doc.path}`,
+      filePath: tab.doc.path,
+      originalText: head,
+      proposedText: current,
+      source: 'git',
+      editable: true
+    })
+  }
+
+  private async openBaselineDiff(tab: EditorTab): Promise<void> {
+    const base = (await api.fs.getBaseline(tab.doc.path)) ?? tab.prevDiskText
+    if (base == null) {
+      showToast(`No baseline snapshot recorded for ${this.titleOf(tab)}`, 'info')
+      return
+    }
+    const current = tab.instance?.getText() ?? tab.doc.text ?? ''
+    await this.openDiff({
+      tabName: `baseline:${tab.doc.path}`,
+      filePath: tab.doc.path,
+      originalText: base,
+      proposedText: current,
+      source: 'session',
+      editable: true
+    })
+  }
+
+  // ── Rendering: tabs, mode switcher, notices, empty/unreadable ──────────────
+
+  private pin(tab: EditorTab): void {
+    if (!tab.preview) return
+    tab.preview = false
+    this.renderTab(tab)
+  }
+
+  private isTabDirty(tab: EditorTab): boolean {
+    if (tab.doc.unreadable) return false
+    if (tab.dirty) return true
+    if (tab.doc.diff) {
+      const current = tab.instance ? tab.instance.getText() : tab.doc.text
+      return current != null && current !== tab.doc.diff.proposedText
+    }
+    const current = tab.instance ? tab.instance.getText() : tab.doc.text
+    return current !== tab.doc.savedText
+  }
+
+  private titleOf(tab: EditorTab): string {
+    if (tab.doc.diff) return basename(tab.doc.diff.filePath || tab.doc.diff.tabName)
+    return tab.doc.untitled ?? basename(tab.doc.path)
+  }
+
+  private updateTabSelectionClasses(): void {
+    for (const t of this.tabs) {
+      const isAct = t === this.active
+      t.el.classList.toggle('active', isAct)
+      t.el.setAttribute('aria-selected', String(isAct))
+      t.el.tabIndex = isAct ? 0 : -1
+    }
+  }
+
+  private renderAllTabs(): void {
+    for (const t of this.tabs) this.renderTab(t)
+  }
+
+  private renderTab(tab: EditorTab): void {
+    const title = this.titleOf(tab)
+    const isAct = tab === this.active
+    const isDirty = this.isTabDirty(tab)
+    const isDiff = !!tab.doc.diff
+    const dup =
+      !tab.doc.untitled &&
+      !isDiff &&
+      this.tabs.some(
+        (other) => other !== tab && !other.doc.diff && !other.doc.untitled && basename(other.doc.path) === title
+      )
+
+    tab.el.className = 'tab'
+    tab.el.classList.toggle('active', isAct)
+    tab.el.classList.toggle('preview', tab.preview)
+    tab.el.classList.toggle('dirty', isDirty)
+    tab.el.classList.toggle('conflict', tab.doc.conflict != null)
+    tab.el.classList.toggle('diff-tab', isDiff)
+    tab.el.setAttribute('aria-selected', String(isAct))
+    tab.el.tabIndex = isAct ? 0 : -1
+
+    const tooltipPath = tab.doc.diff
+      ? `${tab.doc.diff.filePath} (${tab.doc.diff.source})`
+      : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
+    tab.el.title = tooltipPath
+
+    const iconEl = svgIcon(isDiff ? 'diff' : fileIconFor(title, false), 'tab-ic')
+    const labelEl = h('span', 'label', title)
+    if (tab.doc.unreadable === 'missing') labelEl.style.textDecoration = 'line-through'
+
+    const parts: Element[] = [iconEl, labelEl]
+
+    if (isDiff) {
+      const tag = tab.doc.diff!.source === 'claude' ? 'Claude' : 'Diff'
+      parts.push(h('span', 'tab-badge', tag))
+    } else if (dup) {
+      const rel = relative(this.root(), tab.doc.path) ?? tab.doc.path
+      const parent = rel.split('/').slice(-2, -1)[0] ?? ''
+      if (parent) parts.push(h('span', 'meta', parent))
+    }
+
+    const closeBtn = h('button', 'close')
+    closeBtn.type = 'button'
+    closeBtn.title = 'Close'
+    closeBtn.setAttribute('aria-label', `Close ${title}`)
+    closeBtn.tabIndex = -1
+    closeBtn.append(svgIcon('close'))
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      void this.closeTab(tab)
+    })
+
+    tab.el.replaceChildren(...parts, closeBtn)
+  }
+
+  private renderChrome(): void {
+    const tab = this.active
+    if (!tab) {
+      this.renderEmptyState()
+      return
+    }
+
+    this.renderModeSwitcher(tab)
+    this.renderNoticeBar()
+
+    if (tab.doc.unreadable) {
+      this.modeMountEl.hidden = true
+      this.renderUnreadableBanner(tab)
+      this.emptyEl.hidden = false
+    } else {
+      this.modeMountEl.hidden = false
+      this.emptyEl.hidden = true
+    }
+  }
+
+  private renderModeSwitcher(tab: EditorTab): void {
+    if (tab.doc.unreadable || tab.doc.diff) {
+      this.modeSwitcherEl.hidden = true
+      this.modeSwitcherEl.replaceChildren()
+      return
+    }
+
+    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+    if (modes.length <= 1) {
+      this.modeSwitcherEl.hidden = true
+      this.modeSwitcherEl.replaceChildren()
+      return
+    }
+
+    const activeDesc = this.registry.get(tab.modeId)
+    const btn = h('button', 'ed-mode-btn')
+    btn.type = 'button'
+    btn.title = 'Reopen with another editor mode'
+    btn.setAttribute('aria-haspopup', 'menu')
+    btn.append(
+      h('span', 'ed-mode-label', activeDesc?.label ?? tab.modeId),
+      svgIcon('chevronDown', 'ed-mode-caret')
+    )
+    btn.addEventListener('click', async () => {
+      const chosen = await api.menu(
+        modes.map((m) => ({
+          id: m.id,
+          label: m.id === tab.modeId ? `✓ ${m.label}` : m.label,
+          enabled: m.id !== tab.modeId
+        }))
+      )
+      if (chosen && chosen !== tab.modeId) {
+        await this.switchTabMode(tab, chosen)
+      }
+    })
+
+    this.modeSwitcherEl.replaceChildren(btn)
+    this.modeSwitcherEl.hidden = false
+  }
+
+  private renderNoticeBar(): void {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable || tab.doc.diff) {
+      this.noticeEl.hidden = true
+      this.noticeEl.replaceChildren()
+      return
+    }
+
+    // Priority 1: dirty conflict bar
+    if (tab.doc.conflict != null) {
+      this.noticeEl.className = 'ed-notice conflict'
+      const ic = svgIcon('warning', 'ed-notice-ic')
+      const msg = h('span', 'ed-notice-msg', `${this.titleOf(tab)} changed on disk while you have unsaved edits.`)
+
+      const diffBtn = h('button', 'ed-notice-btn', 'View Diff')
+      diffBtn.type = 'button'
+      diffBtn.addEventListener('click', () => {
+        const current = tab.instance?.getText() ?? tab.doc.text ?? ''
+        void this.openDiff({
+          tabName: `conflict:${tab.doc.path}`,
+          filePath: tab.doc.path,
+          originalText: current,
+          proposedText: tab.doc.conflict!,
+          source: 'session',
+          editable: true
+        })
+      })
+
+      const reloadBtn = h('button', 'ed-notice-btn', 'Reload')
+      reloadBtn.type = 'button'
+      reloadBtn.addEventListener('click', () => {
+        tab.reloadSeq++
+        const nextText = tab.doc.conflict!
+        if (tab.conflictMeta) {
+          tab.doc.mtime = tab.conflictMeta.mtime
+          tab.doc.bom = tab.conflictMeta.bom
+          tab.doc.eol = tab.conflictMeta.eol
+        }
+        tab.doc.text = nextText
+        tab.doc.savedText = nextText
+        tab.doc.conflict = undefined
+        tab.conflictMeta = undefined
+        tab.dirty = false
+        tab.instance?.applyExternalChange(nextText, { flash: true })
+        this.renderTab(tab)
+        this.renderNoticeBar()
+        this.emitTabs()
+      })
+
+      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Keep Mine')
+      keepBtn.type = 'button'
+      keepBtn.addEventListener('click', () => {
+        tab.doc.conflict = undefined
+        tab.conflictMeta = undefined
+        this.renderTab(tab)
+        this.renderNoticeBar()
+      })
+
+      this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), diffBtn, reloadBtn, keepBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
+    // Priority 2: subtle auto-dismissing external reload pill
+    if (tab.externalNoticeVisible) {
+      this.noticeEl.className = 'ed-notice external'
+      const dot = h('span', 'ed-notice-dot')
+      const msg = h('span', 'ed-notice-msg', 'Updated externally')
+      const viewDiffBtn = h('button', 'ed-notice-link', 'View Diff')
+      viewDiffBtn.type = 'button'
+      viewDiffBtn.addEventListener('click', () => {
+        this.clearExternalNotice(tab)
+        this.renderNoticeBar()
+        void this.openBaselineDiff(tab)
+      })
+      const dismissBtn = h('button', 'ed-notice-dismiss')
+      dismissBtn.type = 'button'
+      dismissBtn.setAttribute('aria-label', 'Dismiss')
+      dismissBtn.append(svgIcon('close'))
+      dismissBtn.addEventListener('click', () => {
+        this.clearExternalNotice(tab)
+        this.renderNoticeBar()
+      })
+
+      this.noticeEl.replaceChildren(dot, msg, viewDiffBtn, h('span', 'spacer'), dismissBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
+    this.noticeEl.hidden = true
+    this.noticeEl.replaceChildren()
+  }
+
+  private renderEmptyState(): void {
+    this.modeMountEl.hidden = true
+    this.noticeEl.hidden = true
+    this.modeSwitcherEl.hidden = true
+
+    const card = h('div', 'ed-empty-card')
+    const title = h('div', 'ed-empty-title', 'No file open')
+    const actions = h('div', 'ed-empty-actions')
+
+    const newNoteBtn = h('button', 'ed-empty-btn ed-empty-btn-primary')
+    newNoteBtn.type = 'button'
+    newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', 'New Markdown Note'))
+    newNoteBtn.addEventListener('click', () => void this.newUntitled())
+
+    const openFileBtn = h('button', 'ed-empty-btn')
+    openFileBtn.type = 'button'
+    openFileBtn.append(svgIcon('folderOpen', 'ed-empty-ic'), h('span', '', 'Open File…'))
+    openFileBtn.addEventListener('click', async () => {
+      const picked = await api.workspace.pickFile()
+      if (picked) await this.open(picked, { pin: true })
+    })
+
+    const settingsBtn = h('button', 'ed-empty-btn')
+    settingsBtn.type = 'button'
+    settingsBtn.append(svgIcon('settings', 'ed-empty-ic'), h('span', '', 'Open Settings'))
+    settingsBtn.addEventListener('click', () => {
+      const trigger = document.getElementById('settings-button')
+      if (trigger) trigger.click()
+      else window.dispatchEvent(new CustomEvent('byndery:open-settings'))
+    })
+
+    actions.append(newNoteBtn, openFileBtn, settingsBtn)
+    card.append(title, actions)
+    this.emptyEl.replaceChildren(card)
+    this.emptyEl.hidden = false
+  }
+
+  private renderUnreadableBanner(tab: EditorTab): void {
+    const reason = tab.doc.unreadable
+    const card = h('div', 'ed-empty-card ed-unreadable-card')
+
+    const iconName = reason === 'missing' ? 'warning' : 'file'
+    const heading =
+      reason === 'binary'
+        ? 'Binary file'
+        : reason === 'too-large'
+          ? 'File exceeds 8 MB limit'
+          : 'File was removed from disk'
+    const subtitle =
+      reason === 'binary'
+        ? 'Open this file in its default application to view or edit it.'
+        : reason === 'too-large'
+          ? 'Large files are not loaded into the text editor.'
+          : 'The file is no longer at its original location.'
+
+    card.append(
+      svgIcon(iconName, 'ed-unreadable-ic'),
+      h('div', 'ed-empty-title', heading),
+      h('div', 'ed-empty-sub', subtitle)
+    )
+
+    const actions = h('div', 'ed-empty-actions')
+    if (reason !== 'missing') {
+      const openExt = h('button', 'ed-empty-btn ed-empty-btn-primary')
+      openExt.type = 'button'
+      openExt.append(svgIcon('external', 'ed-empty-ic'), h('span', '', 'Open Externally'))
+      openExt.addEventListener('click', () => api.fs.openExternal(tab.doc.path))
+
+      const revealBtn = h('button', 'ed-empty-btn')
+      revealBtn.type = 'button'
+      revealBtn.append(svgIcon('folder', 'ed-empty-ic'), h('span', '', 'Reveal'))
+      revealBtn.addEventListener('click', () => api.fs.reveal(tab.doc.path))
+      actions.append(openExt, revealBtn)
+    } else {
+      const closeBtn = h('button', 'ed-empty-btn')
+      closeBtn.type = 'button'
+      closeBtn.append(svgIcon('close', 'ed-empty-ic'), h('span', '', 'Close Tab'))
+      closeBtn.addEventListener('click', () => void this.closeTab(tab, { force: true }))
+      actions.append(closeBtn)
+    }
+
+    card.append(actions)
+    this.emptyEl.replaceChildren(card)
+  }
+
+  // ── Context menu & keyboard navigation on tablist ──────────────────────────
+
+  private async showTabContextMenu(tab: EditorTab): Promise<void> {
+    const isRealFile = !tab.doc.untitled && !tab.doc.diff
+    const modes = isRealFile && !tab.doc.unreadable ? this.registry.compatibleModes(tab.doc.path, tab.doc) : []
+
+    const id = await api.menu([
+      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W' },
+      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1 },
+      { id: 'all', label: 'Close All' },
+      ...(modes.length > 1
+        ? [
+            { separator: true },
+            ...modes
+              .filter((m) => m.id !== tab.modeId)
+              .map((m) => ({ id: `mode:${m.id}`, label: `Reopen With ${m.label}` }))
+          ]
+        : []),
+      ...(isRealFile
+        ? [
+            { separator: true },
+            { id: 'ide', label: 'Open in External IDE' },
+            { id: 'diff-git', label: 'Compare with Git HEAD' },
+            { id: 'copy', label: 'Copy Path' },
+            { id: 'reveal', label: api.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in Explorer' }
+          ]
+        : [])
+    ])
+
+    if (!id) return
+    if (id === 'close') {
+      void this.closeTab(tab)
+    } else if (id === 'others') {
+      for (const other of [...this.tabs]) {
+        if (other !== tab) {
+          const ok = await this.closeTab(other)
+          if (!ok) break
+        }
+      }
+    } else if (id === 'all') {
+      for (const item of [...this.tabs]) {
+        const ok = await this.closeTab(item)
+        if (!ok) break
+      }
+    } else if (id.startsWith('mode:')) {
+      await this.switchTabMode(tab, id.slice(5))
+    } else if (id === 'ide') {
+      const sel = tab === this.active ? tab.instance?.getSelectionRange() : null
+      this.onOpenInIde.emit({
+        path: tab.doc.path,
+        line: sel?.startLine ?? 1,
+        col: sel?.startCol ?? 1
+      })
+    } else if (id === 'diff-git') {
+      await this.openGitHeadDiff(tab)
+    } else if (id === 'copy') {
+      api.clipboard.write(api.platform === 'win32' ? tab.doc.path.replace(/\//g, '\\') : tab.doc.path)
+    } else if (id === 'reveal') {
+      api.fs.reveal(tab.doc.path)
+    }
+  }
+
+  private handleTablistKeydown(e: KeyboardEvent): void {
+    if (this.tabs.length === 0) return
+    const focusedIdx = this.tabs.findIndex((t) => t.el === document.activeElement)
+    if (focusedIdx < 0) return
+
+    let nextIdx = -1
+    if (e.key === 'ArrowRight') nextIdx = (focusedIdx + 1) % this.tabs.length
+    else if (e.key === 'ArrowLeft') nextIdx = (focusedIdx - 1 + this.tabs.length) % this.tabs.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = this.tabs.length - 1
+    else if (e.key === 'Delete') {
+      e.preventDefault()
+      void this.closeTab(this.tabs[focusedIdx])
+      return
+    }
+
+    if (nextIdx >= 0) {
+      e.preventDefault()
+      const target = this.tabs[nextIdx]
+      void this.activate(target)
+      target.el.focus()
+    }
+  }
+
+  // ── Emitters ───────────────────────────────────────────────────────────────
+
+  private buildSelectionSnapshot(): SelectionSnapshot | null {
+    const tab = this.active
+    if (!tab || tab.doc.unreadable || tab.doc.untitled) return null
+    const filePath = tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path
+    if (!filePath) return null
+    const sel = tab.instance?.getSelectionRange()
+    if (!sel) return null
+    return {
+      text: sel.text,
+      filePath,
+      startLine: sel.startLine,
+      startCol: sel.startCol,
+      endLine: sel.endLine,
+      endCol: sel.endCol,
+      isEmpty: sel.isEmpty
+    }
+  }
+
+  private emitSelection(): void {
+    this.onSelectionChange.emit(this.buildSelectionSnapshot())
+  }
+
+  private emitTabs(): void {
+    this.onTabsChange.emit(this.getOpenTabs())
+  }
+}

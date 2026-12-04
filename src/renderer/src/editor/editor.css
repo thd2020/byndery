@@ -1,0 +1,1140 @@
+/* Editor host chrome, tabs, notice bars, CodeMirror 6 theme, agent flash,
+   and @codemirror/merge diff review styles. */
+
+:root {
+  --syn-keyword: #147861;
+  --syn-string: #945d0e;
+  --syn-regexp: #b04628;
+  --syn-number: #b34f1e;
+  --syn-comment: var(--text-3);
+  --syn-function: #2457a4;
+  --syn-type: #6d3fa0;
+  --syn-property: #2a6375;
+  --syn-operator: var(--text-2);
+
+  --changed: rgba(31, 138, 109, 0.16);
+  --changed-border: rgba(31, 138, 109, 0.65);
+
+  --diff-add-bg: rgba(34, 154, 96, 0.12);
+  --diff-add-word: rgba(34, 154, 96, 0.28);
+  --diff-add-text: #166c49;
+  --diff-add-gutter: #229a60;
+  --diff-del-bg: rgba(208, 66, 56, 0.11);
+  --diff-del-word: rgba(208, 66, 56, 0.26);
+  --diff-del-text: #b6322b;
+  --diff-del-gutter: #d04238;
+  --diff-spacer-bg: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(36, 30, 22, 0.035) 5px,
+    rgba(36, 30, 22, 0.035) 10px
+  );
+}
+
+:root[data-theme='dark'] {
+  --syn-keyword: #5cd6b0;
+  --syn-string: #e4be78;
+  --syn-regexp: #f09579;
+  --syn-number: #eb9f6e;
+  --syn-comment: var(--text-3);
+  --syn-function: #82b7f5;
+  --syn-type: #caa8f5;
+  --syn-property: #93c8d4;
+  --syn-operator: var(--text-2);
+
+  --changed: rgba(61, 191, 152, 0.18);
+  --changed-border: rgba(61, 191, 152, 0.72);
+
+  --diff-add-bg: rgba(56, 193, 128, 0.13);
+  --diff-add-word: rgba(56, 193, 128, 0.32);
+  --diff-add-text: #6be3a8;
+  --diff-add-gutter: #3ec986;
+  --diff-del-bg: rgba(235, 92, 82, 0.14);
+  --diff-del-word: rgba(235, 92, 82, 0.34);
+  --diff-del-text: #f2867e;
+  --diff-del-gutter: #e8695f;
+  --diff-spacer-bg: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(255, 255, 255, 0.03) 5px,
+    rgba(255, 255, 255, 0.03) 10px
+  );
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --syn-keyword: #5cd6b0;
+    --syn-string: #e4be78;
+    --syn-regexp: #f09579;
+    --syn-number: #eb9f6e;
+    --syn-comment: var(--text-3);
+    --syn-function: #82b7f5;
+    --syn-type: #caa8f5;
+    --syn-property: #93c8d4;
+    --syn-operator: var(--text-2);
+
+    --changed: rgba(61, 191, 152, 0.18);
+    --changed-border: rgba(61, 191, 152, 0.72);
+
+    --diff-add-bg: rgba(56, 193, 128, 0.13);
+    --diff-add-word: rgba(56, 193, 128, 0.32);
+    --diff-add-text: #6be3a8;
+    --diff-add-gutter: #3ec986;
+    --diff-del-bg: rgba(235, 92, 82, 0.14);
+    --diff-del-word: rgba(235, 92, 82, 0.34);
+    --diff-del-text: #f2867e;
+    --diff-del-gutter: #e8695f;
+    --diff-spacer-bg: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 5px,
+      rgba(255, 255, 255, 0.03) 5px,
+      rgba(255, 255, 255, 0.03) 10px
+    );
+  }
+}
+
+/* ── Host layout & chrome slots ─────────────────────────────────────────── */
+
+.ed-host-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-pane);
+}
+
+.ed-mode-mount {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.ed-code-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ed-toolbar-root {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.ed-mode-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ed-mode-switcher {
+  display: flex;
+  align-items: center;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
+
+.ed-mode-btn,
+.ed-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick, 110ms) var(--ease, ease),
+    color var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease);
+}
+
+.ed-mode-btn:hover,
+.ed-tb-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ed-mode-btn {
+  border-color: var(--line);
+  background: var(--bg-chrome);
+}
+
+.ed-mode-btn:hover {
+  border-color: var(--line-strong);
+}
+
+.ed-tb-btn[aria-pressed='true'] {
+  background: var(--accent-soft, var(--accent-weak, rgba(43, 182, 139, 0.15)));
+  color: var(--accent-text, var(--accent));
+}
+
+.ed-tb-ic,
+.ed-mode-caret {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+.ed-mode-caret {
+  width: 11px;
+  height: 11px;
+  opacity: 0.7;
+}
+
+/* ── Editor tabs enhancements ───────────────────────────────────────────── */
+
+#editor .tab {
+  position: relative;
+  padding: 0 4px 0 8px;
+  gap: 5px;
+  cursor: pointer;
+}
+
+#editor .tab .tab-ic {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+
+#editor .tab.active .tab-ic {
+  color: var(--text-2);
+}
+
+#editor .tab.diff-tab .tab-ic {
+  color: var(--accent-text, var(--accent));
+}
+
+#editor .tab .tab-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 99px;
+  background: var(--accent-soft, var(--accent-weak, rgba(43, 182, 139, 0.15)));
+  color: var(--accent-text, var(--accent));
+  flex: 0 0 auto;
+}
+
+#editor .tab.preview .label,
+#editor .tab.preview .tab-title {
+  padding-right: 3px;
+}
+
+#editor .tab.conflict .label {
+  color: var(--warn);
+}
+
+#editor .tab.conflict::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--warn);
+}
+
+/* ── Conflict & external reload notice bars ─────────────────────────────── */
+
+.ed-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.35;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.ed-notice.conflict {
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-chrome));
+  color: var(--text);
+}
+
+.ed-notice.external {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-chrome));
+  color: var(--text-2);
+  padding: 4px 12px;
+}
+
+.ed-notice-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+  flex: 0 0 auto;
+}
+
+.ed-notice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+.ed-notice-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ed-notice-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: background var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease);
+}
+
+.ed-notice-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--text-3);
+}
+
+.ed-notice-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.ed-notice-btn-primary:hover {
+  filter: brightness(1.06);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.ed-notice-link {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-text, var(--accent));
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.ed-notice-link:hover {
+  background: var(--accent-soft, var(--accent-weak, rgba(43, 182, 139, 0.14)));
+}
+
+.ed-notice-dismiss {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--text-3);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.ed-notice-dismiss svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ed-notice-dismiss:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* ── Empty & unreadable states ──────────────────────────────────────────── */
+
+.ed-empty {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-pane);
+}
+
+.ed-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  max-width: 340px;
+}
+
+.ed-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ed-empty-sub {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.ed-unreadable-ic {
+  width: 28px;
+  height: 28px;
+  color: var(--text-3);
+}
+
+.ed-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ed-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius, 6px);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+  transition: background var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease);
+}
+
+.ed-empty-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--text-3);
+}
+
+.ed-empty-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.ed-empty-btn-primary:hover {
+  filter: brightness(1.06);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.ed-empty-ic {
+  width: 14px;
+  height: 14px;
+}
+
+/* ── CodeMirror 6 core & code mode ──────────────────────────────────────── */
+
+.ed-mode-mount .cm-editor,
+#editor-host .cm-editor {
+  height: 100%;
+  background: var(--bg-pane);
+  color: var(--text);
+}
+
+.ed-mode-mount .cm-editor.cm-focused,
+#editor-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.ed-mode-mount .cm-scroller,
+#editor-host .cm-scroller {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.ed-code-root .cm-content {
+  padding: 10px 0 36vh;
+  user-select: text;
+}
+
+.ed-code-root .cm-line {
+  padding: 0 16px 0 12px;
+}
+
+.ed-mode-mount .cm-gutters,
+#editor-host .cm-gutters {
+  background: var(--bg-pane);
+  border: 0;
+  color: var(--text-3);
+  padding-left: 6px;
+  user-select: none;
+}
+
+.ed-mode-mount .cm-lineNumbers .cm-gutterElement,
+#editor-host .cm-lineNumbers .cm-gutterElement {
+  padding: 0 6px 0 6px;
+  min-width: 34px;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.92em;
+}
+
+.ed-mode-mount .cm-foldGutter .cm-gutterElement,
+#editor-host .cm-foldGutter .cm-gutterElement {
+  width: 14px;
+  padding: 0 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cm-fold-marker {
+  color: var(--text-3);
+  font-size: 11px;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.cm-gutters:hover .cm-fold-marker,
+.cm-fold-marker.closed {
+  opacity: 0.85;
+}
+
+.cm-fold-marker:hover {
+  color: var(--text);
+  opacity: 1;
+}
+
+.ed-mode-mount .cm-foldPlaceholder,
+#editor-host .cm-foldPlaceholder {
+  background: var(--bg-active);
+  border: 1px solid var(--line-strong);
+  color: var(--text-2);
+  border-radius: 3px;
+  padding: 0 5px;
+  margin: 0 3px;
+  font-size: 0.85em;
+}
+
+.ed-mode-mount .cm-content ::selection,
+#editor-host .cm-content ::selection {
+  background: transparent;
+}
+
+/* Agent / external change flash animation */
+.ed-mode-mount .cm-changed,
+#editor-host .cm-changed {
+  box-shadow: inset 2px 0 0 var(--changed-border);
+  animation: ed-agent-flash 2.4s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes ed-agent-flash {
+  0%,
+  38% {
+    background: var(--changed);
+    box-shadow: inset 2px 0 0 var(--changed-border);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+
+/* Search panel restyled to match commercial chrome */
+.ed-mode-mount .cm-panels,
+#editor-host .cm-panels {
+  background: var(--bg-chrome);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.ed-mode-mount .cm-panel.cm-search,
+#editor-host .cm-panel.cm-search {
+  padding: 7px 32px 7px 12px;
+  font: 12px var(--font-ui);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  position: relative;
+}
+
+.ed-mode-mount .cm-panel.cm-search br,
+#editor-host .cm-panel.cm-search br {
+  flex-basis: 100%;
+  height: 0;
+}
+
+.ed-mode-mount .cm-panel.cm-search input[type='text'],
+.ed-mode-mount .cm-textfield,
+#editor-host .cm-panel.cm-search input[type='text'],
+#editor-host .cm-textfield {
+  font: inherit;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  outline: none;
+  margin: 0;
+}
+
+.ed-mode-mount .cm-textfield:focus,
+#editor-host .cm-textfield:focus {
+  border-color: var(--accent);
+}
+
+.ed-mode-mount .cm-button,
+#editor-host .cm-button {
+  font: inherit;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  background-image: none;
+  color: var(--text);
+  margin: 0;
+  cursor: pointer;
+}
+
+.ed-mode-mount .cm-button:hover,
+#editor-host .cm-button:hover {
+  background: var(--bg-hover);
+}
+
+.ed-mode-mount .cm-panel.cm-search label,
+#editor-host .cm-panel.cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.ed-mode-mount .cm-panel.cm-search [name='close'],
+#editor-host .cm-panel.cm-search [name='close'] {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ed-mode-mount .cm-panel.cm-search [name='close']:hover,
+#editor-host .cm-panel.cm-search [name='close']:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* ── Editor status bar items ────────────────────────────────────────────── */
+
+.ed-status-items {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ed-status-item {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+}
+
+.ed-status-btn {
+  padding: 1px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-2);
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.ed-status-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ed-status-lang {
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* ── Diff & Agent Review mode (@codemirror/merge) ───────────────────────── */
+
+.diff-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-pane);
+}
+
+.diff-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.diff-header-left,
+.diff-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.diff-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diff-file-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-2);
+  flex: 0 0 auto;
+}
+
+.diff-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.diff-source {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.diff-source-claude {
+  background: color-mix(in srgb, #d97757 16%, transparent);
+  color: #c86443;
+  border-color: color-mix(in srgb, #d97757 32%, transparent);
+}
+
+:root[data-theme='dark'] .diff-source-claude {
+  color: #f0a184;
+}
+
+.diff-source-mcp {
+  background: var(--accent-soft, var(--accent-weak, rgba(43, 182, 139, 0.15)));
+  color: var(--accent-text, var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.diff-source-git {
+  background: color-mix(in srgb, #3b82f6 14%, transparent);
+  color: #2563eb;
+  border-color: color-mix(in srgb, #3b82f6 28%, transparent);
+}
+
+:root[data-theme='dark'] .diff-source-git {
+  color: #7cb0fa;
+}
+
+.diff-source-session {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+}
+
+.diff-source-cli {
+  background: var(--bg-active);
+  color: var(--text-2);
+  border-color: var(--line-strong);
+}
+
+.diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-stat-add {
+  color: var(--diff-add-text);
+  font-weight: 600;
+}
+
+.diff-stat-del {
+  color: var(--diff-del-text);
+  font-weight: 600;
+}
+
+.diff-stat-hunks {
+  font-family: var(--font-ui);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.diff-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.diff-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.diff-btn-ic {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+.diff-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-active);
+  border: 1px solid var(--line);
+}
+
+.diff-seg-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-seg-btn:hover {
+  color: var(--text);
+}
+
+.diff-seg-btn[aria-pressed='true'] {
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.diff-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: background var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease),
+    filter var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-act-reject {
+  background: var(--bg-raised);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.diff-act-reject:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-raised));
+}
+
+.diff-act-accept {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.diff-act-accept:hover {
+  filter: brightness(1.07);
+}
+
+/* MergeView & unifiedMergeView canvas */
+
+.diff-body {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.diff-body .cm-mergeView {
+  height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.diff-body .cm-mergeViewEditors {
+  min-height: 100%;
+  align-items: stretch;
+}
+
+.diff-body .cm-mergeViewEditor {
+  min-width: 0;
+}
+
+.diff-body .cm-mergeViewEditor:first-child {
+  border-right: 1px solid var(--line);
+}
+
+.diff-body .cm-mergeView .cm-editor {
+  height: auto;
+  min-height: 100%;
+}
+
+.diff-body .cm-mergeView .cm-content,
+.diff-body > .cm-editor .cm-content {
+  padding: 8px 0 160px;
+  user-select: text;
+}
+
+.diff-body .cm-line {
+  padding: 0 12px 0 8px;
+}
+
+/* Side-by-side editor A (original = red deletions) */
+.diff-body .cm-merge-a .cm-changedLine {
+  background: var(--diff-del-bg);
+}
+
+.diff-body .cm-merge-a .cm-changedText {
+  background: var(--diff-del-word);
+  border-radius: 2px;
+}
+
+.diff-body .cm-merge-a .cm-changedLineGutter {
+  background: var(--diff-del-gutter);
+}
+
+/* Side-by-side editor B (proposed = green additions) */
+.diff-body .cm-merge-b .cm-changedLine {
+  background: var(--diff-add-bg);
+}
+
+.diff-body .cm-merge-b .cm-changedText {
+  background: var(--diff-add-word);
+  border-radius: 2px;
+}
+
+.diff-body .cm-merge-b .cm-changedLineGutter {
+  background: var(--diff-add-gutter);
+}
+
+.diff-body .cm-mergeSpacer {
+  background: var(--diff-spacer-bg);
+}
+
+/* Side-by-side revert rail between A and B */
+.diff-body .cm-merge-revert {
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--line);
+  width: 24px;
+  flex: 0 0 24px;
+}
+
+.diff-revert-btn {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 2px auto;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-revert-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* Unified merge view (inline deletions + green insertions + per-chunk buttons) */
+.diff-body > .cm-editor .cm-changedLine,
+.diff-body > .cm-editor .cm-insertedLine {
+  background: var(--diff-add-bg);
+}
+
+.diff-body > .cm-editor .cm-changedText {
+  background: var(--diff-add-word);
+  border-radius: 2px;
+}
+
+.diff-body > .cm-editor .cm-changedLineGutter {
+  background: var(--diff-add-gutter);
+}
+
+.diff-body > .cm-editor .cm-deletedChunk {
+  background: var(--diff-del-bg);
+  border-top: 1px solid color-mix(in srgb, var(--diff-del-gutter) 22%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--diff-del-gutter) 22%, transparent);
+  padding: 2px 0;
+}
+
+.diff-body > .cm-editor .cm-deletedLine {
+  background: transparent;
+}
+
+.diff-body > .cm-editor .cm-deletedText {
+  background: var(--diff-del-word);
+  border-radius: 2px;
+  text-decoration: none;
+}
+
+.diff-body > .cm-editor .cm-deletedLineGutter {
+  background: var(--diff-del-gutter);
+}
+
+.diff-body > .cm-editor .cm-inlineChangedLine {
+  background: color-mix(in srgb, var(--diff-add-bg) 55%, var(--diff-del-bg));
+}
+
+.diff-body .cm-changeGutter {
+  width: 3px;
+}
+
+/* Per-chunk Accept / Revert controls in unified merge view */
+.diff-body .cm-editor .cm-deletedChunk .cm-chunkButtons {
+  position: relative;
+  inset-inline-end: auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--bg-chrome) 88%, var(--bg-pane));
+  border-bottom: 1px solid var(--line);
+}
+
+.diff-body .cm-editor .cm-deletedChunk button.diff-chunk-btn {
+  height: 21px;
+  padding: 0 9px;
+  margin: 0;
+  border-radius: 5px;
+  font: 500 11.5px / 1 var(--font-ui);
+  cursor: pointer;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease),
+    border-color var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-body .cm-editor .cm-deletedChunk button.diff-chunk-accept:hover {
+  background: var(--diff-add-bg);
+  border-color: var(--diff-add-gutter);
+  color: var(--diff-add-text);
+}
+
+.diff-body .cm-editor .cm-deletedChunk button.diff-chunk-reject:hover {
+  background: var(--diff-del-bg);
+  border-color: var(--diff-del-gutter);
+  color: var(--diff-del-text);
+}
+
+/* Collapsed unchanged lines separator */
+.diff-body .cm-editor .cm-collapsedLines {
+  padding: 5px 14px;
+  margin: 2px 0;
+  font: 500 11.5px var(--font-ui);
+  color: var(--text-2);
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.diff-body .cm-editor .cm-collapsedLines:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}

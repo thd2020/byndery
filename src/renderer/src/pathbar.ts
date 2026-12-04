@@ -1,5 +1,6 @@
 import { fromMsys, isWindowsPath, join, normalize } from '../../shared/paths'
 import { api, Emitter, h } from './bridge'
+import { showToast } from './toast'
 
 /**
  * The tree's folder as a breadcrumb, the way Explorer and Dolphin show it.
@@ -29,9 +30,12 @@ export class PathBar {
     const parts = segments(this.path)
     this.el.replaceChildren()
     parts.forEach((p, i) => {
-      if (i > 0) this.el.append(h('span', 'crumb-sep', '/'))
-      const b = h('button', i === parts.length - 1 ? 'crumb current' : 'crumb', p.label)
+      if (i > 0 && parts[i - 1].label !== '/') this.el.append(h('span', 'crumb-sep', '/'))
+      const isCurrent = i === parts.length - 1
+      const b = h('button', isCurrent ? 'crumb current' : 'crumb', p.label)
+      b.type = 'button'
       b.title = native(p.path)
+      if (isCurrent) b.setAttribute('aria-current', 'location')
       b.addEventListener('click', () => {
         if (p.path !== this.path) this.navigate.emit(p.path)
       })
@@ -51,6 +55,7 @@ export class PathBar {
     input.value = native(this.path)
     input.spellcheck = false
     input.setAttribute('aria-label', 'Folder path')
+    input.dataset.ownKeys = ''
     this.el.replaceChildren(input)
     input.focus()
     input.select()
@@ -59,15 +64,23 @@ export class PathBar {
       if (done) return
       const target = go ? resolveTyped(input.value, this.path) : null
       if (target && target !== this.path) {
-        const st = await api.fs.stat(target)
-        if (!st?.dir) {
+        try {
+          const st = await api.fs.stat(target)
+          if (!st?.dir) {
+            input.classList.add('invalid')
+            showToast('Folder not found', 'warn', { detail: native(target), durationMs: 2600 })
+            input.focus()
+            return
+          }
+          done = true
+          this.navigate.emit(target)
+          return
+        } catch (err) {
           input.classList.add('invalid')
+          showToast('Could not open folder', 'error', { detail: String(err) })
           input.focus()
           return
         }
-        done = true
-        this.navigate.emit(target)
-        return
       }
       done = true
       this.render()
@@ -85,12 +98,21 @@ export class PathBar {
 /** The path as the platform writes it: backslashes on Windows. */
 const native = (p: string): string => (api.platform === 'win32' ? p.replace(/\//g, '\\') : p)
 
+function isHomeOrChild(path: string, home: string): boolean {
+  if (api.platform === 'win32') {
+    const pl = path.toLowerCase()
+    const hl = home.toLowerCase()
+    return pl === hl || pl.startsWith(hl + '/')
+  }
+  return path === home || path.startsWith(home + '/')
+}
+
 function segments(path: string): { label: string; path: string }[] {
   const home = normalize(api.sys.home)
   const out: { label: string; path: string }[] = []
   let rest = path
   let base = ''
-  if (path === home || path.startsWith(home + '/')) {
+  if (home && isHomeOrChild(path, home)) {
     out.push({ label: '~', path: home })
     base = home
     rest = path.slice(home.length + 1)
@@ -98,6 +120,17 @@ function segments(path: string): { label: string; path: string }[] {
     base = path.slice(0, 2) + '/'
     out.push({ label: path.slice(0, 2), path: base })
     rest = path.slice(3)
+  } else if (path.startsWith('//')) {
+    const uncParts = path.slice(2).split('/').filter(Boolean)
+    if (uncParts.length >= 2) {
+      base = `//${uncParts[0]}/${uncParts[1]}`
+      out.push({ label: base, path: base })
+      rest = uncParts.slice(2).join('/')
+    } else {
+      base = path
+      out.push({ label: path, path })
+      rest = ''
+    }
   } else {
     base = '/'
     out.push({ label: '/', path: '/' })
@@ -116,7 +149,8 @@ export function resolveTyped(input: string, from: string): string | null {
   if (!s) return null
   if (s === '~') return normalize(api.sys.home)
   if (s.startsWith('~/') || s.startsWith('~\\')) return join(api.sys.home, s.slice(2))
-  if (isWindowsPath(s)) return normalize(s.length === 2 ? s + '/' : s)
+  if (/^[a-zA-Z]:$/.test(s)) return normalize(s + '/')
+  if (isWindowsPath(s)) return normalize(s)
   if (/^\/[A-Za-z](\/|$)/.test(s) && api.platform === 'win32') return fromMsys(s)
   if (s.startsWith('/')) return normalize(s)
   return join(from, s)

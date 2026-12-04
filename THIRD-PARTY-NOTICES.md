@@ -1,31 +1,38 @@
 # Third-party software in byndery
 
-byndery's own code is under the [MIT License](LICENSE). The app also ships the programs and libraries below, each under its own licence. The shell environment runs as separate programs that byndery starts; nothing in it is linked into byndery's code.
+2026-12-04: MSYS2, Powerlevel10k, gitstatusd, and zsh plugins are no longer bundled inside core installers. They are now optional packs installed on demand from Settings → Optional Packs; each pack displays its licence and homepage before install.
 
-## Shell tools
+byndery's own code is under the [MIT License](LICENSE). Core builds ship only the permissive libraries and bundled fonts listed below.
 
-Windows x64 builds ship MSYS2 with zsh and git. macOS and Linux builds use the shell supplied by the operating system; Windows ARM64 builds use PowerShell and Command Prompt, plus Git Bash when installed. Powerlevel10k and its prompt tools are bundled with Windows x64, macOS and Linux builds.
-
-| Component | Licence | Source |
-|---|---|---|
-| MSYS2, about 130 packages including the msys2-runtime, bash, coreutils, zsh, git, OpenSSH and pacman (Windows x64) | Per package; most are GPL-2.0 or GPL-3.0, zsh is under the Zsh licence | Each package and version is listed with its licence in `vendor/msys2-packages.txt` inside the app. Sources: <https://repo.msys2.org/msys/sources/> |
-| Powerlevel10k | MIT | <https://github.com/romkatv/powerlevel10k> |
-| gitstatusd | GPL-3.0 | <https://github.com/romkatv/gitstatus> |
-
-The licence texts of the MSYS2 packages are in `usr/share/licenses/` inside the Windows x64 bundle. If a source link above stops working, ask [thd2020](https://github.com/thd2020) and you will be sent the corresponding source for the version you received, for three years after that release.
-
-## Libraries and fonts
+## Core libraries and fonts
 
 | Component | Licence |
 |---|---|
-| Tauri and its plugins | MIT or Apache-2.0 |
+| Tauri v2 and its plugins (`dialog`, `opener`, `clipboard-manager`, `single-instance`) | MIT or Apache-2.0 |
 | The system web view: WebView2 (Windows), WebKit (macOS), WebKitGTK (Linux) | Provided by the operating system; not bundled |
-| Rust crates, declared in `src-tauri/Cargo.toml` (`cargo tree` lists every one with its version), among them portable-pty (MIT), notify (CC0-1.0 or Artistic-2.0), rusqlite (MIT) with SQLite (public domain), zstd (BSD-3-Clause), tar, reqwest, serde, tokio | MIT, Apache-2.0 or both, unless noted |
-| xterm.js and its addons | MIT |
-| The console handoff interfaces (`ITerminalHandoff`, `TERMINAL_STARTUP_INFO`) in `byndery-handoff.exe`, from Windows Terminal's `ITerminalHandoff.idl`, <https://github.com/microsoft/terminal> | MIT |
-| CodeMirror 6 and Lezer | MIT |
+| Rust crates declared in `src-tauri/Cargo.toml` (`cargo tree` lists every crate and version), including `portable-pty` (MIT), `notify` (CC0-1.0 / Artistic-2.0), `rusqlite` (MIT) with SQLite (public domain), `fontdb` (MIT / Apache-2.0), `similar` (Apache-2.0), `tokio-tungstenite` (MIT), `zstd` (BSD-3-Clause), `flate2`, `tar`, `zip`, `reqwest`, `serde`, `tokio` | MIT, Apache-2.0, BSD-3-Clause, or CC0-1.0 |
+| xterm.js 6 and its addons (`fit`, `search`, `unicode11`, `web-links`, `webgl`, `clipboard`, `ligatures`) | MIT |
+| CodeMirror 6 (`view`, `state`, `language`, `language-data`, `lang-markdown`, `merge`, `search`, `commands`, `autocomplete`) and Lezer | MIT |
+| KaTeX (lazy-loaded for Markdown mathematics) | MIT |
+| Mermaid (lazy-loaded for Markdown diagrams) | MIT |
+| Marked (lazy-loaded for Markdown split preview and export) | MIT |
+| DOMPurify (HTML and SVG sanitization) | Apache-2.0 or MPL-2.0 |
+| `yaml` (frontmatter parsing) | ISC |
+| Console handoff interfaces (`ITerminalHandoff`, `TERMINAL_STARTUP_INFO`) in `byndery-handoff.exe`, from Windows Terminal's `ITerminalHandoff.idl` (<https://github.com/microsoft/terminal>) | MIT |
 | Source Serif 4 | SIL Open Font License 1.1 |
-| MesloLGS NF, Copyright 2009, 2010, 2013 André Berg, with Nerd Fonts glyphs, from <https://github.com/romkatv/powerlevel10k-media> | Apache License 2.0 |
-| Cascadia Mono, when installed by Windows | SIL Open Font License 1.1 (not bundled) |
+| MesloLGS NF, Copyright 2009, 2010, 2013 André Berg, with Nerd Fonts glyphs (<https://github.com/romkatv/powerlevel10k-media>) | Apache License 2.0 |
 
-The names MSYS2, zsh, Powerlevel10k and the others belong to their projects. byndery uses them only to say what it includes.
+## Optional packs (not bundled in core installers)
+
+Optional packs run as separate programs or load as font assets in your user data directory and keep their own licences:
+
+| Pack | Licence | Upstream |
+|---|---|---|
+| MSYS2 + zsh (Windows x64) | Per package (mostly GPL-2.0 / GPL-3.0; zsh under the Zsh Licence) | <https://www.msys2.org> / <https://repo.msys2.org/msys/sources/> |
+| Powerlevel10k & gitstatusd + zsh plugins | MIT (Powerlevel10k, plugins) / GPL-3.0 (gitstatusd) | <https://github.com/romkatv/powerlevel10k> / <https://github.com/romkatv/gitstatus> |
+| Clink (Windows `cmd.exe` readline & OSC integration) | GPL-3.0 | <https://github.com/chrisant996/clink> |
+| Starship prompt | ISC | <https://starship.rs> |
+| Symbols Nerd Font Mono / JetBrains Mono NF / Maple Mono NF CN | MIT / SIL OFL 1.1 | <https://www.nerdfonts.com> |
+| CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) | MIT / Apache-2.0 / Unlicense | Individual upstream releases |
+
+All third-party product and project names belong to their respective owners.

@@ -13,7 +13,7 @@
     "windows": [],
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: byndery-file: http://byndery-file.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:5173"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: byndery-file: http://byndery-file.localhost; font-src 'self' data: byndery-file: http://byndery-file.localhost; connect-src 'self' ipc: http://ipc.localhost ws://localhost:5173"
     }
   },
   "bundle": {
@@ -21,8 +21,8 @@
     "targets": ["nsis", "dmg", "appimage", "deb", "rpm"],
     "publisher": "thd2020",
     "category": "DeveloperTool",
-    "shortDescription": "A terminal, file tree and editor in one window",
-    "longDescription": "A terminal, file tree and editor in one window, built to sit beside terminal coding agents such as Claude Code and Codex.",
+    "shortDescription": "A fast native terminal, file tree and Markdown workspace",
+    "longDescription": "A fast, native terminal, file tree and WYSIWYG Markdown workspace built to replace your default terminal and sit beside coding agents and IDEs.",
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "homepage": "https://github.com/thd2020/byndery",

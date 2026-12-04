@@ -1,0 +1,1701 @@
+// Single xterm.js 6 PTY pane with binary Channel IPC, full VT/OSC handlers,
+// WebGL + ligatures + clipboard + search + link addons, per-profile backgrounds,
+// alternate-screen opaque floor, DECSET 1004 focus reporting, and zero-leak disposal.
+
+import {
+  Terminal,
+  type FontWeight,
+  type IBuffer,
+  type IBufferLine,
+  type IDecoration,
+  type IDisposable,
+  type ILink,
+  type IMarker
+} from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
+import { SearchAddon } from '@xterm/addon-search'
+import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard'
+import { LigaturesAddon } from '@xterm/addon-ligatures'
+import '@xterm/xterm/css/xterm.css'
+
+import type { TermInfo } from '../../../shared/api'
+import type { BackgroundAlign, BackgroundStretch, Profile, SettingsState } from '../../../shared/settings'
+import { findPaths } from '../../../shared/links'
+import { unescapeCommandLine } from '../../../shared/history'
+import {
+  basename,
+  convertPaste,
+  fromDialect,
+  isWindowsPath,
+  join,
+  normalize,
+  quoteFor,
+  relativeFrom,
+  toDialect,
+  type Dialect
+} from '../../../shared/paths'
+import { api, h, isMac } from '../bridge'
+import { hexWithAlpha, resolveProfilePalette, terminalThemeForProfile } from '../theme'
+
+/** One id per window load; combined with the PTY id it identifies a command history session. */
+const RUN_ID = Math.random().toString(36).slice(2, 8)
+
+export type PaneStatus = 'idle' | 'busy' | 'attention' | 'failed' | 'exited'
+
+export interface PaneProgress {
+  state: 'none' | 'normal' | 'error' | 'indeterminate' | 'paused'
+  value: number
+}
+
+export interface PaneNotification {
+  title: string
+  body: string
+  level: 'info' | 'attention' | 'error'
+  source: 'osc9' | 'osc777' | 'osc99' | 'long-command' | 'bell'
+}
+
+export interface PaneHostCallbacks {
+  getSettings: () => SettingsState
+  getProfile: (id: string) => Profile | undefined
+  getZoom: () => number
+  isWindowFocused: () => boolean
+  isTabActive: () => boolean
+  isPaneActive: (paneId: string) => boolean
+  canZoom: () => boolean
+  isZoomed: () => boolean
+  onFocus: (pane: TerminalPane) => void
+  onCwdChange: (pane: TerminalPane) => void
+  onTitleChange: (pane: TerminalPane) => void
+  onStatusChange: (pane: TerminalPane) => void
+  onProgressChange: (pane: TerminalPane) => void
+  onCommandFinished: (pane: TerminalPane, code: number) => void
+  onNotification: (pane: TerminalPane, notif: PaneNotification) => void
+  onOpenLink: (req: { path: string; line?: number; col?: number }) => void
+  onOpenLinkInIde: (req: { path: string; line?: number; col?: number }) => void
+  onOpenSearch: () => void
+  onNewTab: () => void
+  onSplit: (dir: 'horizontal' | 'vertical') => void
+  onToggleZoom: () => void
+  onClosePane: (pane: TerminalPane) => void
+  onReady: (pane: TerminalPane, info: TermInfo | null) => void
+}
+
+interface Mark {
+  marker: IMarker
+  deco?: IDecoration
+  exit?: number
+}
+
+interface Osc99Pending {
+  title: string
+  body: string
+  titleB64: string
+  bodyB64: string
+  urgency: 'info' | 'attention' | 'error'
+  occasion: 'always' | 'unfocused' | 'invisible'
+  size: number
+}
+
+const STAT_CACHE_LIMIT = 200
+const STAT_CACHE_TTL_MS = 4000
+const statCache = new Map<string, { at: number; p: Promise<{ dir: boolean } | null> }>()
+
+function statCached(p: string): Promise<{ dir: boolean } | null> {
+  const now = performance.now()
+  const hit = statCache.get(p)
+  if (hit && now - hit.at < STAT_CACHE_TTL_MS) {
+    // Refresh LRU order.
+    statCache.delete(p)
+    statCache.set(p, hit)
+    return hit.p
+  }
+  if (hit) statCache.delete(p)
+  const pr = api.fs.stat(p).then(
+    (s) => (s ? { dir: s.dir } : null),
+    () => null
+  )
+  statCache.set(p, { at: now, p: pr })
+  while (statCache.size > STAT_CACHE_LIMIT) {
+    const oldest = statCache.keys().next().value
+    if (oldest === undefined) break
+    statCache.delete(oldest)
+  }
+  return pr
+}
+
+const monoFallback = (): string =>
+  getComputedStyle(document.documentElement).getPropertyValue('--font-mono').replace(/['"]/g, '').trim()
+
+function familyFor(profile: Profile | undefined): string {
+  const parts: string[] = []
+  const push = (raw: string): void => {
+    for (const seg of raw.split(',')) {
+      const t = seg.trim()
+      if (t && !parts.includes(t)) parts.push(t)
+    }
+  }
+  if (profile?.fontFamily) push(profile.fontFamily)
+  for (const fb of profile?.fallbackFonts ?? []) push(fb)
+  push(monoFallback())
+  return parts.join(', ') || 'monospace'
+}
+
+const loadedFonts = new Map<string, Promise<unknown>>()
+function fontReady(family: string, weight = 400, boldWeight = 700): Promise<unknown> {
+  const first = family.split(',')[0]?.trim().replace(/^['"]|['"]$/g, '') ?? ''
+  if (!first) return Promise.resolve()
+  const key = `${first}|${weight}|${boldWeight}`
+  let p = loadedFonts.get(key)
+  if (!p) {
+    const w1 = String(weight || 400)
+    const w2 = String(boldWeight || 700)
+    p = Promise.all([
+      document.fonts.load(`normal ${w1} 13px "${first}"`),
+      document.fonts.load(`normal ${w2} 13px "${first}"`),
+      document.fonts.load(`italic ${w1} 13px "${first}"`),
+      document.fonts.load(`italic ${w2} 13px "${first}"`)
+    ]).catch(() => undefined)
+    loadedFonts.set(key, p)
+  }
+  return p
+}
+
+const ALIGN_TO_OBJECT_POS: Record<BackgroundAlign, string> = {
+  'top-left': 'left top',
+  top: 'center top',
+  'top-right': 'right top',
+  left: 'left center',
+  center: 'center center',
+  right: 'right center',
+  'bottom-left': 'left bottom',
+  bottom: 'center bottom',
+  'bottom-right': 'right bottom'
+}
+
+const STRETCH_TO_OBJECT_FIT: Record<BackgroundStretch, string> = {
+  cover: 'cover',
+  contain: 'contain',
+  fill: 'fill',
+  none: 'none'
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const cleaned = b64.replace(/\s+/g, '')
+  if (!cleaned) return ''
+  const padLen = (4 - (cleaned.length % 4)) % 4
+  const padded = cleaned + '='.repeat(padLen)
+  const binary = atob(padded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)}s`
+  const m = Math.floor(seconds / 60)
+  const s = Math.round(seconds % 60)
+  return s > 0 ? `${m}m ${s}s` : `${m}m`
+}
+
+let audioCtx: AudioContext | null = null
+function playBellTone(): void {
+  try {
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) return
+    if (!audioCtx) audioCtx = new Ctor()
+    if (audioCtx.state === 'suspended') void audioCtx.resume()
+    const osc = audioCtx.createOscillator()
+    const gain = audioCtx.createGain()
+    osc.type = 'sine'
+    osc.frequency.value = 880
+    const now = audioCtx.currentTime
+    gain.gain.setValueAtTime(0.05, now)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08)
+    osc.connect(gain)
+    gain.connect(audioCtx.destination)
+    osc.start(now)
+    osc.stop(now + 0.085)
+  } catch {
+    // Audio unavailable or blocked by autoplay policy.
+  }
+}
+
+let nextPaneSeq = 1
+
+export class TerminalPane {
+  readonly paneId: string
+  readonly el: HTMLDivElement
+  readonly xterm: Terminal
+  readonly searchAddon: SearchAddon
+  readonly ready: Promise<TermInfo | null>
+
+  profileId: string
+  info: TermInfo | null = null
+  cwd: string
+  customTitle = ''
+  status: PaneStatus = 'idle'
+  progress: PaneProgress = { state: 'none', value: 0 }
+
+  private disposed = false
+  private bgFloorEl: HTMLDivElement
+  private bgImgEl: HTMLImageElement
+  private xtermWrapEl: HTMLDivElement
+  private dimVeilEl: HTMLDivElement
+  private bellFlashEl: HTMLDivElement
+
+  private fitAddon = new FitAddon()
+  private webglAddon: WebglAddon | null = null
+  private ligaturesAddon: LigaturesAddon | null = null
+  private ligaturesActive = false
+
+  private disposables: IDisposable[] = []
+  private resizeObserver: ResizeObserver
+  private resizeTimer = 0
+  private idleAttentionTimer = 0
+  private progressClearTimer = 0
+  private bellFlashTimer = 0
+  private pendingAckBytes = 0
+
+  private inAltScreen = false
+  private lastReportedFocus: boolean | null = null
+  private marks: Mark[] = []
+  private jumpLine: number | null = null
+  private jumpDeco: IDecoration | null = null
+  private osc99Pending = new Map<string, Osc99Pending>()
+  private run: {
+    promptEnd?: IMarker
+    promptEndX?: number
+    start?: IMarker
+    startX?: number
+    startedAt?: number
+    cwd?: string
+    command?: string
+  } = {}
+
+  constructor(
+    private host: PaneHostCallbacks,
+    startCwd: string,
+    profileId: string,
+    attachId?: number
+  ) {
+    this.paneId = `pane-${nextPaneSeq++}`
+    this.profileId = profileId
+    this.cwd = startCwd
+
+    this.el = h('div', 'term-pane')
+    this.el.dataset.paneId = this.paneId
+
+    this.bgFloorEl = h('div', 'term-bg-floor')
+    this.bgImgEl = h('img', 'term-bg-image')
+    this.bgImgEl.alt = ''
+    this.bgImgEl.draggable = false
+    this.bgImgEl.hidden = true
+
+    this.xtermWrapEl = h('div', 'term-xterm-wrap term-viewport')
+    this.dimVeilEl = h('div', 'term-dim-veil')
+    this.bellFlashEl = h('div', 'term-bell-flash')
+
+    this.el.append(this.bgFloorEl, this.bgImgEl, this.xtermWrapEl, this.dimVeilEl, this.bellFlashEl)
+
+    const p = this.profile()
+    const s = this.host.getSettings()
+    const build = api.sys.windowsBuild
+    const transparent = this.shouldUseTransparency(s, p)
+
+    this.xterm = new Terminal({
+      allowProposedApi: true,
+      allowTransparency: transparent,
+      rescaleOverlappingGlyphs: true,
+      fontFamily: familyFor(p),
+      fontSize: Math.max(6, (p?.fontSize ?? 13) + this.host.getZoom()),
+      lineHeight: p?.lineHeight ?? 1.25,
+      letterSpacing: p?.letterSpacing ?? 0,
+      fontWeight: (p?.fontWeight ?? 400) as FontWeight,
+      fontWeightBold: (p?.fontWeightBold ?? 700) as FontWeight,
+      cursorBlink: p?.cursorBlink ?? true,
+      cursorStyle: p?.cursorStyle ?? 'bar',
+      cursorInactiveStyle: 'outline',
+      scrollback: p?.scrollback ?? 10000,
+      scrollOnUserInput: p?.scrollOnInput ?? true,
+      macOptionIsMeta: true,
+      drawBoldTextInBrightColors: false,
+      minimumContrastRatio: 1,
+      theme: this.buildTheme(s, p, transparent),
+      windowsPty: build ? { backend: 'conpty', buildNumber: build } : undefined,
+      linkHandler: {
+        activate: (e, uri) => this.activateUri(e, uri),
+        allowNonHttpProtocols: true
+      }
+    })
+
+    this.searchAddon = new SearchAddon({ highlightLimit: 1000 })
+    this.xterm.loadAddon(this.fitAddon)
+    this.xterm.loadAddon(new Unicode11Addon())
+    this.xterm.unicode.activeVersion = '11'
+    this.xterm.loadAddon(
+      new WebLinksAddon((e, uri) => {
+        if (e.ctrlKey || e.metaKey) window.open(uri)
+      })
+    )
+    this.xterm.loadAddon(this.searchAddon)
+
+    // OSC 52 ClipboardAddon gated by LIFO policy handler so 'write' never leaks reads
+    // and 'off' drops all OSC 52 sequences silently.
+    const clipProvider: IClipboardProvider = {
+      readText: async () => {
+        const policy = this.profile()?.osc52Clipboard ?? 'write'
+        if (policy !== 'both') return ''
+        return api.clipboard.read()
+      },
+      writeText: (_selection, text) => {
+        const policy = this.profile()?.osc52Clipboard ?? 'write'
+        if (policy === 'off') return
+        api.clipboard.write(text)
+      }
+    }
+    this.xterm.loadAddon(new ClipboardAddon(undefined, clipProvider))
+    this.disposables.push(
+      this.xterm.parser.registerOscHandler(52, (data) => {
+        const policy = this.profile()?.osc52Clipboard ?? 'write'
+        if (policy === 'off') return true
+        const sep = data.indexOf(';')
+        const payload = sep >= 0 ? data.slice(sep + 1) : ''
+        if (payload === '?' && policy !== 'both') return true
+        return false
+      })
+    )
+
+    this.xterm.open(this.xtermWrapEl)
+    this.syncSurface()
+
+    // Preload regular, bold, italic, and bold-italic faces before activating
+    // ligatures + WebGL texture atlas so glyphs never fall back to system sans.
+    void fontReady(
+      this.xterm.options.fontFamily ?? '',
+      p?.fontWeight ?? 400,
+      p?.fontWeightBold ?? 700
+    ).then(() => {
+      if (this.disposed) return
+      if (this.profile()?.ligatures) this.enableLigatures()
+      this.enableWebgl()
+    })
+
+    this.registerOscAndEvents()
+    this.registerFileLinks()
+    this.registerKeys()
+    this.registerInternalDrop()
+    this.registerMouseAndFocus()
+
+    this.safeFit()
+    const cols = Math.max(2, this.xterm.cols || 80)
+    const rows = Math.max(1, this.xterm.rows || 24)
+    const onData = (bytes: Uint8Array): void => this.handlePtyBytes(bytes)
+
+    const started =
+      attachId == null
+        ? api.term.create(startCwd, cols, rows, this.profileId, onData)
+        : api.term.attach(attachId, cols, rows, onData)
+
+    this.ready = started
+      .then((info) => {
+        if (this.disposed) {
+          if (info) api.term.kill(info.id)
+          return null
+        }
+        if (!info) {
+          this.xterm.write('\x1b[2m[the console closed before it could be shown]\x1b[0m\r\n')
+          this.setStatus('exited')
+          this.host.onReady(this, null)
+          return null
+        }
+        this.info = info
+        if (info.cwd) this.cwd = normalize(info.cwd)
+        if (this.pendingAckBytes > 0) {
+          api.term.ack(info.id, this.pendingAckBytes)
+          this.pendingAckBytes = 0
+        }
+        this.disposables.push(
+          this.xterm.onData((d) => {
+            if (this.jumpLine != null) this.clearJump()
+            if (this.status === 'attention') this.setStatus('busy')
+            if (this.profile()?.scrollOnInput && this.xterm.buffer.active.type === 'normal') {
+              this.xterm.scrollToBottom()
+            }
+            api.term.write(info.id, d)
+          }),
+          this.xterm.onBinary((d) => {
+            api.term.write(info.id, d)
+          })
+        )
+        this.scheduleFit()
+        this.host.onReady(this, info)
+        this.host.onTitleChange(this)
+        return info
+      })
+      .catch((err) => {
+        if (!this.disposed) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.xterm.write(`\r\n\x1b[31m[failed to start terminal: ${msg}]\x1b[0m\r\n`)
+          this.setStatus('exited')
+          this.host.onReady(this, null)
+        }
+        return null
+      })
+
+    this.resizeObserver = new ResizeObserver(() => this.scheduleFit())
+    this.resizeObserver.observe(this.xtermWrapEl)
+  }
+
+  get session(): string {
+    return `${RUN_ID}-${this.info?.id ?? 0}`
+  }
+
+  get dialect(): Dialect & { shell?: string } {
+    const i = this.info
+    const shell = i?.shell ?? this.profile()?.shellKind ?? ''
+    const shellBase = shell.split(/[\\/]/).pop() ?? shell
+    return {
+      msys: i?.msys,
+      wsl: i?.wsl,
+      windows: !i?.msys && !i?.wsl && /^(pwsh|powershell|cmd)(\.exe)?$/i.test(shellBase),
+      shell
+    }
+  }
+
+  profile(): Profile | undefined {
+    return this.host.getProfile(this.profileId)
+  }
+
+  displayTitle(): string {
+    if (this.customTitle) return this.customTitle
+    if (this.info?.title) return this.info.title
+    return basename(this.cwd) || this.cwd || this.profile()?.name || 'Terminal'
+  }
+
+  /** Converts an OS path into this shell's dialect, relative when close to CWD, quoted as needed. */
+  pathForShell(p: string): string {
+    const d = this.dialect
+    const rel = relativeFrom(this.cwd, p)
+    if (rel) return quoteFor(d.windows ? rel.replace(/\//g, '\\') : rel, d)
+    return quoteFor(toDialect(p, d), d)
+  }
+
+  private handlePtyBytes(bytes: Uint8Array): void {
+    if (this.disposed || !bytes.byteLength) return
+    if (this.status === 'attention') {
+      this.setStatus('busy')
+    }
+    if (this.status === 'busy') {
+      this.armIdleAttentionTimer()
+    }
+    this.xterm.write(bytes, () => {
+      if (this.disposed) return
+      if (this.info) api.term.ack(this.info.id, bytes.byteLength)
+      else this.pendingAckBytes += bytes.byteLength
+    })
+  }
+
+  private enableLigatures(): void {
+    if (this.ligaturesActive || this.disposed) return
+    try {
+      const addon = new LigaturesAddon()
+      this.xterm.loadAddon(addon)
+      this.ligaturesAddon = addon
+      this.ligaturesActive = true
+    } catch {
+      // Font or environment does not support ligatures; fall back silently.
+      this.ligaturesAddon = null
+      this.ligaturesActive = false
+    }
+  }
+
+  private disableLigatures(): void {
+    if (!this.ligaturesActive) return
+    try {
+      this.ligaturesAddon?.dispose()
+    } catch {
+      // Ignore addon disposal errors.
+    }
+    this.ligaturesAddon = null
+    this.ligaturesActive = false
+  }
+
+  private enableWebgl(): void {
+    if (this.webglAddon || this.disposed) return
+    try {
+      const gl = new WebglAddon()
+      this.disposables.push(
+        gl.onContextLoss(() => {
+          gl.dispose()
+          if (this.webglAddon === gl) this.webglAddon = null
+        })
+      )
+      this.xterm.loadAddon(gl)
+      this.webglAddon = gl
+    } catch {
+      // DOM renderer remains active.
+      this.webglAddon = null
+    }
+  }
+
+  private reactivateWebgl(): void {
+    if (this.webglAddon) {
+      try {
+        this.webglAddon.dispose()
+      } catch {
+        // Ignore disposal error.
+      }
+      this.webglAddon = null
+    }
+    this.enableWebgl()
+  }
+
+  private shouldUseTransparency(s: SettingsState, p: Profile | undefined): boolean {
+    if (s.effective.window.material !== 'solid') return true
+    if (s.effective.window.opacity < 0.99) return true
+    if (p?.background?.image?.trim()) return true
+    return false
+  }
+
+  private buildTheme(s: SettingsState, p: Profile | undefined, transparentBackground: boolean) {
+    const fallbackProfile = {
+      colorScheme: 'byndery',
+      lightColorScheme: '',
+      darkColorScheme: '',
+      customColors: {},
+      cursorColor: '',
+      background: { image: '', opacity: 0.2, blur: 0, stretch: 'cover' as const, align: 'center' as const }
+    }
+    return terminalThemeForProfile(p ?? fallbackProfile, s.effective.schemes, { transparentBackground })
+  }
+
+  /** Updates background color floor, per-profile image, alt-screen opacity, padding, and pane dim. */
+  syncSurface(): void {
+    if (this.disposed) return
+    const s = this.host.getSettings()
+    const p = this.profile()
+    const wantsTrans = this.shouldUseTransparency(s, p)
+    const opaqueAlt = this.inAltScreen && s.effective.window.opaqueInAltScreen
+    const useTransparentBg = wantsTrans && !opaqueAlt
+
+    const palette = p
+      ? resolveProfilePalette(p, s.effective.schemes)
+      : resolveProfilePalette(
+          { colorScheme: 'byndery', lightColorScheme: '', darkColorScheme: '', customColors: {}, cursorColor: '' },
+          s.effective.schemes
+        )
+
+    // WebGL2 fixes its canvas `alpha` attribute at context creation, so only flip
+    // `allowTransparency` (and reactivate WebGL) when the window/profile actually
+    // enters or leaves translucent/background-image mode — never on alt-screen toggles.
+    const alphaChanged = Boolean(this.xterm.options.allowTransparency) !== wantsTrans
+    if (alphaChanged) {
+      this.xterm.options.allowTransparency = wantsTrans
+      if (this.webglAddon) this.reactivateWebgl()
+    }
+    this.xterm.options.theme = this.buildTheme(s, p, useTransparentBg)
+
+    this.el.classList.toggle('opaque-surface', !useTransparentBg)
+    this.el.style.setProperty('--term-bg', useTransparentBg ? 'transparent' : palette.background)
+    this.el.style.setProperty('--term-solid-bg', palette.background)
+
+    const pad = Math.max(0, p?.padding ?? s.effective.window.padding ?? 10)
+    this.el.style.setProperty('--term-pad', `${pad}px`)
+    this.el.style.setProperty('--term-pad-left', `${Math.max(14, pad)}px`)
+
+    // Floor color behind background image & xterm canvas.
+    if (!useTransparentBg) {
+      this.bgFloorEl.style.background = palette.background
+    } else if (s.effective.window.material !== 'solid' || s.effective.window.opacity < 0.99) {
+      const alpha = s.effective.window.opacity < 0.99 ? s.effective.window.opacity : 0.78
+      this.bgFloorEl.style.background = hexWithAlpha(palette.background, alpha)
+    } else {
+      // Solid window with background image: solid scheme backdrop behind the blended image.
+      this.bgFloorEl.style.background = palette.background
+    }
+
+    // Per-profile background image.
+    const imgPath = p?.background?.image?.trim() ?? ''
+    if (imgPath && !opaqueAlt) {
+      const src = /^https?:|^data:|^blob:/i.test(imgPath) ? imgPath : api.fileUrl(imgPath)
+      if (this.bgImgEl.getAttribute('src') !== src) this.bgImgEl.src = src
+      const bg = p!.background
+      this.bgImgEl.hidden = false
+      this.bgImgEl.style.opacity = String(Math.max(0, Math.min(1, bg.opacity)))
+      const blur = Math.max(0, bg.blur || 0)
+      this.bgImgEl.style.filter = blur > 0 ? `blur(${blur}px)` : ''
+      this.bgImgEl.style.transform = blur > 0 ? 'scale(1.04)' : ''
+      this.bgImgEl.style.objectFit = STRETCH_TO_OBJECT_FIT[bg.stretch] ?? 'cover'
+      this.bgImgEl.style.objectPosition = ALIGN_TO_OBJECT_POS[bg.align] ?? 'center center'
+    } else {
+      this.bgImgEl.hidden = true
+    }
+
+    // Unfocused pane dim factor applied via viewport opacity in terminal.css.
+    const dim = Math.max(0, Math.min(0.75, p?.unfocusedPaneDim ?? 0.16))
+    this.el.style.setProperty('--unfocused-dim', String(dim))
+  }
+
+  applySettings(): void {
+    if (this.disposed) return
+    const p = this.profile()
+    if (!p) {
+      this.syncSurface()
+      return
+    }
+    const o = this.xterm.options
+    const family = familyFor(p)
+    const size = Math.max(6, p.fontSize + this.host.getZoom())
+    const weight = (p.fontWeight || 400) as FontWeight
+    const boldWeight = (p.fontWeightBold || 700) as FontWeight
+    const fontChanged = o.fontFamily !== family || o.fontWeight !== weight || o.fontWeightBold !== boldWeight
+
+    const apply = (): void => {
+      if (this.disposed) return
+      if (o.fontFamily !== family) o.fontFamily = family
+      if (o.fontSize !== size) o.fontSize = size
+      if (o.lineHeight !== p.lineHeight) o.lineHeight = p.lineHeight
+      if (o.letterSpacing !== p.letterSpacing) o.letterSpacing = p.letterSpacing
+      if (o.fontWeight !== weight) o.fontWeight = weight
+      if (o.fontWeightBold !== boldWeight) o.fontWeightBold = boldWeight
+      if (o.cursorStyle !== p.cursorStyle) o.cursorStyle = p.cursorStyle
+      if (o.cursorBlink !== p.cursorBlink && this.status !== 'exited') o.cursorBlink = p.cursorBlink
+      if (o.scrollback !== p.scrollback) o.scrollback = p.scrollback
+      if (o.scrollOnUserInput !== p.scrollOnInput) o.scrollOnUserInput = p.scrollOnInput
+
+      if (p.ligatures && !this.ligaturesActive) {
+        this.enableLigatures()
+        this.reactivateWebgl()
+      } else if (!p.ligatures && this.ligaturesActive) {
+        this.disableLigatures()
+        this.reactivateWebgl()
+      } else if (fontChanged && this.webglAddon) {
+        this.webglAddon.clearTextureAtlas()
+      }
+
+      this.syncSurface()
+      this.scheduleFit()
+    }
+
+    if (fontChanged) void fontReady(family, p.fontWeight, p.fontWeightBold).then(apply)
+    else apply()
+  }
+
+  applyTheme(): void {
+    this.syncSurface()
+  }
+
+  setSplitActiveState(activeInTab: boolean, hasSplits: boolean): void {
+    this.el.classList.toggle('active', activeInTab)
+    this.el.classList.toggle('focused', activeInTab)
+    this.el.classList.toggle('unfocused-split', hasSplits && !activeInTab)
+    if (activeInTab && this.host.isTabActive() && this.host.isWindowFocused()) {
+      if (this.status === 'attention') this.setStatus('busy')
+    }
+    this.syncFocusReporting()
+  }
+
+  syncFocusReporting(): void {
+    if (this.disposed) return
+    const effective = this.isEffectivelyFocused()
+    if (effective && this.status === 'attention') {
+      this.setStatus('busy')
+    }
+    if (this.lastReportedFocus === effective) return
+    this.lastReportedFocus = effective
+    if (this.info && this.xterm.modes.sendFocusMode) {
+      api.term.write(this.info.id, effective ? '\x1b[I' : '\x1b[O')
+    }
+  }
+
+  isEffectivelyFocused(): boolean {
+    return (
+      this.host.isWindowFocused() &&
+      this.host.isTabActive() &&
+      this.host.isPaneActive(this.paneId) &&
+      !!this.xterm.textarea &&
+      document.activeElement === this.xterm.textarea
+    )
+  }
+
+  async send(text: string): Promise<void> {
+    await this.ready
+    if (this.disposed) return
+    this.xterm.paste(text)
+  }
+
+  async writeRaw(data: string): Promise<void> {
+    const info = await this.ready
+    if (this.disposed || !info) return
+    api.term.write(info.id, data)
+  }
+
+  focus(): void {
+    if (this.disposed) return
+    this.xterm.focus()
+  }
+
+  clear(): void {
+    if (this.disposed) return
+    this.clearJump()
+    this.xterm.clear()
+  }
+
+  scheduleFit(): void {
+    if (this.disposed) return
+    window.clearTimeout(this.resizeTimer)
+    this.resizeTimer = window.setTimeout(() => {
+      if (this.disposed) return
+      if (!this.host.isTabActive() || this.xtermWrapEl.clientWidth === 0 || this.xtermWrapEl.clientHeight === 0) return
+      this.safeFit()
+      if (this.info) {
+        const screen = this.xtermWrapEl.querySelector<HTMLElement>('.xterm-screen')
+        const pw = Math.max(0, Math.round(screen?.clientWidth || this.xtermWrapEl.clientWidth))
+        const ph = Math.max(0, Math.round(screen?.clientHeight || this.xtermWrapEl.clientHeight))
+        api.term.resize(this.info.id, this.xterm.cols, this.xterm.rows, pw, ph)
+      }
+    }, 40)
+  }
+
+  private safeFit(): void {
+    try {
+      this.fitAddon.fit()
+    } catch {
+      // Element may be hidden or zero-sized during layout transition.
+    }
+  }
+
+  markExited(code: number): void {
+    if (this.disposed) return
+    this.clearIdleAttentionTimer()
+    this.setProgress({ state: 'none', value: 0 })
+    this.setStatus('exited')
+    this.xterm.write(`\r\n\x1b[2m[process exited with code ${code}]\x1b[0m\r\n`)
+    this.xterm.options.cursorBlink = false
+  }
+
+  getSelectedText(): string {
+    if (!this.xterm.hasSelection()) return ''
+    const raw = this.xterm.getSelection()
+    if (this.profile()?.trimTrailingWhitespace) {
+      return raw.replace(/[ \t]+(?=\r?\n|$)/g, '')
+    }
+    return raw
+  }
+
+  copySelection(): boolean {
+    const sel = this.getSelectedText()
+    if (!sel) return false
+    api.clipboard.write(sel)
+    return true
+  }
+
+  async pasteText(raw: string): Promise<void> {
+    if (!raw || this.disposed) return
+    const converted = convertPaste(raw, this.dialect)
+    const p = this.profile()
+    if (p?.confirmMultilinePaste && /[\r\n]/.test(converted)) {
+      const lines = converted.split(/\r?\n/)
+      const preview = lines
+        .slice(0, 5)
+        .map((l) => (l.length > 80 ? l.slice(0, 80) + '…' : l))
+        .join('\n')
+      const extra = lines.length > 5 ? `\n… and ${lines.length - 5} more lines` : ''
+      const choice = await api.confirm(
+        `Paste ${lines.length} lines into terminal?`,
+        `${preview}${extra}`,
+        ['Paste', 'Cancel']
+      )
+      if (this.disposed) return
+      if (choice !== 0) {
+        this.focus()
+        return
+      }
+    }
+    this.xterm.paste(converted)
+    this.focus()
+  }
+
+  /**
+   * Jumps to the previous (-1) or next (+1) command prompt using OSC 133 marks
+   * and outlines the command + output block.
+   */
+  jumpToPrompt(dir: -1 | 1): void {
+    const x = this.xterm
+    const lines = this.marks.filter((m) => !m.marker.isDisposed).map((m) => m.marker.line)
+    if (!lines.length) return
+    const live = lines.length - 1
+    let i = this.jumpLine == null ? live : lines.indexOf(this.jumpLine)
+    if (i < 0) i = live
+    i = Math.max(0, i + dir)
+    this.clearJump()
+    if (i >= live) {
+      x.scrollToBottom()
+      return
+    }
+    const line = lines[i]
+    const nextLine = lines[i + 1]
+    const height = Math.max(1, Math.min(nextLine - line, x.rows))
+    const b = x.buffer.active
+    if (line < b.viewportY || line + height > b.viewportY + x.rows) x.scrollToLine(Math.max(0, line - 1))
+    this.jumpLine = line
+    const marker = x.registerMarker(line - (b.baseY + b.cursorY))
+    if (!marker) return
+    this.jumpDeco = x.registerDecoration({ marker, width: x.cols, height, layer: 'top' }) ?? null
+    this.jumpDeco?.onRender((el) => el.classList.add('cmd-focus'))
+    this.jumpDeco?.onDispose(() => marker.dispose())
+  }
+
+  /** Selects the jumped command block, or the most recent completed command + output. */
+  selectCommand(): void {
+    const x = this.xterm
+    const lines = this.marks.filter((m) => !m.marker.isDisposed).map((m) => m.marker.line)
+    if (lines.length < 2) return
+    let idx = this.jumpLine != null ? lines.indexOf(this.jumpLine) : lines.length - 2
+    if (idx < 0 || idx >= lines.length - 1) idx = lines.length - 2
+    const startLine = lines[idx]
+    const endLine = Math.max(startLine, lines[idx + 1] - 1)
+    x.selectLines(startLine, endLine)
+  }
+
+  private clearJump(): void {
+    this.jumpDeco?.dispose()
+    this.jumpDeco = null
+    this.jumpLine = null
+  }
+
+  private setStatus(s: PaneStatus): void {
+    if (this.status === s) return
+    this.status = s
+    if (s !== 'busy' && s !== 'attention') this.clearIdleAttentionTimer()
+    this.host.onStatusChange(this)
+  }
+
+  private armIdleAttentionTimer(): void {
+    this.clearIdleAttentionTimer()
+    this.idleAttentionTimer = window.setTimeout(() => {
+      if (this.disposed) return
+      if (this.status === 'busy' && !this.isEffectivelyFocused()) {
+        this.setStatus('attention')
+      }
+    }, 4000)
+  }
+
+  private clearIdleAttentionTimer(): void {
+    if (this.idleAttentionTimer) {
+      window.clearTimeout(this.idleAttentionTimer)
+      this.idleAttentionTimer = 0
+    }
+  }
+
+  private setProgress(next: PaneProgress): void {
+    if (this.progressClearTimer) {
+      window.clearTimeout(this.progressClearTimer)
+      this.progressClearTimer = 0
+    }
+    const clamped: PaneProgress = {
+      state: next.state,
+      value: Math.max(0, Math.min(100, Math.round(next.value)))
+    }
+    if (clamped.state !== 'none') {
+      // Auto-clear stuck progress bars after 15s of silence.
+      this.progressClearTimer = window.setTimeout(() => {
+        if (!this.disposed) this.setProgress({ state: 'none', value: 0 })
+      }, 15_000)
+    }
+    if (this.progress.state === clamped.state && this.progress.value === clamped.value) return
+    this.progress = clamped
+    this.host.onProgressChange(this)
+  }
+
+  private updateCwd(rawPath: string): void {
+    const cleaned = rawPath.trim().replace(/^"(.*)"$/, '$1')
+    if (!cleaned) return
+    let p = cleaned
+    if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1)
+    const cwd = fromDialect(p, this.dialect)
+    if (cwd && cwd !== this.cwd) {
+      this.cwd = cwd
+      this.host.onCwdChange(this)
+      this.host.onTitleChange(this)
+    }
+  }
+
+  private triggerVisualBell(): void {
+    if (this.bellFlashTimer) window.clearTimeout(this.bellFlashTimer)
+    this.bellFlashEl.classList.remove('flash')
+    // Force reflow so consecutive bells re-trigger the animation cleanly.
+    void this.bellFlashEl.offsetWidth
+    this.bellFlashEl.classList.add('flash')
+    this.bellFlashTimer = window.setTimeout(() => {
+      this.bellFlashEl.classList.remove('flash')
+      this.bellFlashTimer = 0
+    }, 240)
+  }
+
+  private registerOscAndEvents(): void {
+    const x = this.xterm
+
+    // OSC 0 / 2: Dynamic tab title updates.
+    this.disposables.push(
+      x.onTitleChange((title) => {
+        const clean = title.trim()
+        if (clean !== this.customTitle) {
+          this.customTitle = clean
+          this.host.onTitleChange(this)
+        }
+      })
+    )
+
+    // Alternate screen toggle: restore opaque floor for TUIs when enabled.
+    this.disposables.push(
+      x.buffer.onBufferChange((buf: IBuffer) => {
+        const nextAlt = buf.type === 'alternate'
+        if (nextAlt !== this.inAltScreen) {
+          this.inAltScreen = nextAlt
+          this.syncSurface()
+        }
+      })
+    )
+
+    // BEL handler honoring profile.bellStyle.
+    this.disposables.push(
+      x.onBell(() => {
+        const style = this.profile()?.bellStyle ?? 'badge'
+        if (style === 'none') return
+        if (style === 'visual') {
+          this.triggerVisualBell()
+          return
+        }
+        if (style === 'sound') {
+          playBellTone()
+        }
+        if (!this.isEffectivelyFocused()) {
+          if (this.status === 'busy' || this.status === 'idle') {
+            this.setStatus('attention')
+          }
+          this.host.onNotification(this, {
+            title: this.displayTitle(),
+            body: 'Terminal bell',
+            level: 'attention',
+            source: 'bell'
+          })
+        } else if (style === 'badge') {
+          this.triggerVisualBell()
+        }
+      })
+    )
+
+    // OSC 7: shell CWD as file://host/path.
+    this.disposables.push(
+      x.parser.registerOscHandler(7, (data) => {
+        const m = /^file:\/\/[^/]*(\/.*)$/.exec(data)
+        if (!m) return false
+        let p = m[1]
+        try {
+          if (/%[0-9a-f]{2}/i.test(p)) p = decodeURIComponent(p)
+        } catch {
+          // Malformed percent-encoding; use raw path.
+        }
+        this.updateCwd(p)
+        return true
+      })
+    )
+
+    // OSC 9: ConEmu progress (9;4), ConEmu/WT CWD (9;9), guard 9;1..9;12, or plain notification.
+    this.disposables.push(
+      x.parser.registerOscHandler(9, (data) => {
+        if (data === '4' || data.startsWith('4;')) {
+          this.handleOsc9Progress(data.slice(2))
+          return true
+        }
+        if (data.startsWith('9;')) {
+          this.updateCwd(data.slice(2))
+          return true
+        }
+        // CRITICAL GUARD: Do NOT treat ConEmu numeric subcommands 9;1..9;12 as notifications.
+        if (/^(?:[1-9]|1[0-2])(?:;|$)/.test(data)) {
+          return true
+        }
+        const msg = data.trim()
+        if (msg && this.host.getSettings().effective.integrations.agentNotifications) {
+          this.host.onNotification(this, {
+            title: this.displayTitle(),
+            body: msg,
+            level: 'info',
+            source: 'osc9'
+          })
+        }
+        return true
+      })
+    )
+
+    // OSC 777: rxvt / urxvt / GNOME notification protocol (777;notify;title;body).
+    this.disposables.push(
+      x.parser.registerOscHandler(777, (data) => {
+        const parts = data.split(';')
+        if (parts[0] !== 'notify') return false
+        if (!this.host.getSettings().effective.integrations.agentNotifications) return true
+        const title = (parts[1] ?? '').trim() || this.displayTitle()
+        const body = parts.slice(2).join(';').trim()
+        this.host.onNotification(this, {
+          title,
+          body,
+          level: 'attention',
+          source: 'osc777'
+        })
+        return true
+      })
+    )
+
+    // OSC 99: Kitty Desktop Notification Protocol (chunked + p=? capability query).
+    this.disposables.push(
+      x.parser.registerOscHandler(99, (data) => {
+        this.handleOsc99(data)
+        return true
+      })
+    )
+
+    // OSC 133: FinalTerm shell integration (A prompt, B cmd start, C output start, D finished).
+    this.disposables.push(
+      x.parser.registerOscHandler(133, (data) => {
+        const [kind, arg] = data.split(';')
+        if (kind === 'A') {
+          const last = this.marks[this.marks.length - 1]
+          const line = x.buffer.active.baseY + x.buffer.active.cursorY
+          if (last && !last.marker.isDisposed && last.marker.line === line && last.exit === undefined) return true
+          const marker = x.registerMarker(0)
+          if (marker) this.marks.push({ marker })
+          if (this.marks.length > 2000) {
+            const removed = this.marks.splice(0, 500)
+            for (const m of removed) {
+              m.deco?.dispose()
+              m.marker.dispose()
+            }
+          }
+        } else if (kind === 'B') {
+          const b = x.buffer.active
+          this.run.start?.dispose()
+          this.run.promptEnd?.dispose()
+          this.run = { promptEnd: x.registerMarker(0), promptEndX: b.cursorX }
+        } else if (kind === 'C') {
+          this.setStatus('busy')
+          this.armIdleAttentionTimer()
+          const b = x.buffer.active
+          this.run.start?.dispose()
+          this.run = {
+            ...this.run,
+            start: x.registerMarker(0),
+            startX: b.cursorX,
+            startedAt: Date.now(),
+            cwd: this.cwd
+          }
+        } else if (kind === 'D') {
+          const code = arg != null && arg !== '' ? Number(arg) : 0
+          const exitCode = Number.isFinite(code) ? code : 0
+          const { command, durationSec } = this.remember(exitCode)
+          const mark = this.marks[this.marks.length - 1]
+          if (mark && !mark.marker.isDisposed) {
+            mark.exit = exitCode
+            mark.deco?.dispose()
+            mark.deco = x.registerDecoration({ marker: mark.marker, x: 0, width: 1, layer: 'top' })
+            mark.deco?.onRender((el) => {
+              el.classList.add('cmd-mark', exitCode === 0 ? 'ok' : 'fail')
+              el.title = exitCode === 0 ? '' : `Exit code ${exitCode}`
+            })
+          }
+          this.setStatus(exitCode === 0 ? 'idle' : 'failed')
+          this.host.onCommandFinished(this, exitCode)
+
+          // Long-command completion notification when unfocused.
+          const integ = this.host.getSettings().effective.integrations
+          if (
+            integ.agentNotifications &&
+            integ.longCommandNotifySeconds > 0 &&
+            durationSec >= integ.longCommandNotifySeconds &&
+            !this.isEffectivelyFocused()
+          ) {
+            const label = command ? (command.length > 64 ? command.slice(0, 64) + '…' : command) : this.displayTitle()
+            this.host.onNotification(this, {
+              title: exitCode === 0 ? 'Command finished' : `Command failed (${exitCode})`,
+              body: `${label} (${formatDuration(durationSec)})`,
+              level: exitCode === 0 ? 'info' : 'error',
+              source: 'long-command'
+            })
+          }
+        }
+        return true
+      })
+    )
+
+    // OSC 633;E: VS Code shell integration command line.
+    this.disposables.push(
+      x.parser.registerOscHandler(633, (data) => {
+        if (data.startsWith('E;')) {
+          this.run = { ...this.run, command: unescapeCommandLine(data.slice(2)) }
+        }
+        return true
+      })
+    )
+  }
+
+  private handleOsc9Progress(payload: string): void {
+    const [stRaw, prRaw] = payload.split(';')
+    const st = Number(stRaw ?? 0)
+    const pr = prRaw != null && prRaw !== '' ? Number(prRaw) : Number.NaN
+    if (st === 0 || Number.isNaN(st)) {
+      this.setProgress({ state: 'none', value: 0 })
+    } else if (st === 1) {
+      this.setProgress({ state: 'normal', value: Number.isFinite(pr) ? pr : 0 })
+    } else if (st === 2) {
+      this.setProgress({ state: 'error', value: Number.isFinite(pr) ? pr : 100 })
+    } else if (st === 3) {
+      this.setProgress({ state: 'indeterminate', value: 0 })
+    } else if (st === 4) {
+      this.setProgress({ state: 'paused', value: Number.isFinite(pr) ? pr : 100 })
+    }
+  }
+
+  private handleOsc99(data: string): void {
+    const sep = data.indexOf(';')
+    const metaStr = sep >= 0 ? data.slice(0, sep) : data
+    const rawPayload = sep >= 0 ? data.slice(sep + 1) : ''
+
+    const meta = new Map<string, string>()
+    if (metaStr) {
+      for (const pair of metaStr.split(':')) {
+        const eq = pair.indexOf('=')
+        if (eq > 0) meta.set(pair.slice(0, eq), pair.slice(eq + 1))
+      }
+    }
+
+    const rawId = meta.get('i') ?? ''
+    // Sanitize identifier strictly to Kitty's allowed set [a-zA-Z0-9_-+.] to prevent input injection.
+    const safeId = rawId.replace(/[^a-zA-Z0-9_\-+.]/g, '').slice(0, 64)
+    const part = meta.get('p') ?? 'title'
+
+    // Capability query (p=?): respond immediately so OpenCode and Kitty-aware TUIs enable rich notifications.
+    if (part === '?') {
+      const idSegment = safeId ? `i=${safeId}:` : ''
+      const reply = `\x1b]99;${idSegment}p=?;a=focus:o=always,unfocused,invisible:p=title,body:u=0,1,2\x1b\\`
+      if (this.info) api.term.write(this.info.id, reply)
+      else void this.writeRaw(reply)
+      return
+    }
+
+    if (part === 'close') {
+      if (safeId) this.osc99Pending.delete(safeId)
+      return
+    }
+
+    if (part !== 'title' && part !== 'body') return
+
+    const done = meta.get('d') !== '0'
+    const encoded = meta.get('e') === '1'
+    const slotKey = safeId || '__anon__'
+
+    let entry = this.osc99Pending.get(slotKey)
+    if (!entry) {
+      if (this.osc99Pending.size >= 32) {
+        const firstKey = this.osc99Pending.keys().next().value
+        if (firstKey !== undefined) this.osc99Pending.delete(firstKey)
+      }
+      entry = {
+        title: '',
+        body: '',
+        titleB64: '',
+        bodyB64: '',
+        urgency: 'attention',
+        occasion: 'always',
+        size: 0
+      }
+      this.osc99Pending.set(slotKey, entry)
+    }
+
+    const u = meta.get('u')
+    if (u === '0') entry.urgency = 'info'
+    else if (u === '1') entry.urgency = 'attention'
+    else if (u === '2') entry.urgency = 'error'
+
+    const o = meta.get('o')
+    if (o === 'always' || o === 'unfocused' || o === 'invisible') {
+      entry.occasion = o
+    }
+
+    if (entry.size + rawPayload.length <= 16_384) {
+      entry.size += rawPayload.length
+      if (encoded) {
+        // Support both chunked-before-encoding (padded per chunk) and chunked-after-encoding.
+        if (rawPayload.endsWith('=') || done) {
+          const combined = (part === 'body' ? entry.bodyB64 : entry.titleB64) + rawPayload
+          if (part === 'body') entry.bodyB64 = ''
+          else entry.titleB64 = ''
+          try {
+            const decoded = decodeBase64Utf8(combined)
+            if (part === 'body') entry.body += decoded
+            else entry.title += decoded
+          } catch {
+            // Drop malformed base64 fragment safely.
+          }
+        } else {
+          if (part === 'body') entry.bodyB64 += rawPayload
+          else entry.titleB64 += rawPayload
+        }
+      } else {
+        if (part === 'body') entry.body += rawPayload
+        else entry.title += rawPayload
+      }
+    }
+
+    if (!done) return
+    this.osc99Pending.delete(slotKey)
+
+    // Flush any remaining buffered base64 without trailing '='.
+    if (entry.titleB64) {
+      try {
+        entry.title += decodeBase64Utf8(entry.titleB64)
+      } catch {
+        // Ignore malformed tail.
+      }
+    }
+    if (entry.bodyB64) {
+      try {
+        entry.body += decodeBase64Utf8(entry.bodyB64)
+      } catch {
+        // Ignore malformed tail.
+      }
+    }
+
+    const title = entry.title.trim() || entry.body.trim()
+    const body = entry.title.trim() ? entry.body.trim() : ''
+    if (!title) return
+
+    if (!this.host.getSettings().effective.integrations.agentNotifications) return
+    if (entry.occasion === 'unfocused' && this.isEffectivelyFocused()) return
+    if (entry.occasion === 'invisible' && this.host.isWindowFocused() && this.host.isTabActive()) return
+
+    this.host.onNotification(this, {
+      title,
+      body,
+      level: entry.urgency,
+      source: 'osc99'
+    })
+  }
+
+  private rows(from: number, to: number, firstX = 0): string {
+    const b = this.xterm.buffer.active
+    const out: string[] = []
+    for (let i = Math.max(0, from); i < to; i++) {
+      const l = b.getLine(i)
+      if (!l) continue
+      let s = l.translateToString(true)
+      if (i === from && firstX) s = s.slice(firstX)
+      if (l.isWrapped && out.length) out[out.length - 1] += s
+      else out.push(s)
+    }
+    return out.join('\n')
+  }
+
+  private remember(exit: number): { command: string; durationSec: number } {
+    const r = this.run
+    this.run = {}
+    if (!this.info || !r.start || r.startedAt == null) {
+      r.start?.dispose()
+      r.promptEnd?.dispose()
+      return { command: '', durationSec: 0 }
+    }
+    const durationMs = Date.now() - r.startedAt
+    const b = this.xterm.buffer.active
+    const end = b.baseY + b.cursorY + (b.cursorX > 0 ? 1 : 0)
+    let command = r.command
+    if (command == null && r.promptEnd && !r.promptEnd.isDisposed && !r.start.isDisposed) {
+      command = this.rows(r.promptEnd.line, r.start.line + (r.startX ? 1 : 0), r.promptEndX).trim()
+    }
+    const histSettings = this.host.getSettings().effective.history
+    if (command && histSettings.enabled) {
+      const output =
+        !histSettings.captureOutput || r.start.isDisposed
+          ? ''
+          : this.rows(r.start.line, end, r.startX).replace(/\s+$/, '')
+      api.history.record({
+        command,
+        cwd: r.cwd ?? this.cwd,
+        exit,
+        startedAt: r.startedAt,
+        durationMs,
+        output,
+        truncated: r.start.isDisposed,
+        shell: this.info.shell,
+        session: this.session
+      })
+    }
+    r.start.dispose()
+    r.promptEnd?.dispose()
+    return { command: command ?? '', durationSec: durationMs / 1000 }
+  }
+
+  private registerFileLinks(): void {
+    const x = this.xterm
+    this.disposables.push(
+      x.registerLinkProvider({
+        provideLinks: (y, callback) => {
+          const buf = x.buffer.active
+          let first = y - 1
+          while (first > 0 && buf.getLine(first)?.isWrapped) first--
+          let last = y - 1
+          while (buf.getLine(last + 1)?.isWrapped) last++
+          if (last - first > 20) return callback(undefined)
+
+          const rows: IBufferLine[] = []
+          for (let r = first; r <= last; r++) {
+            const line = buf.getLine(r)
+            if (line) rows.push(line)
+          }
+
+          // Walk xterm cells explicitly with cell.getWidth() so wide CJK/emoji
+          // characters and wrapped lines map every UTF-16 offset to exact 1-based buffer coords.
+          const cols = x.cols
+          const nullCell = buf.getNullCell()
+          let text = ''
+          const starts: Array<{ x: number; y: number }> = []
+          const ends: Array<{ x: number; y: number }> = []
+
+          for (let r = 0; r < rows.length; r++) {
+            const line = rows[r]
+            const rowNum = first + r + 1
+            const isLast = r === rows.length - 1
+            let maxCol = Math.min(line.length, cols)
+            if (isLast) {
+              while (maxCol > 0) {
+                const c = line.getCell(maxCol - 1, nullCell)
+                const ch = c?.getChars() ?? ''
+                const w = c?.getWidth() ?? 0
+                if (w === 0 || (ch !== '' && ch !== ' ')) break
+                maxCol--
+              }
+            }
+            for (let col = 0; col < maxCol; col++) {
+              const cell = line.getCell(col, nullCell)
+              if (!cell) continue
+              const width = cell.getWidth()
+              if (width === 0) continue
+              let chars = cell.getChars()
+              if (chars === '') {
+                // Skip trailing empty wrap padding before a wide character on the next wrapped row.
+                if (!isLast && col === maxCol - 1) {
+                  const nextFirst = rows[r + 1]?.getCell(0, nullCell)
+                  if ((nextFirst?.getWidth() ?? 1) === 2) continue
+                }
+                chars = ' '
+              }
+              const startPos = { x: col + 1, y: rowNum }
+              const endPos = { x: Math.min(cols, col + width), y: rowNum }
+              for (let k = 0; k < chars.length; k++) {
+                starts.push(startPos)
+                ends.push(endPos)
+              }
+              text += chars
+            }
+          }
+
+          const matches = findPaths(text)
+          if (!matches.length) return callback(undefined)
+
+          void Promise.all(
+            matches.map(async (m): Promise<ILink | null> => {
+              const start = starts[m.start]
+              const end = ends[m.end - 1]
+              if (!start || !end) return null
+              if (end.y < y || start.y > y) return null
+              const abs = this.resolvePath(m.path)
+              if (!abs) return null
+              const st = await statCached(abs)
+              if (!st) return null
+              return {
+                range: { start, end },
+                text: text.slice(m.start, m.end),
+                decorations: { underline: true, pointerCursor: true },
+                activate: (e) => {
+                  if (e.altKey) {
+                    this.host.onOpenLinkInIde({ path: abs, line: m.line, col: m.col })
+                    return
+                  }
+                  if (e.ctrlKey || e.metaKey) {
+                    this.host.onOpenLink({ path: abs, line: m.line, col: m.col })
+                  }
+                }
+              }
+            })
+          ).then((links) => {
+            const ok = links.filter((l): l is ILink => l !== null)
+            callback(ok.length ? ok : undefined)
+          })
+        }
+      })
+    )
+  }
+
+  private resolvePath(p: string): string | null {
+    if (p.startsWith('~/') || p.startsWith('~\\')) return join(api.sys.home, p.slice(2))
+    if (isWindowsPath(p)) return normalize(p)
+    if (p.startsWith('/')) return fromDialect(p, this.dialect)
+    if (p.startsWith('\\')) return null
+    return join(this.cwd, p)
+  }
+
+  private activateUri(e: MouseEvent, uri: string): void {
+    const wantsIde = e.altKey
+    const wantsOpen = e.ctrlKey || e.metaKey
+    if (!wantsOpen && !wantsIde) return
+
+    const m = /^file:\/\/[^/]*(\/.*)$/.exec(uri)
+    if (m) {
+      let p = m[1]
+      try {
+        p = decodeURIComponent(p)
+      } catch {
+        // Malformed percent-encoding in OSC 8 URI; fall back to raw string.
+      }
+      if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1)
+      const lineMatch = /#L?(\d+)(?::(\d+))?$/.exec(p)
+      p = p.replace(/#.*$/, '')
+      const abs = fromDialect(p, this.dialect)
+      const line = lineMatch ? Number(lineMatch[1]) : undefined
+      const col = lineMatch?.[2] ? Number(lineMatch[2]) : undefined
+      void statCached(abs).then((st) => {
+        if (!st) return
+        if (wantsIde) this.host.onOpenLinkInIde({ path: abs, line, col })
+        else this.host.onOpenLink({ path: abs, line, col })
+      })
+    } else if (/^https?:/i.test(uri) && wantsOpen) {
+      window.open(uri)
+    }
+  }
+
+  private registerKeys(): void {
+    const x = this.xterm
+    x.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown') return true
+      const mod = isMac ? e.metaKey : e.ctrlKey
+
+      // Copy when text is selected; otherwise Ctrl+C passes through as SIGINT.
+      if (mod && !e.altKey && e.code === 'KeyC' && x.hasSelection() && (e.shiftKey || !isMac || e.metaKey)) {
+        this.copySelection()
+        e.preventDefault()
+        return false
+      }
+      // Ctrl+Shift+C always copies selection without interrupting.
+      if (mod && e.shiftKey && !e.altKey && e.code === 'KeyC') {
+        if (x.hasSelection()) this.copySelection()
+        e.preventDefault()
+        return false
+      }
+      // Ctrl+Insert copies, Shift+Insert pastes (Windows Terminal / conhost standard).
+      if (e.code === 'Insert' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+        this.copySelection()
+        e.preventDefault()
+        return false
+      }
+      if (e.code === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault()
+        void api.clipboard.read().then((t) => this.pasteText(t))
+        return false
+      }
+      // Paste via Mod+V or Mod+Shift+V.
+      if (mod && !e.altKey && e.code === 'KeyV') {
+        e.preventDefault()
+        void api.clipboard.read().then((t) => this.pasteText(t))
+        return false
+      }
+      // Escape clears selection when text is selected.
+      if (e.key === 'Escape' && !mod && !e.shiftKey && !e.altKey && x.hasSelection()) {
+        x.clearSelection()
+        e.preventDefault()
+        return false
+      }
+      // Ctrl+Shift+F opens Find bar even if not captured globally.
+      if (mod && e.shiftKey && !e.altKey && e.code === 'KeyF') {
+        e.preventDefault()
+        this.host.onOpenSearch()
+        return false
+      }
+      return true
+    })
+  }
+
+  private registerInternalDrop(): void {
+    this.el.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      this.el.classList.add('drop-target')
+    })
+    this.el.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget instanceof Node && this.el.contains(e.relatedTarget)) return
+      this.el.classList.remove('drop-target')
+    })
+    this.el.addEventListener('drop', (e) => {
+      e.preventDefault()
+      this.el.classList.remove('drop-target')
+      const dt = e.dataTransfer
+      if (!dt) return
+      const inner = dt.getData('application/x-byndery-paths')
+      let paths: string[] = []
+      if (inner) {
+        try {
+          const parsed = JSON.parse(inner)
+          if (Array.isArray(parsed)) paths = parsed.filter((v): v is string => typeof v === 'string')
+        } catch {
+          // Ignore malformed internal drag payload.
+        }
+      } else {
+        // Fallback for non-Tauri browser drag-drop.
+        const uriList = dt.getData('text/uri-list')
+        if (uriList) {
+          paths = uriList
+            .split(/\r?\n/)
+            .filter((l) => l && !l.startsWith('#'))
+            .map((u) => {
+              const m = /^file:\/\/[^/]*(\/.*)$/.exec(u)
+              if (!m) return ''
+              try {
+                let p = decodeURIComponent(m[1])
+                if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1)
+                return p
+              } catch {
+                return ''
+              }
+            })
+            .filter(Boolean)
+        }
+      }
+      if (!paths.length) return
+      this.dropPaths(paths)
+    })
+  }
+
+  /** Formats and pastes dropped OS/tree file paths into this pane. */
+  dropPaths(paths: string[]): void {
+    if (!paths.length || this.disposed) return
+    const text = paths.map((p) => this.pathForShell(normalize(p))).join(' ') + ' '
+    void this.send(text)
+    this.host.onFocus(this)
+    this.focus()
+  }
+
+  private registerMouseAndFocus(): void {
+    this.el.addEventListener('mousedown', () => {
+      this.host.onFocus(this)
+    })
+
+    this.el.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      this.host.onFocus(this)
+      if (this.profile()?.rightClickPastes && !e.shiftKey) {
+        void api.clipboard.read().then((t) => this.pasteText(t))
+        return
+      }
+      void this.openContextMenu()
+    })
+
+    this.disposables.push(
+      this.xterm.onSelectionChange(() => {
+        if (this.profile()?.copyOnSelect && this.xterm.hasSelection()) {
+          this.copySelection()
+        }
+      })
+    )
+
+    // Keep DECSET 1004 focus tracking aligned with xterm's own textarea focus/blur events.
+    this.xterm.textarea?.addEventListener('focus', () => {
+      this.lastReportedFocus = true
+      if (this.status === 'attention') this.setStatus('busy')
+      this.host.onFocus(this)
+    })
+    this.xterm.textarea?.addEventListener('blur', () => {
+      this.lastReportedFocus = false
+    })
+  }
+
+  private async openContextMenu(): Promise<void> {
+    const hasSel = this.xterm.hasSelection()
+    const hasMarks = this.marks.filter((m) => !m.marker.isDisposed).length >= 2
+    const canZoom = this.host.canZoom()
+    const zoomed = this.host.isZoomed()
+
+    const id = await api.menu([
+      { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', enabled: hasSel },
+      { id: 'paste', label: 'Paste', accel: 'CmdOrCtrl+V' },
+      { separator: true },
+      { id: 'find', label: 'Find…', accel: 'CmdOrCtrl+F' },
+      { id: 'all', label: 'Select All' },
+      { id: 'select-cmd', label: 'Select Command Output', enabled: hasMarks },
+      { id: 'clear', label: 'Clear Terminal' },
+      { separator: true },
+      { id: 'split-h', label: 'Split Right' },
+      { id: 'split-v', label: 'Split Down' },
+      { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', enabled: canZoom },
+      { separator: true },
+      { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T' },
+      { id: 'close', label: canZoom ? 'Close Pane' : 'Close Tab', accel: 'CmdOrCtrl+W' }
+    ])
+
+    if (this.disposed) return
+    if (id === 'copy') this.copySelection()
+    else if (id === 'paste') void api.clipboard.read().then((t) => this.pasteText(t))
+    else if (id === 'find') this.host.onOpenSearch()
+    else if (id === 'all') this.xterm.selectAll()
+    else if (id === 'select-cmd') this.selectCommand()
+    else if (id === 'clear') this.clear()
+    else if (id === 'split-h') this.host.onSplit('horizontal')
+    else if (id === 'split-v') this.host.onSplit('vertical')
+    else if (id === 'zoom') this.host.onToggleZoom()
+    else if (id === 'new') this.host.onNewTab()
+    else if (id === 'close') this.host.onClosePane(this)
+
+    if (id !== 'find' && id !== 'close') this.focus()
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+
+    this.resizeObserver.disconnect()
+    window.clearTimeout(this.resizeTimer)
+    this.clearIdleAttentionTimer()
+    if (this.progressClearTimer) window.clearTimeout(this.progressClearTimer)
+    if (this.bellFlashTimer) window.clearTimeout(this.bellFlashTimer)
+
+    this.clearJump()
+    for (const m of this.marks) {
+      m.deco?.dispose()
+      m.marker.dispose()
+    }
+    this.marks = []
+    this.run.start?.dispose()
+    this.run.promptEnd?.dispose()
+    this.run = {}
+    this.osc99Pending.clear()
+
+    for (const d of this.disposables) d.dispose()
+    this.disposables = []
+
+    this.disableLigatures()
+    try {
+      this.webglAddon?.dispose()
+    } catch {
+      // Ignore disposal error.
+    }
+    this.webglAddon = null
+
+    if (this.info && this.status !== 'exited') {
+      api.term.kill(this.info.id)
+    }
+
+    this.xterm.dispose()
+    this.el.remove()
+  }
+}

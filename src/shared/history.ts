@@ -56,7 +56,7 @@ export function unescapeCommandLine(s: string): string {
 const SECRET_PATTERNS: RegExp[] = [
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, // AWS access key id
   /\bgh[pousr]_[A-Za-z0-9]{36,}\b/g, // GitHub tokens
-  /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,
   /\bglpat-[A-Za-z0-9_-]{20,}\b/g, // GitLab
   /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, // Slack
   /\b[rs]k_live_[A-Za-z0-9]{20,}\b/g, // Stripe
@@ -66,15 +66,19 @@ const SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\b(?:eyJ[A-Za-z0-9_-]{10,}\.){2}[A-Za-z0-9_-]{10,}\b/g // JWTs
 ]
+// Bearer tokens (e.g. `Authorization: Bearer <secret>` or standalone `Bearer <secret>`).
+const SECRET_BEARER = /(\bBearer\s+)(["']?)([^\s"']{4,})\2/gi
 // key=value and --password value forms, where only the value is hidden.
+// Excludes `pwd` (so `pwd /tmp` is untouched) and requires `=` or `:` for `auth`/`authorization`.
 const SECRET_ASSIGN =
-  /((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth)[\w-]*\s*(?:=|:|\s)\s*)(["']?)([^\s"']{4,})\2/gi
+  /((?:(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w-]*\s*(?:=|:|\s)\s*|\b(?:authorization|auth)\s*(?:=|:)\s*)(?:(?:Bearer|Basic)\s+)?)(["']?)([^\s"']{4,})\2/gi
 
 export const REDACTED = '‹redacted›'
 
 export function redact(text: string): string {
   let out = text
   for (const re of SECRET_PATTERNS) out = out.replace(re, REDACTED)
+  out = out.replace(SECRET_BEARER, (_m, key: string, q: string) => `${key}${q}${REDACTED}${q}`)
   out = out.replace(SECRET_ASSIGN, (_m, key: string, q: string) => `${key}${q}${REDACTED}${q}`)
   return out
 }

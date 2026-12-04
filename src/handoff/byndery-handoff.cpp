@@ -415,23 +415,26 @@ static bool serverIsSameUser(HANDLE pipe) {
   }
   if (theirs) CloseHandle(theirs);
   if (ours) CloseHandle(ours);
-  AllowSetForegroundWindow(pid);
+  if (same) AllowSetForegroundWindow(pid);
   CloseHandle(process);
   return same;
 }
 
 static HANDLE tryConnect(const std::wstring& name) {
-  HANDLE pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-  if (pipe == INVALID_HANDLE_VALUE) {
-    if (GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(name.c_str(), 2000);
-    return nullptr;
+  for (int attempt = 0; attempt < 8; attempt++) {
+    HANDLE pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+    if (pipe != INVALID_HANDLE_VALUE) {
+      if (!serverIsSameUser(pipe)) {
+        CloseHandle(pipe);
+        return nullptr;
+      }
+      return pipe;
+    }
+    if (GetLastError() != ERROR_PIPE_BUSY) return nullptr;
+    if (!WaitNamedPipeW(name.c_str(), 2000) && GetLastError() != ERROR_SEM_TIMEOUT) return nullptr;
   }
-  if (!serverIsSameUser(pipe)) {
-    CloseHandle(pipe);
-    return nullptr;
-  }
-  return pipe;
+  return nullptr;
 }
 
 static bool launchByndery() {

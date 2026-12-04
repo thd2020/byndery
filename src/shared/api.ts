@@ -1,22 +1,21 @@
-// The contract between the renderer and the main process. The preload script
-// exposes an object of type `Bridge` as `window.byndery`.
+// The contract between the renderer and the Rust backend (src-tauri).
 
 import type { MsysMounts } from './paths'
 import type { CommandRecord, HistoryEntry, HistoryQuery } from './history'
-import type { SettingsState } from './settings'
+import type { LayoutMode, SettingsState, WindowMaterial } from './settings'
+import type { MirrorProbeResult, PackProgressEvent, PackStatus } from './packs'
+import type { ColorScheme } from './schemes'
 
 export interface TermInfo {
   id: number
   shell: string
-  /** The profile it was started from. */
+  /** The profile this terminal (and its owning window) runs. */
   profile: string
   profileName: string
   cwd: string
   integrated: boolean
   msys?: MsysMounts
-  /** The WSL distribution, for wsl.exe profiles: their paths are /mnt/c/... */
   wsl?: string
-  /** Shown on the tab instead of the folder: set for a console Windows handed to byndery. */
   title?: string
 }
 
@@ -27,7 +26,6 @@ export interface DirEntry {
   symlink: boolean
 }
 
-/** One file's state in `git status`: M modified, A added, D deleted, R renamed, U untracked, C conflicted. */
 export type GitCode = 'M' | 'A' | 'D' | 'R' | 'U' | 'C'
 
 export interface GitState {
@@ -35,9 +33,7 @@ export interface GitState {
   branch: string | null
   ahead: number
   behind: number
-  /** Absolute normalized path to status code. */
   files: Record<string, GitCode>
-  /** Ignored paths that are directories or files at the top of an ignored subtree. */
   ignored: string[]
 }
 
@@ -48,10 +44,97 @@ export interface FileChange {
 
 export interface ReadResult {
   text: string | null
-  /** Set when the file is binary or too large to open as text. */
   reason?: 'binary' | 'too-large' | 'missing'
   size: number
   mtime: number
+  bom?: boolean
+  eol?: '\n' | '\r\n' | '\r'
+}
+
+export interface SystemFont {
+  family: string
+  monospaced: boolean
+  weights: number[]
+  fromPack?: string
+}
+
+export interface DetectedIde {
+  id: string
+  name: string
+  command: string
+  family: 'vscode' | 'zed' | 'jetbrains' | 'nvim' | 'custom'
+  available: boolean
+}
+
+export interface IntegrationStatus {
+  claudeBridgePort: number | null
+  claudeClients: number
+  mcpServerPort: number | null
+  mcpToken: string | null
+  ctlSocket: string | null
+  detectedIdes: DetectedIde[]
+  explorerMenu: boolean
+  gitBashForApps: boolean
+  gitBashPath: string | null
+}
+
+export interface McpSnippet {
+  agent: string
+  label: string
+  command?: string
+  configPath?: string
+  snippet: string
+}
+
+export interface AgentDiffRequest {
+  tabName: string
+  oldFilePath: string
+  newFilePath: string
+  newFileContents: string
+  source: 'claude' | 'mcp' | 'cli'
+}
+
+export interface AgentOpenFileRequest {
+  filePath: string
+  line?: number
+  col?: number
+  preview?: boolean
+  view?: 'default' | 'markdown' | 'source' | 'visual' | 'split'
+  focus?: boolean
+  waitId?: string
+}
+
+export interface AgentNotifyEvent {
+  title: string
+  body: string
+  level: 'info' | 'attention' | 'error'
+}
+
+export interface SelectionSnapshot {
+  text: string
+  filePath: string
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+  isEmpty: boolean
+}
+
+export interface OpenEditorInfo {
+  path: string
+  label: string
+  isActive: boolean
+  isDirty: boolean
+  languageId?: string
+}
+
+export interface SessionChange {
+  path: string
+  relPath: string
+  source: 'git' | 'session' | 'both'
+  gitCode?: GitCode
+  added: number
+  removed: number
 }
 
 export interface UpdateState {
@@ -68,30 +151,44 @@ export interface UpdateState {
   error: string | null
 }
 
-/** byndery as the host for console programs started outside it (Windows 11). */
 export interface DefaultTerminalState {
-  /** This build includes byndery-handoff.exe. */
   available: boolean
-  /** Windows 11 22H2 or later. */
   supported: boolean
   enabled: boolean
-  /** Windows Terminal, which provides the console server and the COM proxy, is installed. */
   terminalProxy: boolean
   error: string | null
 }
 
-/** byndery's own MSYS2 and its links to the rest of Windows (Settings > Tools). */
-export interface ToolsStatus {
-  /** This build carries the MSYS2 archive (Windows x64). */
-  bundled: boolean
-  installed: boolean
-  healthy: boolean
-  /** Critical files that are gone. */
-  missing: string[]
-  path: string
-  /** Packages added with pacman on top of byndery's base. */
-  added: string[]
-  integration: { explorerMenu: boolean; gitBashForApps: boolean; gitBashPath: string | null; bash: string | null }
+export interface WindowLaunchSpec {
+  profileId?: string
+  cwd?: string
+  layout?: LayoutMode
+  openFile?: string
+  line?: number
+  col?: number
+  diffLeft?: string
+  diffRight?: string
+}
+
+export interface WindowBootInfo {
+  windowsBuild?: number
+  home: string
+  handoff: boolean
+  /** Locked shell profile ID for this window (rigorously one shell per window). */
+  profileId?: string
+  layout?: LayoutMode
+  openFile?: string
+  line?: number
+  col?: number
+  diffLeft?: string
+  diffRight?: string
+  waitId?: string
+}
+
+export interface WindowsTerminalImportResult {
+  schemes: ColorScheme[]
+  defaultProfileName?: string
+  sourcePath: string
 }
 
 export interface Bridge {
@@ -100,59 +197,107 @@ export interface Bridge {
     minimize(): void
     toggleMaximize(): void
     close(): void
+    newWindow(spec?: WindowLaunchSpec): Promise<void>
     setTitleBarColors(bg: string, fg: string): void
+    setTheme(theme: 'system' | 'light' | 'dark'): void
+    setEffects(material: WindowMaterial, dark: boolean): Promise<void>
+    setAlwaysOnTop(on: boolean): Promise<void>
+    setProgressBar(status: 'none' | 'normal' | 'error' | 'indeterminate' | 'paused', progress?: number): void
+    requestAttention(critical?: boolean): void
     onMaximized(cb: (max: boolean) => void): void
-    /** The page has drawn; the window shows. */
+    onFocusChange(cb: (focused: boolean) => void): void
+    onDragDrop(cb: (ev: { type: 'enter' | 'over' | 'drop' | 'leave'; paths: string[]; x: number; y: number }) => void): void
     ready(): void
   }
   workspace: {
     initial(): Promise<string>
     pick(): Promise<string | null>
-    /** Native Save As dialog; the chosen path, normalized, or null. */
+    pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>
     saveAs(defaultPath: string): Promise<string | null>
   }
   term: {
-    /** Starts a terminal from a profile, or the default profile when none is given; `run` is a first command for zsh. */
-    create(cwd: string, cols: number, rows: number, profile?: string, run?: string): Promise<TermInfo>
+    /** Starts a terminal strictly using the given profile (this window's locked profile). */
+    create(
+      cwd: string,
+      cols: number,
+      rows: number,
+      profile: string,
+      onData: (bytes: Uint8Array) => void
+    ): Promise<TermInfo>
     write(id: number, data: string): void
     ack(id: number, chars: number): void
-    resize(id: number, cols: number, rows: number): void
+    resize(id: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): void
     kill(id: number): void
-    onData(cb: (id: number, data: string) => void): void
     onExit(cb: (id: number, code: number) => void): void
-    /** Shows a handed-over console in this window; null when it is gone or already shown. */
-    attach(id: number, cols: number, rows: number): Promise<TermInfo | null>
-    /** Says this window can take consoles, and returns the ones waiting for a window. */
+    attach(id: number, cols: number, rows: number, onData: (bytes: Uint8Array) => void): Promise<TermInfo | null>
     handoffs(): Promise<number[]>
-    /** A console Windows handed to byndery, for this window to attach. */
     onHandoff(cb: (id: number) => void): void
   }
   fs: {
     list(dir: string): Promise<DirEntry[]>
     read(path: string): Promise<ReadResult>
-    write(path: string, text: string): Promise<number>
+    write(path: string, text: string, opts?: { bom?: boolean; eol?: '\n' | '\r\n' | '\r' }): Promise<number>
+    saveAsset(docPath: string, bytes: Uint8Array, suggestedName: string, assetDirPattern: string): Promise<string>
+    exportFile(defaultPath: string, content: string): Promise<string | null>
     stat(path: string): Promise<{ dir: boolean; size: number; mtime: number } | null>
     watch(root: string): Promise<void>
     onChange(cb: (changes: FileChange[]) => void): void
     reveal(path: string): void
     openExternal(path: string): void
-    /** Drive roots on Windows (C:/, D:/), or "/" elsewhere. */
     drives(): Promise<string[]>
-    /** Files under root whose relative path matches, for quick open. Capped and ignore-aware. */
     find(root: string): Promise<string[]>
     rename(from: string, to: string): Promise<void>
     trash(path: string): Promise<void>
     create(path: string, dir: boolean): Promise<void>
-    /** Absolute path of a file dropped from the operating system. */
-    pathForFile(file: File): string
+    /** Snapshot baseline helpers for Agent Changes review. */
+    captureBaseline(path: string, text: string): Promise<void>
+    getBaseline(path: string): Promise<string | null>
+    listSessionChanges(root: string): Promise<SessionChange[]>
+    resetBaselines(root: string): Promise<void>
   }
   git: {
     status(root: string): Promise<GitState>
     show(path: string): Promise<string | null>
+    stageFile(path: string): Promise<void>
+    revertFile(path: string): Promise<void>
+  }
+  fonts: {
+    list(): Promise<SystemFont[]>
+  }
+  packs: {
+    list(): Promise<PackStatus[]>
+    install(id: string, onProgress: (ev: PackProgressEvent) => void): Promise<PackStatus>
+    repair(id: string, onProgress: (ev: PackProgressEvent) => void): Promise<PackStatus>
+    uninstall(id: string): Promise<PackStatus>
+    cancel(id: string): Promise<void>
+    addCustom(source: string): Promise<PackStatus>
+    removeCustom(id: string): Promise<void>
+    probeMirrors(): Promise<MirrorProbeResult[]>
+  }
+  editors: {
+    detect(): Promise<DetectedIde[]>
+    openIn(ideId: string, workspace: string, file: string, line?: number, col?: number): Promise<void>
+  }
+  integrations: {
+    status(): Promise<IntegrationStatus>
+    snippets(): Promise<McpSnippet[]>
+    updateWorkspace(root: string): Promise<void>
+    reportSelection(sel: SelectionSnapshot | null): void
+    reportEditors(tabs: OpenEditorInfo[]): void
+    sendAtMention(filePath: string, lineStart?: number, lineEnd?: number): Promise<boolean>
+    resolveDiff(tabName: string, decision: 'accept' | 'reject' | 'closed', finalContents?: string): Promise<void>
+    completeWait(waitId: string): void
+    onOpenFile(cb: (req: AgentOpenFileRequest) => void): void
+    onOpenDiff(cb: (req: AgentDiffRequest) => void): void
+    onCloseDiff(cb: (tabName: string | null) => void): void
+    onSetLayout(cb: (layout: LayoutMode) => void): void
+    onNotify(cb: (ev: AgentNotifyEvent) => void): void
+    onStatusChange(cb: (status: IntegrationStatus) => void): void
   }
   clipboard: {
     write(text: string): void
     read(): Promise<string>
+    readImagePng(): Promise<Uint8Array | null>
   }
   history: {
     record(r: CommandRecord): void
@@ -163,13 +308,10 @@ export interface Bridge {
   }
   settings: {
     get(): Promise<SettingsState>
-    /** Sets one value in the user's settings.json, by key path. */
     set(path: string[], value: unknown): Promise<SettingsState>
-    /** Removes a value from the user's layer, so the inherited one applies again. */
     reset(path: string[]): Promise<SettingsState>
+    importWindowsTerminal(): Promise<WindowsTerminalImportResult | null>
     onChange(cb: (s: SettingsState) => void): void
-    /** Which system the byndery prompt would run a line in, and the rule behind it. */
-    explain(line: string): Promise<{ system: string; reason: string } | null>
   }
   updates: {
     get(): Promise<UpdateState>
@@ -182,26 +324,16 @@ export interface Bridge {
     get(): Promise<DefaultTerminalState>
     set(enabled: boolean): Promise<DefaultTerminalState>
   }
-  tools: {
-    status(): Promise<ToolsStatus>
-    /** Unpacks byndery's base again over its MSYS2: restores damaged files, keeps added packages. */
-    repair(): Promise<ToolsStatus>
-    onProgress(cb: (fraction: number) => void): void
-  }
-  /** A URL the page can load a local file from (images in rendered Markdown). */
   fileUrl(path: string): string
   menu(items: MenuItem[]): Promise<string | null>
-  /** Native message box; resolves to the index of the button pressed. */
   confirm(message: string, detail: string, buttons: string[]): Promise<number>
   devtools(): void
-  /** handoff: Windows started this copy to show a console (byndery-handoff.exe passes --handoff). */
-  sys: { windowsBuild?: number; home: string; handoff: boolean }
+  sys: WindowBootInfo
 }
 
 export interface MenuItem {
   id?: string
   label?: string
-  /** Shown beside the label, in Electron accelerator syntax, e.g. "CmdOrCtrl+C". */
   accel?: string
   enabled?: boolean
   separator?: boolean

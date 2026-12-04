@@ -2,84 +2,169 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>byndery</title>
     <link rel="stylesheet" href="./src/styles.css" />
   </head>
-  <body>
+  <body data-layout="workspace" data-companion-pane="files">
     <header id="titlebar" data-tauri-drag-region>
-      <button id="ws-button" class="tb-item" title="Open folder (Ctrl+O)">
-        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M8.6 3.5 6.2 20.5h2.7L11.3 3.5z" fill="var(--logo-stem)" />
-          <path d="M10.6 11.2c1.2-1.4 3-2.2 4.8-2 2.4.3 4.1 2.5 3.7 5-.4 2.6-2.8 4.6-5.5 4.4l-1.6-.2.4-2.4 1.5.2c1.5.1 2.7-.9 2.9-2.3.2-1.3-.7-2.4-1.9-2.6-1-.1-2 .3-2.7 1z" fill="none" stroke="var(--accent)" stroke-width="1.4" />
-        </svg>
-        <span id="ws-name"></span>
-      </button>
-      <span id="branch" class="tb-meta" hidden></span>
-      <button id="search-button" class="tb-search" title="Go to file (Ctrl+P)">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" /><path d="m10.2 10.2 3.3 3.3" /></svg>
-        <span>Go to file</span>
-        <kbd>Ctrl P</kbd>
-      </button>
-      <span class="tb-fill" data-tauri-drag-region></span>
-      <div id="caption" hidden>
-        <button id="cap-min" class="cap-btn" title="Minimize" tabindex="-1">
-          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+      <div class="tb-left" data-tauri-drag-region>
+        <button id="ws-button" type="button" class="tb-item" title="Open folder">
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8.6 3.5 6.2 20.5h2.7L11.3 3.5z" fill="var(--logo-stem)" />
+            <path
+              d="M10.6 11.2c1.2-1.4 3-2.2 4.8-2 2.4.3 4.1 2.5 3.7 5-.4 2.6-2.8 4.6-5.5 4.4l-1.6-.2.4-2.4 1.5.2c1.5.1 2.7-.9 2.9-2.3.2-1.3-.7-2.4-1.9-2.6-1-.1-2 .3-2.7 1z"
+              fill="none"
+              stroke="var(--accent)"
+              stroke-width="1.5"
+            />
+          </svg>
+          <span id="ws-name"></span>
         </button>
-        <button id="cap-max" class="cap-btn" title="Maximize" tabindex="-1">
-          <svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg>
+        <button id="profile-pill" type="button" class="tb-pill tb-profile" title="Window shell profile" hidden></button>
+        <button id="branch" type="button" class="tb-pill tb-branch" title="Git branch — open Changes" hidden></button>
+      </div>
+
+      <div class="tb-center" data-tauri-drag-region>
+        <button id="search-button" type="button" class="tb-search" title="Go to file">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.3" />
+            <path d="m10.4 10.4 3.1 3.1" />
+          </svg>
+          <span class="tb-search-label">Go to file</span>
+          <kbd id="search-kbd"></kbd>
         </button>
-        <button id="cap-close" class="cap-btn close" title="Close" tabindex="-1">
-          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m1.5 1.5 7 7m0-7-7 7" /></svg>
-        </button>
+      </div>
+
+      <div class="tb-right" data-tauri-drag-region>
+        <div id="layout-switcher" class="tb-segment" role="group" aria-label="Layout mode">
+          <button type="button" class="tb-seg-btn" data-layout="workspace" aria-pressed="true" aria-label="Workspace layout"></button>
+          <button type="button" class="tb-seg-btn" data-layout="terminal" aria-pressed="false" aria-label="Terminal layout"></button>
+          <button type="button" class="tb-seg-btn" data-layout="reader" aria-pressed="false" aria-label="Reader layout"></button>
+          <button type="button" class="tb-seg-btn" data-layout="companion" aria-pressed="false" aria-label="Companion layout"></button>
+        </div>
+        <button id="pin-button" type="button" class="icon-btn tb-action" aria-pressed="false" aria-label="Always on top" title="Always on top"></button>
+        <button id="sidebar-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle sidebar" title="Toggle sidebar"></button>
+        <button id="settings-button" type="button" class="icon-btn tb-action" aria-label="Settings" title="Settings"></button>
+        <div id="caption" hidden>
+          <button id="cap-min" type="button" class="cap-btn" title="Minimize" aria-label="Minimize" tabindex="-1">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+          </button>
+          <button id="cap-max" type="button" class="cap-btn" title="Maximize" aria-label="Maximize" tabindex="-1">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg>
+          </button>
+          <button id="cap-close" type="button" class="cap-btn close" title="Close" aria-label="Close" tabindex="-1">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m1.5 1.5 7 7m0-7-7 7" /></svg>
+          </button>
+        </div>
       </div>
     </header>
 
-    <main id="layout">
-      <aside id="sidebar">
-        <div class="pane-head" id="tree-head">
-          <button id="tree-up" class="icon-btn" title="Parent folder (Alt+Up)">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9" /><path d="M4.5 7 8 3.5 11.5 7" /></svg>
-          </button>
-          <nav id="tree-path" class="crumbs" aria-label="Folder"></nav>
-          <button id="follow-button" class="icon-btn" title="Sync with terminal" aria-pressed="false">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 7A5.2 5.2 0 0 1 12 4.3" /><path d="M12.6 1.9v2.7H9.9" /><path d="M13.2 9A5.2 5.2 0 0 1 4 11.7" /><path d="M3.4 14.1v-2.7h2.7" /></svg>
-          </button>
-          <button id="collapse-button" class="icon-btn" title="Collapse folders">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 9.5 8 6l4 3.5" /></svg>
-          </button>
-        </div>
-        <div id="tree" tabindex="0" role="tree" aria-label="Files"></div>
-      </aside>
-      <div class="sash" data-sash="sidebar"></div>
+    <nav id="companion-bar" aria-label="Companion view switcher">
+      <button type="button" class="comp-tab active" data-companion="files" aria-pressed="true">Files</button>
+      <button type="button" class="comp-tab" data-companion="changes" aria-pressed="false">
+        <span>Changes</span>
+        <span id="companion-changes-badge" class="sb-badge" hidden>0</span>
+      </button>
+      <button type="button" class="comp-tab" data-companion="editor" aria-pressed="false">
+        <span>Editor</span>
+        <span id="companion-editor-dot" class="comp-dot" hidden></span>
+      </button>
+    </nav>
 
-      <section id="terminals">
-        <div class="pane-head" id="term-tabs">
-          <div class="tabs"></div>
-          <button id="new-term" class="icon-btn" title="New terminal (Ctrl+T)">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>
-          </button>
-          <button id="new-term-menu" class="icon-btn" title="Profiles">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
-          </button>
+    <main id="layout">
+      <aside id="sidebar" data-tab="files">
+        <div class="sidebar-head">
+          <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+            <button id="sb-tab-files" type="button" class="sb-tab active" role="tab" aria-selected="true">Files</button>
+            <button id="sb-tab-changes" type="button" class="sb-tab" role="tab" aria-selected="false">
+              <span>Changes</span>
+              <span id="sb-changes-badge" class="sb-badge" hidden>0</span>
+            </button>
+          </div>
+          <div id="sb-files-actions" class="sidebar-actions">
+            <button id="sb-new-file" type="button" class="icon-btn" title="New file" aria-label="New file"></button>
+            <button id="sb-new-folder" type="button" class="icon-btn" title="New folder" aria-label="New folder"></button>
+            <button id="sb-refresh" type="button" class="icon-btn" title="Refresh files" aria-label="Refresh files"></button>
+            <button id="sb-collapse" type="button" class="icon-btn" title="Collapse all folders" aria-label="Collapse all folders"></button>
+          </div>
+          <div id="sb-changes-actions" class="sidebar-actions" hidden>
+            <button id="sb-changes-refresh" type="button" class="icon-btn" title="Refresh changes" aria-label="Refresh changes"></button>
+            <button id="sb-reset-baseline" type="button" class="icon-btn" title="Reset agent baseline" aria-label="Reset agent baseline"></button>
+          </div>
         </div>
+
+        <div id="sidebar-files-pane" class="sidebar-pane">
+          <div class="pane-head tree-nav" id="tree-head">
+            <button id="tree-up" type="button" class="icon-btn" title="Parent folder (Alt+↑)" aria-label="Parent folder">
+              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 12.5v-9" />
+                <path d="M4.5 7 8 3.5 11.5 7" />
+              </svg>
+            </button>
+            <nav id="tree-path" class="crumbs" aria-label="Folder"></nav>
+            <button id="follow-button" type="button" class="icon-btn" title="Sync with terminal folder" aria-label="Sync with terminal folder" aria-pressed="false">
+              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M12.5 6.5A4.7 4.7 0 0 0 4 5.2M3.5 9.5A4.7 4.7 0 0 0 12 10.8" />
+                <path d="M12.8 3.8v2.9H10M3.2 12.2V9.3H6" />
+              </svg>
+            </button>
+          </div>
+          <div id="tree" tabindex="0" role="tree" aria-label="Files"></div>
+        </div>
+
+        <div id="sidebar-changes-pane" class="sidebar-pane" hidden>
+          <div class="changes-bar">
+            <span id="changes-summary" class="changes-summary">0 files</span>
+            <button id="changes-reset-inline" type="button" class="text-btn" title="Mark current file contents as the new agent baseline">Reset baseline</button>
+          </div>
+          <div id="changes-list" role="list" aria-label="Changed files"></div>
+        </div>
+      </aside>
+      <div class="sash" data-sash="sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+
+      <section id="terminals" aria-label="Terminals">
+        <div class="pane-head" id="term-tabs"></div>
         <div id="term-host"></div>
       </section>
-      <div class="sash" data-sash="editor"></div>
+      <div class="sash" data-sash="editor" role="separator" aria-orientation="vertical" aria-label="Resize editor"></div>
 
-      <section id="editor" hidden>
+      <section id="editor" aria-label="Editor" hidden>
         <div class="pane-head" id="editor-tabs">
-          <div class="tabs"></div>
-          <button id="md-toggle" class="text-btn" title="Toggle Markdown source (Ctrl+E)" hidden>Source</button>
+          <div class="tabs" role="tablist" aria-label="Open files"></div>
+          <div id="editor-toolbar" class="editor-toolbar"></div>
         </div>
-        <div id="editor-notice" hidden></div>
-        <div id="editor-host"></div>
-        <div id="editor-empty" hidden></div>
+        <div id="editor-body" class="editor-body">
+          <div id="editor-host"></div>
+          <aside id="editor-rail" class="editor-rail" aria-label="Document outline" hidden></aside>
+        </div>
       </section>
     </main>
 
+    <footer id="statusbar" role="contentinfo" aria-label="Status bar"></footer>
+
+    <div id="palette-backdrop" class="modal-backdrop" hidden></div>
     <div id="palette" hidden>
-      <input id="palette-input" spellcheck="false" autocomplete="off" />
+      <div class="palette-input-wrap">
+        <svg class="ic palette-ic" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.3" />
+          <path d="m10.4 10.4 3.1 3.1" />
+        </svg>
+        <input id="palette-input" spellcheck="false" autocomplete="off" />
+        <div class="palette-modes">
+          <button type="button" class="pal-mode-btn active" data-palette-prefix="" aria-pressed="true">Files</button>
+          <button type="button" class="pal-mode-btn" data-palette-prefix=">" aria-pressed="false">&gt; Cmd</button>
+          <button type="button" class="pal-mode-btn" data-palette-prefix=":" aria-pressed="false">: Line</button>
+        </div>
+      </div>
       <ul id="palette-list" role="listbox"></ul>
+      <div class="palette-foot">
+        <span><kbd>↑↓</kbd> Navigate</span>
+        <span><kbd>Enter</kbd> Open</span>
+        <span><kbd>&gt;</kbd> Commands</span>
+        <span><kbd>:</kbd> Line</span>
+        <span><kbd>Esc</kbd> Close</span>
+      </div>
     </div>
 
     <script type="module" src="./src/main.ts"></script>

@@ -1,12 +1,14 @@
 import type { HistoryEntry, HistoryScope } from '../../shared/history'
 import { basename } from '../../shared/paths'
 import { api, h } from './bridge'
+import { svgIcon } from './icons'
+import { showToast } from './toast'
 
 const SCOPES: { id: HistoryScope; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'workspace', label: 'This workspace' },
-  { id: 'folder', label: 'This folder' },
-  { id: 'session', label: 'This terminal' }
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'folder', label: 'Folder' },
+  { id: 'session', label: 'Terminal' }
 ]
 
 export interface HistoryTarget {
@@ -18,46 +20,112 @@ export interface HistoryTarget {
 }
 
 /**
- * The command memory, searched from one panel. Ctrl+K opens it; Ctrl+R
- * stays with the shell's own reverse search. Typing searches commands and
- * their output; Ctrl+K again moves between everything, this workspace, this
- * folder and this terminal. As in Atuin's shipped config,
- * Enter runs the command and Tab puts it on the prompt to edit.
+ * Command memory search dialog with scope filters, Failed-only chip, ARIA
+ * combobox/listbox semantics, focus trap, and copyable output preview.
  */
 export class HistoryPanel {
+  private backdrop = h('div', 'modal-backdrop')
   private el = h('div', 'history')
   private input = h('input', 'history-input')
   private scopeEl = h('div', 'history-scopes')
+  private failedBtn = h('button', 'history-scope history-failed', 'Failed only')
   private list = h('ul', 'history-list')
   private preview = h('pre', 'history-output')
   private meta = h('div', 'history-meta')
+  private copyCmdBtn = h('button', 'text-btn history-copy')
+  private copyOutBtn = h('button', 'text-btn history-copy')
+  private truncBanner = h('div', 'history-truncated', 'Output was truncated to fit the command history size limit.')
+
   private entries: HistoryEntry[] = []
   private index = 0
   private scope: HistoryScope = 'all'
+  private failedOnly = false
+  private currentOutput = ''
   private target: HistoryTarget | null = null
   private restoreFocus: HTMLElement | null = null
   private seq = 0
   private previewSeq = 0
 
   constructor() {
+    this.backdrop.hidden = true
     this.el.hidden = true
     this.el.setAttribute('role', 'dialog')
+    this.el.setAttribute('aria-modal', 'true')
     this.el.setAttribute('aria-label', 'Command history')
-    // Keys typed here are the panel's own; the window's shortcuts stay out.
     this.el.dataset.ownKeys = ''
-    this.input.placeholder = 'Search commands and output'
-    this.input.spellcheck = false
-    const head = h('div', 'history-head')
-    head.append(this.input, this.scopeEl)
-    const body = h('div', 'history-body')
-    const right = h('div', 'history-right')
-    right.append(this.meta, this.preview)
-    body.append(this.list, right)
-    this.el.append(head, body)
-    document.body.append(this.el)
 
+    this.input.placeholder = 'Search commands and output…'
+    this.input.spellcheck = false
+    this.input.setAttribute('role', 'combobox')
+    this.input.setAttribute('aria-autocomplete', 'list')
+    this.input.setAttribute('aria-controls', 'history-list')
+    this.input.setAttribute('aria-expanded', 'true')
+
+    this.list.id = 'history-list'
+    this.list.setAttribute('role', 'listbox')
+    this.list.setAttribute('aria-label', 'Matching commands')
+
+    this.failedBtn.type = 'button'
+    this.failedBtn.title = 'Show failed commands only (Alt+F)'
+    this.failedBtn.setAttribute('aria-pressed', 'false')
+    this.failedBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      this.toggleFailedOnly()
+    })
+
+    const filters = h('div', 'history-filters')
+    filters.append(this.scopeEl, h('span', 'history-sep'), this.failedBtn)
+
+    const head = h('div', 'history-head')
+    head.append(svgIcon('clock', 'history-search-ic'), this.input, filters)
+
+    this.copyCmdBtn.type = 'button'
+    this.copyCmdBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy cmd'))
+    this.copyCmdBtn.title = 'Copy command to clipboard'
+    this.copyCmdBtn.addEventListener('click', () => {
+      const e = this.entries[this.index]
+      if (!e) return
+      api.clipboard.write(e.command)
+      showToast('Copied command', 'info', { durationMs: 1600 })
+    })
+
+    this.copyOutBtn.type = 'button'
+    this.copyOutBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy output'))
+    this.copyOutBtn.title = 'Copy command output to clipboard'
+    this.copyOutBtn.addEventListener('click', () => {
+      if (!this.currentOutput) return
+      api.clipboard.write(this.currentOutput)
+      showToast('Copied output', 'info', { durationMs: 1600 })
+    })
+
+    const metaRow = h('div', 'history-meta-bar')
+    const metaActions = h('div', 'history-meta-actions')
+    metaActions.append(this.copyCmdBtn, this.copyOutBtn)
+    metaRow.append(this.meta, metaActions)
+
+    this.truncBanner.hidden = true
+
+    const right = h('div', 'history-right')
+    right.append(metaRow, this.truncBanner, this.preview)
+
+    const body = h('div', 'history-body')
+    body.append(this.list, right)
+
+    const foot = h('div', 'history-foot')
+    foot.innerHTML =
+      '<span><kbd>Enter</kbd> Run</span>' +
+      '<span><kbd>Tab</kbd> Edit at prompt</span>' +
+      '<span><kbd>Ctrl+K</kbd> Scope</span>' +
+      '<span><kbd>Alt+F</kbd> Failed only</span>' +
+      '<span><kbd>Shift+Del</kbd> Forget</span>' +
+      '<span><kbd>Esc</kbd> Close</span>'
+
+    this.el.append(head, body, foot)
+    document.body.append(this.backdrop, this.el)
+
+    this.backdrop.addEventListener('mousedown', () => this.close())
     this.input.addEventListener('input', () => void this.refresh())
-    this.input.addEventListener('keydown', (e) => this.onKey(e))
+    this.el.addEventListener('keydown', (e) => this.onKey(e))
     this.list.addEventListener('mousedown', (e) => {
       const li = (e.target as HTMLElement).closest('li')
       if (!li?.dataset.i) return
@@ -65,9 +133,6 @@ export class HistoryPanel {
       this.select(Number(li.dataset.i))
     })
     this.list.addEventListener('dblclick', () => this.accept(false))
-    document.addEventListener('mousedown', (e) => {
-      if (!this.el.hidden && !this.el.contains(e.target as Node)) this.close()
-    })
   }
 
   get isOpen(): boolean {
@@ -77,6 +142,7 @@ export class HistoryPanel {
   async open(target: HistoryTarget, initial = ''): Promise<void> {
     this.target = target
     if (!this.isOpen) this.restoreFocus = document.activeElement as HTMLElement | null
+    this.backdrop.hidden = false
     this.el.hidden = false
     this.input.value = initial
     this.input.focus()
@@ -87,13 +153,23 @@ export class HistoryPanel {
   close(restore = true): void {
     if (this.el.hidden) return
     this.el.hidden = true
+    this.backdrop.hidden = true
+    this.input.removeAttribute('aria-activedescendant')
     if (restore) this.restoreFocus?.focus()
+  }
+
+  private toggleFailedOnly(): void {
+    this.failedOnly = !this.failedOnly
+    this.failedBtn.setAttribute('aria-pressed', String(this.failedOnly))
+    this.failedBtn.classList.toggle('active', this.failedOnly)
+    void this.refresh()
   }
 
   private renderScopes(): void {
     this.scopeEl.replaceChildren(
       ...SCOPES.map((s) => {
         const b = h('button', 'history-scope', s.label)
+        b.type = 'button'
         b.setAttribute('aria-pressed', String(s.id === this.scope))
         b.addEventListener('mousedown', (e) => {
           e.preventDefault()
@@ -104,18 +180,27 @@ export class HistoryPanel {
         return b
       })
     )
+    this.failedBtn.setAttribute('aria-pressed', String(this.failedOnly))
+    this.failedBtn.classList.toggle('active', this.failedOnly)
   }
 
   private async refresh(): Promise<void> {
     const seq = ++this.seq
-    const rows = await api.history.search({
-      text: this.input.value,
-      scope: this.scope,
-      cwd: this.target?.cwd,
-      root: this.target?.root,
-      session: this.target?.session,
-      limit: 200
-    })
+    let rows: HistoryEntry[] = []
+    try {
+      rows = await api.history.search({
+        text: this.input.value,
+        scope: this.scope,
+        cwd: this.target?.cwd,
+        root: this.target?.root,
+        session: this.target?.session,
+        failedOnly: this.failedOnly || undefined,
+        limit: 200
+      })
+    } catch (err) {
+      showToast('Could not search command history', 'error', { detail: String(err) })
+      return
+    }
     if (seq !== this.seq) return
     this.entries = rows
     this.index = 0
@@ -125,11 +210,28 @@ export class HistoryPanel {
 
   private renderList(): void {
     const frag = document.createDocumentFragment()
-    if (!this.entries.length) frag.append(h('li', 'empty', this.input.value ? 'No matches' : 'No commands yet'))
+    if (!this.entries.length) {
+      const msg = this.failedOnly
+        ? 'No failed commands match'
+        : this.input.value
+          ? 'No matching commands'
+          : 'No commands recorded yet'
+      const empty = h('li', 'empty', msg)
+      empty.setAttribute('role', 'option')
+      empty.setAttribute('aria-disabled', 'true')
+      frag.append(empty)
+      this.input.removeAttribute('aria-activedescendant')
+      this.list.replaceChildren(frag)
+      return
+    }
     this.entries.forEach((e, i) => {
       const li = h('li')
+      li.id = `history-opt-${i}`
       li.dataset.i = String(i)
-      if (i === this.index) li.classList.add('active')
+      li.setAttribute('role', 'option')
+      const active = i === this.index
+      li.setAttribute('aria-selected', String(active))
+      if (active) li.classList.add('active')
       const mark = h('span', `history-mark ${e.exit == null ? '' : e.exit === 0 ? 'ok' : 'fail'}`)
       const cmd = h('span', 'history-cmd', e.command.split('\n')[0])
       const when = h('span', 'history-when', ago(e.startedAt))
@@ -137,12 +239,18 @@ export class HistoryPanel {
       frag.append(li)
     })
     this.list.replaceChildren(frag)
+    this.input.setAttribute('aria-activedescendant', `history-opt-${this.index}`)
   }
 
   private select(i: number): void {
     if (!this.entries.length) return
     this.index = (i + this.entries.length) % this.entries.length
-    for (const li of this.list.children) li.classList.toggle('active', Number((li as HTMLElement).dataset.i) === this.index)
+    for (const li of this.list.children) {
+      const isAct = Number((li as HTMLElement).dataset.i) === this.index
+      li.classList.toggle('active', isAct)
+      li.setAttribute('aria-selected', String(isAct))
+    }
+    this.input.setAttribute('aria-activedescendant', `history-opt-${this.index}`)
     this.list.children[this.index]?.scrollIntoView({ block: 'nearest' })
     void this.showPreview()
   }
@@ -150,53 +258,98 @@ export class HistoryPanel {
   private async showPreview(): Promise<void> {
     const e = this.entries[this.index]
     const seq = ++this.previewSeq
+    this.currentOutput = ''
+    this.truncBanner.hidden = true
     if (!e) {
       this.meta.replaceChildren()
       this.preview.textContent = ''
+      this.copyCmdBtn.disabled = true
+      this.copyOutBtn.disabled = true
       return
     }
-    const parts = [
-      e.cwd ? basename(e.cwd) || e.cwd : null,
-      e.exit == null ? null : e.exit === 0 ? 'exit 0' : `exit ${e.exit}`,
-      e.durationMs >= 1000 ? `${(e.durationMs / 1000).toFixed(1)} s` : null,
-      new Date(e.startedAt || 0).toLocaleString()
-    ].filter(Boolean) as string[]
-    this.meta.replaceChildren(...parts.map((p) => h('span', '', p)))
+    this.copyCmdBtn.disabled = false
+    this.copyOutBtn.disabled = true
+
+    const chips: HTMLElement[] = []
+    if (e.cwd) chips.push(h('span', 'history-chip', basename(e.cwd) || e.cwd))
+    if (e.exit != null) {
+      chips.push(h('span', `history-chip ${e.exit === 0 ? 'ok' : 'fail'}`, `exit ${e.exit}`))
+    }
+    if (e.durationMs >= 1000) chips.push(h('span', 'history-chip', `${(e.durationMs / 1000).toFixed(1)}s`))
+    if (e.startedAt) chips.push(h('span', 'history-chip', new Date(e.startedAt).toLocaleString()))
+    this.meta.replaceChildren(...chips)
     this.meta.title = e.cwd
-    const out = e.outputBytes ? await api.history.output(e.id) : null
+
+    const out = e.outputBytes ? await api.history.output(e.id).catch(() => null) : null
     if (seq !== this.previewSeq) return
-    this.preview.textContent = out?.text ?? ''
-    this.preview.classList.toggle('none', !out?.text)
-    if (!out?.text) this.preview.textContent = e.session === 'imported' ? 'Imported from shell history' : 'No output'
+    const text = out?.text ?? ''
+    this.currentOutput = text
+    this.copyOutBtn.disabled = !text
+    this.truncBanner.hidden = !out?.truncated
+    this.preview.classList.toggle('none', !text)
+    this.preview.textContent = text || (e.session === 'imported' ? 'Imported from shell history' : 'No captured output')
   }
 
   private onKey(e: KeyboardEvent): void {
     const mod = e.ctrlKey || e.metaKey
     if (e.key === 'Escape') {
       e.preventDefault()
+      e.stopPropagation()
       this.close()
-    } else if (e.key === 'ArrowDown' || (mod && e.key === 'n')) {
+      return
+    }
+    if (e.altKey && e.code === 'KeyF') {
       e.preventDefault()
-      this.select(this.index + 1)
-    } else if (e.key === 'ArrowUp' || (mod && e.key === 'p')) {
-      e.preventDefault()
-      this.select(this.index - 1)
-    } else if (mod && e.code === 'KeyK') {
+      this.toggleFailedOnly()
+      return
+    }
+    if (mod && e.code === 'KeyK') {
       e.preventDefault()
       const i = SCOPES.findIndex((s) => s.id === this.scope)
       this.scope = SCOPES[(i + 1) % SCOPES.length].id
       this.renderScopes()
       void this.refresh()
-    } else if (e.key === 'Enter') {
+      return
+    }
+    if (e.key === 'ArrowDown' || (mod && e.key === 'n')) {
+      e.preventDefault()
+      this.select(this.index + 1)
+      return
+    }
+    if (e.key === 'ArrowUp' || (mod && e.key === 'p')) {
+      e.preventDefault()
+      this.select(this.index - 1)
+      return
+    }
+    if (e.key === 'Enter' && document.activeElement === this.input) {
       e.preventDefault()
       this.accept(true)
-    } else if (e.key === 'Tab') {
+      return
+    }
+    if (e.key === 'Tab' && document.activeElement === this.input && !e.shiftKey) {
       e.preventDefault()
       this.accept(false)
-    } else if (e.key === 'Delete' && e.shiftKey) {
+      return
+    }
+    if (e.key === 'Tab') {
+      // Focus trap for non-input controls inside the modal.
+      const focusables = [...this.el.querySelectorAll<HTMLElement>('input, button:not([hidden]):not(:disabled)')]
+      if (!focusables.length) return
+      e.preventDefault()
+      const idx = focusables.indexOf(document.activeElement as HTMLElement)
+      const next = focusables[(idx + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length]
+      next.focus()
+      return
+    }
+    if (e.key === 'Delete' && e.shiftKey) {
       e.preventDefault()
       const entry = this.entries[this.index]
-      if (entry) void api.history.remove(entry.id).then(() => this.refresh())
+      if (entry) {
+        void api.history
+          .remove(entry.id)
+          .then(() => this.refresh())
+          .catch((err) => showToast('Could not remove command', 'error', { detail: String(err) }))
+      }
     }
   }
 
@@ -213,8 +366,8 @@ function ago(t: number): string {
   if (!t || t < 1e11) return ''
   const s = Math.max(0, (Date.now() - t) / 1000)
   if (s < 60) return 'now'
-  if (s < 3600) return `${Math.floor(s / 60)} min`
-  if (s < 86400) return `${Math.floor(s / 3600)} h`
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d`
   return new Date(t).toLocaleDateString()
 }
