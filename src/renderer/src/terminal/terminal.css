@@ -1,0 +1,720 @@
+/* Terminal workspace: tab bar, progress rings, status dots, binary-tree split
+   panes, draggable sashes, per-profile backgrounds, dimming, and Find pill. */
+
+/* ── Tab Bar & Actions ────────────────────────────────────────────────────── */
+
+.term-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.term-tabbar.single-hidden {
+  display: none;
+}
+
+.term-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  height: 100%;
+}
+
+.term-tabs-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.term-new-group {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: 2px;
+  border-radius: var(--radius);
+}
+
+.term-new-btn {
+  border-top-right-radius: 3px;
+  border-bottom-right-radius: 3px;
+}
+
+.term-profile-menu-btn {
+  width: 18px;
+  border-top-left-radius: 3px;
+  border-bottom-left-radius: 3px;
+}
+
+.term-profile-menu-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.term-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.term-pane-actions .icon-btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* ── Individual Terminal Tabs ─────────────────────────────────────────────── */
+
+.term-tab {
+  position: relative;
+  overflow: hidden;
+  padding: 0 4px 0 8px;
+  gap: 6px;
+}
+
+:root[data-density='compact'] .term-tab {
+  height: 22px;
+  font-size: 12px;
+  padding: 0 4px 0 7px;
+}
+
+.term-tab .term-split-badge {
+  flex: 0 0 auto;
+  font: 600 10px/1 var(--font-mono);
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.term-tab.active .term-split-badge {
+  background: var(--accent-soft, var(--accent-weak));
+  color: var(--accent-text, var(--accent));
+}
+
+/* ── Status Dots ──────────────────────────────────────────────────────────── */
+
+.term-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: transparent;
+  border: 1.2px solid var(--text-3);
+  opacity: 0.45;
+  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease), opacity var(--quick) var(--ease);
+}
+
+.term-status-dot.status-busy {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 1;
+}
+
+.term-status-dot.status-attention {
+  background: var(--warn);
+  border-color: var(--warn);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 28%, transparent);
+  animation: term-attention-pulse 1.8s ease-in-out infinite;
+}
+
+.term-status-dot.status-failed {
+  background: var(--danger);
+  border-color: var(--danger);
+  opacity: 1;
+}
+
+.term-status-dot.status-exited {
+  background: var(--text-3);
+  border-color: var(--text-3);
+  opacity: 0.7;
+}
+
+@keyframes term-attention-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.88);
+  }
+}
+
+/* ── OSC 9;4 Progress Ring & Bottom Bar on Tab ────────────────────────────── */
+
+.term-progress-ring {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  transform: rotate(-90deg);
+}
+
+.term-progress-ring .ring-track {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.8;
+}
+
+.term-progress-ring .ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 140ms var(--ease);
+}
+
+.term-progress-ring.state-error .ring-fill {
+  stroke: var(--danger);
+}
+
+.term-progress-ring.state-paused .ring-fill {
+  stroke: var(--warn);
+}
+
+.term-progress-ring.state-indeterminate {
+  animation: term-ring-spin 0.9s linear infinite;
+}
+
+@keyframes term-ring-spin {
+  to {
+    transform: rotate(270deg);
+  }
+}
+
+.term-tab-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+}
+
+.term-tab-progress::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--progress, 0%);
+  background: var(--accent);
+  transition: width 140ms var(--ease);
+}
+
+.term-tab-progress.state-error::after {
+  background: var(--danger);
+}
+
+.term-tab-progress.state-paused::after {
+  background: var(--warn);
+}
+
+.term-tab-progress.state-indeterminate::after {
+  width: 38%;
+  animation: term-bar-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes term-bar-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+/* ── Terminal Host, Views & Split Tree ────────────────────────────────────── */
+
+.term-host-root {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.term-views {
+  position: absolute;
+  inset: 0;
+  transition: opacity 150ms var(--ease);
+}
+
+.term-host-root.window-unfocused .term-views {
+  opacity: calc(1 - var(--win-unfocused-dim, 0));
+}
+
+.term-tab-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.term-tab-view.active {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.term-split {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.term-split-h {
+  flex-direction: row;
+}
+
+.term-split-v {
+  flex-direction: column;
+}
+
+.term-pane-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Zero-reparenting pane zoom: hides sibling splits/panes while preserving WebGL contexts. */
+.term-tab-view.zoomed .term-split:not(.zoom-path),
+.term-tab-view.zoomed .term-pane-slot:not(.zoom-target),
+.term-tab-view.zoomed .term-sash {
+  display: none;
+}
+
+.term-tab-view.zoomed .term-split.zoom-path,
+.term-tab-view.zoomed .term-pane-slot.zoom-target {
+  flex: 1 1 100% !important;
+}
+
+/* ── Split Sashes ─────────────────────────────────────────────────────────── */
+
+.term-sash {
+  position: relative;
+  flex: 0 0 1px;
+  background: var(--line);
+  z-index: 6;
+  transition: background var(--quick) var(--ease);
+}
+
+.term-sash-h {
+  width: 1px;
+  cursor: col-resize;
+}
+
+.term-sash-v {
+  height: 1px;
+  cursor: row-resize;
+}
+
+.term-sash::after {
+  content: '';
+  position: absolute;
+}
+
+.term-sash-h::after {
+  inset: 0 -4px;
+  cursor: col-resize;
+}
+
+.term-sash-v::after {
+  inset: -4px 0;
+  cursor: row-resize;
+}
+
+.term-sash:hover,
+.term-sash.dragging {
+  background: var(--accent);
+}
+
+/* ── Single Terminal Pane & Visual Layers ─────────────────────────────────── */
+
+.term-pane {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.term-tab-view.has-splits:not(.zoomed) .term-pane.focused::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.term-bg-floor {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--term-solid-bg, var(--bg-pane));
+}
+
+.term-bg-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+}
+
+.term-xterm-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  transition: opacity 140ms var(--ease);
+}
+
+/* Padding belongs on .xterm (not its wrapper) so FitAddon subtracts it cleanly. */
+.term-pane .xterm {
+  height: 100%;
+  padding: var(--term-pad, 10px) var(--term-pad, 10px) 0 var(--term-pad-left, 16px);
+  background: var(--term-bg, transparent);
+}
+
+.term-pane .xterm .xterm-viewport {
+  background-color: var(--term-bg, transparent) !important;
+  scrollbar-width: none;
+}
+
+.term-pane.opaque-surface .xterm,
+.term-pane.opaque-surface .xterm .xterm-viewport {
+  background-color: var(--term-solid-bg, var(--bg-pane)) !important;
+}
+
+/* Clean opacity dimming for unfocused split panes (crisp in both Light and Dark themes). */
+.term-dim-veil {
+  display: none;
+}
+
+.term-tab-view.has-splits:not(.zoomed) .term-pane:not(.active) .term-viewport,
+.term-pane.unfocused-split .term-viewport {
+  opacity: calc(1 - var(--unfocused-dim, 0.16));
+}
+
+/* Visual bell overlay. */
+.term-bell-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.term-bell-flash.flash {
+  animation: term-bell-pulse 230ms var(--ease);
+}
+
+@keyframes term-bell-pulse {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Drop highlight when dragging files from OS or file tree. */
+.term-pane.drop-target::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  z-index: 9;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+}
+
+/* OSC 133 command prompt gutter marks & jump focus outline. */
+.term-pane .cmd-mark {
+  pointer-events: none;
+}
+
+.term-pane .cmd-mark::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 25%;
+  height: 50%;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--text-3);
+  opacity: 0.55;
+}
+
+.term-pane .cmd-mark.ok::before {
+  background: var(--accent);
+  opacity: 0.85;
+}
+
+.term-pane .cmd-mark.fail::before {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.term-pane .xterm .xterm-decoration-container {
+  overflow: visible;
+}
+
+.term-pane .cmd-focus {
+  pointer-events: none;
+  background: var(--accent-soft, var(--accent-weak));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* ── Floating Terminal Find Bar ───────────────────────────────────────────── */
+
+.term-search-bar {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 24;
+  width: fit-content;
+  max-width: min(312px, calc(100% - 20px));
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px 3px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-raised) 96%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
+  animation: term-search-in 120ms var(--ease);
+}
+
+@keyframes term-search-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.term-search-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 78px;
+}
+
+.term-search-ic {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.term-search-input {
+  flex: 1 1 auto;
+  min-width: 58px;
+  width: 122px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 12px/1 var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.term-search-input::placeholder {
+  color: var(--text-3);
+}
+
+.term-search-input.invalid {
+  color: var(--danger);
+}
+
+.term-search-count {
+  flex: 0 0 auto;
+  font: 11px/1 var(--font-mono);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.term-search-count.empty {
+  color: var(--danger);
+}
+
+.term-search-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
+
+.term-search-toggle {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font: 600 11px/1 var(--font-mono);
+  color: var(--text-3);
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.term-search-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.term-search-toggle[aria-pressed='true'] {
+  background: var(--accent-soft, var(--accent-weak));
+  color: var(--accent-text, var(--accent));
+}
+
+.term-search-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--text-2);
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.term-search-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.term-search-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.term-search-next svg {
+  transform: rotate(180deg);
+}
+
+/* ── Profile Switcher Popover (One-Shell-Per-Window) ──────────────────────── */
+
+.term-profile-popover {
+  position: fixed;
+  z-index: 80;
+  min-width: 248px;
+  max-width: 320px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  animation: term-popover-in 110ms var(--ease);
+}
+
+@keyframes term-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.term-profile-section {
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.01em;
+}
+
+.term-profile-sep {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--line);
+}
+
+.term-profile-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text);
+  text-align: left;
+  transition: background var(--quick) var(--ease);
+}
+
+.term-profile-item:hover,
+.term-profile-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.term-profile-item.is-current {
+  font-weight: 500;
+}
+
+.term-profile-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.term-profile-ic {
+  width: 15px;
+  height: 15px;
+  color: var(--text-2);
+  flex: 0 0 auto;
+}
+
+.term-profile-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.term-profile-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.term-profile-cue.current {
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: var(--accent-soft, var(--accent-weak));
+  color: var(--accent-text, var(--accent));
+  font-weight: 500;
+}
+
+.term-profile-arrow {
+  width: 12px;
+  height: 12px;
+}
