@@ -1,6 +1,6 @@
 // Builds byndery-handoff.exe, the COM class that lets Windows hand console
 // programs to byndery (src/handoff/byndery-handoff.cpp), into build/handoff/.
-// electron-builder packages it under resources/handoff/ for Windows.
+// scripts/bundle-config.mjs includes it under handoff/ in the Tauri Windows bundle.
 //
 //   node scripts/build-handoff.mjs [--arch x64|arm64]
 //
