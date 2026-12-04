@@ -9,20 +9,16 @@ use tauri::{AppHandle, Manager};
 /// The folders byndery uses on this machine.
 #[derive(Clone, Debug)]
 pub struct Dirs {
-    /// Settings, history and window state. The same folder Electron builds used
-    /// (%APPDATA%\byndery), so 0.0.1 settings and history carry over.
+    /// Settings, history and window state (%APPDATA%\byndery on Windows).
     pub data: PathBuf,
-    /// Large per-machine files: the MSYS2 tree on Windows.
+    /// Large per-machine files: optional packs (MSYS2, prompts, fonts, CLI tools).
     pub local: PathBuf,
     /// byndery's shell integration scripts.
     pub integration: PathBuf,
-    /// Bundled shell resources: Powerlevel10k, plugins, gitstatusd, and on
-    /// Windows the MSYS2 archive.
+    /// Optional vendor resources in development or custom builds.
     pub vendor: PathBuf,
     /// Helper programs shipped beside the app (byndery-handoff.exe).
     pub helpers: PathBuf,
-    /// Scratch space for the shells, cleared at each start.
-    pub temp: PathBuf,
 }
 
 impl Dirs {
@@ -45,15 +41,20 @@ impl Dirs {
         let integration = pick("shell", repo.join("resources").join("shell"));
         let vendor = pick("vendor", repo.join("vendor"));
         let helpers = pick("handoff", repo.join("build").join("handoff"));
-        let temp = std::env::temp_dir().join("byndery-shell");
-        let _ = std::fs::remove_dir_all(&temp);
-        let _ = std::fs::create_dir_all(&temp);
         let _ = std::fs::create_dir_all(&data);
-        Dirs { data, local, integration, vendor, helpers, temp }
+        Dirs { data, local, integration, vendor, helpers }
     }
 
-    pub fn routing_file(&self) -> PathBuf {
-        self.data.join("shell").join("routing")
+    /// Folders for headless / CLI invocations where no Tauri AppHandle exists.
+    pub fn standalone(exe_dir: &Path) -> Dirs {
+        let base = |d: Option<PathBuf>| d.unwrap_or_else(std::env::temp_dir).join("byndery");
+        Dirs {
+            data: base(dirs::config_dir()),
+            local: local_dir(),
+            integration: exe_dir.join("shell"),
+            vendor: exe_dir.join("vendor"),
+            helpers: exe_dir.join("handoff"),
+        }
     }
 
     pub fn managed_zsh(&self) -> PathBuf {
@@ -64,9 +65,94 @@ impl Dirs {
         self.data.join("shell").join("managed.sh")
     }
 
-    /// The MSYS2 tree byndery runs zsh from (Windows).
+    pub fn managed_shell_file(&self, zsh: bool) -> PathBuf {
+        if zsh {
+            self.managed_zsh()
+        } else {
+            self.managed_sh()
+        }
+    }
+
+    /// Root directory for all optional installed packs.
+    pub fn packs_dir(&self) -> PathBuf {
+        self.local.join("packs")
+    }
+
+    /// Install directory for a specific pack id.
+    pub fn pack_dir(&self, id: &str) -> PathBuf {
+        self.packs_dir().join(id)
+    }
+
+    /// Shared bin directory where CLI tool packs install executables.
+    pub fn packs_bin_dir(&self) -> PathBuf {
+        self.packs_dir().join("bin")
+    }
+
+    /// Optional MSYS2 + zsh shell environment pack directory.
+    pub fn msys_pack_dir(&self) -> PathBuf {
+        self.pack_dir("msys2-zsh")
+    }
+
+    /// Compatibility alias pointing to the MSYS2 pack directory.
+    #[allow(dead_code)]
     pub fn msys(&self) -> PathBuf {
-        self.local.join("msys64")
+        self.msys_pack_dir()
+    }
+
+    /// User-registered custom third-party pack manifests.
+    pub fn custom_packs_file(&self) -> PathBuf {
+        self.data.join("custom-packs.json")
+    }
+
+    /// Local MCP server discovery file (`{ port, token, pid, workspace }`).
+    pub fn mcp_discovery_file(&self) -> PathBuf {
+        self.data.join("mcp.json")
+    }
+
+    /// Directory where downloaded app updates are staged.
+    #[allow(dead_code)]
+    pub fn updates_dir(&self) -> PathBuf {
+        self.data.join("updates")
+    }
+
+    /// Control IPC endpoint path.
+    ///
+    /// On Unix, `$XDG_RUNTIME_DIR/byndery-ctl.sock` or `/tmp/byndery-ctl-<user>.sock`.
+    /// On Windows, a placeholder path since control IPC uses a named pipe.
+    #[allow(dead_code)]
+    pub fn ctl_socket_path(&self) -> PathBuf {
+        #[cfg(unix)]
+        {
+            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+                if !runtime.is_empty() {
+                    return PathBuf::from(runtime).join("byndery-ctl.sock");
+                }
+            }
+            let raw_user = std::env::var("USER")
+                .or_else(|_| std::env::var("LOGNAME"))
+                .unwrap_or_default();
+            let user = sanitize_user(&raw_user);
+            PathBuf::from(format!("/tmp/byndery-ctl-{user}.sock"))
+        }
+        #[cfg(not(unix))]
+        {
+            let raw_user = std::env::var("USERNAME").unwrap_or_default();
+            let user = sanitize_user(&raw_user);
+            PathBuf::from(format!(r"\\.\pipe\byndery-ctl-{user}"))
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn sanitize_user(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "user".to_string()
+    } else {
+        clean
     }
 }
 
@@ -82,9 +168,14 @@ pub fn is_windows_path(p: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
 }
 
+/// Replaces backslashes with forward slashes without otherwise rewriting the path.
+pub fn to_forward_slash(p: &str) -> String {
+    p.replace('\\', "/")
+}
+
 /// Forward slashes, upper-case drive letter, no doubled or trailing slash.
 pub fn normalize(p: &str) -> String {
-    let mut s = p.replace('\\', "/");
+    let mut s = to_forward_slash(p);
     if s.len() >= 2 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_lowercase() {
         s = s[..1].to_ascii_uppercase() + &s[1..];
     }
@@ -118,6 +209,50 @@ pub fn to_msys(p: &str) -> String {
     s
 }
 
+/// C:/Users/me -> /mnt/c/Users/me; //wsl.localhost/<distro>/x -> /x.
+#[allow(dead_code)]
+pub fn to_wsl(p: &str) -> String {
+    let s = normalize(p);
+    let lower = s.to_ascii_lowercase();
+    for prefix in ["//wsl.localhost/", "//wsl$/"] {
+        if lower.starts_with(prefix) {
+            let rest = &s[prefix.len()..];
+            return match rest.find('/') {
+                Some(idx) => rest[idx..].to_string(),
+                None => "/".to_string(),
+            };
+        }
+    }
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let rest = &s[2..];
+        let rest = if rest == "/" { "" } else { rest };
+        return format!("/mnt/{}{}", (b[0] as char).to_ascii_lowercase(), rest);
+    }
+    s
+}
+
+/// Path dialect conversion for a shell environment.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathDialect {
+    Posix,
+    Windows,
+    Msys,
+    Wsl,
+}
+
+/// Converts a canonical path into the requested shell path dialect.
+#[allow(dead_code)]
+pub fn to_dialect(p: &str, dialect: PathDialect) -> String {
+    match dialect {
+        PathDialect::Posix => normalize(p),
+        PathDialect::Windows => normalize(p).replace('/', "\\"),
+        PathDialect::Msys => to_msys(p),
+        PathDialect::Wsl => to_wsl(p),
+    }
+}
+
 /// A path from the renderer, in the platform's own form.
 pub fn native(p: &str) -> PathBuf {
     if cfg!(windows) {
@@ -135,14 +270,45 @@ pub fn home() -> String {
 mod tests {
     use super::*;
 
+    fn test_dirs() -> Dirs {
+        Dirs {
+            data: PathBuf::from("/tmp/byndery-data"),
+            local: PathBuf::from("/tmp/byndery-local"),
+            integration: PathBuf::from("/tmp/byndery-shell"),
+            vendor: PathBuf::from("/tmp/byndery-vendor"),
+            helpers: PathBuf::from("/tmp/byndery-helpers"),
+        }
+    }
+
     #[test]
     fn forms() {
         assert_eq!(normalize("c:\\Users\\me\\"), "C:/Users/me");
         assert_eq!(normalize("C:/"), "C:/");
         assert_eq!(normalize("/usr//bin/"), "/usr/bin");
         assert_eq!(normalize("\\\\wsl.localhost\\Ubuntu\\home\\"), "//wsl.localhost/Ubuntu/home");
+        assert_eq!(to_forward_slash("a\\b\\c"), "a/b/c");
         assert_eq!(to_msys("C:\\Users\\me"), "/c/Users/me");
+        assert_eq!(to_wsl("C:\\Users\\me"), "/mnt/c/Users/me");
+        assert_eq!(to_wsl("C:\\"), "/mnt/c");
+        assert_eq!(to_wsl("\\\\wsl.localhost\\Ubuntu\\home\\me"), "/home/me");
+        assert_eq!(to_dialect("C:/Users/me", PathDialect::Windows), "C:\\Users\\me");
+        assert_eq!(to_dialect("C:/Users/me", PathDialect::Msys), "/c/Users/me");
+        assert_eq!(to_dialect("C:/Users/me", PathDialect::Wsl), "/mnt/c/Users/me");
         assert!(is_windows_path("d:\\x"));
         assert!(!is_windows_path("/c/x"));
+    }
+
+    #[test]
+    fn pack_and_integration_paths() {
+        let d = test_dirs();
+        assert_eq!(d.packs_dir(), PathBuf::from("/tmp/byndery-local/packs"));
+        assert_eq!(d.pack_dir("starship"), PathBuf::from("/tmp/byndery-local/packs/starship"));
+        assert_eq!(d.packs_bin_dir(), PathBuf::from("/tmp/byndery-local/packs/bin"));
+        assert_eq!(d.msys_pack_dir(), PathBuf::from("/tmp/byndery-local/packs/msys2-zsh"));
+        assert_eq!(d.custom_packs_file(), PathBuf::from("/tmp/byndery-data/custom-packs.json"));
+        assert_eq!(d.mcp_discovery_file(), PathBuf::from("/tmp/byndery-data/mcp.json"));
+        assert_eq!(d.managed_shell_file(true), PathBuf::from("/tmp/byndery-data/shell/managed.zsh"));
+        assert_eq!(d.managed_shell_file(false), PathBuf::from("/tmp/byndery-data/shell/managed.sh"));
+        assert!(d.ctl_socket_path().to_string_lossy().contains("byndery-ctl"));
     }
 }

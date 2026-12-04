@@ -2,9 +2,8 @@
 
 //! byndery as the default terminal on Windows 11. byndery-handoff.exe
 //! (src/handoff) is the COM class Windows hands consoles to; it passes each
-//! one here over \\.\pipe\byndery-handoff-<user>. The wire format is in
-//! src/shared/handoff.ts: one JSON line, then frames of a type byte, a
-//! little-endian u32 length and the payload.
+//! one here over \\.\pipe\byndery-handoff-<user>. The wire format is one JSON
+//! line, then frames of a type byte, a little-endian u32 length and the payload.
 
 use crate::paths::Dirs;
 use serde_json::{json, Value};
@@ -14,10 +13,14 @@ pub const FRAME_EXIT: u8 = 2;
 pub const FRAME_RESIZE: u8 = 2;
 pub const FRAME_CLOSE: u8 = 3;
 
+/// Maximum permitted payload size for a single handoff frame (16 MiB).
+pub const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub title: String,
     pub program: String,
+    pub cwd: Option<String>,
     pub pid: u64,
     pub cols: u16,
     pub rows: u16,
@@ -29,9 +32,15 @@ pub fn parse_header(line: &str) -> Option<Header> {
     if v["version"] != json!(1) {
         return None;
     }
+    let cwd = v["cwd"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::paths::normalize);
     Some(Header {
         title: v["title"].as_str().unwrap_or("").into(),
         program: v["program"].as_str().unwrap_or("").into(),
+        cwd,
         pid: v["pid"].as_u64().unwrap_or(0),
         cols: v["cols"].as_u64().unwrap_or(0) as u16,
         rows: v["rows"].as_u64().unwrap_or(0) as u16,
@@ -61,33 +70,70 @@ pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Splits a byte stream back into frames, however the chunks fall.
+/// Enforces [`MAX_FRAME_SIZE`] and uses a cursor offset to avoid per-frame `Vec::drain`.
 #[derive(Default)]
 pub struct FrameReader {
     buf: Vec<u8>,
+    pos: usize,
+    failed: bool,
 }
 
 impl FrameReader {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    /// Pushes `chunk` and extracts all complete frames, returning an error if a
+    /// frame header declares a payload larger than [`MAX_FRAME_SIZE`].
+    pub fn try_push(&mut self, chunk: &[u8]) -> Result<Vec<(u8, Vec<u8>)>, String> {
+        if self.failed {
+            return Err("handoff frame reader already failed".into());
+        }
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while self.buf.len() >= 5 {
-            let size = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-            if self.buf.len() < 5 + size {
+        while self.buf.len() - self.pos >= 5 {
+            let p = self.pos;
+            let size = u32::from_le_bytes([
+                self.buf[p + 1],
+                self.buf[p + 2],
+                self.buf[p + 3],
+                self.buf[p + 4],
+            ]) as usize;
+            if size > MAX_FRAME_SIZE {
+                self.buf.clear();
+                self.pos = 0;
+                self.failed = true;
+                return Err(format!("handoff frame size {size} exceeds limit {MAX_FRAME_SIZE}"));
+            }
+            if self.buf.len() - self.pos < 5 + size {
                 break;
             }
-            let kind = self.buf[0];
-            let payload = self.buf[5..5 + size].to_vec();
-            self.buf.drain(..5 + size);
+            let kind = self.buf[p];
+            let payload = self.buf[p + 5..p + 5 + size].to_vec();
+            self.pos += 5 + size;
             out.push((kind, payload));
         }
-        out
+        // Compact once per push rather than on every frame.
+        if self.pos == self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
+        } else if self.pos >= 64 * 1024 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        Ok(out)
+    }
+
+    /// Convenience wrapper over [`Self::try_push`] that returns an empty vector on frame-limit error.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<(u8, Vec<u8>)> {
+        self.try_push(chunk).unwrap_or_default()
+    }
+
+    pub fn is_err(&self) -> bool {
+        self.failed
     }
 }
 
 #[cfg(windows)]
 pub mod server {
     use super::*;
-    use crate::pty::{Proc, Sessions, Utf8Stream};
+    use crate::pty::{Proc, Sessions};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use tokio::sync::mpsc;
@@ -105,9 +151,10 @@ pub mod server {
         fn write(&self, data: &[u8]) {
             let _ = self.tx.send(frame(FRAME_DATA, data));
         }
-        fn resize(&self, cols: u16, rows: u16) {
-            let mut p = cols.to_le_bytes().to_vec();
-            p.extend_from_slice(&rows.to_le_bytes());
+        fn resize(&self, cols: u16, rows: u16, _pixel_width: u16, _pixel_height: u16) {
+            let mut p = [0u8; 4];
+            p[..2].copy_from_slice(&cols.to_le_bytes());
+            p[2..4].copy_from_slice(&rows.to_le_bytes());
             let _ = self.tx.send(frame(FRAME_RESIZE, &p));
         }
         fn kill(&self) {
@@ -115,12 +162,17 @@ pub mod server {
         }
     }
 
-    /// Listens for consoles; `on_console` gets each one's session id and header.
-    pub fn start(sessions: Sessions, on_console: impl Fn(u32, Header) + Send + Sync + Clone + 'static) {
+    /// Listens for consoles; `on_console` gets each one's session id and full `Header`
+    /// (`program`, `title`, `cwd`, `cols`, `rows`) for strict one-shell-per-window routing.
+    pub fn start(
+        sessions: Sessions,
+        on_console: impl Fn(u32, Header) + Send + Sync + Clone + 'static,
+    ) {
         tauri::async_runtime::spawn(async move {
             loop {
-                // Only one byndery process can own the pipe; the others try again later.
-                let server = match ServerOptions::new().first_pipe_instance(true).create(pipe_name()) {
+                // Only one byndery process can own the pipe; others retry if it exits.
+                let server = match ServerOptions::new().first_pipe_instance(true).create(pipe_name())
+                {
                     Ok(s) => s,
                     Err(_) => {
                         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -132,7 +184,11 @@ pub mod server {
         });
     }
 
-    async fn accept_loop(mut server: NamedPipeServer, sessions: Sessions, on_console: impl Fn(u32, Header) + Send + Sync + Clone + 'static) {
+    async fn accept_loop(
+        mut server: NamedPipeServer,
+        sessions: Sessions,
+        on_console: impl Fn(u32, Header) + Send + Sync + Clone + 'static,
+    ) {
         loop {
             if server.connect().await.is_err() {
                 return;
@@ -146,7 +202,37 @@ pub mod server {
         }
     }
 
-    async fn serve(pipe: NamedPipeServer, sessions: Sessions, on_console: impl Fn(u32, Header) + Send + Sync + 'static) {
+    async fn dispatch_frames(
+        frames: Vec<(u8, Vec<u8>)>,
+        id: Option<u32>,
+        sessions: &Sessions,
+        code: &mut i32,
+    ) {
+        for (kind, payload) in frames {
+            if kind == FRAME_DATA {
+                // Hidden consoles run without a tab; drop their output.
+                if let Some(id) = id {
+                    // Fast inline path with zero spawn_blocking overhead and zero UTF-8 re-encoding.
+                    // Falls back to spawn_blocking only under renderer backpressure (> HIGH_WATER).
+                    if !sessions.try_output_bytes(id, &payload) {
+                        let s = sessions.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            s.output_bytes(id, &payload);
+                        })
+                        .await;
+                    }
+                }
+            } else if kind == FRAME_EXIT && payload.len() >= 4 {
+                *code = i32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+            }
+        }
+    }
+
+    async fn serve(
+        pipe: NamedPipeServer,
+        sessions: Sessions,
+        on_console: impl Fn(u32, Header) + Send + Sync + 'static,
+    ) {
         let (mut rd, mut wr) = tokio::io::split(pipe);
         let mut head = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -172,44 +258,55 @@ pub mod server {
                 }
             }
         });
+
         let hidden = header.hidden;
         let id = if hidden {
             None
         } else {
-            let label = label(&header);
+            let tab_label = label(&header);
+            let cwd = header.cwd.clone().unwrap_or_else(crate::paths::home);
             let info = json!({
                 "shell": if header.program.is_empty() { "console".to_string() } else { header.program.clone() },
-                "profile": "", "profileName": label, "cwd": crate::paths::home(), "integrated": false, "title": label
+                "profile": "",
+                "profileName": tab_label,
+                "cwd": cwd,
+                "integrated": false,
+                "title": tab_label
             });
             let cols = if header.cols > 1 { header.cols } else { 120 };
             let rows = if header.rows > 0 { header.rows } else { 30 };
-            let (id, slot, _) = sessions.add(None, info, cols, rows);
+            let (id, slot, _) = sessions.add(None, None, info, cols, rows, 0, 0);
             slot.fill(Box::new(Handed { tx: tx.clone() }));
             on_console(id, header);
             Some(id)
         };
+
         let mut reader = FrameReader::default();
-        let mut utf8 = Utf8Stream::default();
         let mut code = 1i32;
-        let mut pending = rest;
-        loop {
-            for (kind, payload) in reader.push(&pending) {
-                if kind == FRAME_DATA {
-                    // A console started hidden runs without a tab; its output goes nowhere.
+
+        // Process any bytes that arrived right after the header line before entering the read loop.
+        if !rest.is_empty() {
+            match reader.try_push(&rest) {
+                Ok(frames) => dispatch_frames(frames, id, &sessions, &mut code).await,
+                Err(_) => {
                     if let Some(id) = id {
-                        let text = utf8.push(&payload);
-                        let s = sessions.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || s.output(id, &text)).await;
+                        sessions.exited(id, code);
                     }
-                } else if kind == FRAME_EXIT && payload.len() >= 4 {
-                    code = i32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    return;
                 }
             }
+        }
+
+        loop {
             let Ok(n) = rd.read(&mut buf).await else { break };
             if n == 0 {
                 break;
             }
-            pending = buf[..n].to_vec();
+            // Pass `&buf[..n]` directly to FrameReader without an extra `to_vec()` copy.
+            match reader.try_push(&buf[..n]) {
+                Ok(frames) => dispatch_frames(frames, id, &sessions, &mut code).await,
+                Err(_) => break,
+            }
         }
         if let Some(id) = id {
             sessions.exited(id, code);
@@ -233,14 +330,29 @@ fn run_helper(dirs: &Dirs, arg: &str) -> Option<(i32, String)> {
 }
 
 pub fn state(dirs: &Dirs) -> Value {
-    let unavailable = json!({ "available": false, "supported": false, "enabled": false, "terminalProxy": false, "error": null });
+    let unavailable = json!({
+        "available": false,
+        "supported": false,
+        "enabled": false,
+        "terminalProxy": false,
+        "error": null
+    });
     let Some((code, out)) = run_helper(dirs, "--status") else { return unavailable };
     match serde_json::from_str::<Value>(&out) {
         Ok(s) if code == 0 => json!({
-            "available": true, "supported": s["supported"] == json!(true), "enabled": s["enabled"] == json!(true),
-            "terminalProxy": s["terminalProxy"] == json!(true), "error": null
+            "available": true,
+            "supported": s["supported"] == json!(true),
+            "enabled": s["enabled"] == json!(true),
+            "terminalProxy": s["terminalProxy"] == json!(true),
+            "error": null
         }),
-        _ => json!({ "available": true, "supported": false, "enabled": false, "terminalProxy": false, "error": "Could not read the default terminal setting." }),
+        _ => json!({
+            "available": true,
+            "supported": false,
+            "enabled": false,
+            "terminalProxy": false,
+            "error": "Could not read the default terminal setting."
+        }),
     }
 }
 
@@ -249,7 +361,11 @@ pub fn set(dirs: &Dirs, enabled: bool) -> Value {
     let mut s = state(dirs);
     if let Some((code, out)) = res {
         if code != 0 {
-            s["error"] = json!(if out.is_empty() { "Could not change the default terminal.".to_string() } else { out });
+            s["error"] = json!(if out.is_empty() {
+                "Could not change the default terminal.".to_string()
+            } else {
+                out
+            });
         }
     }
     s
@@ -274,6 +390,7 @@ mod tests {
             for c in stream.chunks(size) {
                 got.extend(r.push(c));
             }
+            assert!(!r.is_err());
             assert_eq!(got.len(), 2);
             assert_eq!(got[0].1, "héllo".as_bytes());
             assert_eq!(i32::from_le_bytes(got[1].1.clone().try_into().unwrap()), -1073741510);
@@ -282,9 +399,34 @@ mod tests {
 
     #[test]
     fn header() {
-        let h = parse_header(r#"{"version":1,"title":"C:\\Windows\\System32\\cmd.exe","program":"cmd.exe","pid":42,"cols":120,"rows":30,"hidden":false}"#).unwrap();
+        let h = parse_header(
+            r#"{"version":1,"title":"C:\\Windows\\System32\\cmd.exe","program":"cmd.exe","pid":42,"cols":120,"rows":30,"hidden":false}"#,
+        )
+        .unwrap();
         assert_eq!(label(&h), "cmd.exe");
-        assert_eq!(label(&Header { title: "Windows PowerShell".into(), ..h.clone() }), "Windows PowerShell");
+        assert_eq!(h.cwd, None);
+        assert_eq!(
+            label(&Header { title: "Windows PowerShell".into(), ..h.clone() }),
+            "Windows PowerShell"
+        );
+        let h_cwd = parse_header(
+            r#"{"version":1,"title":"pwsh","program":"pwsh.exe","cwd":"c:\\Users\\me\\","pid":99,"cols":100,"rows":25,"hidden":false}"#,
+        )
+        .unwrap();
+        assert_eq!(h_cwd.cwd.as_deref(), Some("C:/Users/me"));
         assert!(parse_header(r#"{"version":2}"#).is_none());
+    }
+
+    #[test]
+    fn max_frame_size_rejected() {
+        let mut r = FrameReader::default();
+        let oversized = (MAX_FRAME_SIZE as u32) + 1;
+        let mut header_bytes = vec![FRAME_DATA];
+        header_bytes.extend_from_slice(&oversized.to_le_bytes());
+        let err = r.try_push(&header_bytes).unwrap_err();
+        assert!(err.contains("exceeds limit"));
+        assert!(r.is_err());
+        // Subsequent pushes also error cleanly.
+        assert!(r.try_push(&frame(FRAME_DATA, b"hi")).is_err());
     }
 }

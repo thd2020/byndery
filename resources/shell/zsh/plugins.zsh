@@ -4,8 +4,7 @@
 # loaded it (or a plugin that does the same job).
 #
 # Load order matters: zsh-completions must be on fpath before compinit (see
-# defaults.zsh), and syntax highlighting goes last so it wraps every widget,
-# byndery's line router included.
+# defaults.zsh), and syntax highlighting goes last so it wraps every widget.
 
 [[ -n $BYNDERY_ZSH_PLUGINS && -d $BYNDERY_ZSH_PLUGINS ]] || return 0
 () {

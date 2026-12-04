@@ -1,12 +1,6 @@
-# byndery's MSYS2 on Windows: a command that no system knows can be
-# installed on the spot. The router hands a line nobody knows to zsh, so
-# zsh's own command_not_found_handler is where the offer is made.
-#
-# Settings > Shell > "Offer to install missing commands" turns it off
-# (BYNDERY_OFFER_INSTALL=0, from the managed file).
+# Optional MSYS2 pack helper: offer to install a missing command via pacman.
+# Controlled by BYNDERY_OFFER_INSTALL=0 when disabled.
 
-# The package that provides a command: an MSYS package of the same name,
-# then the UCRT64 build, then pacman's file list when it has been fetched.
 __byndery_pkg_for() {
   local c=$1 p
   for p in $c mingw-w64-ucrt-x86_64-$c; do
@@ -22,7 +16,7 @@ __byndery_pkg_for() {
 command_not_found_handler() {
   local cmd=$1
   print -ru2 -- "zsh: command not found: $cmd"
-  [[ ${BYNDERY_OFFER_INSTALL:-1} == 1 && -t 0 && -t 2 ]] || return 127
+  [[ ${BYNDERY_OFFER_INSTALL:-0} == 1 && -t 0 && -t 2 ]] || return 127
   (( $+commands[pacman] )) || return 127
   local pkg
   pkg=$(__byndery_pkg_for $cmd) || return 127
@@ -31,8 +25,8 @@ command_not_found_handler() {
   read -k1 answer
   print -u2
   [[ $answer == [yY] ]] || return 127
-  # -Sy fetches the package lists first; byndery's copy may be old.
-  pacman -Sy --needed --noconfirm -- $pkg || return 127
+  # Avoid partial upgrades (`pacman -Sy <pkg>`); install against the synced DB.
+  pacman -S --needed --noconfirm -- $pkg || return 127
   rehash
   "$@"
 }
