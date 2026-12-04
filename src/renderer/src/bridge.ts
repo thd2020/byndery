@@ -1,161 +1,285 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { readImage, readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { message, open, save } from '@tauri-apps/plugin-dialog'
 import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
-import type { Bridge } from '../../shared/api'
+import type { Bridge, WindowBootInfo } from '../../shared/api'
 import { capOutput, outputAllowed, redact, shouldRemember } from '../../shared/history'
-
-/**
- * The renderer's way to the backend: the `Bridge` interface from
- * src/shared/api.ts over Tauri commands (src-tauri/src/lib.rs) and events.
- * The backend puts the platform and a few facts in window.__BYNDERY__
- * before the page loads.
- */
+import type { PackProgressEvent } from '../../shared/packs'
 
 declare global {
   interface Window {
-    __BYNDERY__: { platform: NodeJS.Platform; sys: { windowsBuild?: number; home: string; handoff: boolean } }
+    __BYNDERY__?: { platform: NodeJS.Platform; sys: WindowBootInfo }
+    __TAURI_INTERNALS__?: unknown
   }
 }
 
-const boot = window.__BYNDERY__ ?? { platform: 'linux' as NodeJS.Platform, sys: { home: '/', handoff: false } }
-const me = getCurrentWebviewWindow()
-const on = <T>(event: string, cb: (payload: T) => void): void => void me.listen<T>(event, (e) => cb(e.payload))
+const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+const boot = (typeof window !== 'undefined' && window.__BYNDERY__) || {
+  platform: 'linux' as NodeJS.Platform,
+  sys: { home: '/home/user', handoff: false } as WindowBootInfo
+}
 const native = (p: string): string => (boot.platform === 'win32' ? p.replace(/\//g, '\\') : p)
 
-// Links open in the user's browser, never inside the app.
-window.open = ((url?: string | URL) => {
-  const u = String(url ?? '')
-  if (/^https?:/i.test(u)) void openUrl(u)
-  return null
-}) as typeof window.open
+function toUint8(payload: unknown): Uint8Array {
+  if (payload instanceof Uint8Array) return payload
+  if (payload instanceof ArrayBuffer) return new Uint8Array(payload)
+  if (Array.isArray(payload)) return new Uint8Array(payload)
+  if (typeof payload === 'string') return new TextEncoder().encode(payload)
+  return new Uint8Array(0)
+}
 
-export const api: Bridge = {
-  platform: boot.platform,
-  sys: { ...boot.sys, windowsBuild: boot.sys.windowsBuild ?? undefined },
-  win: {
-    minimize: () => void invoke('win_minimize'),
-    toggleMaximize: () => void invoke('win_toggle_maximize'),
-    close: () => void invoke('win_close'),
-    setTitleBarColors: (bg) => void invoke('win_background', { color: bg }),
-    onMaximized: (cb) => on<boolean>('win:maximized', cb),
-    ready: () => void invoke('win_ready')
-  },
-  workspace: {
-    initial: () => invoke('ws_initial'),
-    pick: async () => {
-      const dir = await open({ directory: true })
-      if (typeof dir !== 'string') return null
-      const ws = dir.replace(/\\/g, '/')
-      void invoke('ws_save', { dir: ws })
-      return ws
+function createTauriBridge(): Bridge {
+  const me = getCurrentWebviewWindow()
+  const on = <T>(event: string, cb: (payload: T) => void): void => void me.listen<T>(event, (e) => cb(e.payload))
+
+  // Links open in the user's browser or mail client, never inside the app.
+  window.open = ((url?: string | URL) => {
+    const u = String(url ?? '')
+    if (/^(?:https?|mailto):/i.test(u)) void openUrl(u)
+    return null
+  }) as typeof window.open
+
+  return {
+    platform: boot.platform,
+    sys: { ...boot.sys, windowsBuild: boot.sys.windowsBuild ?? undefined },
+    win: {
+      minimize: () => void invoke('win_minimize'),
+      toggleMaximize: () => void invoke('win_toggle_maximize'),
+      close: () => void invoke('win_close'),
+      newWindow: (spec) => invoke('win_new', { spec: spec ?? {} }),
+      setTitleBarColors: (bg, fg) =>
+        void invoke('win_background', { color: bg, fg, translucent: bg === 'transparent' }),
+      setTheme: (theme) => void invoke('win_set_theme', { theme }),
+      setEffects: (material, dark) => invoke('win_set_effects', { material, dark }),
+      setAlwaysOnTop: (onTop) => invoke('win_set_always_on_top', { on: onTop }),
+      setProgressBar: (status, progress) => void invoke('win_set_progress_bar', { status, progress: progress ?? null }),
+      requestAttention: (critical) => void invoke('win_request_attention', { critical: !!critical }),
+      onMaximized: (cb) => on<boolean>('win:maximized', cb),
+      onFocusChange: (cb) => on<boolean>('win:focus', cb),
+      onDragDrop: (cb) => {
+        void me.onDragDropEvent((ev) => {
+          const p = ev.payload
+          const dpr = window.devicePixelRatio || 1
+          if (p.type === 'enter') cb({ type: 'enter', paths: p.paths, x: p.position.x / dpr, y: p.position.y / dpr })
+          else if (p.type === 'over') cb({ type: 'over', paths: [], x: p.position.x / dpr, y: p.position.y / dpr })
+          else if (p.type === 'drop') cb({ type: 'drop', paths: p.paths, x: p.position.x / dpr, y: p.position.y / dpr })
+          else cb({ type: 'leave', paths: [], x: 0, y: 0 })
+        })
+      },
+      ready: () => void invoke('win_ready')
     },
-    saveAs: async (defaultPath) => {
-      const p = await save({ defaultPath: native(defaultPath) })
-      return p ? p.replace(/\\/g, '/') : null
-    }
-  },
-  term: {
-    create: (cwd, cols, rows, profile, run) => invoke('term_create', { args: { cwd, cols, rows, profile, run } }),
-    write: (id, data) => void invoke('term_write', { id, data }),
-    ack: (id, n) => void invoke('term_ack', { id, n }),
-    resize: (id, cols, rows) => void invoke('term_resize', { id, cols, rows }),
-    kill: (id) => void invoke('term_kill', { id }),
-    onData: (cb) => on<[number, string]>('term:data', ([id, d]) => cb(id, d)),
-    onExit: (cb) => on<[number, number]>('term:exit', ([id, code]) => cb(id, code)),
-    attach: (id, cols, rows) => invoke('term_attach', { id, cols, rows }),
-    handoffs: () => invoke('term_handoffs'),
-    onHandoff: (cb) => on<number>('term:handoff', cb)
-  },
-  fs: {
-    list: (dir) => invoke('fs_list', { dir }),
-    read: (path) => invoke('fs_read', { path }),
-    write: (path, text) => invoke('fs_write', { path, text }),
-    stat: (path) => invoke('fs_stat', { path }),
-    watch: (root) => invoke('fs_watch', { root }),
-    onChange: (cb) => on('fs:change', cb),
-    reveal: (p) => void revealItemInDir(native(p)),
-    openExternal: (p) => void openPath(native(p)),
-    drives: () => invoke('fs_drives'),
-    find: (root) => invoke('fs_find', { root }),
-    rename: (from, to) => invoke('fs_rename', { from, to }),
-    trash: (path) => invoke('fs_trash', { path }),
-    create: (path, dir) => invoke('fs_create', { path, dir }),
-    // Files dropped from the system carry no path in a web view.
-    pathForFile: () => ''
-  },
-  git: {
-    status: (root) => invoke('git_status', { root }),
-    show: (path) => invoke('git_show', { path })
-  },
-  clipboard: {
-    write: (t) => void writeText(t),
-    read: async () => (await readText().catch(() => '')) ?? ''
-  },
-  history: {
-    // Secrets are taken out here, before anything leaves the page.
-    record: (r) => {
-      if (!shouldRemember(r.command)) return
-      const out = outputAllowed(r.command) ? capOutput(redact(r.output)) : { text: '', capped: false }
-      void invoke('history_record', {
-        record: { ...r, command: redact(r.command), output: out.text, truncated: r.truncated || out.capped }
+    workspace: {
+      initial: () => invoke('ws_initial'),
+      pick: async () => {
+        const dir = await open({ directory: true })
+        if (typeof dir !== 'string') return null
+        const ws = dir.replace(/\\/g, '/')
+        void invoke('ws_save', { dir: ws })
+        return ws
+      },
+      pickFile: async (filters) => {
+        const p = await open({ multiple: false, filters })
+        return typeof p === 'string' ? p.replace(/\\/g, '/') : null
+      },
+      saveAs: async (defaultPath) => {
+        const p = await save({ defaultPath: native(defaultPath) })
+        return p ? p.replace(/\\/g, '/') : null
+      }
+    },
+    term: {
+      create: (cwd, cols, rows, profile, onData) => {
+        const ch = new Channel<ArrayBuffer | Uint8Array | number[]>()
+        ch.onmessage = (chunk) => onData(toUint8(chunk))
+        return invoke('term_create', { args: { cwd, cols, rows, profile }, onData: ch })
+      },
+      write: (id, data) => void invoke('term_write', { id, data }),
+      ack: (id, n) => void invoke('term_ack', { id, n }),
+      resize: (id, cols, rows, pixelWidth, pixelHeight) =>
+        void invoke('term_resize', { id, cols, rows, pixelWidth: pixelWidth ?? 0, pixelHeight: pixelHeight ?? 0 }),
+      kill: (id) => void invoke('term_kill', { id }),
+      onExit: (cb) => on<[number, number]>('term:exit', ([id, code]) => cb(id, code)),
+      attach: (id, cols, rows, onData) => {
+        const ch = new Channel<ArrayBuffer | Uint8Array | number[]>()
+        ch.onmessage = (chunk) => onData(toUint8(chunk))
+        return invoke('term_attach', { id, cols, rows, onData: ch })
+      },
+      handoffs: () => invoke('term_handoffs'),
+      onHandoff: (cb) => on<number>('term:handoff', cb)
+    },
+    fs: {
+      list: (dir) => invoke('fs_list', { dir }),
+      read: (path) => invoke('fs_read', { path }),
+      write: (path, text, opts) => invoke('fs_write', { path, text, bom: opts?.bom ?? null, eol: opts?.eol ?? null }),
+      saveAsset: (docPath, bytes, suggestedName, assetDirPattern) =>
+        invoke('fs_save_asset', { docPath, bytes: Array.from(bytes), suggestedName, assetDirPattern }),
+      exportFile: async (defaultPath, content) => {
+        const p = await save({ defaultPath: native(defaultPath) })
+        if (!p) return null
+        const norm = p.replace(/\\/g, '/')
+        await invoke('fs_export_file', { path: norm, content })
+        return norm
+      },
+      stat: (path) => invoke('fs_stat', { path }),
+      watch: (root) => invoke('fs_watch', { root }),
+      onChange: (cb) => on('fs:change', cb),
+      reveal: (p) => void revealItemInDir(native(p)),
+      openExternal: (p) => void openPath(native(p)),
+      drives: () => invoke('fs_drives'),
+      find: (root) => invoke('fs_find', { root }),
+      rename: (from, to) => invoke('fs_rename', { from, to }),
+      trash: (path) => invoke('fs_trash', { path }),
+      create: (path, dir) => invoke('fs_create', { path, dir }),
+      captureBaseline: (path, text) => invoke('fs_capture_baseline', { path, text }),
+      getBaseline: (path) => invoke('fs_get_baseline', { path }),
+      listSessionChanges: (root) => invoke('fs_list_session_changes', { root }),
+      resetBaselines: (root) => invoke('fs_reset_baselines', { root })
+    },
+    git: {
+      status: (root) => invoke('git_status', { root }),
+      show: (path) => invoke('git_show', { path }),
+      stageFile: (path) => invoke('git_stage_file', { path }),
+      revertFile: (path) => invoke('git_revert_file', { path })
+    },
+    fonts: {
+      list: () => invoke('fonts_list')
+    },
+    packs: {
+      list: () => invoke('packs_list'),
+      install: (id, onProgress) => {
+        const ch = new Channel<PackProgressEvent>()
+        ch.onmessage = onProgress
+        return invoke('packs_install', { id, onProgress: ch })
+      },
+      repair: (id, onProgress) => {
+        const ch = new Channel<PackProgressEvent>()
+        ch.onmessage = onProgress
+        return invoke('packs_repair', { id, onProgress: ch })
+      },
+      uninstall: (id) => invoke('packs_uninstall', { id }),
+      cancel: (id) => invoke('packs_cancel', { id }),
+      addCustom: (source) => invoke('packs_add_custom', { source }),
+      removeCustom: (id) => invoke('packs_remove_custom', { id }),
+      probeMirrors: () => invoke('packs_probe_mirrors')
+    },
+    editors: {
+      detect: () => invoke('editors_detect'),
+      openIn: (ideId, workspace, file, line, col) =>
+        invoke('editors_open_in', { ideId, workspace, file, line: line ?? null, col: col ?? null })
+    },
+    integrations: {
+      status: () => invoke('integrations_status'),
+      snippets: () => invoke('integrations_snippets'),
+      updateWorkspace: (root) => invoke('integrations_update_workspace', { root }),
+      reportSelection: (sel) => void invoke('integrations_report_selection', { selection: sel }),
+      reportEditors: (tabs) => void invoke('integrations_report_editors', { tabs }),
+      sendAtMention: (filePath, lineStart, lineEnd) =>
+        invoke('integrations_send_at_mention', { filePath, lineStart: lineStart ?? null, lineEnd: lineEnd ?? null }),
+      resolveDiff: (tabName, decision, finalContents) =>
+        invoke('integrations_resolve_diff', { tabName, decision, finalContents: finalContents ?? null }),
+      completeWait: (waitId) => void invoke('integrations_complete_wait', { waitId }),
+      onOpenFile: (cb) => on('integration:open-file', cb),
+      onOpenDiff: (cb) => on('integration:open-diff', cb),
+      onCloseDiff: (cb) => on('integration:close-diff', cb),
+      onSetLayout: (cb) => on('integration:set-layout', cb),
+      onNotify: (cb) => on('integration:notify', cb),
+      onStatusChange: (cb) => on('integration:status', cb)
+    },
+    clipboard: {
+      write: (t) => void writeText(t),
+      read: async () => (await readText().catch(() => '')) ?? '',
+      readImagePng: async () => {
+        let img: Awaited<ReturnType<typeof readImage>> | null = null
+        try {
+          img = await readImage()
+          const rgba = await img.rgba()
+          const size = await img.size()
+          if (!rgba.length || !size.width || !size.height) return null
+          const canvas = document.createElement('canvas')
+          canvas.width = size.width
+          canvas.height = size.height
+          const ctx = canvas.getContext('2d')
+          if (!ctx) return null
+          const imageData = new ImageData(new Uint8ClampedArray(rgba), size.width, size.height)
+          ctx.putImageData(imageData, 0, 0)
+          const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'))
+          if (!blob) return null
+          return new Uint8Array(await blob.arrayBuffer())
+        } catch {
+          return null
+        } finally {
+          if (img) await img.close().catch(() => {})
+        }
+      }
+    },
+    history: {
+      record: (r) => {
+        if (!shouldRemember(r.command)) return
+        const out = outputAllowed(r.command) ? capOutput(redact(r.output)) : { text: '', capped: false }
+        void invoke('history_record', {
+          record: { ...r, command: redact(r.command), output: out.text, truncated: r.truncated || out.capped }
+        })
+      },
+      search: (query) => invoke('history_search', { query }),
+      output: (id) => invoke('history_output', { id }),
+      remove: (id) => invoke('history_remove', { id }),
+      clear: () => invoke('history_clear')
+    },
+    settings: {
+      get: () => invoke('settings_get'),
+      set: (path, value) => invoke('settings_set', { path, value }),
+      reset: (path) => invoke('settings_reset', { path }),
+      importWindowsTerminal: () => invoke('settings_import_wt'),
+      onChange: (cb) => on('settings:changed', cb)
+    },
+    updates: {
+      get: () => invoke('updates_get'),
+      check: () => invoke('updates_check'),
+      setEnabled: (enabled) => invoke('updates_set_enabled', { enabled }),
+      install: () => invoke('updates_install'),
+      onChange: (cb) => on('updates:changed', cb)
+    },
+    defaultTerminal: {
+      get: () => invoke('defterm_get'),
+      set: (enabled) => invoke('defterm_set', { enabled })
+    },
+    fileUrl: (abs) => {
+      const path = encodeURI(abs.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
+      const rooted = path.startsWith('/') ? path : '/' + path
+      return boot.platform === 'win32' ? `http://byndery-file.localhost${rooted}` : `byndery-file://localhost${rooted}`
+    },
+    menu: (items) => invoke('menu_popup', { items }),
+    confirm: async (text, detail, buttons) => {
+      const [first, second = 'Cancel', third] = buttons
+      const choice = await message(detail ? `${text}\n\n${detail}` : text, {
+        title: 'byndery',
+        kind: 'warning',
+        buttons: third ? { yes: first, no: second, cancel: third } : { ok: first, cancel: second }
       })
+      const i = buttons.indexOf(choice)
+      if (i >= 0) return i
+      if (choice === 'Ok' || choice === 'Yes') return 0
+      if (choice === 'No' && third) return 1
+      return buttons.length - 1
     },
-    search: (query) => invoke('history_search', { query }),
-    output: (id) => invoke('history_output', { id }),
-    remove: (id) => invoke('history_remove', { id }),
-    clear: () => invoke('history_clear')
-  },
-  settings: {
-    get: () => invoke('settings_get'),
-    set: (path, value) => invoke('settings_set', { path, value }),
-    reset: (path) => invoke('settings_reset', { path }),
-    onChange: (cb) => on('settings:changed', cb),
-    explain: (line) => invoke('settings_explain', { line })
-  },
-  updates: {
-    get: () => invoke('updates_get'),
-    check: () => invoke('updates_check'),
-    setEnabled: (enabled) => invoke('updates_set_enabled', { enabled }),
-    install: () => invoke('updates_install'),
-    onChange: (cb) => on('updates:changed', cb)
-  },
-  defaultTerminal: {
-    get: () => invoke('defterm_get'),
-    set: (enabled) => invoke('defterm_set', { enabled })
-  },
-  tools: {
-    status: () => invoke('tools_status'),
-    repair: () => invoke('tools_repair'),
-    onProgress: (cb) => on<number>('tools:progress', cb)
-  },
-  fileUrl: (abs) => {
-    const path = encodeURI(abs.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
-    const rooted = path.startsWith('/') ? path : '/' + path
-    return boot.platform === 'win32' ? `http://byndery-file.localhost${rooted}` : `byndery-file://localhost${rooted}`
-  },
-  menu: (items) => invoke('menu_popup', { items }),
-  confirm: async (text, detail, buttons) => {
-    // Two buttons or three (Save, Don't Save, Cancel); closing the box is the last one.
-    const [first, second = 'Cancel', third] = buttons
-    const choice = await message(detail ? `${text}\n\n${detail}` : text, {
-      title: 'byndery',
-      kind: 'warning',
-      buttons: third ? { yes: first, no: second, cancel: third } : { ok: first, cancel: second }
-    })
-    const i = buttons.indexOf(choice)
-    if (i >= 0) return i
-    if (choice === 'Ok' || choice === 'Yes') return 0
-    if (choice === 'No' && third) return 1
-    return buttons.length - 1
-  },
-  devtools: () => void invoke('win_devtools')
+    devtools: () => void invoke('win_devtools')
+  }
+}
+
+// Browser preview fallback (active only when running Vite directly outside Tauri).
+import { createBrowserPreviewBridge } from './preview-bridge'
+
+export const api: Bridge = isTauri ? createTauriBridge() : createBrowserPreviewBridge()
+
+/** Picks a folder via native dialog without overwriting the persisted workspace state. */
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return api.workspace.pick()
+  const dir = await open({ directory: true })
+  return typeof dir === 'string' ? dir.replace(/\\/g, '/') : null
 }
 
 export const isMac = api.platform === 'darwin'
 
-/** Tiny event emitter, enough for the handful of app-wide events. */
 export class Emitter<T> {
   private fns = new Set<(v: T) => void>()
   on(fn: (v: T) => void): () => void {
