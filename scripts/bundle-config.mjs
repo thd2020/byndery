@@ -5,7 +5,7 @@
 // and CLI tools are optional downloadable packs built by `scripts/build-packs.mjs`
 // and installed on demand via Settings > Packs.
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
@@ -31,12 +31,17 @@ for (const [src, dst] of optional) {
   else console.log(`[bundle-config] not bundled (absent): ${src}`)
 }
 
-// Include the companion byndery-cli binary alongside the app if it has been built.
+// Stage companion byndery-cli into build/cli/ so Tauri never copies a file onto itself in target/release.
 const cliBin = process.platform === 'win32' ? 'byndery-cli.exe' : 'byndery-cli'
-const cliCandidates = [`build/cli/${cliBin}`, `src-tauri/target/release/${cliBin}`]
-const builtCli = cliCandidates.find((rel) => existsSync(join(root, rel)))
-if (builtCli) {
-  resources[fromTauri(builtCli)] = cliBin
+const cliRelease = join(root, 'src-tauri', 'target', 'release', cliBin)
+const cliStagedRel = `build/cli/${cliBin}`
+const cliStaged = join(root, cliStagedRel)
+if (existsSync(cliRelease)) {
+  mkdirSync(join(root, 'build', 'cli'), { recursive: true })
+  copyFileSync(cliRelease, cliStaged)
+}
+if (existsSync(cliStaged)) {
+  resources[fromTauri(cliStagedRel)] = cliBin
 } else {
   console.log(`[bundle-config] not bundled (absent): ${cliBin}`)
 }

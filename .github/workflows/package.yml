@@ -99,7 +99,6 @@ jobs:
           set -o pipefail
           {
             npm ci
-            cargo build --release --bin byndery-cli --manifest-path src-tauri/Cargo.toml
             npm run package
           } 2>&1 | tee "$RUNNER_TEMP/package.log"
       - name: Check the Windows package
