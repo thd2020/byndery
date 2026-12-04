@@ -37,11 +37,17 @@ jobs:
           key: cargo-test-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
           restore-keys: cargo-test-
       - run: npm ci
+      - name: Check package.json and Cargo.toml versions match
+        run: |
+          PKG=$(node -p "require('./package.json').version")
+          CARGO=$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n1)
+          test "$PKG" = "$CARGO" || { echo "::error::package.json ($PKG) != Cargo.toml ($CARGO)"; exit 1; }
       - run: npm run typecheck
       - run: npm run build
       # The backend needs its icons and the built pages to compile.
       - run: npm run icons
       - run: npm test
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   package:
     if: github.event_name == 'pull_request'

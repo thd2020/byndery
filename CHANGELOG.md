@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0] - 2026-12-04
+
+Commercial overhaul across terminal architecture, settings, IDE/agent integration, optional packs, and Markdown editing.
+
+- **Strict single-shell windows:** Removed prompt-level shell blending (`windows.zsh` and Settings → Commands). Every window runs one shell profile cleanly across all tabs and splits; selecting another profile opens a dedicated window. Windows Default Terminal handoffs respect per-shell window routing (`newWindow` or `reuseSameShell`).
+- **Native terminal replacement:** Upgraded PTY IPC to binary Tauri channels, moved all backend I/O off the UI thread, restored native OS file drag-and-drop, and added binary-tree split panes, floating terminal regex search (`Ctrl+F`), ligatures, OSC 0/2/7/8/9;4/9;9/52/99/133/633/777 support, DECSET 1004 focus reporting, and native Mica/Tabbed/Acrylic/Vibrancy window materials.
+- **3-zone Settings Studio:** Added instant fuzzy search, `@modified` filtering, a live 60 fps Terminal and Markdown preview panel, system font enumeration (`fontdb`), per-profile background images with opacity/blur/stretch/9-point alignment, and a 25-scheme Color Scheme Studio with live WCAG contrast badges and Windows Terminal / iTerm2 / Ghostty import and export.
+- **IDE and coding agent integration:** Added four layout modes (`Workspace`, `Terminal`, `Reader`, `Companion` with Always-on-Top pin), a `Files | Changes` review panel with `@codemirror/merge` diffs and session baselines, auto-detected IDE call-out (`VS Code`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains`, `Neovim`), native Claude Code WebSocket IDE bridge, universal authenticated local MCP server, and `byndery-cli` (`--open`, `--diff`, `--wait`, `mcp`).
+- **Optional extensible packs:** Moved MSYS2 + zsh, Powerlevel10k + plugins, Clink, Starship, Nerd Fonts, and CLI tools into a declarative, SHA-256-verified Pack Manager with Global and China mirror support and custom manifest support.
+- **Flagship WYSIWYG Markdown mode:** Introduced a pluggable Editor Mode Registry with a full-featured, lossless WYSIWYG Markdown mode (Visual / Split / Source switching, interactive DOM tables, `/` slash menu, floating formatting toolbar, block drag handles, GitHub Alerts and foldable callouts, rich fenced code blocks, lazy KaTeX math, lazy Mermaid diagrams, drag-drop/paste image assets, collapsible YAML/TOML frontmatter cards, Document Outline with scroll-spy, Auto-TOC, Typewriter/Focus modes, CJK-aware stats, and HTML/PDF export).
+- **Reliability and security hardening:** Fixed SQLite FTS5 update-trigger desync on history pruning, server-side secret redaction, atomic lossless BOM/EOL file writes, symlink-safe pack extraction, and SemVer pre-release update checks.
+
 ## [0.0.2] - 2026-11-13
 
 byndery is now a Tauri app: a Rust backend and the system's own web view instead of Electron's bundled Chromium.

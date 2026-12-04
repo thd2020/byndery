@@ -1,6 +1,8 @@
 # Installers and updates
 
-2026-11-13: byndery 0.0.2 builds installers for six desktop platform and architecture pairs, now with Tauri. Windows and Linux AppImage builds install verified updates when the app closes; other package types use the release page. On Windows 11 22H2 and later byndery can be the default terminal.
+2026-12-04: 0.1.0 removes MSYS2 and Powerlevel10k from the core installers—reducing Windows x64 installer size dramatically—and ships them as optional SHA-256-verified packs under Settings → Optional Packs (`npm run packs:build` produces standalone pack archives). Core installers now also include the lightweight `byndery-cli` console binary for `$EDITOR --wait`, `--diff`, and `byndery-cli mcp`. Windows Default Terminal handoffs respect strict single-shell windowing (`newWindow` or `reuseSameShell`).
+
+2026-11-13: byndery 0.0.2 moved to Tauri with installers for six desktop platform and architecture pairs, verified updates on Windows NSIS and Linux AppImage, and Windows 11 Default Terminal support.
 
 ## Installers
 
@@ -10,15 +12,13 @@
 | macOS | Intel, Apple Silicon | DMG |
 | Linux | x64, ARM64 | AppImage, deb and rpm |
 
-Since 0.0.2 byndery is a Tauri app: a Rust backend with the page drawn by the system's own web view (WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux). The installers include the app, fonts, shell integration files and third-party notices. Windows x64 also includes MSYS2 with zsh and git, as one archive (`vendor/msys64.tar.zst`). Windows ARM64 uses PowerShell and Command Prompt, plus Git Bash when installed. macOS and Linux use shells provided by the operating system.
+byndery is a Tauri app: a Rust backend with the page drawn by the system's own web view (WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux). Core installers include the app, `byndery-cli`, bundled fonts (`Source Serif 4`, `MesloLGS NF`), lightweight shell integration scripts, Windows handoff helper (`byndery-handoff.exe` on Windows), and third-party notices.
 
-## Linux tools on Windows
+## Optional packs (MSYS2, prompts, fonts and CLI tools)
 
-The installer unpacks MSYS2 into `%LOCALAPPDATA%\com.holarky.byndery\msys64` (`byndery --seed-msys`); if it is missing, the first zsh terminal does it. It lives outside the app folder, so updates leave it alone and packages added with pacman stay. Settings > Tools shows whether it is intact, repairs it by unpacking byndery's base again over it (added packages stay), installs and removes packages, and updates everything with `pacman -Syu`. When nothing knows a command, zsh offers to install the package that provides it. The uninstaller's "Delete the application data" box removes the folder.
+Optional environments and tools install on demand into `%LOCALAPPDATA%\com.holarky.byndery\packs` (Windows) or the local data directory (macOS/Linux) from Settings → Optional Packs. Every download supports Global and China mirrors, resumable streaming progress, and mandatory SHA-256 verification before safe extraction. Packs survive app updates; for the `msys2-zsh` pack on Windows x64, Repair restores base files while keeping user-added pacman packages.
 
-To keep the download small, the bundle leaves out git's 149 built-in commands that are byte-for-byte copies of `git.exe` (git runs them itself; `git-upload-pack`, `git-receive-pack` and `git-upload-archive` stay, because git starts those by name), and MSYS2's translations, man pages and docs, which pacman is told not to install again.
-
-Settings > Tools also links byndery to the rest of Windows, per user and undone by the uninstaller: "Open in byndery" in Explorer's folder menu (on by default), `CLAUDE_CODE_GIT_BASH_PATH` so Claude Code uses byndery's bash when Git for Windows is not installed, and byndery's Linux tools at the end of your PATH.
+Settings → Integrations & Agents manages OS links per user (undone by the uninstaller): "Open in byndery" in Explorer's context menu, `CLAUDE_CODE_GIT_BASH_PATH` pointing at your installed MSYS2 pack or Git for Windows, and optional user PATH entries for installed packs.
 
 ## Updating from 0.0.1
 
