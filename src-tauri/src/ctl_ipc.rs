@@ -1001,16 +1001,16 @@ impl CtlServer {
                             continue;
                         }
                         let conn = server;
+                        let hub_clone = hub.clone();
+                        tokio::spawn(async move {
+                            handle_connection(conn, hub_clone).await;
+                        });
                         server = match ServerOptions::new()
                             .reject_remote_clients(true)
                             .create(&pipe_name)
                         {
                             Ok(next) => next,
                             Err(_) => {
-                                let hub = hub.clone();
-                                tokio::spawn(async move {
-                                    handle_connection(conn, hub).await;
-                                });
                                 tokio::time::sleep(Duration::from_millis(25)).await;
                                 match ServerOptions::new()
                                     .reject_remote_clients(true)
@@ -1021,10 +1021,6 @@ impl CtlServer {
                                 }
                             }
                         };
-                        let hub = hub.clone();
-                        tokio::spawn(async move {
-                            handle_connection(conn, hub).await;
-                        });
                     }
                 }
             }
