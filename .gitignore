@@ -15,4 +15,3 @@ src-tauri/target/
 src-tauri/gen/
 # Generated from README.assets/byndery-icon.png by `npm run icons`.
 src-tauri/icons/
-src-tauri/Cargo.lock
