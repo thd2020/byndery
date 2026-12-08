@@ -175,7 +175,12 @@ export class BlockHandlesController {
       e.preventDefault()
       e.stopPropagation()
       if (!this.view || !this.hoveredBlock) return
-      const insertAt = this.hoveredBlock.to
+      const live = this.resolveLiveBlock(this.view, this.hoveredBlock)
+      if (!live) {
+        this.hideHandle()
+        return
+      }
+      const insertAt = Math.min(live.to, this.view.state.doc.length)
       this.view.dispatch({
         changes: { from: insertAt, to: insertAt, insert: '\n\n' },
         selection: { anchor: insertAt + 2 }
@@ -227,6 +232,13 @@ export class BlockHandlesController {
     this.view = null
   }
 
+  private resolveLiveBlock(view: EditorView, snap: TopLevelBlock): TopLevelBlock | null {
+    const docLen = view.state.doc.length
+    if (docLen === 0) return null
+    const clampedFrom = Math.max(0, Math.min(snap.from, docLen))
+    return findBlockAtPos(view.state, clampedFrom)
+  }
+
   private hideHandle(): void {
     this.handleEl.hidden = true
     this.hoveredBlock = null
@@ -249,8 +261,16 @@ export class BlockHandlesController {
       return
     }
 
+    const padLeft = parseFloat(getComputedStyle(contentEl).paddingLeft) || 0
+    const textLeftInPane = contentRect.left - paneRect.left + padLeft
+    // Never overlap content text when the editor pane is too narrow to afford a left gutter.
+    if (textLeftInPane < 44) {
+      this.hideHandle()
+      return
+    }
+
     // Probe a point inside the content column at the cursor's Y coordinate
-    const probeX = Math.max(contentRect.left + 32, Math.min(e.clientX, contentRect.right - 32))
+    const probeX = Math.max(contentRect.left + padLeft + 4, Math.min(e.clientX, contentRect.right - 32))
     const pos = this.view.posAtCoords({ x: probeX, y: e.clientY })
     if (pos == null) {
       this.hideHandle()
@@ -270,7 +290,7 @@ export class BlockHandlesController {
     }
 
     this.hoveredBlock = block
-    const handleLeft = Math.max(4, contentRect.left - paneRect.left - 34)
+    const handleLeft = Math.max(4, textLeftInPane - 44)
     const handleTop = Math.max(4, lineCoords.top - paneRect.top + 1)
     this.handleEl.style.left = `${Math.round(handleLeft)}px`
     this.handleEl.style.top = `${Math.round(handleTop)}px`
@@ -348,19 +368,31 @@ export class BlockHandlesController {
     const removeDragListeners = (): void => {
       window.removeEventListener('pointermove', onMove, true)
       window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onCancel, true)
+      window.removeEventListener('blur', onCancel)
       if (this.activeDragCleanup === removeDragListeners) this.activeDragCleanup = null
+    }
+
+    const onCancel = (): void => {
+      removeDragListeners()
+      this.cleanupDrag()
     }
 
     const onUp = (): void => {
       removeDragListeners()
       this.cleanupDrag()
 
+      if (!view.dom.isConnected) return
+      const liveSource = this.resolveLiveBlock(view, sourceBlock)
+      if (!liveSource) return
+
       if (startedDrag) {
-        if (dropTarget && view.dom.isConnected) {
-          moveBlockAtomic(view, sourceBlock, dropTarget.block, dropTarget.place)
+        if (dropTarget) {
+          const liveTarget = this.resolveLiveBlock(view, dropTarget.block)
+          if (liveTarget) moveBlockAtomic(view, liveSource, liveTarget, dropTarget.place)
         }
-      } else if (view.dom.isConnected) {
-        this.openBlockMenu(sourceBlock)
+      } else {
+        this.openBlockMenu(liveSource)
       }
     }
 
@@ -368,6 +400,8 @@ export class BlockHandlesController {
     this.activeDragCleanup = removeDragListeners
     window.addEventListener('pointermove', onMove, true)
     window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onCancel, true)
+    window.addEventListener('blur', onCancel)
   }
 
   private cleanupDrag(): void {
@@ -427,35 +461,50 @@ export class BlockHandlesController {
         e.preventDefault()
         e.stopPropagation()
         this.closeMenu()
-        turnBlockInto(view, kind, block.from, block.to)
+        const live = this.resolveLiveBlock(view, block)
+        if (live) turnBlockInto(view, kind, live.from, live.to)
       })
       turnGrid.append(b)
     }
     menu.append(turnHead, turnGrid, h('div', 'md-bm-sep'))
 
     addAction('Duplicate', 'copy', () => {
-      const text = view.state.doc.sliceString(block.from, block.to)
+      const live = this.resolveLiveBlock(view, block)
+      if (!live) return
+      const text = view.state.doc.sliceString(live.from, live.to)
       view.dispatch({
-        changes: { from: block.to, to: block.to, insert: `\n\n${text}` },
-        selection: { anchor: block.to + 2 }
+        changes: { from: live.to, to: live.to, insert: `\n\n${text}` },
+        selection: { anchor: live.to + 2 }
       })
       view.focus()
     })
 
     addAction('Copy Markdown', 'code', () => {
-      api.clipboard.write(view.state.doc.sliceString(block.from, block.to))
+      const live = this.resolveLiveBlock(view, block)
+      if (!live) return
+      api.clipboard.write(view.state.doc.sliceString(live.from, live.to))
       this.opts.notify('Copied block Markdown', 'info')
     })
 
     const allBlocks = listTopLevelBlocks(view.state)
     const idx = allBlocks.findIndex((b) => b.from === block.from && b.to === block.to)
     if (idx > 0) {
-      addAction('Move Up', 'arrowUp', () => moveBlockAtomic(view, block, allBlocks[idx - 1], 'before'))
+      addAction('Move Up', 'arrowUp', () => {
+        const curBlocks = listTopLevelBlocks(view.state)
+        const live = this.resolveLiveBlock(view, block)
+        if (!live) return
+        const curIdx = curBlocks.findIndex((b) => b.from === live.from && b.to === live.to)
+        if (curIdx > 0) moveBlockAtomic(view, live, curBlocks[curIdx - 1], 'before')
+      })
     }
     if (idx >= 0 && idx < allBlocks.length - 1) {
-      addAction('Move Down', 'chevronDown', () =>
-        moveBlockAtomic(view, block, allBlocks[idx + 1], 'after')
-      )
+      addAction('Move Down', 'chevronDown', () => {
+        const curBlocks = listTopLevelBlocks(view.state)
+        const live = this.resolveLiveBlock(view, block)
+        if (!live) return
+        const curIdx = curBlocks.findIndex((b) => b.from === live.from && b.to === live.to)
+        if (curIdx >= 0 && curIdx < curBlocks.length - 1) moveBlockAtomic(view, live, curBlocks[curIdx + 1], 'after')
+      })
     }
 
     menu.append(h('div', 'md-bm-sep'))
@@ -464,9 +513,11 @@ export class BlockHandlesController {
       'Delete Block',
       'trash',
       () => {
+        const live = this.resolveLiveBlock(view, block)
+        if (!live) return
         const doc = view.state.doc
-        let delFrom = block.from
-        let delTo = block.to
+        let delFrom = live.from
+        let delTo = live.to
         if (delTo < doc.length) {
           let p = delTo
           while (p < doc.length && doc.sliceString(p, p + 1) === '\n' && p - delTo < 2) p++

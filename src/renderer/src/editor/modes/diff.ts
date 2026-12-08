@@ -42,12 +42,19 @@ type DiffLayout = 'side-by-side' | 'unified'
 
 const SIDE_BY_SIDE_MIN_WIDTH = 760
 
-const SOURCE_LABELS: Record<'claude' | 'mcp' | 'cli' | 'git' | 'session', string> = {
+const SOURCE_LABELS: Record<'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict', string> = {
   claude: 'Claude Code',
   mcp: 'MCP',
   git: 'Git HEAD',
   session: 'Agent Snapshot',
-  cli: 'CLI Diff'
+  cli: 'CLI Diff',
+  conflict: 'Disk Conflict'
+}
+
+function chevronUpIcon(cls = 'diff-btn-ic'): SVGSVGElement {
+  const t = document.createElement('template')
+  t.innerHTML = `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>`
+  return t.content.firstElementChild as SVGSVGElement
 }
 
 interface DiffStats {
@@ -79,6 +86,7 @@ interface StashedDiffState {
   proposedText: string
   layoutOverride: DiffLayout | null
   scrollTop: number
+  selection?: { anchor: number; head: number }
 }
 
 export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
@@ -103,6 +111,8 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
   let layoutOverride: DiffLayout | null = null
   let activeLayout: DiffLayout = 'side-by-side'
   let stashedScrollTop = 0
+  let pendingScrollRestore: number | null = null
+  let stashedSelection: { anchor: number; head: number } | null = null
 
   let rootEl: HTMLElement | null = null
   let bodyEl: HTMLElement | null = null
@@ -154,16 +164,27 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     return width >= SIDE_BY_SIDE_MIN_WIDTH ? 'side-by-side' : 'unified'
   }
 
+  function readActiveScrollTop(): number {
+    if (pendingScrollRestore !== null) return pendingScrollRestore
+    if (mergeView) return mergeView.dom.scrollTop || mergeView.b.scrollDOM.scrollTop || 0
+    if (unifiedView) return unifiedView.scrollDOM.scrollTop || 0
+    return stashedScrollTop
+  }
+
   function destroyMergeViews(): void {
+    const v = activeProposedView()
+    if (v) {
+      const sel = v.state.selection.main
+      stashedSelection = { anchor: sel.anchor, head: sel.head }
+    }
+    stashedScrollTop = readActiveScrollTop()
     if (mergeView) {
-      stashedScrollTop = mergeView.dom.scrollTop
       originalText = mergeView.a.state.doc.toString()
       proposedText = mergeView.b.state.doc.toString()
       mergeView.destroy()
       mergeView = null
     }
     if (unifiedView) {
-      stashedScrollTop = unifiedView.scrollDOM.scrollTop
       originalText = getOriginalDoc(unifiedView.state).toString()
       proposedText = unifiedView.state.doc.toString()
       unifiedView.destroy()
@@ -231,12 +252,16 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
       const extA: Extension[] = [
         highlightSpecialChars(),
+        drawSelection(),
+        highlightSelectionMatches(),
+        search({ top: true }),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         themeSlotA.of(themeExt),
         lineNumSlotA.of(numExt),
         wrapSlotA.of(wrapExt),
-        langSlotA.of(langExt)
+        langSlotA.of(langExt),
+        keymap.of([...searchKeymap])
       ]
 
       const extB: Extension[] = [
@@ -267,10 +292,17 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         )
       }
 
+      const clampedSel = stashedSelection
+        ? {
+            anchor: Math.max(0, Math.min(stashedSelection.anchor, proposedText.length)),
+            head: Math.max(0, Math.min(stashedSelection.head, proposedText.length))
+          }
+        : undefined
+
       mergeView = new MergeView({
         parent: bodyEl,
         a: { doc: originalText, extensions: extA },
-        b: { doc: proposedText, extensions: extB },
+        b: { doc: proposedText, selection: clampedSel, extensions: extB },
         orientation: 'a-b',
         revertControls: diff.editable ? 'a-to-b' : undefined,
         renderRevertControl: () => {
@@ -288,9 +320,22 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
       const targetScroll = stashedScrollTop
       if (targetScroll > 0) {
+        pendingScrollRestore = targetScroll
         requestAnimationFrame(() => {
-          if (mergeView && !disposed) mergeView.dom.scrollTop = targetScroll
+          if (mergeView && !disposed) {
+            mergeView.dom.scrollTop = targetScroll
+            requestAnimationFrame(() => {
+              if (mergeView && !disposed && pendingScrollRestore === targetScroll) {
+                if (mergeView.dom.scrollTop === 0) mergeView.dom.scrollTop = targetScroll
+                pendingScrollRestore = null
+              }
+            })
+          } else {
+            pendingScrollRestore = null
+          }
         })
+      } else {
+        pendingScrollRestore = null
       }
     } else {
       themeSlotB = new Compartment()
@@ -344,16 +389,36 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         )
       }
 
+      const clampedSel = stashedSelection
+        ? {
+            anchor: Math.max(0, Math.min(stashedSelection.anchor, proposedText.length)),
+            head: Math.max(0, Math.min(stashedSelection.head, proposedText.length))
+          }
+        : undefined
+
       unifiedView = new EditorView({
         parent: bodyEl,
-        state: EditorState.create({ doc: proposedText, extensions: ext })
+        state: EditorState.create({ doc: proposedText, selection: clampedSel, extensions: ext })
       })
 
       const targetScroll = stashedScrollTop
       if (targetScroll > 0) {
+        pendingScrollRestore = targetScroll
         requestAnimationFrame(() => {
-          if (unifiedView && !disposed) unifiedView.scrollDOM.scrollTop = targetScroll
+          if (unifiedView && !disposed) {
+            unifiedView.scrollDOM.scrollTop = targetScroll
+            requestAnimationFrame(() => {
+              if (unifiedView && !disposed && pendingScrollRestore === targetScroll) {
+                if (unifiedView.scrollDOM.scrollTop === 0) unifiedView.scrollDOM.scrollTop = targetScroll
+                pendingScrollRestore = null
+              }
+            })
+          } else {
+            pendingScrollRestore = null
+          }
         })
+      } else {
+        pendingScrollRestore = null
       }
     }
 
@@ -445,7 +510,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     prevBtn.type = 'button'
     prevBtn.title = 'Previous change'
     prevBtn.setAttribute('aria-label', 'Previous change')
-    prevBtn.append(svgIcon('arrowUp', 'diff-btn-ic'))
+    prevBtn.append(chevronUpIcon('diff-btn-ic'))
     prevBtn.addEventListener('click', () => navigateChunk('prev'))
 
     const nextBtn = h('button', 'diff-icon-btn')
@@ -471,22 +536,28 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
     const actions = h('div', 'diff-actions')
     const isAgentProposal = diff.source === 'claude' || diff.source === 'mcp'
+    const isConflict = diff.source === 'conflict'
 
     const rejectBtn = h('button', 'diff-act-btn diff-act-reject')
     rejectBtn.type = 'button'
     const rejectLabel = isAgentProposal
       ? 'Reject'
-      : diff.source === 'git' || diff.source === 'session'
-        ? 'Revert'
-        : 'Close'
-    rejectBtn.append(svgIcon(isAgentProposal ? 'close' : 'undo', 'diff-btn-ic'), h('span', '', rejectLabel))
+      : isConflict
+        ? 'Use Disk Version'
+        : diff.source === 'git' || diff.source === 'session'
+          ? 'Revert'
+          : 'Close'
+    const rejectIcon = isAgentProposal || diff.source === 'cli' ? 'close' : 'undo'
+    rejectBtn.append(svgIcon(rejectIcon, 'diff-btn-ic'), h('span', '', rejectLabel))
     rejectBtn.title = isAgentProposal
       ? 'Reject proposed changes'
-      : diff.source === 'git'
-        ? 'Revert file to Git HEAD'
-        : diff.source === 'session'
-          ? 'Revert file to snapshot baseline'
-          : 'Close diff'
+      : isConflict
+        ? 'Discard unsaved local edits and load disk version'
+        : diff.source === 'git'
+          ? 'Revert file to Git HEAD'
+          : diff.source === 'session'
+            ? 'Revert file to snapshot baseline'
+            : 'Close diff'
     rejectBtn.addEventListener('click', () => {
       ctx.onDiffResolve?.('reject', currentProposedText())
     })
@@ -495,9 +566,13 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     if (diff.editable || isAgentProposal) {
       const acceptBtn = h('button', 'diff-act-btn diff-act-accept')
       acceptBtn.type = 'button'
-      const acceptLabel = isAgentProposal ? 'Accept' : 'Apply'
+      const acceptLabel = isAgentProposal ? 'Accept' : isConflict ? 'Keep Mine (Save)' : 'Apply'
       acceptBtn.append(svgIcon('check', 'diff-btn-ic'), h('span', '', acceptLabel))
-      acceptBtn.title = isAgentProposal ? 'Accept changes (Ctrl+S)' : 'Save changes to file (Ctrl+S)'
+      acceptBtn.title = isAgentProposal
+        ? 'Accept changes (Ctrl+S)'
+        : isConflict
+          ? 'Save your edits to disk (Ctrl+S)'
+          : 'Save changes to file (Ctrl+S)'
       acceptBtn.addEventListener('click', () => {
         ctx.onDiffResolve?.('accept', currentProposedText())
       })
@@ -584,11 +659,18 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     stashState(): unknown {
+      stashedScrollTop = readActiveScrollTop()
+      const v = activeProposedView()
+      if (v) {
+        const sel = v.state.selection.main
+        stashedSelection = { anchor: sel.anchor, head: sel.head }
+      }
       return {
         originalText: currentOriginalText(),
         proposedText: currentProposedText(),
         layoutOverride,
-        scrollTop: mergeView ? mergeView.dom.scrollTop : unifiedView ? unifiedView.scrollDOM.scrollTop : stashedScrollTop
+        scrollTop: stashedScrollTop,
+        selection: stashedSelection ?? undefined
       } satisfies StashedDiffState
     },
 
@@ -601,6 +683,9 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         layoutOverride = s.layoutOverride
       }
       if (typeof s.scrollTop === 'number') stashedScrollTop = s.scrollTop
+      if (s.selection && typeof s.selection.anchor === 'number' && typeof s.selection.head === 'number') {
+        stashedSelection = { anchor: s.selection.anchor, head: s.selection.head }
+      }
     },
 
     getText(): string {
@@ -684,7 +769,14 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'diff.reject',
-          label: diff.source === 'claude' || diff.source === 'mcp' ? 'Reject Diff' : 'Revert File',
+          label:
+            diff.source === 'claude' || diff.source === 'mcp'
+              ? 'Reject Diff'
+              : diff.source === 'conflict'
+                ? 'Use Disk Version'
+                : diff.source === 'cli'
+                  ? 'Close Diff'
+                  : 'Revert File',
           category: 'Diff',
           run: () => ctx.onDiffResolve?.('reject', currentProposedText())
         }
@@ -692,7 +784,12 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       if (diff.editable || diff.source === 'claude' || diff.source === 'mcp') {
         cmds.push({
           id: 'diff.accept',
-          label: diff.source === 'claude' || diff.source === 'mcp' ? 'Accept Diff' : 'Apply Diff Changes',
+          label:
+            diff.source === 'claude' || diff.source === 'mcp'
+              ? 'Accept Diff'
+              : diff.source === 'conflict'
+                ? 'Keep Mine (Save)'
+                : 'Apply Diff Changes',
           category: 'Diff',
           shortcut: 'Mod+S',
           run: () => ctx.onDiffResolve?.('accept', currentProposedText())
@@ -736,7 +833,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
     handleAction(actionId: string): boolean {
       if (actionId === 'editor.find') {
-        const v = activeProposedView()
+        const v = mergeView?.a.hasFocus ? mergeView.a : activeProposedView()
         if (v) {
           openSearchPanel(v)
           return true

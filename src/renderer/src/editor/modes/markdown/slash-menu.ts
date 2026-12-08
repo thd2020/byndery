@@ -2,6 +2,7 @@ import { Prec, type Extension } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
 import { h } from '../../../bridge'
 import { svgIcon, type IconName } from '../../../icons'
+import { setMermaidViewEffect } from './live-preview'
 import { generateTocMarkdown } from './outline'
 import { isInsideCodeOrFrontmatter } from './smart-edit'
 
@@ -103,6 +104,12 @@ export const SLASH_ITEMS: SlashItem[] = [
         '| Cell 1   | Cell 2   | Cell 3   |\n' +
         '| Cell 4   | Cell 5   | Cell 6   |\n'
       replaceWithCursor(v, from, to, tpl, 2)
+      // Enter the first header cell of the newly rendered interactive table widget cleanly.
+      requestAnimationFrame(() => {
+        if (!v.dom.isConnected) return
+        const cell = v.dom.querySelector<HTMLElement>(`.md-table-widget[data-from="${from}"] .md-tbl-cell`)
+        cell?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
     }
   },
   {
@@ -175,6 +182,8 @@ export const SLASH_ITEMS: SlashItem[] = [
     apply: (v, from, to) => {
       const tpl = '```mermaid\nflowchart LR\n  A[Start] --> B[Process] --> C[Done]\n```'
       replaceWithCursor(v, from, to, tpl, 11)
+      const startLine = v.state.doc.lineAt(Math.min(from, v.state.doc.length)).number
+      v.dispatch({ effects: setMermaidViewEffect.of({ line: startLine, mode: 'split' }) })
     }
   },
   {
@@ -209,12 +218,14 @@ export const SLASH_ITEMS: SlashItem[] = [
       const docLen = v.state.doc.length
       const suffixPrefix = docText.endsWith('\n\n') ? '' : docText.endsWith('\n') ? '\n' : '\n\n'
       const def = `${suffixPrefix}[^${num}]: `
+      const targetAnchor = docLen - (to - from) + ref.length + def.length
       v.dispatch({
         changes: [
           { from, to, insert: ref },
           { from: docLen, to: docLen, insert: def }
         ],
-        selection: { anchor: docLen - (to - from) + ref.length + def.length }
+        selection: { anchor: targetAnchor },
+        effects: EditorView.scrollIntoView(targetAnchor, { y: 'center' })
       })
       v.focus()
     }
@@ -258,6 +269,7 @@ export class SlashMenuController {
   private programmatic = false
   private slashFrom = -1
   private slashTo = -1
+  private dismissedSlashFrom = -1
   private filtered: SlashItem[] = [...SLASH_ITEMS]
   private selectedIndex = 0
   private posRaf: number | null = null
@@ -266,7 +278,7 @@ export class SlashMenuController {
   constructor(private isVisualMode: () => boolean) {
     this.onOutsideDown = (e: MouseEvent) => {
       if (this.menuEl && !this.menuEl.contains(e.target as Node)) {
-        this.close()
+        this.close(true)
       }
     }
   }
@@ -280,24 +292,29 @@ export class SlashMenuController {
     if (!view.dom.isConnected) return
     const sel = view.state.selection.main
     const pos = sel.head
+    if (isInsideCodeOrFrontmatter(view.state, pos)) return
     if (!sel.empty) {
       view.dispatch({ selection: { anchor: pos } })
     }
     if (!view.hasFocus) view.focus()
     this.view = view
     this.programmatic = true
+    this.dismissedSlashFrom = -1
     this.selectedIndex = 0
     this.slashFrom = pos
     this.slashTo = pos
     this.showWithQuery(view, pos, '')
   }
 
-  close(): void {
+  close(markDismissed = false): void {
     if (this.posRaf !== null) {
       cancelAnimationFrame(this.posRaf)
       this.posRaf = null
     }
     if (!this.active) return
+    if (markDismissed && !this.programmatic && this.slashFrom >= 0) {
+      this.dismissedSlashFrom = this.slashFrom
+    }
     this.active = false
     this.programmatic = false
     this.slashFrom = -1
@@ -371,7 +388,7 @@ export class SlashMenuController {
       row.addEventListener('mousedown', (e) => {
         e.preventDefault()
         e.stopPropagation()
-        this.executeSelected()
+        this.executeSelected(idx)
       })
       this.listEl!.append(row)
     })
@@ -407,11 +424,13 @@ export class SlashMenuController {
     this.menuEl.style.top = `${Math.round(top)}px`
   }
 
-  private executeSelected(): boolean {
-    const item = this.filtered[this.selectedIndex]
+  private executeSelected(overrideIndex?: number): boolean {
+    const idx = overrideIndex ?? this.selectedIndex
+    const item = this.filtered[idx]
     const view = this.view
     const from = this.slashFrom
     const to = this.slashTo
+    this.dismissedSlashFrom = -1
     this.close()
     if (!item || !view || !view.dom.isConnected || from < 0) return false
     const docLen = view.state.doc.length
@@ -462,11 +481,16 @@ export class SlashMenuController {
     const line = u.state.doc.lineAt(pos)
     const before = line.text.slice(0, pos - line.from)
 
-    // Detect `/query` at line start, after whitespace, or after `> ` / `- `
-    const m = /(?:^|[\s>]|\s[-*+]\s)\/([a-zA-Z0-9_-]{0,20})$/.exec(before)
+    // Only trigger `/query` at line start or immediately after a block prefix (quote/list/task), never mid-sentence prose.
+    const m = /^(?:\s*(?:(?:>\s*)+|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?))?\/([a-zA-Z0-9_-]{0,20})$/.exec(before)
     if (m) {
       const query = m[1]
       const slashPos = pos - query.length - 1
+      if (slashPos === this.dismissedSlashFrom) {
+        if (this.active) this.close()
+        return
+      }
+      this.dismissedSlashFrom = -1
       // Only auto-open on doc changes (typing) or keep open while updating query
       if (u.docChanged || this.active) {
         this.programmatic = false
@@ -476,6 +500,8 @@ export class SlashMenuController {
         this.showWithQuery(u.view, slashPos, query)
         return
       }
+    } else {
+      this.dismissedSlashFrom = -1
     }
 
     if (this.active) this.close()
@@ -490,6 +516,7 @@ export class SlashMenuController {
             key: 'Mod-/',
             run: (view) => {
               if (!this.isVisualMode()) return false
+              if (isInsideCodeOrFrontmatter(view.state, view.state.selection.main.head)) return false
               this.openAtCursor(view)
               return true
             }
@@ -530,7 +557,7 @@ export class SlashMenuController {
             key: 'Escape',
             run: () => {
               if (!this.active) return false
-              this.close()
+              this.close(true)
               return true
             }
           }

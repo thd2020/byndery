@@ -25,6 +25,7 @@ export interface RenderDocOptions {
   maxWidthCss: string
   alwaysDarkCode: boolean
   forExport?: boolean
+  onWarning?: (message: string) => void
 }
 
 interface FrontmatterSplit {
@@ -685,12 +686,74 @@ function extractLoadedKatexCss(): string {
   return rules.join('\n')
 }
 
+const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function inlineLocalImagesForExport(
+  html: string,
+  docPath: string
+): Promise<{ html: string; failedCount: number }> {
+  const temp = document.createElement('div')
+  temp.innerHTML = html
+  const imgs = [...temp.querySelectorAll<HTMLImageElement>('img[src]')]
+  if (imgs.length === 0) return { html, failedCount: 0 }
+
+  let failedCount = 0
+  await Promise.all(
+    imgs.map(async (img) => {
+      const rawSrc = (img.getAttribute('src') ?? '').trim()
+      if (!rawSrc || /^(?:https?:|data:|blob:)/i.test(rawSrc)) return
+      const resolvedUrl = resolveImageUrl(rawSrc, docPath)
+      if (!resolvedUrl || !/^(?:byndery-file:|asset:|https?:|blob:)/i.test(resolvedUrl)) {
+        failedCount++
+        return
+      }
+      try {
+        const res = await fetch(resolvedUrl)
+        if (!res.ok) {
+          failedCount++
+          return
+        }
+        const blob = await res.blob()
+        if (blob.size > MAX_INLINE_IMAGE_BYTES) {
+          failedCount++
+          return
+        }
+        const dataUrl = await blobToDataUrl(blob)
+        if (/^data:image\//i.test(dataUrl)) {
+          img.setAttribute('src', dataUrl)
+        } else {
+          failedCount++
+        }
+      } catch {
+        failedCount++
+      }
+    })
+  )
+
+  return { html: temp.innerHTML, failedCount }
+}
+
 export async function buildStandaloneHtml(
   title: string,
   rawText: string,
   opts: RenderDocOptions
 ): Promise<string> {
   const rendered = await renderMarkdownDocument(rawText, { ...opts, forExport: true })
+  const inlined = await inlineLocalImagesForExport(rendered.html, opts.docPath)
+  if (inlined.failedCount > 0) {
+    opts.onWarning?.(
+      `${inlined.failedCount} local ${inlined.failedCount === 1 ? 'image' : 'images'} could not be embedded in the exported HTML.`
+    )
+  }
   const katexCss = rendered.hasMath ? extractLoadedKatexCss() : ''
   const dark = opts.dark
 
@@ -767,7 +830,7 @@ ${katexCss}
 </head>
 <body>
   <main>
-${rendered.html}
+${inlined.html}
   </main>
 </body>
 </html>`
@@ -789,17 +852,28 @@ export async function triggerPrintPdf(rawText: string, opts: RenderDocOptions): 
   document.body.classList.add('md-printing')
 
   let cleaned = false
+  let fallbackTimer: number | null = null
+  const printMql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null
+  const onPrintMediaChange = (ev: MediaQueryListEvent): void => {
+    if (!ev.matches) cleanup()
+  }
   const cleanup = (): void => {
     if (cleaned) return
     cleaned = true
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
     window.removeEventListener('afterprint', cleanup)
+    printMql?.removeEventListener?.('change', onPrintMediaChange)
     document.body.classList.remove('md-printing')
     surface.remove()
   }
   window.addEventListener('afterprint', cleanup)
+  printMql?.addEventListener?.('change', onPrintMediaChange)
   window.setTimeout(() => {
     window.print()
-    // Fallback cleanup if WebView doesn't fire afterprint reliably
-    window.setTimeout(cleanup, 1500)
+    // Generous 60s fallback cleanup only if WebView fails to fire afterprint
+    fallbackTimer = window.setTimeout(cleanup, 60_000)
   }, 60)
 }

@@ -81,6 +81,9 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
   let currentText = ctx.doc.text ?? ''
   let savedText = ctx.doc.savedText ?? currentText
+  let savedEol: '\n' | '\r\n' | '\r' = ctx.doc.eol
+
+  const isDirty = (): boolean => currentText !== savedText || ctx.doc.eol !== savedEol
 
   // Chrome elements
   let wrapBtn: HTMLButtonElement | null = null
@@ -140,7 +143,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         if (u.docChanged) {
           currentText = u.state.doc.toString()
           ctx.doc.text = currentText
-          ctx.onDirtyChange(currentText !== savedText)
+          ctx.onDirtyChange(isDirty())
         }
         if (u.selectionSet || u.docChanged) {
           updateStatusBar(u.state)
@@ -199,7 +202,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   function toggleEol(): void {
     ctx.doc.eol = ctx.doc.eol === '\r\n' ? '\n' : '\r\n'
     if (statusEolBtn) statusEolBtn.textContent = formatEol(ctx.doc.eol)
-    ctx.onDirtyChange(true)
+    ctx.onDirtyChange(isDirty())
   }
 
   function formatEol(eol: '\n' | '\r\n' | '\r'): string {
@@ -422,6 +425,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     applyExternalChange(text: string, opts?: { flash?: boolean }): void {
       savedText = text
+      savedEol = ctx.doc.eol
       currentText = text
       ctx.doc.text = text
       ctx.doc.savedText = text
@@ -441,12 +445,13 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     markSaved(text: string): void {
       savedText = text
+      savedEol = ctx.doc.eol
       ctx.doc.savedText = text
       // Re-check language and toolbar actions (e.g. Open in IDE) after Save As.
       loadLanguageIfNeeded()
       if (slots) renderToolbar(slots.toolbar)
-      const dirty = instance.getText() !== savedText
-      ctx.onDirtyChange(dirty)
+      currentText = instance.getText()
+      ctx.onDirtyChange(isDirty())
       updateStatusBar(view?.state ?? stashedState ?? undefined)
     },
 

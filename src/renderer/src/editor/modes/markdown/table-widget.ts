@@ -483,6 +483,7 @@ export class MarkdownTableWidget extends WidgetType {
     st.startLine = this.startLine
     st.view = view
     st.callbacks = this.callbacks
+    dom.dataset.from = String(this.from)
 
     if (changed) {
       st.rawText = this.rawText
@@ -502,6 +503,7 @@ export class MarkdownTableWidget extends WidgetType {
 
     const wrap = h('div', 'md-table-widget')
     wrap.setAttribute('contenteditable', 'false')
+    wrap.dataset.from = String(this.from)
 
     const st: TableDomState = {
       table: parsed,
@@ -657,6 +659,7 @@ export class MarkdownTableWidget extends WidgetType {
 
       const initialVal = row === -1 ? (st.table.headers[col] ?? '') : (st.table.rows[row]?.[col] ?? '')
       const input = h('input', 'md-tbl-input')
+      input.setAttribute('data-own-keys', '1')
       input.type = 'text'
       input.value = initialVal
       input.spellcheck = true
@@ -696,6 +699,20 @@ export class MarkdownTableWidget extends WidgetType {
           focusCell(nextFocus.row, nextFocus.col)
         }
         if (returnToEditor && st.view.dom.isConnected) {
+          const afterPos = Math.min(st.view.state.doc.length, st.to)
+          st.view.dispatch({ selection: { anchor: afterPos } })
+          st.view.focus()
+        }
+      }
+
+      const cancel = (): void => {
+        if (finished) return
+        finished = true
+        if (activeEdit?.input === input) activeEdit = null
+        cellEl.classList.remove('is-editing')
+        st.activeCell = null
+        renderCellPreview(cellEl, initialVal, st.callbacks.onOpenLink)
+        if (st.view.dom.isConnected) {
           const afterPos = Math.min(st.view.state.doc.length, st.to)
           st.view.dispatch({ selection: { anchor: afterPos } })
           st.view.focus()
@@ -754,7 +771,7 @@ export class MarkdownTableWidget extends WidgetType {
         } else if (e.key === 'Escape') {
           e.preventDefault()
           e.stopPropagation()
-          finish(null, true)
+          cancel()
         }
       })
     }
@@ -794,6 +811,10 @@ export class MarkdownTableWidget extends WidgetType {
         delColBtn.title = 'Delete column'
         delColBtn.disabled = cols <= 1
         delColBtn.addEventListener('mousedown', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        })
+        delColBtn.addEventListener('click', (e) => {
           e.preventDefault()
           e.stopPropagation()
           if (st.table.headers.length <= 1) return
@@ -854,6 +875,11 @@ export class MarkdownTableWidget extends WidgetType {
         delRowBtn.title = 'Delete row'
         delRowBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
+          e.stopPropagation()
+        })
+        delRowBtn.addEventListener('click', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
           flushActiveEdit(false)
           const next = cloneTable(st.table)
           next.rows.splice(row, 1)

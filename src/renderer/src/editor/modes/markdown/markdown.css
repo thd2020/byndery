@@ -2199,6 +2199,18 @@ body.mod-held .md-link {
   color: var(--text-3);
 }
 
+.md-status-btn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.md-status-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .md-status-mode-btn {
   padding: 1px 7px;
   border-radius: 4px;

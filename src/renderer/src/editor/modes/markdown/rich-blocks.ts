@@ -923,13 +923,20 @@ function inspectFrontmatter(fm: FrontmatterBlock): ParsedFrontmatter {
 export class FrontmatterWidget extends WidgetType {
   constructor(
     readonly fm: FrontmatterBlock,
-    readonly onEditRaw: () => void
+    readonly onEditRaw: () => void,
+    readonly collapsed = false,
+    readonly onToggleCollapse?: () => void
   ) {
     super()
   }
 
   eq(other: FrontmatterWidget): boolean {
-    return other.fm.rawBody === this.fm.rawBody && other.fm.format === this.fm.format && other.fm.to === this.fm.to
+    return (
+      other.fm.rawBody === this.fm.rawBody &&
+      other.fm.format === this.fm.format &&
+      other.fm.to === this.fm.to &&
+      other.collapsed === this.collapsed
+    )
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -969,12 +976,15 @@ export class FrontmatterWidget extends WidgetType {
     header.append(spacer, rawBtn)
 
     const body = h('div', 'md-fm-body')
-    let collapsed = false
+    let collapsed = this.collapsed
+    body.hidden = collapsed
+    card.classList.toggle('is-collapsed', collapsed)
     toggleBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       collapsed = !collapsed
       body.hidden = collapsed
       card.classList.toggle('is-collapsed', collapsed)
+      this.onToggleCollapse?.()
     })
 
     const dataObj: Record<string, unknown> = {}
@@ -1019,6 +1029,7 @@ export class FrontmatterWidget extends WidgetType {
           const str = value instanceof Date ? value.toISOString().slice(0, 10) : value
           if (info.editable) {
             const inp = h('input', 'md-fm-input md-fm-date')
+            inp.setAttribute('data-own-keys', '1')
             inp.type = 'text'
             inp.value = str
             inp.addEventListener('change', () => {
@@ -1036,6 +1047,7 @@ export class FrontmatterWidget extends WidgetType {
         } else {
           if (info.editable) {
             const inp = h('input', 'md-fm-input')
+            inp.setAttribute('data-own-keys', '1')
             inp.type = 'text'
             inp.value = String(value)
             inp.addEventListener('change', () => {
@@ -1236,6 +1248,7 @@ export class CodeBlockHeaderWidget extends WidgetType {
       other.code === this.code &&
       other.lineCount === this.lineCount &&
       other.collapsed === this.collapsed &&
+      other.startLine === this.startLine &&
       other.infoFrom === this.infoFrom &&
       other.infoTo === this.infoTo
     )
@@ -1379,7 +1392,8 @@ export class MarkdownImageWidget extends WidgetType {
       other.width === this.width &&
       other.docPath === this.docPath &&
       other.from === this.from &&
-      other.to === this.to
+      other.to === this.to &&
+      other.isHtmlTag === this.isHtmlTag
     )
   }
 

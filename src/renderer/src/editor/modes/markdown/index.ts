@@ -13,7 +13,7 @@ import {
   type Language
 } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, type Extension } from '@codemirror/state'
 import {
   EditorView,
@@ -55,6 +55,7 @@ import {
   hideFootnoteTooltip,
   livePreviewExtension,
   setMdDarkEffect,
+  setMdDocPathEffect,
   setMdDragFreezeEffect,
   setMdFocusModeEffect,
   setMdFocusedEffect
@@ -116,8 +117,12 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
   let currentText = ctx.doc.text ?? ''
   let savedText = ctx.doc.savedText ?? currentText
+  let savedEol: '\n' | '\r\n' | '\r' = ctx.doc.eol
+  let lastDocPath = ctx.doc.path
   let stashedState: EditorState | null = null
   let savedScrollTop = 0
+  let pendingGoto: { line: number; col: number } | null = null
+  let mountScrollRaf: number | null = null
   let disposed = false
   let appliedViewMode: MarkdownViewMode = viewMode
   let inCmUpdate = false
@@ -149,7 +154,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   // Status bar elements
   let statusStatsEl: HTMLSpanElement | null = null
   let statusPosEl: HTMLSpanElement | null = null
-  let statusEolEl: HTMLSpanElement | null = null
+  let statusEolEl: HTMLButtonElement | null = null
   let statusModeBtn: HTMLButtonElement | null = null
 
   // Interactive controllers
@@ -221,8 +226,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     }
     return [
       EditorView.editorAttributes.of({ class: 'md-source-cm' }),
-      lineNumbers(),
-      highlightActiveLineGutter(),
+      ...(settings.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
       highlightActiveLine(),
       foldGutter({
         markerDOM(open) {
@@ -300,7 +304,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
           if (u.docChanged) {
             currentText = u.state.doc.toString()
             ctx.doc.text = currentText
-            ctx.onDirtyChange(currentText !== savedText)
+            ctx.onDirtyChange(isDirtyNow())
             scheduleStatsUpdate(u.state)
             scheduleOutlineUpdate()
             if (viewMode === 'split' && previewPane) {
@@ -480,6 +484,21 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     outlineBtnEl?.setAttribute('aria-pressed', String(show))
   }
 
+  function isDirtyNow(): boolean {
+    return currentText !== savedText || ctx.doc.eol !== savedEol
+  }
+
+  function toggleEol(): void {
+    ctx.doc.eol = ctx.doc.eol === '\r\n' ? '\n' : '\r\n'
+    if (statusEolEl) statusEolEl.textContent = eolLabel(ctx.doc.eol)
+    ctx.onDirtyChange(isDirtyNow())
+  }
+
+  function toggleOutline(): void {
+    const currentlyShown = slots ? !slots.rail.hidden : outlineOpen
+    setOutlineOpen(!currentlyShown, true)
+  }
+
   function setOutlineOpen(open: boolean, persist = false): void {
     if (open && viewMode === 'split') {
       const containerW = slots?.rail.parentElement?.clientWidth || rootEl?.clientWidth || 0
@@ -510,7 +529,12 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   function syncScrollSpy(): void {
     if (!view) return
     const rect = view.scrollDOM.getBoundingClientRect()
-    const topPos = view.posAtCoords({ x: rect.left + 48, y: rect.top + 24 })
+    const contentRect = view.contentDOM.getBoundingClientRect()
+    const probeX = Math.max(
+      rect.left + 16,
+      Math.min(contentRect.left + Math.min(contentRect.width * 0.5, 160), rect.right - 16)
+    )
+    const topPos = view.posAtCoords({ x: probeX, y: rect.top + 24 })
     const topLine = topPos != null ? view.state.doc.lineAt(topPos).number : 1
     if (outlineOpen && outlinePanel) outlinePanel.setActiveLine(topLine)
     if (viewMode === 'split' && previewPane && !editorScrollLock) {
@@ -590,9 +614,11 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
   async function runExportHtml(): Promise<void> {
     const base = (ctx.doc.untitled || basename(ctx.doc.path) || 'document').replace(/\.(md|markdown|mdx)$/i, '')
-    const html = await buildStandaloneHtml(base, currentText, renderDocOptions())
-    const saved = await ctx.exportHtml(`${base}.html`, html)
-    if (saved) ctx.notify(`Exported HTML to ${basename(saved)}`, 'success')
+    const html = await buildStandaloneHtml(base, currentText, {
+      ...renderDocOptions(),
+      onWarning: (msg) => ctx.notify(msg, 'warn')
+    })
+    await ctx.exportHtml(`${base}.html`, html)
   }
 
   async function runExportPdf(): Promise<void> {
@@ -789,8 +815,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     outBtn.setAttribute('aria-pressed', String(outlineOpen))
     outBtn.append(svgIcon('outline', 'ed-tb-ic'))
     outBtn.addEventListener('click', () => {
-      const currentlyShown = slots ? !slots.rail.hidden : outlineOpen
-      setOutlineOpen(!currentlyShown, true)
+      toggleOutline()
     })
     outlineBtnEl = outBtn
 
@@ -815,7 +840,10 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     left.append(statusStatsEl)
 
     statusPosEl = h('span', 'md-status-item')
-    statusEolEl = h('span', 'md-status-item md-status-muted', eolLabel(ctx.doc.eol))
+    statusEolEl = h('button', 'md-status-item md-status-btn md-status-muted', eolLabel(ctx.doc.eol))
+    statusEolEl.type = 'button'
+    statusEolEl.title = 'Click to switch line endings (LF / CRLF)'
+    statusEolEl.addEventListener('click', toggleEol)
     statusModeBtn = h('button', 'md-status-item md-status-mode-btn')
     statusModeBtn.type = 'button'
     statusModeBtn.title = 'Cycle Visual / Split / Source'
@@ -846,13 +874,22 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
         splitRatio = Math.max(0.24, Math.min(0.76, ratio))
         applyVisualTokens()
       }
-      const up = (): void => {
+      const up = (ev?: PointerEvent): void => {
         sash.classList.remove('is-dragging')
+        if (ev && sash.hasPointerCapture(ev.pointerId)) {
+          try {
+            sash.releasePointerCapture(ev.pointerId)
+          } catch {
+            // ignore
+          }
+        }
         sash.removeEventListener('pointermove', move)
         sash.removeEventListener('pointerup', up)
+        sash.removeEventListener('pointercancel', up)
       }
       sash.addEventListener('pointermove', move)
       sash.addEventListener('pointerup', up)
+      sash.addEventListener('pointercancel', up)
     })
     sash.addEventListener('dblclick', () => {
       splitRatio = 0.5
@@ -922,6 +959,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     view.requestMeasure()
 
     blockHandles.attach(editorPane, view)
+    bubbleToolbar.attach()
     applyVisualTokens()
     buildToolbar(nextSlots.toolbar)
     buildStatusBar(nextSlots.status, view.state)
@@ -936,9 +974,21 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       layoutResizeObserver.observe(observeTarget)
     }
 
-    if (savedScrollTop > 0) {
+    if (mountScrollRaf !== null) {
+      cancelAnimationFrame(mountScrollRaf)
+      mountScrollRaf = null
+    }
+    if (pendingGoto) {
+      const target = pendingGoto
+      pendingGoto = null
+      mountScrollRaf = requestAnimationFrame(() => {
+        mountScrollRaf = null
+        if (view) goto(target.line, target.col)
+      })
+    } else if (savedScrollTop > 0) {
       const target = savedScrollTop
-      requestAnimationFrame(() => {
+      mountScrollRaf = requestAnimationFrame(() => {
+        mountScrollRaf = null
         if (view) view.scrollDOM.scrollTop = target
       })
     }
@@ -950,8 +1000,13 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     closeAllRichBlockOverlays()
     hideFootnoteTooltip()
     slashMenu.close()
-    bubbleToolbar.hide()
+    bubbleToolbar.detach()
     blockHandles.detach()
+
+    if (mountScrollRaf !== null) {
+      cancelAnimationFrame(mountScrollRaf)
+      mountScrollRaf = null
+    }
 
     if (layoutResizeObserver) {
       layoutResizeObserver.disconnect()
@@ -1088,8 +1143,10 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   function applyExternalChange(text: string, opts?: { flash?: boolean }): void {
     currentText = text
     savedText = text
+    savedEol = ctx.doc.eol
     ctx.doc.text = text
     ctx.doc.savedText = text
+    if (statusEolEl) statusEolEl.textContent = eolLabel(ctx.doc.eol)
 
     if (view) {
       const res = applyMinimalDiff(view, text, opts?.flash ?? true)
@@ -1111,9 +1168,24 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
   function markSaved(text: string): void {
     savedText = text
+    savedEol = ctx.doc.eol
     ctx.doc.savedText = text
-    ctx.onDirtyChange(getText() !== savedText)
+    ctx.onDirtyChange(getText() !== savedText || ctx.doc.eol !== savedEol)
     if (statusEolEl) statusEolEl.textContent = eolLabel(ctx.doc.eol)
+
+    if (ctx.doc.path !== lastDocPath) {
+      lastDocPath = ctx.doc.path
+      if (viewMode === 'visual') {
+        if (view) {
+          view.dispatch({ effects: setMdDocPathEffect.of(ctx.doc.path) })
+        } else if (stashedState) {
+          stashedState = stashedState.update({ effects: setMdDocPathEffect.of(ctx.doc.path) }).state
+        }
+      }
+      if (viewMode === 'split' && previewPane) {
+        previewPane.scheduleRender(currentText, true)
+      }
+    }
   }
 
   function focus(): void {
@@ -1121,8 +1193,16 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function goto(line: number, col = 1): void {
+    if (mountScrollRaf !== null) {
+      cancelAnimationFrame(mountScrollRaf)
+      mountScrollRaf = null
+    }
     const v = view
-    if (!v) return
+    if (!v) {
+      pendingGoto = { line, col }
+      return
+    }
+    pendingGoto = null
     const clampedLine = Math.max(1, Math.min(line, v.state.doc.lines))
     const lineObj = v.state.doc.line(clampedLine)
     const offset = Math.max(0, Math.min(col - 1, lineObj.length))
@@ -1152,6 +1232,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
   function configure(nextSettings: EditorSettings, nextDark: boolean): void {
     const darkChanged = nextDark !== dark
+    const lineNumbersChanged = nextSettings.lineNumbers !== settings.lineNumbers
     settings = { ...nextSettings }
     dark = nextDark
     proseFont = settings.proseFont || 'serif'
@@ -1165,6 +1246,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     const effects = [
       themeSlot.reconfigure(baseThemeExtensions(dark, settings)),
       wrapSlot.reconfigure(wrapExtensionsFor(viewMode)),
+      ...(lineNumbersChanged && viewMode !== 'visual' ? [modeSlot.reconfigure(modeSpecificExtensions(viewMode))] : []),
       ...(viewMode === 'visual' ? [setMdDarkEffect.of(dark), setMdFocusModeEffect.of(focusMode)] : [])
     ]
 
@@ -1183,17 +1265,34 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
   function handleAction(actionId: string): boolean {
     switch (actionId) {
+      case 'editor.find':
+      case 'markdown.find':
+        if (!view) return false
+        openSearchPanel(view)
+        return true
       case 'editor.toggleMarkdown':
       case 'editor.source':
       case 'markdown.toggleView':
         toggleVisualSource()
+        return true
+      case 'markdown.view.visual':
+        setViewMode('visual')
+        return true
+      case 'markdown.view.split':
+        setViewMode('split')
+        return true
+      case 'markdown.view.source':
+        setViewMode('source')
         return true
       case 'editor.toggleSplit':
       case 'markdown.toggleSplit':
         toggleSplitView()
         return true
       case 'markdown.toggleOutline':
-        setOutlineOpen(!outlineOpen, true)
+        toggleOutline()
+        return true
+      case 'markdown.toggleEol':
+        toggleEol()
         return true
       case 'markdown.toggleTypewriter':
         typewriterMode = !typewriterMode
@@ -1244,10 +1343,27 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
         run: toggleSplitView
       },
       {
-        id: 'markdown.toggleOutline',
-        label: outlineOpen ? 'Markdown: Hide Document Outline' : 'Markdown: Show Document Outline',
+        id: 'markdown.find',
+        label: 'Markdown: Find / Replace',
         category: 'Markdown',
-        run: () => setOutlineOpen(!outlineOpen, true)
+        shortcut: 'Mod+F',
+        run: () => {
+          if (view) openSearchPanel(view)
+        }
+      },
+      {
+        id: 'markdown.toggleOutline',
+        label: (slots ? !slots.rail.hidden : outlineOpen)
+          ? 'Markdown: Hide Document Outline'
+          : 'Markdown: Show Document Outline',
+        category: 'Markdown',
+        run: toggleOutline
+      },
+      {
+        id: 'markdown.toggleEol',
+        label: `Markdown: Switch Line Endings (${ctx.doc.eol === '\r\n' ? 'CRLF → LF' : 'LF → CRLF'})`,
+        category: 'Markdown',
+        run: toggleEol
       },
       {
         id: 'markdown.slashMenu',

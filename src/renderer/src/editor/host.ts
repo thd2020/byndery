@@ -5,6 +5,7 @@
 
 import type {
   FileChange,
+  MenuItem,
   OpenEditorInfo,
   SelectionSnapshot
 } from '../../../shared/api'
@@ -25,6 +26,15 @@ import {
   type ModeHostContext
 } from './modes'
 
+type RichMenuItem = MenuItem & {
+  icon?: string
+  danger?: boolean
+  checked?: boolean
+  hint?: string
+  header?: boolean
+  submenu?: RichMenuItem[]
+}
+
 export interface OpenOptions {
   line?: number
   col?: number
@@ -38,7 +48,7 @@ export interface OpenDiffRequest {
   filePath: string
   originalText: string
   proposedText: string
-  source: 'claude' | 'mcp' | 'cli' | 'git' | 'session'
+  source: 'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict'
   editable?: boolean
   waitId?: string
 }
@@ -58,6 +68,8 @@ interface EditorTab {
   diffResolved: boolean
   prevDiskText: string | null
   reloadSeq: number
+  deletedOnDisk: boolean
+  unreadableOnDisk?: 'binary' | 'too-large'
   conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r' }
   externalNoticeTimer?: number
   externalNoticeVisible: boolean
@@ -71,12 +83,23 @@ function samePath(a: string, b: string): boolean {
   return api.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
 }
 
-function normalizeRequestedMode(mode?: string): { modeId?: string; split?: boolean } {
+function isMarkdownPath(path: string): boolean {
+  return /^(md|markdown|mdx)$/i.test(extensionOf(path))
+}
+
+function normalizeRequestedMode(
+  mode?: string,
+  filePath = ''
+): { modeId?: string; mdView?: 'visual' | 'split' | 'source' } {
   if (!mode || mode === 'default') return {}
   const lower = mode.toLowerCase()
-  if (lower === 'source' || lower === 'code') return { modeId: 'code' }
-  if (lower === 'markdown' || lower === 'visual') return { modeId: 'markdown' }
-  if (lower === 'split') return { modeId: 'markdown', split: true }
+  if (lower === 'code') return { modeId: 'code' }
+  if (lower === 'source') {
+    return isMarkdownPath(filePath) ? { modeId: 'markdown', mdView: 'source' } : { modeId: 'code' }
+  }
+  if (lower === 'visual') return { modeId: 'markdown', mdView: 'visual' }
+  if (lower === 'markdown') return { modeId: 'markdown' }
+  if (lower === 'split') return { modeId: 'markdown', mdView: 'split' }
   return { modeId: lower }
 }
 
@@ -242,11 +265,14 @@ export class EditorArea {
     if (existing) {
       if (opts.waitId) existing.waitIds.add(opts.waitId)
       if (opts.pin) this.pin(existing)
-      const reqMode = normalizeRequestedMode(opts.mode)
+      const reqMode = normalizeRequestedMode(opts.mode, normPath)
       if (reqMode.modeId && reqMode.modeId !== existing.modeId && this.registry.get(reqMode.modeId)) {
         await this.switchTabMode(existing, reqMode.modeId)
       } else {
         await this.activate(existing)
+      }
+      if (reqMode.mdView && existing.modeId === 'markdown') {
+        existing.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
       }
       if (opts.line) existing.instance?.goto(opts.line, opts.col)
       return
@@ -278,7 +304,7 @@ export class EditorArea {
       unreadable: r.text == null ? (r.reason ?? 'missing') : undefined
     }
 
-    const reqMode = normalizeRequestedMode(opts.mode)
+    const reqMode = normalizeRequestedMode(opts.mode, normPath)
     const chosenMode =
       (reqMode.modeId && this.registry.get(reqMode.modeId)) || this.registry.resolve(normPath, doc)
 
@@ -288,8 +314,8 @@ export class EditorArea {
     this.insertTab(tab)
     await this.activate(tab)
 
-    if (reqMode.split && tab.modeId === 'markdown' && this.settings().editor.defaultMarkdownView !== 'split') {
-      tab.instance?.handleAction?.('editor.toggleSplit')
+    if (reqMode.mdView && tab.modeId === 'markdown') {
+      tab.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
     }
     if (opts.line && !doc.unreadable) {
       tab.instance?.goto(opts.line, opts.col)
@@ -303,6 +329,7 @@ export class EditorArea {
       // Update existing diff tab in place so repeated updates reuse the tab cleanly.
       if (req.waitId) existing.waitIds.add(req.waitId)
       existing.diffResolved = false
+      existing.dirty = false
       existing.doc.diff = {
         tabName: req.tabName,
         filePath: normFile,
@@ -373,7 +400,7 @@ export class EditorArea {
       untitled: label,
       kind: 'text',
       text: content,
-      savedText: content,
+      savedText: '',
       bom: false,
       eol: '\n',
       mtime: 0
@@ -381,6 +408,7 @@ export class EditorArea {
 
     const mode = this.registry.resolve(virtualPath, doc)
     const tab = this.createTab(doc, mode.id, false)
+    if (content.length > 0) tab.dirty = true
     this.insertTab(tab)
     await this.activate(tab)
     this.focus()
@@ -392,11 +420,17 @@ export class EditorArea {
     const tab = this.active
     if (!tab || tab.doc.unreadable) return
 
-    // In an editable diff tab (e.g. Claude Code openDiff), Ctrl+S accepts/applies!
+    // In a diff tab: Claude/MCP/Conflict apply directly; Git/Session/CLI only write when modified!
     if (tab.doc.diff) {
-      if (tab.doc.diff.editable || tab.doc.diff.source === 'claude' || tab.doc.diff.source === 'mcp') {
+      const src = tab.doc.diff.source
+      if (src === 'claude' || src === 'mcp' || src === 'conflict') {
         const text = tab.instance?.getText() ?? tab.doc.text ?? ''
         await this.resolveDiffTab(tab, 'accept', text)
+      } else if (tab.doc.diff.editable && this.isTabDirty(tab)) {
+        const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+        await this.resolveDiffTab(tab, 'accept', text)
+      } else {
+        showToast('No edits to apply in diff', 'info', { durationMs: 1800 })
       }
       return
     }
@@ -419,6 +453,8 @@ export class EditorArea {
       tab.doc.savedText = text
       tab.doc.conflict = undefined
       tab.conflictMeta = undefined
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
       this.clearExternalNotice(tab)
       tab.dirty = false
       tab.instance?.markSaved(text)
@@ -450,6 +486,15 @@ export class EditorArea {
         eol: tab.doc.eol
       })
       tab.reloadSeq++
+
+      // If another tab already had the destination path open, close it cleanly to prevent duplicates.
+      const dup = this.tabs.find(
+        (other) => other !== tab && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
+      )
+      if (dup) {
+        await this.closeTab(dup, { force: true })
+      }
+
       tab.doc.path = normDest
       tab.doc.untitled = undefined
       tab.doc.mtime = mtime
@@ -457,6 +502,8 @@ export class EditorArea {
       tab.doc.savedText = text
       tab.doc.conflict = undefined
       tab.conflictMeta = undefined
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
       tab.dirty = false
       this.clearExternalNotice(tab)
       this.pin(tab)
@@ -689,22 +736,72 @@ export class EditorArea {
     if (tab.closed || seq !== tab.reloadSeq) return
 
     if (r.text == null) {
-      if (r.reason === 'missing') {
-        tab.doc.unreadable = 'missing'
-        this.renderTab(tab)
-        if (tab === this.active) this.renderChrome()
+      const reason = r.reason ?? 'missing'
+      if (reason === 'missing') {
+        if (this.isTabDirty(tab)) {
+          // NEVER hide editor or block Save / Save As when a dirty file is deleted from disk!
+          tab.deletedOnDisk = true
+          tab.unreadableOnDisk = undefined
+          tab.doc.unreadable = undefined
+          tab.doc.conflict = undefined
+          tab.conflictMeta = undefined
+          this.renderTab(tab)
+          if (tab === this.active) this.renderChrome()
+        } else {
+          tab.deletedOnDisk = false
+          tab.doc.unreadable = 'missing'
+          if (tab.instance && tab.mounted) {
+            tab.stashed = tab.instance.stashState()
+            tab.instance.unmount()
+            tab.mounted = false
+          }
+          this.renderTab(tab)
+          if (tab === this.active) {
+            this.clearModeChrome()
+            this.renderChrome()
+          }
+        }
+        return
+      }
+
+      if (reason === 'binary' || reason === 'too-large') {
+        if (this.isTabDirty(tab)) {
+          tab.unreadableOnDisk = reason
+          tab.deletedOnDisk = false
+          tab.doc.unreadable = undefined
+          this.renderTab(tab)
+          if (tab === this.active) this.renderChrome()
+        } else {
+          tab.deletedOnDisk = false
+          tab.unreadableOnDisk = undefined
+          tab.doc.unreadable = reason
+          if (tab.instance && tab.mounted) {
+            tab.stashed = tab.instance.stashState()
+            tab.instance.unmount()
+            tab.mounted = false
+          }
+          this.renderTab(tab)
+          if (tab === this.active) {
+            this.clearModeChrome()
+            this.renderChrome()
+          }
+        }
       }
       return
     }
 
-    const wasMissing = tab.doc.unreadable === 'missing'
-    if (wasMissing) {
-      tab.doc.unreadable = undefined
+    const wasUnreadable = !!tab.doc.unreadable
+    const wasDeleted = tab.deletedOnDisk || !!tab.unreadableOnDisk
+    if (wasUnreadable) tab.doc.unreadable = undefined
+    if (wasDeleted) {
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
     }
 
-    // Ignore self-save watcher echoes (even if the user has already typed newer edits).
-    if (!wasMissing && (r.text === tab.doc.savedText || (tab.doc.mtime > 0 && r.mtime === tab.doc.mtime))) {
-      if (r.text === tab.doc.savedText && tab.doc.conflict != null) {
+    // Ignore self-save watcher echoes by comparing content directly (never trust coarse mtime alone).
+    if (!wasUnreadable && !wasDeleted && r.text === tab.doc.savedText) {
+      tab.doc.mtime = r.mtime
+      if (tab.doc.conflict != null) {
         tab.doc.conflict = undefined
         tab.conflictMeta = undefined
         this.renderTab(tab)
@@ -725,7 +822,7 @@ export class EditorArea {
       tab.instance?.markSaved(r.text)
       this.renderTab(tab)
       if (tab === this.active) {
-        if (wasMissing) await this.activate(tab)
+        if (wasUnreadable) await this.activate(tab)
         else this.renderChrome()
       }
       this.emitTabs()
@@ -757,7 +854,7 @@ export class EditorArea {
     this.showExternalNotice(tab)
     this.renderTab(tab)
     if (tab === this.active) {
-      if (wasMissing) await this.activate(tab)
+      if (wasUnreadable) await this.activate(tab)
       else this.renderChrome()
     }
     this.emitTabs()
@@ -885,10 +982,11 @@ export class EditorArea {
       diffResolved: false,
       prevDiskText: null,
       reloadSeq: 0,
+      deletedOnDisk: false,
       externalNoticeVisible: false
     }
 
-    el.addEventListener('click', () => void this.activate(tab))
+    el.addEventListener('click', () => void this.activate(tab).then(() => this.focus()))
     el.addEventListener('dblclick', () => this.pin(tab))
     el.addEventListener('mousedown', (e) => {
       if (e.button === 1) {
@@ -1148,9 +1246,30 @@ export class EditorArea {
           decision === 'accept' ? (finalContents ?? tab.instance?.getText() ?? '') : undefined
         )
       } catch (err) {
+        tab.diffResolved = false
         showToast('Could not send diff decision to Claude Code', 'error', { detail: String(err) })
+        return
       }
       showToast(decision === 'accept' ? 'Accepted changes' : 'Rejected changes', 'info')
+      await this.closeTab(tab, { force: true })
+      return
+    }
+
+    if (diff.source === 'conflict') {
+      const name = basename(diff.filePath)
+      if (decision === 'accept') {
+        const content = finalContents ?? tab.instance?.getText() ?? ''
+        const ok = await this.writeDiffResultToDisk(diff.filePath, content)
+        if (!ok) {
+          tab.diffResolved = false
+          return
+        }
+        await this.closeTab(tab, { force: true })
+        return
+      }
+      // 'reject' = Use Disk Version: reload the disk version into the open editor tab without overwriting disk.
+      await this.syncOpenFileTabFromDisk(diff.filePath)
+      showToast(`Loaded disk version of ${name}`, 'info')
       await this.closeTab(tab, { force: true })
       return
     }
@@ -1242,6 +1361,8 @@ export class EditorArea {
         openTab.doc.savedText = content
         openTab.doc.conflict = undefined
         openTab.conflictMeta = undefined
+        openTab.deletedOnDisk = false
+        openTab.unreadableOnDisk = undefined
         openTab.dirty = false
         openTab.instance?.applyExternalChange(content, { flash: true })
         this.renderTab(openTab)
@@ -1269,9 +1390,12 @@ export class EditorArea {
     openTab.doc.savedText = r.text
     openTab.doc.conflict = undefined
     openTab.conflictMeta = undefined
+    openTab.deletedOnDisk = false
+    openTab.unreadableOnDisk = undefined
     openTab.dirty = false
     openTab.instance?.applyExternalChange(r.text, { flash: true })
     this.renderTab(openTab)
+    if (this.active === openTab) this.renderChrome()
     this.emitTabs()
   }
 
@@ -1362,7 +1486,7 @@ export class EditorArea {
     tab.el.classList.toggle('active', isAct)
     tab.el.classList.toggle('preview', tab.preview)
     tab.el.classList.toggle('dirty', isDirty)
-    tab.el.classList.toggle('conflict', tab.doc.conflict != null)
+    tab.el.classList.toggle('conflict', tab.doc.conflict != null || tab.deletedOnDisk || !!tab.unreadableOnDisk)
     tab.el.classList.toggle('diff-tab', isDiff)
     tab.el.setAttribute('aria-selected', String(isAct))
     tab.el.tabIndex = isAct ? 0 : -1
@@ -1370,11 +1494,11 @@ export class EditorArea {
     const tooltipPath = tab.doc.diff
       ? `${tab.doc.diff.filePath} (${tab.doc.diff.source})`
       : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
-    tab.el.title = tooltipPath
+    tab.el.title = tab.deletedOnDisk ? `${tooltipPath} (removed from disk)` : tooltipPath
 
     const iconEl = svgIcon(isDiff ? 'diff' : fileIconFor(title, false), 'tab-ic')
     const labelEl = h('span', 'label', title)
-    if (tab.doc.unreadable === 'missing') labelEl.style.textDecoration = 'line-through'
+    if (tab.doc.unreadable === 'missing' || tab.deletedOnDisk) labelEl.style.textDecoration = 'line-through'
 
     const parts: Element[] = [iconEl, labelEl]
 
@@ -1469,6 +1593,53 @@ export class EditorArea {
       return
     }
 
+    // Priority 0: dirty file deleted from disk (keep editor live & saveable!)
+    if (tab.deletedOnDisk) {
+      this.noticeEl.className = 'ed-notice conflict'
+      const ic = svgIcon('warning', 'ed-notice-ic')
+      const msg = h('span', 'ed-notice-msg', 'This file was removed from disk. Save to recreate it or Save As elsewhere.')
+
+      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Save')
+      saveBtn.type = 'button'
+      saveBtn.addEventListener('click', () => void this.save())
+
+      const saveAsBtn = h('button', 'ed-notice-btn', 'Save As…')
+      saveAsBtn.type = 'button'
+      saveAsBtn.addEventListener('click', () => void this.saveAs())
+
+      const closeBtn = h('button', 'ed-notice-btn', 'Close Tab')
+      closeBtn.type = 'button'
+      closeBtn.addEventListener('click', () => void this.closeTab(tab, { force: true }))
+
+      this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), saveBtn, saveAsBtn, closeBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
+    // Priority 0b: dirty file replaced on disk by a binary or >8MB file
+    if (tab.unreadableOnDisk) {
+      this.noticeEl.className = 'ed-notice conflict'
+      const ic = svgIcon('warning', 'ed-notice-ic')
+      const kindLabel = tab.unreadableOnDisk === 'binary' ? 'a binary file' : 'larger than 8 MB'
+      const msg = h(
+        'span',
+        'ed-notice-msg',
+        `${this.titleOf(tab)} became ${kindLabel} on disk while you have unsaved edits.`
+      )
+
+      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Save (Overwrite)')
+      saveBtn.type = 'button'
+      saveBtn.addEventListener('click', () => void this.save())
+
+      const saveAsBtn = h('button', 'ed-notice-btn', 'Save As…')
+      saveAsBtn.type = 'button'
+      saveAsBtn.addEventListener('click', () => void this.saveAs())
+
+      this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), saveBtn, saveAsBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
     // Priority 1: dirty conflict bar
     if (tab.doc.conflict != null) {
       this.noticeEl.className = 'ed-notice conflict'
@@ -1482,14 +1653,14 @@ export class EditorArea {
         void this.openDiff({
           tabName: `conflict:${tab.doc.path}`,
           filePath: tab.doc.path,
-          originalText: current,
-          proposedText: tab.doc.conflict!,
-          source: 'session',
+          originalText: tab.doc.conflict!,
+          proposedText: current,
+          source: 'conflict',
           editable: true
         })
       })
 
-      const reloadBtn = h('button', 'ed-notice-btn', 'Reload')
+      const reloadBtn = h('button', 'ed-notice-btn', 'Use Disk Version')
       reloadBtn.type = 'button'
       reloadBtn.addEventListener('click', () => {
         tab.reloadSeq++
@@ -1513,10 +1684,18 @@ export class EditorArea {
       const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Keep Mine')
       keepBtn.type = 'button'
       keepBtn.addEventListener('click', () => {
+        if (tab.conflictMeta) {
+          tab.doc.mtime = tab.conflictMeta.mtime
+        }
+        if (tab.doc.conflict != null) {
+          tab.doc.savedText = tab.doc.conflict
+        }
         tab.doc.conflict = undefined
         tab.conflictMeta = undefined
+        tab.dirty = true
         this.renderTab(tab)
         this.renderNoticeBar()
+        this.emitTabs()
       })
 
       this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), diffBtn, reloadBtn, keepBtn)
@@ -1643,30 +1822,42 @@ export class EditorArea {
 
   private async showTabContextMenu(tab: EditorTab): Promise<void> {
     const isRealFile = !tab.doc.untitled && !tab.doc.diff
-    const modes = isRealFile && !tab.doc.unreadable ? this.registry.compatibleModes(tab.doc.path, tab.doc) : []
+    const modes = !tab.doc.diff && !tab.doc.unreadable ? this.registry.compatibleModes(tab.doc.path, tab.doc) : []
+    const revealLabel =
+      api.platform === 'darwin'
+        ? 'Reveal in Finder'
+        : api.platform === 'win32'
+          ? 'Reveal in File Explorer'
+          : 'Show in File Manager'
 
-    const id = await api.menu([
-      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W' },
-      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1 },
-      { id: 'all', label: 'Close All' },
+    const items: RichMenuItem[] = [
+      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close', danger: true },
+      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1, icon: 'close', danger: true },
+      { id: 'all', label: 'Close All', icon: 'trash', danger: true },
       ...(modes.length > 1
         ? [
             { separator: true },
             ...modes
               .filter((m) => m.id !== tab.modeId)
-              .map((m) => ({ id: `mode:${m.id}`, label: `Reopen With ${m.label}` }))
+              .map((m) => ({
+                id: `mode:${m.id}`,
+                label: `Reopen With ${m.label}`,
+                icon: m.id === 'markdown' ? 'fileMd' : 'code'
+              }))
           ]
         : []),
       ...(isRealFile
         ? [
             { separator: true },
-            { id: 'ide', label: 'Open in External IDE' },
-            { id: 'diff-git', label: 'Compare with Git HEAD' },
-            { id: 'copy', label: 'Copy Path' },
-            { id: 'reveal', label: api.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in Explorer' }
+            { id: 'ide', label: 'Open in External IDE', icon: 'external' },
+            { id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' },
+            { id: 'copy', label: 'Copy Path', accel: 'CmdOrCtrl+Shift+C', icon: 'copy' },
+            { id: 'reveal', label: revealLabel, icon: 'folderOpen' }
           ]
         : [])
-    ])
+    ]
+
+    const id = await api.menu(items)
 
     if (!id) return
     if (id === 'close') {
@@ -1695,7 +1886,9 @@ export class EditorArea {
     } else if (id === 'diff-git') {
       await this.openGitHeadDiff(tab)
     } else if (id === 'copy') {
-      api.clipboard.write(api.platform === 'win32' ? tab.doc.path.replace(/\//g, '\\') : tab.doc.path)
+      const nativePath = api.platform === 'win32' ? tab.doc.path.replace(/\//g, '\\') : tab.doc.path
+      api.clipboard.write(nativePath)
+      showToast('Copied path', 'info', { detail: nativePath, durationMs: 1800 })
     } else if (id === 'reveal') {
       api.fs.reveal(tab.doc.path)
     }
@@ -1711,7 +1904,11 @@ export class EditorArea {
     else if (e.key === 'ArrowLeft') nextIdx = (focusedIdx - 1 + this.tabs.length) % this.tabs.length
     else if (e.key === 'Home') nextIdx = 0
     else if (e.key === 'End') nextIdx = this.tabs.length - 1
-    else if (e.key === 'Delete') {
+    else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      void this.activate(this.tabs[focusedIdx]).then(() => this.focus())
+      return
+    } else if (e.key === 'Delete') {
       e.preventDefault()
       void this.closeTab(this.tabs[focusedIdx])
       return

@@ -116,6 +116,21 @@ export class TerminalSearchBar {
       }
     })
 
+    // Handle Escape / F3 even when focus sits on a toggle or nav button inside the bar.
+    this.el.addEventListener('keydown', (e) => {
+      if (e.target === this.input) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        this.close()
+      } else if (e.key === 'F3') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.shiftKey) this.findPrevious()
+        else this.findNext()
+      }
+    })
+
     // Prevent clicks inside the search bar from stealing focus back to xterm.
     this.el.addEventListener('mousedown', (e) => {
       e.stopPropagation()
@@ -252,6 +267,7 @@ export class TerminalSearchBar {
       } catch {
         this.input.classList.add('invalid')
         this.addon.clearDecorations()
+        this.lastResult = { resultIndex: -1, resultCount: 0 }
         this.countEl.textContent = 'Invalid regex'
         this.countEl.classList.add('empty')
         return
@@ -260,7 +276,8 @@ export class TerminalSearchBar {
     const opts = this.buildOptions(incremental)
     const found =
       dir === 'prev' ? this.addon.findPrevious(query, opts) : this.addon.findNext(query, opts)
-    if (!found && this.lastResult.resultCount === 0) {
+    if (!found) {
+      this.lastResult = { resultIndex: -1, resultCount: 0 }
       this.renderCount()
     }
   }

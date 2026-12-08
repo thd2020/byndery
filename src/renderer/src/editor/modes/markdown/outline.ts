@@ -110,8 +110,13 @@ export function extractHeadings(text: string): OutlineHeading[] {
       continue
     }
 
-    // Setext Heading (H1 `===` or H2 `---`)
-    if (i + 1 < lines.length && lineText.trim().length > 0 && !/^\s{0,3}(?:>|[-*+] |\d+\. |\|)/.test(lineText)) {
+    // Setext Heading (H1 `===` or H2 `---`) — skip 4-space / tab indented code blocks
+    if (
+      i + 1 < lines.length &&
+      lineText.trim().length > 0 &&
+      !/^(?: {4}|\t)/.test(lineText) &&
+      !/^\s{0,3}(?:>|[-*+] |\d+\. |\|)/.test(lineText)
+    ) {
       const nextLine = lines[i + 1]
       const setext = /^\s{0,3}(=+|-+)\s*$/.exec(nextLine)
       if (setext) {
@@ -157,20 +162,92 @@ export function updateTocInView(view: EditorView, insertIfMissing = true): boole
   const tocBody = generateTocMarkdown(docText)
   const block = tocBody ? `<!-- toc -->\n\n${tocBody}\n\n<!-- /toc -->` : `<!-- toc -->\n<!-- /toc -->`
 
-  const pairedRe = /<!--\s*toc\s*-->[\s\S]*?<!--\s*\/toc\s*-->/i
-  const pairedMatch = pairedRe.exec(docText)
-  if (pairedMatch) {
-    const from = pairedMatch.index
-    const to = from + pairedMatch[0].length
-    return commitSurgicalRange(view, from, to, block)
+  // Scan lines skipping frontmatter and fenced code blocks so TOC markers inside code fences are ignored.
+  const lines = docText.split('\n')
+  let offset = 0
+  let i = 0
+  if (lines.length >= 3) {
+    const first = lines[0].trim()
+    if (first === '---' || first === '+++') {
+      let fmEnd = -1
+      for (let j = 1; j < Math.min(lines.length, 200); j++) {
+        const t = lines[j].trim()
+        if ((first === '---' && (t === '---' || t === '...')) || (first === '+++' && t === '+++')) {
+          fmEnd = j
+          break
+        }
+      }
+      if (fmEnd > 0) {
+        for (let j = 0; j <= fmEnd; j++) offset += lines[j].length + 1
+        i = fmEnd + 1
+      }
+    }
   }
 
-  const markerRe = /^[ \t]*\[TOC\][ \t]*$/im
-  const markerMatch = markerRe.exec(docText)
-  if (markerMatch) {
-    const from = markerMatch.index
-    const to = from + markerMatch[0].length
-    return commitSurgicalRange(view, from, to, block)
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
+  let openTocFrom = -1
+  let pairedRange: [number, number] | null = null
+  let markerRange: [number, number] | null = null
+
+  for (; i < lines.length; i++) {
+    const lineText = lines[i]
+    const lineStart = offset
+    offset += lineText.length + 1
+
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(lineText)
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0] as '`' | '~'
+      const len = fenceMatch[1].length
+      if (!fenceChar) {
+        fenceChar = ch
+        fenceLen = len
+        continue
+      } else if (fenceChar === ch && len >= fenceLen && /^\s*$/.test(lineText.slice(fenceMatch[0].length))) {
+        fenceChar = null
+        fenceLen = 0
+        continue
+      }
+    }
+    if (fenceChar) continue
+
+    if (!pairedRange) {
+      if (openTocFrom < 0) {
+        const openM = /<!--\s*toc\s*-->/i.exec(lineText)
+        if (openM) {
+          const openStart = lineStart + openM.index
+          const afterOpen = lineText.slice(openM.index + openM[0].length)
+          const sameLineClose = /<!--\s*\/toc\s*-->/i.exec(afterOpen)
+          if (sameLineClose) {
+            pairedRange = [
+              openStart,
+              openStart + openM[0].length + sameLineClose.index + sameLineClose[0].length
+            ]
+          } else {
+            openTocFrom = openStart
+          }
+          continue
+        }
+      } else {
+        const closeM = /<!--\s*\/toc\s*-->/i.exec(lineText)
+        if (closeM) {
+          pairedRange = [openTocFrom, lineStart + closeM.index + closeM[0].length]
+          openTocFrom = -1
+        }
+        continue
+      }
+    }
+
+    if (!markerRange && openTocFrom < 0 && /^[ \t]*\[TOC\][ \t]*$/i.test(lineText)) {
+      markerRange = [lineStart, lineStart + lineText.length]
+    }
+  }
+
+  if (pairedRange) {
+    return commitSurgicalRange(view, pairedRange[0], pairedRange[1], block)
+  }
+  if (markerRange) {
+    return commitSurgicalRange(view, markerRange[0], markerRange[1], block)
   }
 
   if (!insertIfMissing) return false
@@ -232,6 +309,7 @@ export class OutlinePanel {
 
     const searchWrap = h('div', 'md-outline-search')
     this.filterInput = h('input', 'md-outline-filter')
+    this.filterInput.setAttribute('data-own-keys', '1')
     this.filterInput.type = 'search'
     this.filterInput.placeholder = 'Filter headings…'
     this.filterInput.addEventListener('input', () => {

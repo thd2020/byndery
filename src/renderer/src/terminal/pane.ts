@@ -21,7 +21,7 @@ import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard'
 import { LigaturesAddon } from '@xterm/addon-ligatures'
 import '@xterm/xterm/css/xterm.css'
 
-import type { TermInfo } from '../../../shared/api'
+import type { MenuItem, TermInfo } from '../../../shared/api'
 import type { BackgroundAlign, BackgroundStretch, Profile, SettingsState } from '../../../shared/settings'
 import { findPaths } from '../../../shared/links'
 import { unescapeCommandLine } from '../../../shared/history'
@@ -38,7 +38,29 @@ import {
   type Dialect
 } from '../../../shared/paths'
 import { api, h, isMac } from '../bridge'
+import { svgIcon } from '../icons'
 import { hexWithAlpha, resolveProfilePalette, terminalThemeForProfile } from '../theme'
+import { showToast } from '../toast'
+
+export type ElevatedTermInfo = TermInfo & { elevated?: boolean }
+
+type TermCreateFn = (
+  cwd: string,
+  cols: number,
+  rows: number,
+  profile: string,
+  onData: (bytes: Uint8Array) => void,
+  opts?: { elevated?: boolean }
+) => Promise<ElevatedTermInfo>
+
+type RichMenuItem = MenuItem & {
+  icon?: string
+  danger?: boolean
+  checked?: boolean
+  hint?: string
+  header?: boolean
+  submenu?: RichMenuItem[]
+}
 
 /** One id per window load; combined with the PTY id it identifies a command history session. */
 const RUN_ID = Math.random().toString(36).slice(2, 8)
@@ -66,6 +88,7 @@ export interface PaneHostCallbacks {
   isPaneActive: (paneId: string) => boolean
   canZoom: () => boolean
   isZoomed: () => boolean
+  isSearchOpen: () => boolean
   onFocus: (pane: TerminalPane) => void
   onCwdChange: (pane: TerminalPane) => void
   onTitleChange: (pane: TerminalPane) => void
@@ -76,11 +99,17 @@ export interface PaneHostCallbacks {
   onOpenLink: (req: { path: string; line?: number; col?: number }) => void
   onOpenLinkInIde: (req: { path: string; line?: number; col?: number }) => void
   onOpenSearch: () => void
+  onCloseSearch: () => void
+  onSearchStep: (dir: -1 | 1) => void
   onNewTab: () => void
+  onNewAdminTab: () => void
   onSplit: (dir: 'horizontal' | 'vertical') => void
+  onSplitAdmin: (dir: 'horizontal' | 'vertical') => void
   onToggleZoom: () => void
+  onRestartPane: (pane: TerminalPane) => void
   onClosePane: (pane: TerminalPane) => void
-  onReady: (pane: TerminalPane, info: TermInfo | null) => void
+  onStartFailed: (pane: TerminalPane, error: string, wasElevated: boolean) => void
+  onReady: (pane: TerminalPane, info: ElevatedTermInfo | null) => void
 }
 
 interface Mark {
@@ -144,6 +173,89 @@ function familyFor(profile: Profile | undefined): string {
 }
 
 const loadedFonts = new Map<string, Promise<unknown>>()
+
+/** Clears cached font-load promises so newly installed dynamic pack fonts re-measure cleanly. */
+export function clearTerminalFontCache(): void {
+  loadedFonts.clear()
+}
+
+// Conservative WebGL2 context pool so hidden tabs never exhaust WebView2's context limit.
+const MAX_WEBGL_CONTEXTS = 6
+const activeWebglPanes: TerminalPane[] = []
+
+function removeFromWebglPool(pane: TerminalPane): void {
+  const idx = activeWebglPanes.indexOf(pane)
+  if (idx >= 0) activeWebglPanes.splice(idx, 1)
+}
+
+function touchWebglPool(pane: TerminalPane): void {
+  removeFromWebglPool(pane)
+  activeWebglPanes.push(pane)
+}
+
+export function evictHiddenWebglContexts(limit = MAX_WEBGL_CONTEXTS): void {
+  while (activeWebglPanes.length > limit) {
+    const candidate = activeWebglPanes.find((p) => !p.isTabCurrentlyActive())
+    if (!candidate) break
+    candidate.suspendWebgl()
+  }
+}
+
+// Ref-counted modifier-key (`Ctrl` / `Cmd`) class toggle on `document.body` so link pointer
+// cursors only activate when the user holds the link-open modifier key.
+let modHeldRefs = 0
+const onModKeyEvent = (e: KeyboardEvent): void => {
+  document.body.classList.toggle('mod-held', isMac ? e.metaKey : e.ctrlKey)
+}
+const onModWindowBlur = (): void => {
+  document.body.classList.remove('mod-held')
+}
+function retainModHeld(): void {
+  if (++modHeldRefs === 1) {
+    window.addEventListener('keydown', onModKeyEvent, true)
+    window.addEventListener('keyup', onModKeyEvent, true)
+    window.addEventListener('blur', onModWindowBlur)
+  }
+}
+function releaseModHeld(): void {
+  if (modHeldRefs > 0 && --modHeldRefs === 0) {
+    window.removeEventListener('keydown', onModKeyEvent, true)
+    window.removeEventListener('keyup', onModKeyEvent, true)
+    window.removeEventListener('blur', onModWindowBlur)
+    document.body.classList.remove('mod-held')
+  }
+}
+
+let linkHintEl: HTMLDivElement | null = null
+let linkHintOwner: TerminalPane | null = null
+
+function showLinkHint(owner: TerminalPane, text: string, x: number, y: number): void {
+  if (!linkHintEl) {
+    linkHintEl = h('div', 'term-link-hint')
+    document.body.append(linkHintEl)
+  }
+  linkHintOwner = owner
+  linkHintEl.textContent = text
+  linkHintEl.hidden = false
+  const w = linkHintEl.offsetWidth || 180
+  const left = Math.max(8, Math.min(x + 12, window.innerWidth - w - 8))
+  const top = Math.max(8, y > 40 ? y - 30 : y + 18)
+  linkHintEl.style.left = `${Math.round(left)}px`
+  linkHintEl.style.top = `${Math.round(top)}px`
+}
+
+function hideLinkHint(owner?: TerminalPane): void {
+  if (owner && linkHintOwner !== owner) return
+  if (linkHintEl) linkHintEl.hidden = true
+  linkHintOwner = null
+}
+
+// Conservative interactive prompt-waiting detector for busy unfocused panes
+// (replaces the noisy 4s blind-idle heuristic that false-fired during quiet builds).
+const INTERACTIVE_PROMPT_RE =
+  /(?:\[(?:y\/n|n\/y)\]|\((?:y\/n|n\/y|yes\/no)\)|(?:password|passphrase|pin|otp|token)\s*:|\b(?:continue|proceed|overwrite|confirm|approve|allow|trust)\?\s*$|\bpress (?:any key|enter)\b)/i
+
+const PROGRESS_AUTO_CLEAR_MS = 120_000
 function fontReady(family: string, weight = 400, boldWeight = 700): Promise<unknown> {
   const first = family.split(',')[0]?.trim().replace(/^['"]|['"]$/g, '') ?? ''
   if (!first) return Promise.resolve()
@@ -230,24 +342,32 @@ export class TerminalPane {
   readonly el: HTMLDivElement
   readonly xterm: Terminal
   readonly searchAddon: SearchAddon
-  readonly ready: Promise<TermInfo | null>
+  readonly ready: Promise<ElevatedTermInfo | null>
+  readonly requestedElevated: boolean
 
   profileId: string
-  info: TermInfo | null = null
+  info: ElevatedTermInfo | null = null
+  elevated: boolean
   cwd: string
   customTitle = ''
   status: PaneStatus = 'idle'
   progress: PaneProgress = { state: 'none', value: 0 }
+  exitCode: number | null = null
 
   private disposed = false
   private bgFloorEl: HTMLDivElement
   private bgImgEl: HTMLImageElement
   private xtermWrapEl: HTMLDivElement
-  private dimVeilEl: HTMLDivElement
+  private elevatedBarEl: HTMLDivElement
   private bellFlashEl: HTMLDivElement
+  private deadBarEl: HTMLDivElement | null = null
 
   private fitAddon = new FitAddon()
   private webglAddon: WebglAddon | null = null
+  private webglLossSub: IDisposable | null = null
+  private webglRecoveryTimer = 0
+  private webglRecoveryAttempts = 0
+  private fontsLoaded = false
   private ligaturesAddon: LigaturesAddon | null = null
   private ligaturesActive = false
 
@@ -279,14 +399,20 @@ export class TerminalPane {
     private host: PaneHostCallbacks,
     startCwd: string,
     profileId: string,
-    attachId?: number
+    attachId?: number,
+    elevated = false
   ) {
     this.paneId = `pane-${nextPaneSeq++}`
     this.profileId = profileId
     this.cwd = startCwd
+    this.requestedElevated = elevated
+    this.elevated = elevated || Boolean((api.sys as { isElevated?: boolean }).isElevated)
+
+    retainModHeld()
 
     this.el = h('div', 'term-pane')
     this.el.dataset.paneId = this.paneId
+    this.el.classList.toggle('is-elevated', this.elevated)
 
     this.bgFloorEl = h('div', 'term-bg-floor')
     this.bgImgEl = h('img', 'term-bg-image')
@@ -295,15 +421,17 @@ export class TerminalPane {
     this.bgImgEl.hidden = true
 
     this.xtermWrapEl = h('div', 'term-xterm-wrap term-viewport')
-    this.dimVeilEl = h('div', 'term-dim-veil')
+    this.elevatedBarEl = h('div', 'term-elevated-bar')
+    this.elevatedBarEl.hidden = !this.elevated
     this.bellFlashEl = h('div', 'term-bell-flash')
 
-    this.el.append(this.bgFloorEl, this.bgImgEl, this.xtermWrapEl, this.dimVeilEl, this.bellFlashEl)
+    this.el.append(this.bgFloorEl, this.bgImgEl, this.xtermWrapEl, this.elevatedBarEl, this.bellFlashEl)
 
     const p = this.profile()
     const s = this.host.getSettings()
     const build = api.sys.windowsBuild
     const transparent = this.shouldUseTransparency(s, p)
+    const modLabel = isMac ? '⌘' : 'Ctrl'
 
     this.xterm = new Terminal({
       allowProposedApi: true,
@@ -327,6 +455,16 @@ export class TerminalPane {
       windowsPty: build ? { backend: 'conpty', buildNumber: build } : undefined,
       linkHandler: {
         activate: (e, uri) => this.activateUri(e, uri),
+        hover: (e, uri) => {
+          this.el.classList.add('term-link-hover')
+          const isFile = /^file:\/\//i.test(uri)
+          const hint = isFile ? `${modLabel}+Click to open · Alt+Click for IDE` : `${modLabel}+Click to open link`
+          showLinkHint(this, hint, e.clientX, e.clientY)
+        },
+        leave: () => {
+          this.el.classList.remove('term-link-hover')
+          hideLinkHint(this)
+        },
         allowNonHttpProtocols: true
       }
     })
@@ -336,9 +474,21 @@ export class TerminalPane {
     this.xterm.loadAddon(new Unicode11Addon())
     this.xterm.unicode.activeVersion = '11'
     this.xterm.loadAddon(
-      new WebLinksAddon((e, uri) => {
-        if (e.ctrlKey || e.metaKey) window.open(uri)
-      })
+      new WebLinksAddon(
+        (e, uri) => {
+          if (e.ctrlKey || e.metaKey) window.open(uri)
+        },
+        {
+          hover: (e) => {
+            this.el.classList.add('term-link-hover')
+            showLinkHint(this, `${modLabel}+Click to open link`, e.clientX, e.clientY)
+          },
+          leave: () => {
+            this.el.classList.remove('term-link-hover')
+            hideLinkHint(this)
+          }
+        }
+      )
     )
     this.xterm.loadAddon(this.searchAddon)
 
@@ -379,8 +529,11 @@ export class TerminalPane {
       p?.fontWeightBold ?? 700
     ).then(() => {
       if (this.disposed) return
+      this.fontsLoaded = true
       if (this.profile()?.ligatures) this.enableLigatures()
-      this.enableWebgl()
+      if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
+        this.enableWebgl()
+      }
     })
 
     this.registerOscAndEvents()
@@ -394,10 +547,11 @@ export class TerminalPane {
     const rows = Math.max(1, this.xterm.rows || 24)
     const onData = (bytes: Uint8Array): void => this.handlePtyBytes(bytes)
 
-    const started =
+    const createFn = api.term.create as unknown as TermCreateFn
+    const started: Promise<ElevatedTermInfo | null> =
       attachId == null
-        ? api.term.create(startCwd, cols, rows, this.profileId, onData)
-        : api.term.attach(attachId, cols, rows, onData)
+        ? createFn(startCwd, cols, rows, this.profileId, onData, this.requestedElevated ? { elevated: true } : undefined)
+        : (api.term.attach(attachId, cols, rows, onData) as Promise<ElevatedTermInfo | null>)
 
     this.ready = started
       .then((info) => {
@@ -408,10 +562,16 @@ export class TerminalPane {
         if (!info) {
           this.xterm.write('\x1b[2m[the console closed before it could be shown]\x1b[0m\r\n')
           this.setStatus('exited')
+          this.showDeadBar('Console closed before it could be shown')
           this.host.onReady(this, null)
           return null
         }
         this.info = info
+        if (typeof info.elevated === 'boolean') {
+          this.elevated = info.elevated
+          this.el.classList.toggle('is-elevated', this.elevated)
+          this.elevatedBarEl.hidden = !this.elevated
+        }
         if (info.cwd) this.cwd = normalize(info.cwd)
         if (this.pendingAckBytes > 0) {
           api.term.ack(info.id, this.pendingAckBytes)
@@ -419,6 +579,7 @@ export class TerminalPane {
         }
         this.disposables.push(
           this.xterm.onData((d) => {
+            if (this.status === 'exited') return
             if (this.jumpLine != null) this.clearJump()
             if (this.status === 'attention') this.setStatus('busy')
             if (this.profile()?.scrollOnInput && this.xterm.buffer.active.type === 'normal') {
@@ -427,6 +588,7 @@ export class TerminalPane {
             api.term.write(info.id, d)
           }),
           this.xterm.onBinary((d) => {
+            if (this.status === 'exited') return
             api.term.write(info.id, d)
           })
         )
@@ -438,15 +600,27 @@ export class TerminalPane {
       .catch((err) => {
         if (!this.disposed) {
           const msg = err instanceof Error ? err.message : String(err)
-          this.xterm.write(`\r\n\x1b[31m[failed to start terminal: ${msg}]\x1b[0m\r\n`)
-          this.setStatus('exited')
-          this.host.onReady(this, null)
+          this.host.onStartFailed(this, msg, this.requestedElevated)
+          if (!this.disposed) {
+            this.xterm.write(`\r\n\x1b[31m[failed to start terminal: ${msg}]\x1b[0m\r\n`)
+            this.setStatus('exited')
+            this.showDeadBar(`Failed to start: ${msg}`)
+            this.host.onReady(this, null)
+          }
         }
         return null
       })
 
     this.resizeObserver = new ResizeObserver(() => this.scheduleFit())
     this.resizeObserver.observe(this.xtermWrapEl)
+  }
+
+  get isInAltScreen(): boolean {
+    return this.inAltScreen
+  }
+
+  isTabCurrentlyActive(): boolean {
+    return this.host.isTabActive()
   }
 
   get session(): string {
@@ -525,32 +699,96 @@ export class TerminalPane {
 
   private enableWebgl(): void {
     if (this.webglAddon || this.disposed) return
+    evictHiddenWebglContexts(MAX_WEBGL_CONTEXTS - 1)
     try {
       const gl = new WebglAddon()
-      this.disposables.push(
-        gl.onContextLoss(() => {
+      this.webglLossSub?.dispose()
+      this.webglLossSub = gl.onContextLoss(() => {
+        removeFromWebglPool(this)
+        this.webglLossSub?.dispose()
+        this.webglLossSub = null
+        try {
           gl.dispose()
-          if (this.webglAddon === gl) this.webglAddon = null
-        })
-      )
+        } catch {
+          // Ignore disposal error on lost context.
+        }
+        if (this.webglAddon === gl) this.webglAddon = null
+        if (!this.disposed && this.host.isTabActive() && this.webglRecoveryAttempts < 2) {
+          this.webglRecoveryAttempts++
+          window.clearTimeout(this.webglRecoveryTimer)
+          this.webglRecoveryTimer = window.setTimeout(() => {
+            this.webglRecoveryTimer = 0
+            if (!this.disposed && this.host.isTabActive()) this.enableWebgl()
+          }, 250)
+        }
+      })
       this.xterm.loadAddon(gl)
       this.webglAddon = gl
+      touchWebglPool(this)
     } catch {
       // DOM renderer remains active.
       this.webglAddon = null
     }
   }
 
-  private reactivateWebgl(): void {
-    if (this.webglAddon) {
-      try {
-        this.webglAddon.dispose()
-      } catch {
-        // Ignore disposal error.
-      }
-      this.webglAddon = null
+  /** Releases WebGL context while hidden (xterm seamlessly falls back to DOM renderer until restored). */
+  suspendWebgl(): void {
+    if (!this.webglAddon) return
+    removeFromWebglPool(this)
+    this.webglLossSub?.dispose()
+    this.webglLossSub = null
+    try {
+      this.webglAddon.dispose()
+    } catch {
+      // Ignore disposal error.
     }
+    this.webglAddon = null
+  }
+
+  /** Restores WebGL rendering when this pane's tab becomes visible again. */
+  ensureWebgl(): void {
+    if (this.disposed || !this.fontsLoaded) return
+    if (this.webglAddon) {
+      touchWebglPool(this)
+      return
+    }
+    this.webglRecoveryAttempts = 0
     this.enableWebgl()
+  }
+
+  private reactivateWebgl(): void {
+    this.suspendWebgl()
+    if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
+      this.enableWebgl()
+    }
+  }
+
+  /** Forces WebGL texture atlas rebuild and xterm redraw after dynamic pack fonts load. */
+  refreshFonts(): void {
+    if (this.disposed) return
+    const p = this.profile()
+    const family = familyFor(p)
+    const weight = p?.fontWeight ?? 400
+    const boldWeight = p?.fontWeightBold ?? 700
+
+    const redraw = (): void => {
+      if (this.disposed) return
+      if (this.xterm.options.fontFamily !== family) {
+        this.xterm.options.fontFamily = family
+      }
+      if (this.webglAddon) {
+        try {
+          this.webglAddon.clearTextureAtlas()
+        } catch {
+          // Ignore atlas clear error.
+        }
+      }
+      this.xterm.refresh(0, Math.max(0, this.xterm.rows - 1))
+      this.scheduleFit()
+    }
+
+    redraw()
+    void fontReady(family, weight, boldWeight).then(redraw)
   }
 
   private shouldUseTransparency(s: SettingsState, p: Profile | undefined): boolean {
@@ -722,14 +960,28 @@ export class TerminalPane {
   }
 
   async send(text: string): Promise<void> {
-    await this.ready
-    if (this.disposed) return
+    const info = await this.ready
+    if (this.disposed || this.status === 'exited' || !info) return
+    if (text.endsWith('\r')) {
+      const body = text.slice(0, -1)
+      if (body) this.xterm.paste(body)
+      api.term.write(info.id, '\r')
+      return
+    }
     this.xterm.paste(text)
+  }
+
+  async sendCommand(text: string): Promise<void> {
+    const info = await this.ready
+    if (this.disposed || this.status === 'exited' || !info) return
+    const body = text.replace(/[\r\n]+$/, '')
+    if (body) this.xterm.paste(body)
+    api.term.write(info.id, '\r')
   }
 
   async writeRaw(data: string): Promise<void> {
     const info = await this.ready
-    if (this.disposed || !info) return
+    if (this.disposed || this.status === 'exited' || !info) return
     api.term.write(info.id, data)
   }
 
@@ -770,11 +1022,48 @@ export class TerminalPane {
 
   markExited(code: number): void {
     if (this.disposed) return
+    this.exitCode = code
     this.clearIdleAttentionTimer()
     this.setProgress({ state: 'none', value: 0 })
     this.setStatus('exited')
     this.xterm.write(`\r\n\x1b[2m[process exited with code ${code}]\x1b[0m\r\n`)
     this.xterm.options.cursorBlink = false
+    this.showDeadBar(`Process exited (code ${code})`)
+  }
+
+  private showDeadBar(message: string): void {
+    if (this.disposed) return
+    this.deadBarEl?.remove()
+    const bar = h('div', 'term-dead-bar')
+    bar.setAttribute('role', 'status')
+    const ic = svgIcon('warning', 'term-dead-ic')
+    const info = h('div', 'term-dead-info')
+    info.append(
+      h('span', 'term-dead-msg', message),
+      h('span', 'term-dead-hint', 'Enter to restart · Esc to close')
+    )
+
+    const actions = h('div', 'term-dead-actions')
+    const restartBtn = h('button', 'term-dead-btn term-dead-btn-primary')
+    restartBtn.type = 'button'
+    restartBtn.append(svgIcon('refresh', 'term-dead-btn-ic'), h('span', '', 'Restart'))
+    restartBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      this.host.onRestartPane(this)
+    })
+
+    const closeBtn = h('button', 'term-dead-btn')
+    closeBtn.type = 'button'
+    closeBtn.append(svgIcon('close', 'term-dead-btn-ic'), h('span', '', 'Close'))
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      this.host.onClosePane(this)
+    })
+
+    actions.append(restartBtn, closeBtn)
+    bar.append(ic, info, actions)
+    this.el.append(bar)
+    this.deadBarEl = bar
   }
 
   getSelectedText(): string {
@@ -794,7 +1083,7 @@ export class TerminalPane {
   }
 
   async pasteText(raw: string): Promise<void> {
-    if (!raw || this.disposed) return
+    if (!raw || this.disposed || this.status === 'exited') return
     const converted = convertPaste(raw, this.dialect)
     const p = this.profile()
     if (p?.confirmMultilinePaste && /[\r\n]/.test(converted)) {
@@ -878,10 +1167,21 @@ export class TerminalPane {
     this.clearIdleAttentionTimer()
     this.idleAttentionTimer = window.setTimeout(() => {
       if (this.disposed) return
-      if (this.status === 'busy' && !this.isEffectivelyFocused()) {
+      if (this.status === 'busy' && !this.isEffectivelyFocused() && this.looksLikeWaitingForPrompt()) {
         this.setStatus('attention')
       }
-    }, 4000)
+    }, 2500)
+  }
+
+  private looksLikeWaitingForPrompt(): boolean {
+    const b = this.xterm.buffer.active
+    const end = b.baseY + b.cursorY
+    for (let i = end; i >= Math.max(0, end - 2); i--) {
+      const text = b.getLine(i)?.translateToString(true).trim() ?? ''
+      if (!text) continue
+      return INTERACTIVE_PROMPT_RE.test(text)
+    }
+    return false
   }
 
   private clearIdleAttentionTimer(): void {
@@ -901,10 +1201,10 @@ export class TerminalPane {
       value: Math.max(0, Math.min(100, Math.round(next.value)))
     }
     if (clamped.state !== 'none') {
-      // Auto-clear stuck progress bars after 15s of silence.
+      // Auto-clear stuck progress bars after 120s of silence so slow builds retain progress.
       this.progressClearTimer = window.setTimeout(() => {
         if (!this.disposed) this.setProgress({ state: 'none', value: 0 })
-      }, 15_000)
+      }, PROGRESS_AUTO_CLEAR_MS)
     }
     if (this.progress.state === clamped.state && this.progress.value === clamped.value) return
     this.progress = clamped
@@ -961,30 +1261,31 @@ export class TerminalPane {
       })
     )
 
-    // BEL handler honoring profile.bellStyle.
+    // BEL handler honoring profile.bellStyle consistently across focused/unfocused states.
     this.disposables.push(
       x.onBell(() => {
         const style = this.profile()?.bellStyle ?? 'badge'
         if (style === 'none') return
-        if (style === 'visual') {
-          this.triggerVisualBell()
-          return
-        }
+        const focused = this.isEffectivelyFocused()
         if (style === 'sound') {
           playBellTone()
         }
-        if (!this.isEffectivelyFocused()) {
-          if (this.status === 'busy' || this.status === 'idle') {
-            this.setStatus('attention')
+        if (focused) {
+          if (style === 'visual' || style === 'badge') {
+            this.triggerVisualBell()
           }
+          return
+        }
+        if (this.status === 'busy' || this.status === 'idle') {
+          this.setStatus('attention')
+        }
+        if (style === 'badge' || style === 'sound') {
           this.host.onNotification(this, {
             title: this.displayTitle(),
             body: 'Terminal bell',
             level: 'attention',
             source: 'bell'
           })
-        } else if (style === 'badge') {
-          this.triggerVisualBell()
         }
       })
     )
@@ -1041,6 +1342,9 @@ export class TerminalPane {
         if (!this.host.getSettings().effective.integrations.agentNotifications) return true
         const title = (parts[1] ?? '').trim() || this.displayTitle()
         const body = parts.slice(2).join(';').trim()
+        if (!this.isEffectivelyFocused() && (this.status === 'busy' || this.status === 'idle')) {
+          this.setStatus('attention')
+        }
         this.host.onNotification(this, {
           title,
           body,
@@ -1277,6 +1581,14 @@ export class TerminalPane {
     if (entry.occasion === 'unfocused' && this.isEffectivelyFocused()) return
     if (entry.occasion === 'invisible' && this.host.isWindowFocused() && this.host.isTabActive()) return
 
+    if (
+      !this.isEffectivelyFocused() &&
+      entry.urgency !== 'info' &&
+      (this.status === 'busy' || this.status === 'idle')
+    ) {
+      this.setStatus('attention')
+    }
+
     this.host.onNotification(this, {
       title,
       body,
@@ -1403,6 +1715,7 @@ export class TerminalPane {
 
           const matches = findPaths(text)
           if (!matches.length) return callback(undefined)
+          const modLabel = isMac ? '⌘' : 'Ctrl'
 
           void Promise.all(
             matches.map(async (m): Promise<ILink | null> => {
@@ -1413,11 +1726,19 @@ export class TerminalPane {
               const abs = this.resolvePath(m.path)
               if (!abs) return null
               const st = await statCached(abs)
-              if (!st) return null
+              if (this.disposed || !st) return null
               return {
                 range: { start, end },
                 text: text.slice(m.start, m.end),
-                decorations: { underline: true, pointerCursor: true },
+                decorations: { underline: true, pointerCursor: false },
+                hover: (e) => {
+                  this.el.classList.add('term-link-hover')
+                  showLinkHint(this, `${modLabel}+Click to open · Alt+Click for IDE`, e.clientX, e.clientY)
+                },
+                leave: () => {
+                  this.el.classList.remove('term-link-hover')
+                  hideLinkHint(this)
+                },
                 activate: (e) => {
                   if (e.altKey) {
                     this.host.onOpenLinkInIde({ path: abs, line: m.line, col: m.col })
@@ -1430,6 +1751,7 @@ export class TerminalPane {
               }
             })
           ).then((links) => {
+            if (this.disposed) return
             const ok = links.filter((l): l is ILink => l !== null)
             callback(ok.length ? ok : undefined)
           })
@@ -1466,11 +1788,11 @@ export class TerminalPane {
       const line = lineMatch ? Number(lineMatch[1]) : undefined
       const col = lineMatch?.[2] ? Number(lineMatch[2]) : undefined
       void statCached(abs).then((st) => {
-        if (!st) return
+        if (this.disposed || !st) return
         if (wantsIde) this.host.onOpenLinkInIde({ path: abs, line, col })
         else this.host.onOpenLink({ path: abs, line, col })
       })
-    } else if (/^https?:/i.test(uri) && wantsOpen) {
+    } else if (/^(?:https?|mailto):/i.test(uri) && wantsOpen) {
       window.open(uri)
     }
   }
@@ -1481,13 +1803,27 @@ export class TerminalPane {
       if (e.type !== 'keydown') return true
       const mod = isMac ? e.metaKey : e.ctrlKey
 
+      // Search bar shortcuts while focus stays inside the terminal.
+      if (this.host.isSearchOpen()) {
+        if (e.key === 'Escape' && !mod && !e.shiftKey && !e.altKey) {
+          e.preventDefault()
+          this.host.onCloseSearch()
+          return false
+        }
+        if (e.key === 'F3' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault()
+          this.host.onSearchStep(e.shiftKey ? -1 : 1)
+          return false
+        }
+      }
+
       // Copy when text is selected; otherwise Ctrl+C passes through as SIGINT.
       if (mod && !e.altKey && e.code === 'KeyC' && x.hasSelection() && (e.shiftKey || !isMac || e.metaKey)) {
         this.copySelection()
         e.preventDefault()
         return false
       }
-      // Ctrl+Shift+C always copies selection without interrupting.
+      // Ctrl+Shift+C copies selection when present (window shortcut handles CWD copy when empty).
       if (mod && e.shiftKey && !e.altKey && e.code === 'KeyC') {
         if (x.hasSelection()) this.copySelection()
         e.preventDefault()
@@ -1499,6 +1835,26 @@ export class TerminalPane {
         e.preventDefault()
         return false
       }
+
+      // Exited / dead pane: allow restart (Enter) and close (Escape), block PTY input.
+      if (this.status === 'exited') {
+        if (e.key === 'Escape' && !mod && !e.shiftKey && !e.altKey) {
+          e.preventDefault()
+          if (x.hasSelection()) {
+            x.clearSelection()
+          } else {
+            this.host.onClosePane(this)
+          }
+          return false
+        }
+        if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey) {
+          e.preventDefault()
+          this.host.onRestartPane(this)
+          return false
+        }
+        return false
+      }
+
       if (e.code === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault()
         void api.clipboard.read().then((t) => this.pasteText(t))
@@ -1579,7 +1935,7 @@ export class TerminalPane {
 
   /** Formats and pastes dropped OS/tree file paths into this pane. */
   dropPaths(paths: string[]): void {
-    if (!paths.length || this.disposed) return
+    if (!paths.length || this.disposed || this.status === 'exited') return
     const text = paths.map((p) => this.pathForShell(normalize(p))).join(' ') + ' '
     void this.send(text)
     this.host.onFocus(this)
@@ -1595,6 +1951,13 @@ export class TerminalPane {
       e.preventDefault()
       this.host.onFocus(this)
       if (this.profile()?.rightClickPastes && !e.shiftKey) {
+        if (this.xterm.hasSelection()) {
+          this.copySelection()
+          this.xterm.clearSelection()
+          this.focus()
+          return
+        }
+        if (this.status === 'exited') return
         void api.clipboard.read().then((t) => this.pasteText(t))
         return
       }
@@ -1617,54 +1980,80 @@ export class TerminalPane {
     })
     this.xterm.textarea?.addEventListener('blur', () => {
       this.lastReportedFocus = false
+      this.el.classList.remove('term-link-hover')
+      hideLinkHint(this)
     })
   }
 
   private async openContextMenu(): Promise<void> {
     const hasSel = this.xterm.hasSelection()
+    const isExited = this.status === 'exited'
     const hasMarks = this.marks.filter((m) => !m.marker.isDisposed).length >= 2
     const canZoom = this.host.canZoom()
     const zoomed = this.host.isZoomed()
+    const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
 
-    const id = await api.menu([
-      { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', enabled: hasSel },
-      { id: 'paste', label: 'Paste', accel: 'CmdOrCtrl+V' },
+    const items: RichMenuItem[] = [
+      { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', icon: 'copy', enabled: hasSel },
+      { id: 'paste', label: 'Paste', accel: 'CmdOrCtrl+V', icon: 'clipboard', enabled: !isExited },
+      { id: 'copy-cwd', label: 'Copy Working Directory', accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!this.cwd },
       { separator: true },
-      { id: 'find', label: 'Find…', accel: 'CmdOrCtrl+F' },
+      { id: 'find', label: 'Find…', accel: 'CmdOrCtrl+F', icon: 'search' },
       { id: 'all', label: 'Select All' },
       { id: 'select-cmd', label: 'Select Command Output', enabled: hasMarks },
-      { id: 'clear', label: 'Clear Terminal' },
+      { id: 'clear', label: 'Clear Terminal', icon: 'trash', enabled: !isExited },
       { separator: true },
-      { id: 'split-h', label: 'Split Right' },
-      { id: 'split-v', label: 'Split Down' },
-      { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', enabled: canZoom },
+      { id: 'split-h', label: 'Split Right', icon: 'splitH' },
+      { id: 'split-v', label: 'Split Down', icon: 'splitV' },
+      { id: 'split-admin-h', label: `Split ${adminLabel} Pane Right`, icon: 'shield' },
+      { id: 'split-admin-v', label: `Split ${adminLabel} Pane Down`, icon: 'shield' },
+      { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', icon: 'zoom', enabled: canZoom },
       { separator: true },
-      { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T' },
-      { id: 'close', label: canZoom ? 'Close Pane' : 'Close Tab', accel: 'CmdOrCtrl+W' }
-    ])
+      { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },
+      { id: 'new-admin', label: `New ${adminLabel} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
+      ...(isExited ? [{ id: 'restart', label: 'Restart Terminal', icon: 'rotateCcw' }] : []),
+      { id: 'close', label: canZoom ? 'Close Pane' : 'Close Tab', accel: 'CmdOrCtrl+W', icon: 'close', danger: true }
+    ]
+
+    const id = await api.menu(items)
 
     if (this.disposed) return
     if (id === 'copy') this.copySelection()
     else if (id === 'paste') void api.clipboard.read().then((t) => this.pasteText(t))
-    else if (id === 'find') this.host.onOpenSearch()
+    else if (id === 'copy-cwd' && this.cwd) {
+      const nativePath = api.platform === 'win32' ? this.cwd.replace(/\//g, '\\') : this.cwd
+      api.clipboard.write(nativePath)
+      showToast('Copied working directory', 'info', { detail: nativePath, durationMs: 1800 })
+    } else if (id === 'find') this.host.onOpenSearch()
     else if (id === 'all') this.xterm.selectAll()
     else if (id === 'select-cmd') this.selectCommand()
     else if (id === 'clear') this.clear()
     else if (id === 'split-h') this.host.onSplit('horizontal')
     else if (id === 'split-v') this.host.onSplit('vertical')
+    else if (id === 'split-admin-h') this.host.onSplitAdmin('horizontal')
+    else if (id === 'split-admin-v') this.host.onSplitAdmin('vertical')
     else if (id === 'zoom') this.host.onToggleZoom()
     else if (id === 'new') this.host.onNewTab()
+    else if (id === 'new-admin') this.host.onNewAdminTab()
+    else if (id === 'restart') this.host.onRestartPane(this)
     else if (id === 'close') this.host.onClosePane(this)
 
-    if (id !== 'find' && id !== 'close') this.focus()
+    if (id !== 'find' && id !== 'close' && id !== 'restart') this.focus()
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
 
+    releaseModHeld()
+    hideLinkHint(this)
+    this.el.classList.remove('term-link-hover')
+    this.deadBarEl?.remove()
+    this.deadBarEl = null
+
     this.resizeObserver.disconnect()
     window.clearTimeout(this.resizeTimer)
+    window.clearTimeout(this.webglRecoveryTimer)
     this.clearIdleAttentionTimer()
     if (this.progressClearTimer) window.clearTimeout(this.progressClearTimer)
     if (this.bellFlashTimer) window.clearTimeout(this.bellFlashTimer)
@@ -1684,12 +2073,7 @@ export class TerminalPane {
     this.disposables = []
 
     this.disableLigatures()
-    try {
-      this.webglAddon?.dispose()
-    } catch {
-      // Ignore disposal error.
-    }
-    this.webglAddon = null
+    this.suspendWebgl()
 
     if (this.info && this.status !== 'exited') {
       api.term.kill(this.info.id)

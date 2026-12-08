@@ -104,6 +104,18 @@ export function updateRatio(root: PaneNode, splitId: string, ratio: number): Pan
   return root
 }
 
+/** Replaces a leaf pane ID in-place while preserving exact split structure and ratios. */
+export function replaceLeaf(root: PaneNode, oldPaneId: string, newPaneId: string): PaneNode {
+  if (root.kind === 'leaf') {
+    return root.paneId === oldPaneId ? { kind: 'leaf', paneId: newPaneId } : root
+  }
+  const nextA = replaceLeaf(root.a, oldPaneId, newPaneId)
+  if (nextA !== root.a) return { ...root, a: nextA }
+  const nextB = replaceLeaf(root.b, oldPaneId, newPaneId)
+  if (nextB !== root.b) return { ...root, b: nextB }
+  return root
+}
+
 export function listLeafIds(root: PaneNode): string[] {
   if (root.kind === 'leaf') return [root.paneId]
   return [...listLeafIds(root.a), ...listLeafIds(root.b)]
@@ -204,6 +216,17 @@ export function renderSplitTree(
   zoomed: boolean,
   cb: SplitRenderCallbacks
 ): void {
+  // Snapshot each surviving pane's xterm viewport scrollTop before reparenting,
+  // because moving DOM subtrees resets scrollTop to 0 in Chromium/WebView2.
+  const savedScrolls = new Map<HTMLElement, number>()
+  for (const paneId of listLeafIds(root)) {
+    const paneEl = cb.getPaneElement(paneId)
+    const vp = paneEl?.querySelector<HTMLElement>('.xterm-viewport')
+    if (vp && vp.scrollTop > 0) {
+      savedScrolls.set(vp, vp.scrollTop)
+    }
+  }
+
   container.replaceChildren()
   container.classList.toggle('zoomed', zoomed)
   container.classList.toggle('has-splits', root.kind === 'split')
@@ -234,13 +257,18 @@ export function renderSplitTree(
 
     sash.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
-      e.preventDefault()
-      sash.setPointerCapture(e.pointerId)
-      sash.classList.add('dragging')
       const rect = wrap.getBoundingClientRect()
       const horizontal = node.direction === 'horizontal'
       const total = horizontal ? rect.width : rect.height
       if (total <= 0) return
+
+      e.preventDefault()
+      try {
+        sash.setPointerCapture(e.pointerId)
+      } catch {
+        // Ignore if pointer capture is unavailable.
+      }
+      sash.classList.add('dragging')
 
       const onMove = (ev: PointerEvent): void => {
         const pos = horizontal ? ev.clientX - rect.left : ev.clientY - rect.top
@@ -252,8 +280,15 @@ export function renderSplitTree(
         cb.onResize()
       }
 
-      const onEnd = (): void => {
+      const onEnd = (ev: PointerEvent): void => {
         sash.classList.remove('dragging')
+        if (sash.hasPointerCapture(ev.pointerId)) {
+          try {
+            sash.releasePointerCapture(ev.pointerId)
+          } catch {
+            // Ignore release error.
+          }
+        }
         sash.removeEventListener('pointermove', onMove)
         sash.removeEventListener('pointerup', onEnd)
         sash.removeEventListener('pointercancel', onEnd)
@@ -283,6 +318,19 @@ export function renderSplitTree(
   const built = build(root)
   built.el.style.flex = '1 1 0px'
   container.append(built.el)
+
+  if (savedScrolls.size > 0) {
+    for (const [vp, top] of savedScrolls) {
+      vp.scrollTop = top
+    }
+    requestAnimationFrame(() => {
+      for (const [vp, top] of savedScrolls) {
+        if (vp.isConnected && vp.scrollTop === 0 && top > 0) {
+          vp.scrollTop = top
+        }
+      }
+    })
+  }
 }
 
 /** Updates `.zoom-target` / `.zoom-path` classes in place without rebuilding DOM nodes. */

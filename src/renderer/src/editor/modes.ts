@@ -34,7 +34,7 @@ export interface EditorDocument {
     tabName: string
     originalText: string
     proposedText: string
-    source: 'claude' | 'mcp' | 'cli' | 'git' | 'session'
+    source: 'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict'
     filePath: string
     editable: boolean
   }

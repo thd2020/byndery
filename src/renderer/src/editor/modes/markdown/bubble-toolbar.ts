@@ -23,10 +23,11 @@ export class BubbleToolbarController {
   private view: EditorView | null = null
   private linkMode = false
   private mouseDragging = false
-  private hideTimer: number | null = null
+  private attached = false
   private buttons = new Map<string, HTMLButtonElement>()
   private onDocMouseDown: (e: MouseEvent) => void
   private onWinMouseUp: () => void
+  private onWinBlur: () => void
   private onKeyDown: (e: KeyboardEvent) => void
 
   constructor(private isVisualMode: () => boolean) {
@@ -48,6 +49,10 @@ export class BubbleToolbarController {
         })
       }
     }
+    this.onWinBlur = () => {
+      this.mouseDragging = false
+      if (!this.linkMode) this.hide()
+    }
     this.onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && this.barEl) {
         this.closeDropdown()
@@ -55,16 +60,30 @@ export class BubbleToolbarController {
         this.hide()
       }
     }
+  }
+
+  attach(): void {
+    if (this.attached) return
+    this.attached = true
     document.addEventListener('mousedown', this.onDocMouseDown, true)
     window.addEventListener('mouseup', this.onWinMouseUp, true)
+    window.addEventListener('blur', this.onWinBlur)
     document.addEventListener('keydown', this.onKeyDown, true)
   }
 
+  detach(): void {
+    this.hide()
+    this.mouseDragging = false
+    this.view = null
+    if (!this.attached) return
+    this.attached = false
+    document.removeEventListener('mousedown', this.onDocMouseDown, true)
+    window.removeEventListener('mouseup', this.onWinMouseUp, true)
+    window.removeEventListener('blur', this.onWinBlur)
+    document.removeEventListener('keydown', this.onKeyDown, true)
+  }
+
   hide(): void {
-    if (this.hideTimer !== null) {
-      clearTimeout(this.hideTimer)
-      this.hideTimer = null
-    }
     this.closeDropdown()
     this.linkMode = false
     this.barEl?.remove()
@@ -223,9 +242,37 @@ export class BubbleToolbarController {
     this.dropdownEl = menu
   }
 
+  private countEmphasisRun(view: EditorView, ch: '*' | '_'): number {
+    const { from, to } = view.state.selection.main
+    const doc = view.state.doc
+    const sel = doc.sliceString(from, to)
+
+    let outBefore = 0
+    while (outBefore < 3 && from - outBefore > 0 && doc.sliceString(from - outBefore - 1, from - outBefore) === ch) {
+      outBefore++
+    }
+    let outAfter = 0
+    while (outAfter < 3 && to + outAfter < doc.length && doc.sliceString(to + outAfter, to + outAfter + 1) === ch) {
+      outAfter++
+    }
+    const outer = Math.min(outBefore, outAfter)
+
+    let inStart = 0
+    while (inStart < 3 && inStart < sel.length && sel[inStart] === ch) inStart++
+    let inEnd = 0
+    while (inEnd < 3 && inEnd < sel.length && sel[sel.length - 1 - inEnd] === ch) inEnd++
+    const inner = sel.length > inStart + inEnd ? Math.min(inStart, inEnd) : 0
+
+    return outer + inner
+  }
+
   private updateActiveStates(view: EditorView): void {
-    this.buttons.get('bold')?.classList.toggle('is-active', this.isWrapped(view, '**'))
-    this.buttons.get('italic')?.classList.toggle('is-active', this.isWrapped(view, '*') && !this.isWrapped(view, '**'))
+    const starRun = this.countEmphasisRun(view, '*')
+    const underRun = this.countEmphasisRun(view, '_')
+    const isBold = starRun >= 2 || underRun >= 2
+    const isItalic = starRun % 2 === 1 || underRun % 2 === 1
+    this.buttons.get('bold')?.classList.toggle('is-active', isBold)
+    this.buttons.get('italic')?.classList.toggle('is-active', isItalic)
     this.buttons.get('strike')?.classList.toggle('is-active', this.isWrapped(view, '~~'))
     this.buttons.get('code')?.classList.toggle('is-active', this.isWrapped(view, '`'))
     this.buttons.get('highlight')?.classList.toggle('is-active', this.isWrapped(view, '=='))
@@ -243,25 +290,51 @@ export class BubbleToolbarController {
 
   private positionBar(view: EditorView): void {
     if (!this.barEl) return
-    const { from, to } = view.state.selection.main
-    const start = view.coordsAtPos(from)
-    const end = view.coordsAtPos(to)
-    if (!start || !end) {
+    const sel = view.state.selection.main
+    const vp = view.viewport
+    const clampedFrom = Math.max(sel.from, vp.from)
+    const clampedTo = Math.min(sel.to, vp.to)
+    const start = view.coordsAtPos(sel.from) ?? view.coordsAtPos(clampedFrom)
+    const end = view.coordsAtPos(sel.to) ?? view.coordsAtPos(clampedTo)
+    const head = view.coordsAtPos(sel.head)
+    const anchor = start ?? end ?? head
+    if (!anchor) {
       this.hide()
       return
     }
+
+    const scrollRect = view.scrollDOM.getBoundingClientRect()
+    const contentRect = view.contentDOM.getBoundingClientRect()
     const barW = this.barEl.offsetWidth || 320
     const barH = this.barEl.offsetHeight || 34
-    const centerX = (start.left + end.right) / 2
-    const left = Math.max(10, Math.min(centerX - barW / 2, window.innerWidth - barW - 10))
-    const topAbove = Math.min(start.top, end.top) - barH - 8
-    const top = topAbove >= 10 ? topAbove : Math.max(start.bottom, end.bottom) + 8
+
+    const rawTop = start && end ? Math.min(start.top, end.top) : anchor.top
+    const rawBottom = start && end ? Math.max(start.bottom, end.bottom) : anchor.bottom
+    const visTop = Math.max(scrollRect.top, Math.min(rawTop, scrollRect.bottom))
+    const visBottom = Math.max(scrollRect.top, Math.min(rawBottom, scrollRect.bottom))
+
+    const isMultiLine = !!(start && end && Math.abs(end.top - start.top) > 8)
+    const centerX = isMultiLine
+      ? head && head.top >= scrollRect.top && head.bottom <= scrollRect.bottom
+        ? (head.left + head.right) / 2
+        : (Math.max(scrollRect.left, contentRect.left) + Math.min(scrollRect.right, contentRect.right)) / 2
+      : start && end
+        ? (start.left + end.right) / 2
+        : (anchor.left + anchor.right) / 2
+
+    const maxLeft = Math.max(10, window.innerWidth - barW - 10)
+    const maxTop = Math.max(10, window.innerHeight - barH - 10)
+    const left = Math.max(10, Math.min(centerX - barW / 2, maxLeft))
+    const topAbove = visTop - barH - 8
+    const preferredTop = topAbove >= 10 ? topAbove : visBottom + 8
+    const top = Math.max(10, Math.min(preferredTop, maxTop))
     this.barEl.style.left = `${Math.round(left)}px`
     this.barEl.style.top = `${Math.round(top)}px`
   }
 
   private refresh(view: EditorView): void {
     this.view = view
+    if (!this.attached && view.dom.isConnected) this.attach()
     if (!this.isVisualMode() || this.mouseDragging) {
       if (!this.linkMode) this.hide()
       return
@@ -312,10 +385,6 @@ export class BubbleToolbarController {
   }
 
   dispose(): void {
-    this.hide()
-    this.view = null
-    document.removeEventListener('mousedown', this.onDocMouseDown, true)
-    window.removeEventListener('mouseup', this.onWinMouseUp, true)
-    document.removeEventListener('keydown', this.onKeyDown, true)
+    this.detach()
   }
 }

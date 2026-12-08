@@ -51,8 +51,11 @@ export const toggleCalloutFoldEffect = StateEffect.define<number>() // start lin
 export const toggleCodeCollapseEffect = StateEffect.define<number>() // start line number
 export const setMermaidViewEffect = StateEffect.define<{ line: number; mode: MermaidViewMode }>()
 export const setFrontmatterRawEffect = StateEffect.define<boolean>()
+export const toggleFrontmatterCollapseEffect = StateEffect.define<void>()
 export const setTableRawEffect = StateEffect.define<{ line: number; raw: boolean }>()
 export const setBlockRawEffect = StateEffect.define<{ line: number; raw: boolean }>()
+export const setMdViewportToEffect = StateEffect.define<number>()
+export const setMdDocPathEffect = StateEffect.define<string>()
 
 export interface MdUiState {
   focused: boolean
@@ -64,8 +67,11 @@ export interface MdUiState {
   collapsedCode: Set<number>
   mermaidModes: Map<number, MermaidViewMode>
   rawFrontmatter: boolean
+  frontmatterCollapsed: boolean
   rawTables: Set<number>
   rawBlocks: Set<number>
+  viewportTo: number
+  docPath: string
 }
 
 function remapLineSet(set: Set<number>, prevDoc: Text, nextDoc: Text, mapPos: (p: number) => number): Set<number> {
@@ -95,7 +101,11 @@ function remapLineMap<T>(
   return out
 }
 
-export function createMdUiStateField(initialDark: boolean, initialFocusMode: boolean): StateField<MdUiState> {
+export function createMdUiStateField(
+  initialDark: boolean,
+  initialFocusMode: boolean,
+  initialDocPath = ''
+): StateField<MdUiState> {
   return StateField.define<MdUiState>({
     create: () => ({
       focused: false,
@@ -107,8 +117,11 @@ export function createMdUiStateField(initialDark: boolean, initialFocusMode: boo
       collapsedCode: new Set(),
       mermaidModes: new Map(),
       rawFrontmatter: false,
+      frontmatterCollapsed: false,
       rawTables: new Set(),
-      rawBlocks: new Set()
+      rawBlocks: new Set(),
+      viewportTo: 0,
+      docPath: initialDocPath
     }),
     update(val, tr) {
       let next = val
@@ -161,6 +174,9 @@ export function createMdUiStateField(initialDark: boolean, initialFocusMode: boo
           ensureClone().mermaidModes.set(eff.value.line, eff.value.mode)
         } else if (eff.is(setFrontmatterRawEffect)) {
           ensureClone().rawFrontmatter = eff.value
+        } else if (eff.is(toggleFrontmatterCollapseEffect)) {
+          const c = ensureClone()
+          c.frontmatterCollapsed = !c.frontmatterCollapsed
         } else if (eff.is(setTableRawEffect)) {
           const c = ensureClone()
           if (eff.value.raw) c.rawTables.add(eff.value.line)
@@ -169,6 +185,10 @@ export function createMdUiStateField(initialDark: boolean, initialFocusMode: boo
           const c = ensureClone()
           if (eff.value.raw) c.rawBlocks.add(eff.value.line)
           else c.rawBlocks.delete(eff.value.line)
+        } else if (eff.is(setMdViewportToEffect)) {
+          if (eff.value > next.viewportTo) ensureClone().viewportTo = eff.value
+        } else if (eff.is(setMdDocPathEffect)) {
+          if (eff.value !== next.docPath) ensureClone().docPath = eff.value
         }
       }
       return next
@@ -778,7 +798,7 @@ function buildBlockDecorations(
         priority: 100,
         deco: Decoration.replace({
           block: true,
-          widget: new FrontmatterWidgetWithView(fm)
+          widget: new FrontmatterWidgetWithView(fm, ui.frontmatterCollapsed)
         })
       })
     }
@@ -865,7 +885,8 @@ function buildBlockDecorations(
   }
 
   // 5. Tables & Fenced Code / Mermaid from Lezer syntaxTree
-  const tree = ensureSyntaxTree(state, Math.min(doc.length, 24_000), 25) ?? syntaxTree(state)
+  const parseLimit = Math.min(doc.length, Math.max(48_000, ui.viewportTo + 4000))
+  const tree = ensureSyntaxTree(state, parseLimit, 40) ?? syntaxTree(state)
   const blockMathStarts = new Set(idx.blockMath.map((b) => b.startLine))
 
   tree.iterate({
@@ -1024,17 +1045,32 @@ function buildBlockDecorations(
 
 // Thin WidgetType wrappers that dispatch CM6 StateEffects on the live `view` passed to `toDOM(view)`.
 class FrontmatterWidgetWithView extends WidgetType {
-  constructor(readonly fm: FrontmatterBlock) {
+  constructor(
+    readonly fm: FrontmatterBlock,
+    readonly collapsed: boolean
+  ) {
     super()
   }
   eq(other: FrontmatterWidgetWithView): boolean {
-    return other.fm.rawBody === this.fm.rawBody && other.fm.format === this.fm.format && other.fm.to === this.fm.to
+    return (
+      other.fm.rawBody === this.fm.rawBody &&
+      other.fm.format === this.fm.format &&
+      other.fm.to === this.fm.to &&
+      other.collapsed === this.collapsed
+    )
   }
   toDOM(view: EditorView): HTMLElement {
-    const inner = new FrontmatterWidget(this.fm, () => {
-      view.dispatch({ effects: setFrontmatterRawEffect.of(true), selection: { anchor: 0 } })
-      view.focus()
-    })
+    const inner = new FrontmatterWidget(
+      this.fm,
+      () => {
+        view.dispatch({ effects: setFrontmatterRawEffect.of(true), selection: { anchor: 0 } })
+        view.focus()
+      },
+      this.collapsed,
+      () => {
+        if (view.dom.isConnected) view.dispatch({ effects: toggleFrontmatterCollapseEffect.of() })
+      }
+    )
     return inner.toDOM(view)
   }
   ignoreEvent(): boolean {
@@ -1181,6 +1217,7 @@ class CodeBlockHeaderWidgetWithView extends WidgetType {
       other.code === this.code &&
       other.lineCount === this.lineCount &&
       other.collapsed === this.collapsed &&
+      other.startLine === this.startLine &&
       other.infoFrom === this.infoFrom &&
       other.infoTo === this.infoTo
     )
@@ -1290,7 +1327,9 @@ function buildInlineDecorations(
   const ui = state.field(uiField)
   const idx = state.field(docIndexField, false) ?? buildDocIndex(state.doc)
   const doc = state.doc
-  const tree = syntaxTree(state)
+  const parseTo = Math.min(doc.length, view.viewport.to + 4000)
+  const tree = ensureSyntaxTree(state, parseTo, 40) ?? syntaxTree(state)
+  const activeDocPath = ui.docPath || opts.docPath()
   const decos: Range<Decoration>[] = []
 
   const sameLine = (a: number, b: number): boolean =>
@@ -1600,7 +1639,7 @@ function buildInlineDecorations(
                 n.from,
                 n.to,
                 Decoration.replace({
-                  widget: new MarkdownImageWidget(src, alt, null, opts.docPath(), n.from, n.to, false)
+                  widget: new MarkdownImageWidget(src, alt, null, activeDocPath, n.from, n.to, false)
                 })
               )
             }
@@ -1801,7 +1840,7 @@ function buildInlineDecorations(
             absFrom,
             absTo,
             Decoration.replace({
-              widget: new MarkdownImageWidget(src, altM?.[1] ?? '', widthVal, opts.docPath(), absFrom, absTo, true)
+              widget: new MarkdownImageWidget(src, altM?.[1] ?? '', widthVal, activeDocPath, absFrom, absTo, true)
             })
           )
         }
@@ -1848,6 +1887,34 @@ function buildInlineDecorations(
         }
       }
 
+      // Multi-word footnote references `[^my note]` (single-word refs already handled & excluded in AST pass)
+      if (text.includes('[^')) {
+        const fnRe = /\[\^([^\n\]]+)\](?!:)/g
+        let fm: RegExpExecArray | null
+        while ((fm = fnRe.exec(text)) !== null) {
+          const rf = fm.index
+          const rt = rf + fm[0].length
+          if (isExcl(rf, rt)) continue
+          const absFrom = l.from + rf
+          const absTo = l.from + rt
+          excl.push([rf, rt])
+          if (!touchesRange(state, ui, absFrom, absTo)) {
+            const label = fm[1].trim()
+            if (label) {
+              pushReplace(
+                absFrom,
+                absTo,
+                Decoration.replace({
+                  widget: new FootnoteRefWidget(label, idx.footnotes.get(label))
+                })
+              )
+            }
+          } else {
+            decos.push(markDeco('md-syntax').range(absFrom, absTo))
+          }
+        }
+      }
+
       // Inline $...$ math (with currency guard!)
       if (text.includes('$')) {
         const mathSpans = findInlineMathSpans(text, excl)
@@ -1889,8 +1956,34 @@ function buildInlineDecorations(
 // Main Extension Factory (Per-Instance!)
 // ---------------------------------------------------------------------------
 
+// Ref-counted Ctrl/Cmd modifier tracker so `.md-link` shows pointer cursor only when mod key is held.
+let mdModHeldRefs = 0
+const syncMdModHeld = (e: KeyboardEvent): void => {
+  const held = navigator.platform.includes('Mac') ? e.metaKey : e.ctrlKey
+  document.body.classList.toggle('mod-held', held)
+}
+const clearMdModHeld = (): void => {
+  document.body.classList.remove('mod-held')
+}
+function retainMdModHeld(): void {
+  if (++mdModHeldRefs === 1) {
+    window.addEventListener('keydown', syncMdModHeld, true)
+    window.addEventListener('keyup', syncMdModHeld, true)
+    window.addEventListener('blur', clearMdModHeld)
+  }
+}
+function releaseMdModHeld(): void {
+  if (mdModHeldRefs <= 0) return
+  if (--mdModHeldRefs === 0) {
+    window.removeEventListener('keydown', syncMdModHeld, true)
+    window.removeEventListener('keyup', syncMdModHeld, true)
+    window.removeEventListener('blur', clearMdModHeld)
+  }
+}
+
 export function livePreviewExtension(opts: LivePreviewOptions): Extension {
-  const uiField = createMdUiStateField(opts.isDark(), opts.isFocusMode())
+  const uiField = createMdUiStateField(opts.isDark(), opts.isFocusMode(), opts.docPath())
+  const dragCleanups = new WeakMap<EditorView, () => void>()
 
   const blockField = StateField.define<{ set: DecorationSet; replacedRanges: Array<[number, number]> }>({
     create: (state) => buildBlockDecorations(state, uiField, opts),
@@ -1909,13 +2002,38 @@ export function livePreviewExtension(opts: LivePreviewOptions): Extension {
     class {
       decorations: DecorationSet
       private hadEmptyVisible: boolean
+      private view: EditorView
+      private pendingViewportSync = false
       constructor(view: EditorView) {
+        this.view = view
+        retainMdModHeld()
         this.hadEmptyVisible = view.visibleRanges.length === 0
         this.decorations = buildInlineDecorations(view, uiField, view.state.field(blockField).replacedRanges, opts)
+        this.maybeSyncViewport(view)
+      }
+      private maybeSyncViewport(view: EditorView): void {
+        if (this.pendingViewportSync) return
+        const ui = view.state.field(uiField)
+        const target = Math.min(view.state.doc.length, view.viewport.to)
+        if (target > ui.viewportTo && (target > 40_000 || view.state.doc.length > 48_000)) {
+          this.pendingViewportSync = true
+          queueMicrotask(() => {
+            this.pendingViewportSync = false
+            if (!view.dom.isConnected) return
+            const curUi = view.state.field(uiField, false)
+            const curTarget = Math.min(view.state.doc.length, view.viewport.to)
+            if (curUi && curTarget > curUi.viewportTo) {
+              view.dispatch({ effects: setMdViewportToEffect.of(curTarget) })
+            }
+          })
+        }
       }
       update(u: ViewUpdate): void {
         const uiChanged = u.state.field(uiField) !== u.startState.field(uiField, false)
         const blocksChanged = u.state.field(blockField) !== u.startState.field(blockField, false)
+        if (u.viewportChanged || u.docChanged) {
+          this.maybeSyncViewport(u.view)
+        }
         if (
           u.docChanged ||
           u.viewportChanged ||
@@ -1936,6 +2054,9 @@ export function livePreviewExtension(opts: LivePreviewOptions): Extension {
         }
       }
       destroy(): void {
+        dragCleanups.get(this.view)?.()
+        dragCleanups.delete(this.view)
+        releaseMdModHeld()
         hideFootnoteTooltip()
       }
     },
@@ -1953,6 +2074,8 @@ export function livePreviewExtension(opts: LivePreviewOptions): Extension {
       return false
     },
     blur(_e, view) {
+      dragCleanups.get(view)?.()
+      dragCleanups.delete(view)
       queueMicrotask(() => {
         if (!view.dom.isConnected) return
         if (!view.hasFocus) view.dispatch({ effects: setMdFocusedEffect.of(false) })
@@ -1973,15 +2096,23 @@ export function livePreviewExtension(opts: LivePreviewOptions): Extension {
 
       // Freeze syntax reveal while dragging a mouse selection so lines never jump mid-drag!
       if (e.button === 0 && target && !target.closest('[contenteditable="false"]')) {
+        dragCleanups.get(view)?.()
         const curRanges: Array<[number, number]> = view.state.selection.ranges.map((r) => [r.from, r.to])
         view.dispatch({ effects: setMdDragFreezeEffect.of({ frozen: true, ranges: curRanges }) })
-        const onUp = (): void => {
+        const cleanup = (): void => {
           window.removeEventListener('mouseup', onUp, true)
-          if (view.dom.isConnected) {
+          window.removeEventListener('blur', onUp)
+          if (dragCleanups.get(view) === cleanup) dragCleanups.delete(view)
+        }
+        const onUp = (): void => {
+          cleanup()
+          if (view.dom.isConnected && view.state.field(uiField, false)?.dragFrozen) {
             view.dispatch({ effects: setMdDragFreezeEffect.of({ frozen: false }) })
           }
         }
+        dragCleanups.set(view, cleanup)
         window.addEventListener('mouseup', onUp, true)
+        window.addEventListener('blur', onUp)
       }
       return false
     }

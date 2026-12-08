@@ -786,7 +786,8 @@
   color: #7cb0fa;
 }
 
-.diff-source-session {
+.diff-source-session,
+.diff-source-conflict {
   background: color-mix(in srgb, var(--warn) 15%, transparent);
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 30%, transparent);
