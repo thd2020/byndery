@@ -18,7 +18,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "icons": "tauri icon README.assets/byndery-icon.png -o src-tauri/icons",
-    "package:assets": "npm run icons && node scripts/vendor-fonts.mjs --strict && node scripts/build-handoff.mjs",
+    "package:assets": "npm run icons && node scripts/generate-installer-art.mjs && node scripts/vendor-fonts.mjs --strict && node scripts/build-handoff.mjs",
     "package": "npm run package:assets && npm run build && cargo build --release --bin byndery-cli --manifest-path src-tauri/Cargo.toml && node scripts/bundle-config.mjs && tauri build --config build/tauri.bundle.json && node scripts/collect-packages.mjs",
     "packs:build": "node scripts/build-packs.mjs",
     "test": "node --test test/*.test.ts && cargo test --manifest-path src-tauri/Cargo.toml",

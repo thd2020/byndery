@@ -33,8 +33,12 @@
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "perMachine",
+        "template": "../packaging/installer.nsi",
         "installerHooks": "../packaging/installer.nsh",
+        "headerImage": "../packaging/assets/header.bmp",
+        "sidebarImage": "../packaging/assets/sidebar.bmp",
+        "uninstallerHeaderImage": "../packaging/assets/uninstaller-header.bmp",
         "displayLanguageSelector": false
       },
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }

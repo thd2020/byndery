@@ -10,10 +10,13 @@ use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const REPO: &str = "thd2020/byndery";
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -211,7 +214,7 @@ impl Updater {
             return Ok(self.ready(app, file));
         }
         let part = dir.join(format!("{name}.part"));
-        let resp = client().get(&url).send().await.map_err(|e| e.to_string())?;
+        let resp = download_client().get(&url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("Could not download {name}"));
         }
@@ -257,7 +260,8 @@ impl Updater {
             }
             return self.get();
         }
-        if s["status"] != json!("ready") {
+        let have_installer = self.installer.lock().unwrap().as_ref().map(|p| p.is_file()).unwrap_or(false);
+        if !have_installer {
             let release = self.release.lock().unwrap().clone();
             let Some(release) = release else { return self.get() };
             let ver = s["availableVersion"].as_str().unwrap_or("").to_string();
@@ -272,9 +276,10 @@ impl Updater {
                 return self.get();
             }
         }
+        self.patch(app, json!({ "error": null }));
         match self.install(true) {
             Ok(()) => app.exit(0),
-            Err(e) => self.patch(app, json!({ "status": "error", "error": e })),
+            Err(e) => self.patch(app, json!({ "status": "error", "error": e, "canInstall": true })),
         }
         self.get()
     }
@@ -287,10 +292,10 @@ impl Updater {
     }
 
     fn install(&self, relaunch: bool) -> Result<(), String> {
-        let file = self.installer.lock().unwrap().take().ok_or("Nothing to install")?;
+        let file = self.installer.lock().unwrap().clone().ok_or("Nothing to install")?;
         let (_, _, kind) = target();
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        match kind {
+        let result = match kind {
             Kind::Nsis => install_nsis(&file, &exe, relaunch),
             Kind::AppImage => {
                 let dest = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("not an AppImage")?);
@@ -309,7 +314,11 @@ impl Updater {
                 Ok(())
             }
             Kind::Manual => Err("The update cannot replace this installation.".into()),
+        };
+        if result.is_ok() {
+            *self.installer.lock().unwrap() = None;
         }
+        result
     }
 }
 
@@ -330,19 +339,114 @@ async fn cleanup_stale_updates(dir: &Path, keep_name: &str) {
     }
 }
 
-/// Runs the installer silently: /UPDATE keeps the install folder and skips the
-/// uninstall pass, /R reopens byndery afterwards. The installer waits for byndery to quit.
-fn install_nsis(file: &Path, _exe: &Path, relaunch: bool) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(file);
-    cmd.args(["/S", "/UPDATE"]);
+/// Command-line flags for silent NSIS updates: `/S` skips UI, `/UPDATE` preserves
+/// install location and options without running the uninstall pass, and `/R`
+/// reopens byndery unelevated via `nsis_tauri_utils::RunAsUser` afterwards.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn nsis_update_args(relaunch: bool) -> &'static str {
     if relaunch {
-        cmd.arg("/R");
+        "/S /UPDATE /R"
+    } else {
+        "/S /UPDATE"
     }
-    crate::shell::quiet(&mut cmd).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn format_shell_execute_error(ret: isize, last_err: u32) -> String {
+    const ERROR_CANCELLED: u32 = 1223;
+    const SE_ERR_ACCESSDENIED: isize = 5;
+    const ERROR_FILE_NOT_FOUND: isize = 2;
+    const ERROR_PATH_NOT_FOUND: isize = 3;
+
+    if last_err == ERROR_CANCELLED {
+        return "Administrator permission was cancelled.".into();
+    }
+    match ret {
+        SE_ERR_ACCESSDENIED => "Administrator permission was denied or cancelled.".into(),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => "The downloaded installer could not be found.".into(),
+        _ if last_err != 0 => format!(
+            "Could not launch the installer (code {ret}: {}).",
+            std::io::Error::from_raw_os_error(last_err as i32)
+        ),
+        _ => format!("Could not launch the installer (ShellExecuteW code {ret})."),
+    }
+}
+
+/// Runs the per-machine NSIS installer silently via Win32 `ShellExecuteW` (`"runas"`).
+///
+/// Using `Command::new().spawn()` (`CreateProcessW`) fails with `ERROR_ELEVATION_REQUIRED`
+/// (740) because the per-machine installer carries `RequestExecutionLevel admin`.
+/// `ShellExecuteW` triggers UAC cleanly and lets the elevated installer wait for byndery to quit.
+fn install_nsis(file: &Path, _exe: &Path, relaunch: bool) -> Result<(), String> {
+    if !file.is_file() {
+        return Err("The downloaded installer could not be found.".into());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        const SW_SHOWNORMAL: i32 = 1;
+
+        let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> {
+            s.encode_wide().chain(std::iter::once(0)).collect()
+        };
+
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file_w = to_wide(file.as_os_str());
+        let params: Vec<u16> = format!("{}\0", nsis_update_args(relaunch)).encode_utf16().collect();
+        let dir_w = file.parent().map(|p| to_wide(p.as_os_str()));
+        let dir_ptr = dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+
+        let (ret, last_err) = unsafe {
+            SetLastError(0);
+            let r = ShellExecuteW(0, verb.as_ptr(), file_w.as_ptr(), params.as_ptr(), dir_ptr, SW_SHOWNORMAL);
+            let err = GetLastError();
+            (r, err)
+        };
+        if ret > 32 {
+            Ok(())
+        } else {
+            Err(format_shell_execute_error(ret, last_err))
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (file, relaunch);
+        Err("NSIS updates are only supported on Windows.".into())
+    }
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().user_agent(format!("byndery/{}", version())).build().unwrap()
+    reqwest::Client::builder()
+        .user_agent(format!("byndery/{}", version()))
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .unwrap()
+}
+
+fn download_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(format!("byndery/{}", version()))
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .read_timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .unwrap()
 }
 
 async fn sha256_file_async(p: &Path) -> String {
@@ -374,7 +478,13 @@ async fn fetch_release(os: &str, arch: &str, kind: Kind) -> Result<Value, String
             return r.json::<Value>().await.map_err(|e| e.to_string());
         }
     }
-    let no_redirect = reqwest::Client::builder().user_agent(format!("byndery/{}", version())).redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let no_redirect = reqwest::Client::builder()
+        .user_agent(format!("byndery/{}", version()))
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
     let r = no_redirect.head(format!("https://github.com/{REPO}/releases/latest")).send().await.map_err(|e| e.to_string())?;
     let page = r.headers().get("location").and_then(|l| l.to_str().ok()).ok_or("GitHub could not be reached")?.to_string();
     let tag = page.rsplit('/').next().unwrap_or("").to_string();
@@ -447,5 +557,28 @@ mod tests {
         assert_eq!(sha256_file_async(&keep).await.len(), 64);
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[test]
+    fn nsis_args_and_shell_execute_errors() {
+        assert_eq!(nsis_update_args(true), "/S /UPDATE /R");
+        assert_eq!(nsis_update_args(false), "/S /UPDATE");
+        assert_eq!(format_shell_execute_error(5, 1223), "Administrator permission was cancelled.");
+        assert_eq!(format_shell_execute_error(5, 0), "Administrator permission was denied or cancelled.");
+        assert_eq!(format_shell_execute_error(2, 2), "The downloaded installer could not be found.");
+        assert!(format_shell_execute_error(31, 0).contains("31"));
+        let _ = client();
+        let _ = download_client();
+    }
+
+    #[test]
+    fn failed_install_preserves_staged_installer() {
+        let tmp = std::env::temp_dir().join(format!("byndery-upd-keep-{}", uuid::Uuid::new_v4()));
+        let updater = Updater::new(tmp.clone());
+        let missing = tmp.join("missing-setup.exe");
+        *updater.installer.lock().unwrap() = Some(missing.clone());
+        let err = updater.install(true).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(updater.installer.lock().unwrap().as_ref(), Some(&missing));
     }
 }
