@@ -1,8 +1,8 @@
-import { contrastRatio, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
+import { allSchemes, contrastRatio, resolveSchemePalette, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
 import type { Profile, Settings, SettingsState, TerminalSettings } from '../../../shared/settings'
 import { api, h } from '../bridge'
-import { shellIconFor, svgIcon } from '../icons'
-import { hexWithAlpha, isDark, resolveProfilePalette } from '../theme'
+import { shellIconFor, svgIcon, type IconName } from '../icons'
+import { hexWithAlpha, isDark } from '../theme'
 
 export type PreviewMode = 'terminal' | 'markdown'
 
@@ -13,6 +13,44 @@ export interface PreviewContext {
   previewScheme?: ColorScheme | null
   /** Optional temporary palette override while dragging color pickers. */
   previewPalette?: TerminalPalette | null
+}
+
+const GENERIC_FONTS = new Set(['monospace', 'ui-monospace', 'sans-serif', 'serif', 'system-ui', 'cursive', 'fantasy'])
+
+/** Formats a single font name or comma-separated CSS font stack safely. */
+export function formatFontStackCss(raw: string, fallbacks: string[] = []): string {
+  const parts = [
+    ...raw
+      .split(',')
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean),
+    ...fallbacks
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean)
+  ]
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const f of parts) {
+    const low = f.toLowerCase()
+    if (seen.has(low)) continue
+    seen.add(low)
+    if (GENERIC_FONTS.has(low) || low.startsWith('var(')) {
+      out.push(f)
+    } else if (f.includes(' ') || !/^[a-z-]+$/i.test(f)) {
+      out.push(`"${f.replace(/"/g, '\\"')}"`)
+    } else {
+      out.push(f)
+    }
+  }
+  return out.join(', ')
+}
+
+/** Resolves profile icons including custom non-shell icons (`code`, `sparkle`, `package`). */
+export function profileIconName(icon?: string, shellKind?: string): IconName {
+  const k = (icon || '').trim()
+  if (k === 'code' || k === 'sparkle' || k === 'package') return k
+  if (k === 'bash' || k === 'terminal') return 'terminal'
+  return shellIconFor(k || shellKind || 'terminal')
 }
 
 /**
@@ -59,6 +97,7 @@ export class SettingsPreview {
   private mdModeBadge = h('span', 'st-prev-md-badge')
   private mdMeasureBadge = h('span', 'st-prev-md-badge')
   private mdArticle = h('div', 'st-prev-md-article')
+  private mdLeadPara!: HTMLElement
   private mdCodeBlock = h('pre', 'st-prev-md-code')
   private mdCodeNums = h('div', 'st-prev-md-linenums')
   private mdCodeText = h('code', 'st-prev-md-codetext')
@@ -109,6 +148,9 @@ export class SettingsPreview {
 
     this.termBgImg.alt = ''
     this.termBgImg.hidden = true
+    this.termBgImg.addEventListener('error', () => {
+      this.termBgImg.hidden = true
+    })
 
     this.termViewport.append(this.termBgImg, this.termSurface)
     this.termSurface.append(
@@ -136,8 +178,8 @@ export class SettingsPreview {
     bar.append(h('span', 'st-prev-md-file', 'README.md'), this.mdModeBadge, this.mdMeasureBadge)
 
     const h1 = h('div', 'st-prev-md-h1', 'Workspace Notes')
-    const p = h('p', 'st-prev-md-p')
-    p.append(
+    this.mdLeadPara = h('p', 'st-prev-md-p')
+    this.mdLeadPara.append(
       document.createTextNode('One shell per window keeps paths, '),
       h('strong', '', 'prompts'),
       document.createTextNode(', and '),
@@ -146,13 +188,16 @@ export class SettingsPreview {
     )
 
     const callout = h('div', 'st-prev-md-callout')
-    callout.append(h('div', 'st-prev-md-callout-title', 'TIP'), h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to send lines to your agent.'))
+    callout.append(
+      h('div', 'st-prev-md-callout-title', 'TIP'),
+      h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to send lines to your agent.')
+    )
 
     this.mdCodeNums.textContent = '1\n2\n3'
     this.mdCodeText.textContent = 'const fn = (a, b) => a !== b\nexport const ready = true\nreturn fn(1, 2)'
     this.mdCodeBlock.append(this.mdCodeNums, this.mdCodeText)
 
-    this.mdArticle.append(h1, p, callout, this.mdCodeBlock)
+    this.mdArticle.append(h1, this.mdLeadPara, callout, this.mdCodeBlock)
     this.mdCard.append(bar, this.mdArticle)
     this.mdStage.append(this.mdCard, this.mdMeta)
   }
@@ -199,20 +244,29 @@ export class SettingsPreview {
     const termCfg: TerminalSettings = profile ?? eff.profileDefaults
 
     const dark = eff.general.theme === 'dark' ? true : eff.general.theme === 'light' ? false : isDark()
+    const effectiveSchemeId =
+      (dark ? termCfg.darkColorScheme : termCfg.lightColorScheme)?.trim() ||
+      termCfg.colorScheme ||
+      'byndery'
+
     let palette: TerminalPalette
     if (previewPalette) {
       palette = previewPalette
     } else if (previewScheme) {
-      palette = previewScheme.appearance === 'adaptive' && !dark && previewScheme.lightPalette
-        ? previewScheme.lightPalette
-        : previewScheme.palette
+      palette =
+        previewScheme.appearance === 'adaptive' && !dark && previewScheme.lightPalette
+          ? previewScheme.lightPalette
+          : previewScheme.palette
     } else {
-      palette = resolveProfilePalette(termCfg, eff.schemes)
+      palette = resolveSchemePalette(effectiveSchemeId, dark, eff.schemes, termCfg.customColors)
+      if (termCfg.cursorColor?.trim()) palette.cursor = termCfg.cursorColor.trim()
     }
 
-    const schemeLabel = previewScheme?.name || termCfg.colorScheme || 'byndery'
+    const schemeObj = previewScheme ?? allSchemes(eff.schemes).find((s) => s.id === effectiveSchemeId)
+    const schemeLabel = schemeObj?.name || effectiveSchemeId
     const profLabel = profile ? profile.name : 'Profile Defaults'
-    this.contextPill.textContent = this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${eff.editor.defaultMarkdownView}`
+    this.contextPill.textContent =
+      this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${eff.editor.defaultMarkdownView}`
 
     this.renderTerminal(eff, profile, termCfg, palette)
     this.renderMarkdown(eff, dark)
@@ -225,8 +279,10 @@ export class SettingsPreview {
     this.termWindow.dataset.material = win.material
     this.termWindow.dataset.density = win.tabBarDensity
 
-    this.termTabDot.style.background = profile?.accent || eff.general.accentColor || '#2bb68b'
-    this.termTabIconSlot.replaceChildren(svgIcon(shellIconFor(profile?.shellKind ?? 'zsh'), 'st-ic-xs'))
+    const accent = profile?.accent || eff.general.accentColor || '#2bb68b'
+    this.termWindow.style.setProperty('--accent', accent)
+    this.termTabDot.style.background = accent
+    this.termTabIconSlot.replaceChildren(svgIcon(profileIconName(profile?.icon, profile?.shellKind ?? 'zsh'), 'st-ic-xs'))
     this.termTabTitle.textContent = profile?.name ?? 'Terminal'
 
     // Background transparency + material visual hint
@@ -240,22 +296,20 @@ export class SettingsPreview {
       const url = bg.image.startsWith('data:') || /^https?:/i.test(bg.image) ? bg.image : api.fileUrl(bg.image)
       if (this.termBgImg.dataset.src !== url) {
         this.termBgImg.dataset.src = url
+        this.termBgImg.hidden = false
         this.termBgImg.src = url
       }
-      this.termBgImg.hidden = false
       this.termBgImg.style.opacity = String(Math.max(0, Math.min(1, bg.opacity)))
       this.termBgImg.style.filter = bg.blur > 0 ? `blur(${bg.blur}px)` : ''
       this.termBgImg.style.objectFit = bg.stretch
       this.termBgImg.style.objectPosition = alignToCss(bg.align)
     } else {
+      this.termBgImg.dataset.src = ''
       this.termBgImg.hidden = true
     }
 
     // Typography CSS variables
-    const fontStack = [cfg.fontFamily, ...(cfg.fallbackFonts ?? [])]
-      .filter((f) => f && f.trim())
-      .map((f) => (f.includes(' ') || !/^[a-z-]+$/i.test(f) ? `"${f.replace(/"/g, '\\"')}"` : f))
-      .join(', ')
+    const fontStack = formatFontStackCss(cfg.fontFamily, cfg.fallbackFonts ?? [])
     const previewSize = Math.max(10, Math.min(18, cfg.fontSize * 0.92))
     const pad = Math.max(6, Math.min(20, Math.round(cfg.padding * 0.85)))
     this.termSurface.style.fontFamily = fontStack || 'var(--font-mono)'
@@ -267,7 +321,7 @@ export class SettingsPreview {
     this.termSurface.style.fontVariantLigatures = cfg.ligatures ? 'normal' : 'none'
     this.termSurface.style.setProperty('--bold-weight', String(cfg.fontWeightBold))
 
-    // Prompt style sample
+    // Prompt style sample (distinct visual feedback for all 5 modes)
     this.termPrompt.replaceChildren()
     if (cfg.promptStyle === 'rainbow') {
       const seg1 = h('span', 'st-prev-pill', ' ~/byndery ')
@@ -279,6 +333,16 @@ export class SettingsPreview {
       const cmd = h('span', '', ' rg "=> !== ==="')
       cmd.style.color = p.foreground
       this.termPrompt.append(seg1, seg2, cmd)
+    } else if (cfg.promptStyle === 'lean') {
+      const dir = h('span', 'st-prev-bold', '~/byndery')
+      dir.style.color = p.blue
+      const br = h('span', '', ' main')
+      br.style.color = p.brightBlack
+      const sym = h('span', '', ' ❯ ')
+      sym.style.color = p.green
+      const cmd = h('span', '', 'rg "=> !== ==="')
+      cmd.style.color = p.foreground
+      this.termPrompt.append(dir, br, sym, cmd)
     } else if (cfg.promptStyle === 'starship') {
       const dir = h('span', 'st-prev-bold', 'byndery')
       dir.style.color = p.cyan
@@ -399,22 +463,27 @@ export class SettingsPreview {
     this.mdModeBadge.textContent = ed.defaultMarkdownView.toUpperCase()
     this.mdMeasureBadge.textContent = ed.proseMaxWidth > 0 ? `${ed.proseMaxWidth}px` : 'Full'
 
-    let proseStack = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
-    if (ed.proseFont === 'sans') proseStack = "var(--font-ui)"
-    else if (ed.proseFont === 'mono') proseStack = "var(--font-mono)"
-    if (ed.proseFontFamily.trim()) proseStack = `"${ed.proseFontFamily.trim()}", ${proseStack}`
+    let proseFallback = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
+    if (ed.proseFont === 'sans') proseFallback = 'var(--font-ui)'
+    else if (ed.proseFont === 'mono') proseFallback = 'var(--font-mono)'
+    const proseStack = ed.proseFontFamily.trim()
+      ? `${formatFontStackCss(ed.proseFontFamily)}, ${proseFallback}`
+      : proseFallback
 
     const scaledSize = Math.max(11, Math.min(17, ed.proseFontSize * 0.82))
     this.mdArticle.style.fontFamily = proseStack
     this.mdArticle.style.fontSize = `${scaledSize.toFixed(1)}px`
     this.mdArticle.style.lineHeight = String(ed.proseLineHeight)
 
-    const measurePct = ed.proseMaxWidth === 0 ? 100 : Math.max(72, Math.min(100, Math.round((ed.proseMaxWidth / 1040) * 100)))
+    const measurePct =
+      ed.proseMaxWidth === 0 ? 100 : Math.max(72, Math.min(100, Math.round((ed.proseMaxWidth / 1040) * 100)))
     this.mdArticle.style.maxWidth = `${measurePct}%`
+    this.mdLeadPara.style.opacity = ed.markdownFocus ? '0.45' : '1'
 
     this.mdCodeBlock.classList.toggle('force-dark', ed.markdownAlwaysDarkCode && !dark)
-    this.mdCodeBlock.style.fontFamily = ed.fontFamily || 'var(--font-mono)'
+    this.mdCodeBlock.style.fontFamily = formatFontStackCss(ed.fontFamily) || 'var(--font-mono)'
     this.mdCodeBlock.style.fontSize = `${Math.max(10, Math.min(14, ed.fontSize * 0.84)).toFixed(1)}px`
+    this.mdCodeText.style.whiteSpace = ed.wordWrap ? 'pre-wrap' : 'pre'
     this.mdCodeNums.hidden = !ed.lineNumbers
 
     this.mdMeta.replaceChildren(

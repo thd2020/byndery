@@ -56,6 +56,16 @@ const ANSI_LABELS: [keyof TerminalPalette, string][] = [
   ['brightWhite', '15 Bright White']
 ]
 
+const FILTER_DEFS: [AppearanceFilter, string][] = [
+  ['all', 'All'],
+  ['dark', 'Dark'],
+  ['light', 'Light'],
+  ['adaptive', 'Adaptive'],
+  ['custom', 'Custom']
+]
+
+const RGBA_RE = /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i
+
 /**
  * Color Scheme Studio: 25+ scheme visual gallery, appearance filter, live WCAG
  * contrast diagnostics, full 16+5 color editor, custom scheme management, and
@@ -88,10 +98,23 @@ export class PaletteStudio {
     this.build()
   }
 
+  /** Closes the paste theme drawer if open (used by Settings Studio Escape handling). */
+  closeOpenDrawer(): boolean {
+    if (!this.pasteOpen) return false
+    this.pasteOpen = false
+    this.pasteDrawer.hidden = true
+    return true
+  }
+
+  private effectiveDark(state: SettingsState): boolean {
+    const t = state.effective.general.theme
+    return t === 'dark' ? true : t === 'light' ? false : isDark()
+  }
+
   private build(): void {
     const state = this.cb.getState()
     this.targetProfileId = ''
-    this.selectedId = state.effective.profileDefaults.colorScheme || 'byndery'
+    this.selectedId = this.getAppliedSchemeId(state)
 
     // Top Header & Actions
     const head = h('div', 'st-page-head st-pal-head')
@@ -150,14 +173,7 @@ export class PaletteStudio {
     searchWrap.append(this.searchInput)
 
     const pills = h('div', 'st-pill-group')
-    const filterDefs: [AppearanceFilter, string][] = [
-      ['all', 'All'],
-      ['dark', 'Dark'],
-      ['light', 'Light'],
-      ['adaptive', 'Adaptive'],
-      ['custom', 'Custom']
-    ]
-    for (const [id, label] of filterDefs) {
+    for (const [id, label] of FILTER_DEFS) {
       const btn = h('button', `st-pill${id === this.filter ? ' active' : ''}`, label)
       btn.type = 'button'
       btn.addEventListener('click', () => {
@@ -229,6 +245,8 @@ export class PaletteStudio {
   }
 
   sync(state: SettingsState): void {
+    const dark = this.effectiveDark(state)
+
     // Sync target selector options cleanly
     const prevTarget = this.targetProfileId
     const options: [string, string][] = [['', 'Profile Defaults']]
@@ -253,12 +271,15 @@ export class PaletteStudio {
     }
 
     const schemes = allSchemes(state.effective.schemes)
-    const sig = schemes
-      .map((s) => JSON.stringify([s.id, s.name, s.appearance, s.builtIn ? 1 : 0, s.palette, s.lightPalette ?? null]))
-      .join('|')
+    const sig =
+      `${dark ? 1 : 0}|` +
+      schemes
+        .map((s) => JSON.stringify([s.id, s.name, s.appearance, s.builtIn ? 1 : 0, s.palette, s.lightPalette ?? null]))
+        .join('|')
     if (sig !== this.lastSchemeSignature) {
       this.lastSchemeSignature = sig
-      this.rebuildGallery(schemes)
+      this.rebuildGallery(schemes, dark)
+      this.updateFilterCounts(schemes)
     }
     if (!schemes.some((s) => s.id === this.selectedId)) {
       this.selectedId = schemes[0]?.id ?? 'byndery'
@@ -266,8 +287,9 @@ export class PaletteStudio {
     this.syncAppliedBadges()
     this.syncSelectedCard()
     const selected = this.getSelectedScheme()
+    const appliedId = this.getAppliedSchemeId(state)
     const key = selected
-      ? `${selected.id}:${this.editingLightVariant}:${selected.builtIn ? 1 : 0}:${this.getAppliedSchemeId() === selected.id ? 1 : 0}:${this.targetProfileId}`
+      ? `${selected.id}:${this.editingLightVariant}:${selected.builtIn ? 1 : 0}:${appliedId === selected.id ? 1 : 0}:${this.targetProfileId}:${dark ? 1 : 0}`
       : ''
     const focusInside = !!(document.activeElement && this.inspectorEl.contains(document.activeElement))
     if (key !== this.renderedInspectorKey && (!focusInside || this.inspectorScheme?.id !== selected?.id)) {
@@ -284,6 +306,20 @@ export class PaletteStudio {
     }
   }
 
+  private updateFilterCounts(schemes: ColorScheme[]): void {
+    const counts: Record<AppearanceFilter, number> = {
+      all: schemes.length,
+      dark: schemes.filter((s) => s.appearance === 'dark').length,
+      light: schemes.filter((s) => s.appearance === 'light').length,
+      adaptive: schemes.filter((s) => s.appearance === 'adaptive').length,
+      custom: schemes.filter((s) => !s.builtIn).length
+    }
+    for (const [id, label] of FILTER_DEFS) {
+      const btn = this.filterButtons.get(id)
+      if (btn) btn.textContent = `${label} (${counts[id]})`
+    }
+  }
+
   selectScheme(id: string): void {
     this.selectedId = id
     this.editingLightVariant = false
@@ -294,11 +330,16 @@ export class PaletteStudio {
     if (scheme) this.cb.onPreviewScheme(scheme, null)
   }
 
-  private getAppliedSchemeId(): string {
-    const state = this.cb.getState()
-    if (!this.targetProfileId) return state.effective.profileDefaults.colorScheme || 'byndery'
+  private getAppliedSchemeId(stateOverride?: SettingsState): string {
+    const state = stateOverride ?? this.cb.getState()
+    const dark = this.effectiveDark(state)
+    if (!this.targetProfileId) {
+      const d = state.effective.profileDefaults
+      return (dark ? d.darkColorScheme : d.lightColorScheme)?.trim() || d.colorScheme || 'byndery'
+    }
     const p = state.profiles.find((x) => x.id === this.targetProfileId)
-    return p?.colorScheme || state.effective.profileDefaults.colorScheme || 'byndery'
+    if (!p) return state.effective.profileDefaults.colorScheme || 'byndery'
+    return (dark ? p.darkColorScheme : p.lightColorScheme)?.trim() || p.colorScheme || state.effective.profileDefaults.colorScheme || 'byndery'
   }
 
   private getSelectedScheme(): ColorScheme {
@@ -306,10 +347,9 @@ export class PaletteStudio {
     return schemes.find((s) => s.id === this.selectedId) ?? schemes[0]
   }
 
-  private rebuildGallery(schemes: ColorScheme[]): void {
+  private rebuildGallery(schemes: ColorScheme[], dark: boolean): void {
     this.galleryEl.replaceChildren()
     this.cardMap.clear()
-    const dark = isDark()
 
     for (const scheme of schemes) {
       const p = scheme.appearance === 'adaptive' && !dark && scheme.lightPalette ? scheme.lightPalette : scheme.palette
@@ -438,16 +478,32 @@ export class PaletteStudio {
     }
   }
 
-  private applyScheme(schemeId: string): void {
-    const path = this.targetProfileId
-      ? ['profiles', this.targetProfileId, 'colorScheme']
-      : ['profileDefaults', 'colorScheme']
-    this.cb.setSetting(path, schemeId, 0)
-    const targetName = this.targetProfileId
-      ? (this.cb.getState().profiles.find((p) => p.id === this.targetProfileId)?.name ?? this.targetProfileId)
-      : 'Profile Defaults'
-    const scheme = allSchemes(this.cb.getState().effective.schemes).find((s) => s.id === schemeId)
-    showToast(`Applied "${scheme?.name ?? schemeId}" to ${targetName}.`, 'success')
+  private applyScheme(schemeId: string, silent = false): void {
+    const state = this.cb.getState()
+    const dark = this.effectiveDark(state)
+    const prefix = this.targetProfileId ? ['profiles', this.targetProfileId] : ['profileDefaults']
+    const modeKey = dark ? 'darkColorScheme' : 'lightColorScheme'
+
+    // If a light/dark mode override is currently active on this target, clear it so the chosen scheme takes effect visibly
+    const targetCfg = this.targetProfileId
+      ? state.profiles.find((p) => p.id === this.targetProfileId)
+      : state.effective.profileDefaults
+    const hadModeOverride = Boolean(targetCfg?.[modeKey]?.trim())
+
+    this.cb.setSetting([...prefix, 'colorScheme'], schemeId, 0)
+    if (hadModeOverride) {
+      this.cb.setSetting([...prefix, modeKey], '', 0)
+    }
+
+    if (!silent) {
+      const targetName = this.targetProfileId
+        ? (state.profiles.find((p) => p.id === this.targetProfileId)?.name ?? this.targetProfileId)
+        : 'Profile Defaults'
+      const scheme = allSchemes(state.effective.schemes).find((s) => s.id === schemeId)
+      showToast(`Applied "${scheme?.name ?? schemeId}" to ${targetName}.`, 'success', {
+        detail: hadModeOverride ? `Cleared ${dark ? 'Dark' : 'Light'} Mode override so this scheme is active now.` : undefined
+      })
+    }
   }
 
   private renderInspector(schemeOverride?: ColorScheme): void {
@@ -461,7 +517,8 @@ export class PaletteStudio {
         : scheme.palette
     this.inspectorPalette = activePalette
 
-    this.renderedInspectorKey = `${scheme.id}:${this.editingLightVariant}:${scheme.builtIn ? 1 : 0}:${this.getAppliedSchemeId() === scheme.id ? 1 : 0}:${this.targetProfileId}`
+    const dark = this.effectiveDark(this.cb.getState())
+    this.renderedInspectorKey = `${scheme.id}:${this.editingLightVariant}:${scheme.builtIn ? 1 : 0}:${this.getAppliedSchemeId() === scheme.id ? 1 : 0}:${this.targetProfileId}:${dark ? 1 : 0}`
     this.swatchUpdaters = []
     this.inspectorEl.replaceChildren()
 
@@ -478,7 +535,7 @@ export class PaletteStudio {
       nameInput.value = scheme.name
       nameInput.spellcheck = false
       nameInput.setAttribute('aria-label', 'Scheme name')
-      nameInput.addEventListener('change', () => {
+      const commitRename = () => {
         const cur = this.inspectorScheme
         if (!cur) return
         const nextName = nameInput.value.trim()
@@ -489,6 +546,13 @@ export class PaletteStudio {
         const renamed: ColorScheme = { ...cloneScheme(cur), name: nextName, builtIn: false }
         this.inspectorScheme = renamed
         this.cb.setSetting(['schemes', renamed.id], renamed, 0)
+      }
+      nameInput.addEventListener('change', commitRename)
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          commitRename()
+          nameInput.blur()
+        }
       })
       titleBox.append(nameInput, h('span', 'st-tag st-tag-accent', 'Custom'))
     }
@@ -535,14 +599,16 @@ export class PaletteStudio {
         const cur = this.inspectorScheme ?? scheme
         const res = await api.confirm(
           `Delete color scheme "${cur.name}"?`,
-          'Profiles using this scheme will fall back to byndery.',
+          'Profiles using this scheme will reset to byndery.',
           ['Delete', 'Cancel']
         )
         if (res !== 0) return
+        this.cleanupSchemeReferences(cur.id)
         this.cb.resetSetting(['schemes', cur.id])
         this.selectedId = 'byndery'
         this.renderedInspectorKey = ''
         this.cb.onPreviewScheme(null, null)
+        this.renderInspector()
         showToast(`Deleted "${cur.name}".`, 'info')
       })
       actionRow.append(delBtn)
@@ -609,6 +675,28 @@ export class PaletteStudio {
     this.inspectorEl.append(head, diag, coreTitle, coreGrid, ansiTitle, ansiGrid, expRow)
   }
 
+  private cleanupSchemeReferences(schemeId: string): void {
+    const st = this.cb.getState()
+    const keys: ('colorScheme' | 'lightColorScheme' | 'darkColorScheme')[] = [
+      'colorScheme',
+      'lightColorScheme',
+      'darkColorScheme'
+    ]
+    for (const k of keys) {
+      if (st.effective.profileDefaults[k] === schemeId) {
+        this.cb.resetSetting(['profileDefaults', k])
+      }
+    }
+    const userProfs = (st.user.profiles ?? {}) as Record<string, Record<string, unknown>>
+    for (const [pid, ov] of Object.entries(userProfs)) {
+      for (const k of keys) {
+        if (ov?.[k] === schemeId) {
+          this.cb.resetSetting(['profiles', pid, k])
+        }
+      }
+    }
+  }
+
   private updateDiagBar(scheme: ColorScheme, activePalette: TerminalPalette): void {
     const diag = this.diagEl
     if (!diag) return
@@ -642,14 +730,11 @@ export class PaletteStudio {
     diag.append(diagItems)
 
     if (scheme.builtIn) {
-      diag.append(h('span', 'st-wcag-note', 'Editing any swatch creates a custom copy automatically.'))
+      diag.append(h('span', 'st-wcag-note', 'Editing any swatch forks a custom copy automatically.'))
     }
   }
 
-  private buildColorCell(
-    key: keyof TerminalPalette,
-    label: string
-  ): HTMLElement {
+  private buildColorCell(key: keyof TerminalPalette, label: string): HTMLElement {
     const cell = h('div', key === 'selectionBackground' ? 'st-color-cell st-color-cell-wide' : 'st-color-cell')
     const currentVal = this.inspectorPalette?.[key] ?? '#000000'
 
@@ -711,8 +796,7 @@ export class PaletteStudio {
       text.title = nextColor
 
       if (curScheme.builtIn) {
-        // Fork into an editable custom copy and immediately bind the active inspector to forkId
-        // so subsequent color edits mutate the same custom copy instead of spawning Custom 2/3.
+        const wasApplied = this.getAppliedSchemeId() === curScheme.id
         const forked = this.forkSchemeObject(curScheme, nextPalette)
         this.selectedId = forked.id
         this.inspectorScheme = cloneScheme(forked)
@@ -722,9 +806,15 @@ export class PaletteStudio {
             : this.inspectorScheme.palette
         this.cb.onPreviewScheme(forked, this.inspectorPalette)
         this.cb.setSetting(['schemes', forked.id], forked, 0)
-        // Re-render inspector immediately to reflect Custom header/name/Delete while preserving bound fork.
+        if (wasApplied) {
+          this.applyScheme(forked.id, true)
+          showToast(`Created and applied custom copy "${forked.name}".`, 'success')
+        } else {
+          showToast(`Created custom copy "${forked.name}".`, 'info', {
+            action: { label: 'Apply Now', run: () => this.applyScheme(forked.id) }
+          })
+        }
         this.renderInspector(forked)
-        showToast(`Created custom copy "${forked.name}".`, 'info')
         return
       }
 
@@ -733,9 +823,12 @@ export class PaletteStudio {
           ? { ...curScheme, palette: { ...curScheme.palette }, lightPalette: nextPalette, builtIn: false }
           : {
               ...curScheme,
-              appearance: key === 'background' && curScheme.appearance !== 'adaptive'
-                ? (isLightHex(nextColor) ? 'light' : 'dark')
-                : curScheme.appearance,
+              appearance:
+                key === 'background' && curScheme.appearance !== 'adaptive'
+                  ? isLightHex(nextColor)
+                    ? 'light'
+                    : 'dark'
+                  : curScheme.appearance,
               palette: nextPalette,
               lightPalette: curScheme.lightPalette ? { ...curScheme.lightPalette } : undefined,
               builtIn: false
@@ -777,11 +870,21 @@ export class PaletteStudio {
 
     text.addEventListener('change', () => {
       const v = text.value.trim()
-      if (!v) {
+      const validHex = Boolean(parseHexColor(v))
+      const validRgba = key === 'selectionBackground' && RGBA_RE.test(v)
+      if (!v || (!validHex && !validRgba)) {
         text.value = this.inspectorPalette?.[key] ?? currentVal
+        if (v) {
+          showToast(
+            key === 'selectionBackground'
+              ? 'Enter a valid hex (#rrggbb) or rgba(...) color.'
+              : 'Enter a valid hex color like #2bb68b.',
+            'warn'
+          )
+        }
         return
       }
-      if (parseHexColor(v)) picker.value = toHexForInput(v)
+      picker.value = toHexForInput(v)
       commitColor(v, 0)
     })
 
@@ -882,13 +985,15 @@ export class PaletteStudio {
 
   private saveImportedSchemes(list: ColorScheme[]): void {
     const current = { ...(this.cb.getState().effective.schemes ?? {}) }
-    const existingIds = new Set(allSchemes(current).map((s) => s.id))
+    const builtInIds = new Set(allSchemes({}).filter((s) => s.builtIn).map((s) => s.id))
+    const existingIds = new Set([...builtInIds, ...Object.keys(current)])
     let firstId = ''
     for (const s of list) {
-      let id = slugifySchemeId(s.name)
+      const baseSlug = slugifySchemeId(s.name)
+      let id = builtInIds.has(baseSlug) ? `${baseSlug}-imported` : baseSlug
       let n = 2
-      while (existingIds.has(id) && !current[id]) {
-        id = `${slugifySchemeId(s.name)}-${n++}`
+      while (builtInIds.has(id) || (existingIds.has(id) && !current[id])) {
+        id = `${baseSlug}-imported-${n++}`
       }
       existingIds.add(id)
       const entry: ColorScheme = { ...s, id, builtIn: false }
