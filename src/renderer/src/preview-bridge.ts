@@ -176,11 +176,12 @@ export function createBrowserPreviewBridge(): Bridge {
 
   return {
     platform: 'linux',
-    sys: { home: '/home/user', handoff: false, profileId: 'zsh', layout: 'workspace' },
+    sys: { home: '/home/user', handoff: false, isElevated: false, profileId: 'zsh', layout: 'workspace' },
     win: {
       minimize: () => {},
       toggleMaximize: () => {},
       close: () => {},
+      forceClose: () => {},
       newWindow: async () => {},
       setTitleBarColors: () => {},
       setTheme: () => {},
@@ -190,6 +191,7 @@ export function createBrowserPreviewBridge(): Bridge {
       requestAttention: () => {},
       onMaximized: () => {},
       onFocusChange: () => {},
+      onCloseRequested: () => () => {},
       onDragDrop: () => {},
       ready: () => {}
     },
@@ -200,7 +202,7 @@ export function createBrowserPreviewBridge(): Bridge {
       saveAs: async (p) => p
     },
     term: {
-      create: async (cwd, _cols, _rows, profile, onData) => {
+      create: async (cwd, _cols, _rows, profile, onData, opts) => {
         const id = nextTermId++
         termStreams.set(id, onData)
         setTimeout(() => {
@@ -215,7 +217,7 @@ export function createBrowserPreviewBridge(): Bridge {
           ))
         }, 40)
         const p = profiles.find((x) => x.id === profile) ?? profiles[0]
-        return { id, shell: p.shellKind, profile: p.id, profileName: p.name, cwd, integrated: true }
+        return { id, shell: p.shellKind, profile: p.id, profileName: p.name, cwd, integrated: true, elevated: !!opts?.elevated }
       },
       write: (id, data) => {
         const fn = termStreams.get(id)
@@ -229,7 +231,10 @@ export function createBrowserPreviewBridge(): Bridge {
         termStreams.delete(id)
         for (const fn of exitListeners) fn(id, 0)
       },
-      onExit: (cb) => { exitListeners.add(cb) },
+      onExit: (cb) => {
+        exitListeners.add(cb)
+        return () => { exitListeners.delete(cb) }
+      },
       attach: async () => null,
       handoffs: async () => [],
       onHandoff: () => {}
@@ -262,6 +267,9 @@ export function createBrowserPreviewBridge(): Bridge {
       exportFile: async (p) => p,
       stat: async (path) => files.has(path) ? { dir: false, size: files.get(path)!.length, mtime: Date.now() } : null,
       watch: async () => {},
+      unwatch: async () => {},
+      watchFile: async () => {},
+      unwatchFile: async () => {},
       onChange: () => {},
       reveal: () => {},
       openExternal: () => {},
@@ -345,7 +353,15 @@ export function createBrowserPreviewBridge(): Bridge {
           { id: 'vscode', name: 'Visual Studio Code', command: 'code', family: 'vscode', available: true },
           { id: 'cursor', name: 'Cursor', command: 'cursor', family: 'vscode', available: true }
         ],
-        explorerMenu: true, gitBashForApps: false, gitBashPath: null
+        explorerMenu: true,
+        explorerFileMenu: true,
+        explorerScope: 'user',
+        appPaths: false,
+        cliOnPath: true,
+        toolsOnPath: false,
+        gitBashForApps: false,
+        gitBashPath: null,
+        bash: null
       }),
       snippets: async () => [
         { agent: 'Claude Code', label: 'Native IDE Bridge (Automatic)', snippet: 'Connected automatically in integrated terminals via CLAUDE_CODE_SSE_PORT.' },
@@ -425,7 +441,7 @@ export function createBrowserPreviewBridge(): Bridge {
       set: async () => ({ available: false, supported: false, enabled: false, terminalProxy: false, error: null })
     },
     fileUrl: (abs) => abs,
-    menu: async () => null,
+    menu: async (_items, _anchor) => null,
     confirm: async () => 0,
     devtools: () => {}
   }

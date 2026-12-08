@@ -237,20 +237,51 @@ fn normalize_newlines(s: &str) -> String {
     }
 }
 
+fn error_reason_for(err: &std::io::Error) -> &'static str {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "missing",
+        std::io::ErrorKind::PermissionDenied => "permission",
+        _ => "error",
+    }
+}
+
 /// Lossless text read: detects UTF-8 BOM and dominant line ending (`\n`, `\r\n`, `\r`)
 /// before normalizing in-memory text to `\n`.
 pub fn read(path: &str) -> ReadResult {
     let p = native(path);
-    let Ok(m) = std::fs::metadata(&p) else {
+    let m = match std::fs::metadata(&p) {
+        Ok(m) => m,
+        Err(e) => {
+            return ReadResult {
+                text: None,
+                reason: Some(error_reason_for(&e).into()),
+                size: 0,
+                mtime: 0.0,
+                bom: None,
+                eol: None,
+            };
+        }
+    };
+    if m.is_dir() {
         return ReadResult {
             text: None,
-            reason: Some("missing".into()),
+            reason: Some("directory".into()),
             size: 0,
-            mtime: 0.0,
+            mtime: mtime_ms(&m),
             bom: None,
             eol: None,
         };
-    };
+    }
+    if !m.is_file() {
+        return ReadResult {
+            text: None,
+            reason: Some("error".into()),
+            size: 0,
+            mtime: mtime_ms(&m),
+            bom: None,
+            eol: None,
+        };
+    }
     let (size, mtime) = (m.len(), mtime_ms(&m));
     if size > MAX_TEXT {
         return ReadResult {
@@ -262,15 +293,18 @@ pub fn read(path: &str) -> ReadResult {
             eol: None,
         };
     }
-    let Ok(buf) = std::fs::read(&p) else {
-        return ReadResult {
-            text: None,
-            reason: Some("missing".into()),
-            size: 0,
-            mtime: 0.0,
-            bom: None,
-            eol: None,
-        };
+    let buf = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) => {
+            return ReadResult {
+                text: None,
+                reason: Some(error_reason_for(&e).into()),
+                size,
+                mtime,
+                bom: None,
+                eol: None,
+            };
+        }
     };
     // A NUL byte in the first 8 KB is how git decides a file is binary, too.
     if buf[..buf.len().min(8192)].contains(&0) {
@@ -318,13 +352,47 @@ fn encode_with_bom_eol(text: &str, bom: Option<bool>, eol: Option<&str>) -> Vec<
     out
 }
 
-/// Atomically writes `bytes` to `target` via a sibling temp file + `sync_all()` + rename.
+/// Resolves a symlink destination so saving edits the symlink target rather
+/// than replacing the symlink itself with a regular file.
+fn resolve_save_target(target: &Path) -> PathBuf {
+    if std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink()) {
+        if let Ok(canon) = std::fs::canonicalize(target) {
+            return canon;
+        }
+        if let Ok(link_dest) = std::fs::read_link(target) {
+            if link_dest.is_absolute() {
+                return link_dest;
+            }
+            if let Some(parent) = target.parent() {
+                return parent.join(link_dest);
+            }
+        }
+    }
+    target.to_path_buf()
+}
+
+/// Atomically writes `bytes` to `target` via a sibling temp file + `sync_all()` +
+/// ACL/symlink/read-only-safe replace.
 fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target
+    let real_target = resolve_save_target(target);
+    let existing_meta = std::fs::metadata(&real_target).ok();
+    if let Some(ref meta) = existing_meta {
+        if meta.is_dir() {
+            return Err("Cannot overwrite a directory".into());
+        }
+        if meta.permissions().readonly() {
+            return Err(format!(
+                "Cannot save read-only file: {}",
+                normalize_path(&real_target)
+            ));
+        }
+    }
+
+    let parent = real_target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let name = target
+    let name = real_target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
@@ -351,11 +419,11 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 
     #[cfg(unix)]
-    if let Ok(meta) = std::fs::metadata(target) {
+    if let Some(ref meta) = existing_meta {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
 
-    let rename_res = rename_replace(&tmp, target);
+    let rename_res = rename_replace(&tmp, &real_target, existing_meta.is_some());
     if let Err(e) = rename_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -363,27 +431,90 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn rename_replace(tmp: &Path, target: &Path) -> Result<(), String> {
+#[cfg(windows)]
+fn try_windows_replace_file(tmp: &Path, target: &Path) -> Result<(), std::io::Error> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x0000_0002;
+    const REPLACEFILE_IGNORE_ACL_ERRORS: u32 = 0x0000_0004;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReplaceFileW(
+            lp_replaced_file_name: *const u16,
+            lp_replacement_file_name: *const u16,
+            lp_backup_file_name: *const u16,
+            dw_replace_flags: u32,
+            lp_exclude: *mut c_void,
+            lp_reserved: *mut c_void,
+        ) -> i32;
+    }
+
+    let target_w: Vec<u16> = target
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let tmp_w: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let ok = unsafe {
+        ReplaceFileW(
+            target_w.as_ptr(),
+            tmp_w.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn rename_replace(tmp: &Path, target: &Path, target_existed: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        // On Windows, `std::fs::rename` calls MoveFileExW(MOVEFILE_REPLACE_EXISTING),
-        // which can transiently fail if Defender or Search Indexer holds a handle.
+        // When replacing an existing file on Windows, prefer `ReplaceFileW` so NTFS
+        // ACLs, owner, and creation timestamp are preserved; fall back to `rename`
+        // (MoveFileExW) for filesystems that do not support ReplaceFileW.
         let mut last_err = None;
         for attempt in 0..4 {
-            match std::fs::rename(tmp, target) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    last_err = Some(e);
-                    if attempt < 3 {
-                        std::thread::sleep(Duration::from_millis(15 * (attempt + 1) as u64));
+            if target_existed {
+                match try_windows_replace_file(tmp, target) {
+                    Ok(()) => return Ok(()),
+                    Err(rep_err) => {
+                        let code = rep_err.raw_os_error();
+                        if !matches!(code, Some(5 | 32 | 33 | 1175 | 1176))
+                            && std::fs::rename(tmp, target).is_ok()
+                        {
+                            return Ok(());
+                        }
+                        last_err = Some(rep_err);
                     }
                 }
+            } else {
+                match std::fs::rename(tmp, target) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if attempt < 3 {
+                std::thread::sleep(Duration::from_millis(15 * (attempt + 1) as u64));
             }
         }
         Err(last_err.map(|e| e.to_string()).unwrap_or_else(|| "rename failed".into()))
     }
     #[cfg(not(windows))]
     {
+        let _ = target_existed;
         std::fs::rename(tmp, target).map_err(|e| e.to_string())
     }
 }
@@ -590,7 +721,19 @@ pub fn create(path: &str, dir: bool) -> Result<(), String> {
 }
 
 pub fn rename(from: &str, to: &str) -> Result<(), String> {
-    std::fs::rename(native(from), native(to)).map_err(|e| e.to_string())
+    let norm_from = normalize(from);
+    let norm_to = normalize(to);
+    if norm_from == norm_to {
+        return Ok(());
+    }
+    let src = native(&norm_from);
+    let dst = native(&norm_to);
+    let case_only =
+        cfg!(any(windows, target_os = "macos")) && norm_from.eq_ignore_ascii_case(&norm_to);
+    if !case_only && std::fs::symlink_metadata(&dst).is_ok() {
+        return Err(format!("Destination already exists: {norm_to}"));
+    }
+    std::fs::rename(src, dst).map_err(|e| e.to_string())
 }
 
 pub fn trash(path: &str) -> Result<(), String> {
@@ -662,17 +805,21 @@ fn is_ignored_dir_name(name: &str, case_insensitive: bool) -> bool {
     WATCH_IGNORED_DIRS.iter().any(|d| eq_seg(name, d, case_insensitive))
 }
 
-fn rel_from_base<'a>(path: &'a str, base: &str, case_insensitive: bool) -> &'a str {
+fn is_temp_save_name(name: &str) -> bool {
+    name.contains(".byndery-tmp-")
+}
+
+fn rel_from_base<'a>(path: &'a str, base: &str, case_insensitive: bool) -> Option<&'a str> {
     let rest = if case_insensitive {
         strip_prefix_ci(path, base)
     } else {
         path.strip_prefix(base)
     };
     match rest {
-        Some("") => "",
-        Some(r) if base.ends_with('/') => r.trim_start_matches('/'),
-        Some(r) if r.starts_with('/') => r.trim_start_matches('/'),
-        _ => path.trim_start_matches('/'),
+        Some("") => Some(""),
+        Some(r) if base.ends_with('/') => Some(r.trim_start_matches('/')),
+        Some(r) if r.starts_with('/') => Some(r.trim_start_matches('/')),
+        _ => None,
     }
 }
 
@@ -680,6 +827,9 @@ fn should_ignore_rel(rel: &str, case_insensitive: bool) -> bool {
     let rel = rel.trim_start_matches('/');
     if rel.is_empty() {
         return false;
+    }
+    if rel.rsplit('/').next().is_some_and(is_temp_save_name) {
+        return true;
     }
     let mut parts = rel.split('/');
     let first = parts.next().unwrap_or("");
@@ -765,6 +915,7 @@ enum WatchMsg {
 fn spawn_debouncer<F>(
     rx: mpsc::Receiver<WatchMsg>,
     base: String,
+    canon_base: Option<String>,
     debounce: Duration,
     watcher_weak: Option<std::sync::Weak<Mutex<notify::RecommendedWatcher>>>,
     mut emit: F,
@@ -810,9 +961,27 @@ fn spawn_debouncer<F>(
                         _ => continue,
                     };
                     for p in ev.paths {
-                        let path = normalize_path(&p);
-                        let rel = rel_from_base(&path, &base, cfg!(windows));
-                        if should_ignore_rel(rel, cfg!(windows)) {
+                        let raw_path = normalize_path(&p);
+                        if raw_path.rsplit('/').next().is_some_and(is_temp_save_name) {
+                            continue;
+                        }
+                        let (rel_owned, path) =
+                            if let Some(rel) = rel_from_base(&raw_path, &base, cfg!(windows)) {
+                                (rel.to_string(), raw_path)
+                            } else if let Some(rel) = canon_base
+                                .as_deref()
+                                .and_then(|cb| rel_from_base(&raw_path, cb, cfg!(windows)))
+                            {
+                                let mapped = if rel.is_empty() {
+                                    base.clone()
+                                } else {
+                                    join(&base, rel)
+                                };
+                                (rel.to_string(), mapped)
+                            } else {
+                                (raw_path.trim_start_matches('/').to_string(), raw_path)
+                            };
+                        if should_ignore_rel(&rel_owned, cfg!(windows)) {
                             continue;
                         }
                         // On selective Unix watchers, dynamically add non-recursive watches
@@ -851,6 +1020,91 @@ fn spawn_debouncer<F>(
     });
 }
 
+fn spawn_file_debouncer<F>(
+    rx: mpsc::Receiver<WatchMsg>,
+    target_path: String,
+    canon_target: Option<String>,
+    debounce: Duration,
+    mut emit: F,
+) where
+    F: FnMut(Vec<FileChange>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let mut pending: Option<FileChange> = None;
+        let mut flush_at: Option<Instant> = None;
+
+        let matches_target = |candidate: &str| -> bool {
+            let eq = |a: &str, b: &str| {
+                if cfg!(windows) {
+                    a.eq_ignore_ascii_case(b)
+                } else {
+                    a == b
+                }
+            };
+            eq(candidate, &target_path)
+                || canon_target.as_deref().is_some_and(|c| eq(candidate, c))
+        };
+
+        loop {
+            let msg = match flush_at {
+                None => match rx.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => break,
+                },
+                Some(deadline) => {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(rem) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => {
+                            flush_at = None;
+                            if let Some(ch) = pending.take() {
+                                emit(vec![ch]);
+                            }
+                            None
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            };
+
+            let Some(msg) = msg else { continue };
+            match msg {
+                WatchMsg::Stop => break,
+                WatchMsg::Event(ev) => {
+                    let kind = match ev.kind {
+                        EventKind::Create(_)
+                        | EventKind::Remove(_)
+                        | EventKind::Modify(notify::event::ModifyKind::Name(_)) => "rename",
+                        EventKind::Modify(_) => "change",
+                        _ => continue,
+                    };
+                    let hit = ev.paths.iter().any(|p| {
+                        let norm = normalize_path(p);
+                        !norm.rsplit('/').next().is_some_and(is_temp_save_name)
+                            && matches_target(&norm)
+                    });
+                    if !hit {
+                        continue;
+                    }
+                    match pending.as_mut() {
+                        Some(existing) if kind == "rename" => existing.kind = "rename".into(),
+                        Some(_) => {}
+                        None => {
+                            pending = Some(FileChange {
+                                kind: kind.into(),
+                                path: target_path.clone(),
+                            });
+                        }
+                    }
+                    if flush_at.is_none() {
+                        flush_at = Some(Instant::now() + debounce);
+                    }
+                }
+            }
+        }
+    });
+}
+
 struct WatchEntry {
     _watcher: Arc<Mutex<notify::RecommendedWatcher>>,
     stop_tx: Sender<WatchMsg>,
@@ -862,12 +1116,13 @@ impl Drop for WatchEntry {
     }
 }
 
-/// One watcher per window. Events are coalesced for 60 ms on a single persistent
-/// worker thread per watcher, filtering noisy directories and avoiding Linux
-/// inotify watch exhaustion.
+/// One workspace watcher plus optional per-file extra watches per window.
+/// Events are coalesced for 60 ms on a single persistent worker thread per
+/// watcher, filtering noisy directories and avoiding Linux inotify exhaustion.
 #[derive(Default, Clone)]
 pub struct Watchers {
     map: Arc<Mutex<HashMap<String, WatchEntry>>>,
+    file_watches: Arc<Mutex<HashMap<String, HashMap<String, WatchEntry>>>>,
 }
 
 impl Watchers {
@@ -875,6 +1130,10 @@ impl Watchers {
         self.unwatch(label);
         let base = normalize(root);
         let root_path = native(&base);
+        let canon_base = std::fs::canonicalize(&root_path)
+            .ok()
+            .map(|p| normalize_path(&p))
+            .filter(|c| !eq_seg(c, &base, cfg!(windows)));
         let (tx, rx) = mpsc::channel::<WatchMsg>();
         let event_tx = tx.clone();
 
@@ -912,9 +1171,16 @@ impl Watchers {
         let watcher_arc = Arc::new(Mutex::new(raw_watcher));
         let watcher_weak = Arc::downgrade(&watcher_arc);
         let (app2, label2) = (app.clone(), label.to_string());
-        spawn_debouncer(rx, base, DEBOUNCE_WINDOW, Some(watcher_weak), move |batch| {
-            let _ = app2.emit_to(label2.as_str(), "fs:change", batch);
-        });
+        spawn_debouncer(
+            rx,
+            base,
+            canon_base,
+            DEBOUNCE_WINDOW,
+            Some(watcher_weak),
+            move |batch| {
+                let _ = app2.emit_to(label2.as_str(), "fs:change", batch);
+            },
+        );
 
         self.map.lock().unwrap().insert(
             label.to_string(),
@@ -927,6 +1193,81 @@ impl Watchers {
 
     pub fn unwatch(&self, label: &str) {
         self.map.lock().unwrap().remove(label);
+    }
+
+    /// Watches a single file outside the workspace root by observing its parent
+    /// directory non-recursively so atomic save-via-rename events are caught.
+    pub fn watch_file(&self, app: &AppHandle, label: &str, path: &str) {
+        let norm = normalize(path);
+        let key = baseline_key(&norm);
+        if self
+            .file_watches
+            .lock()
+            .unwrap()
+            .get(label)
+            .is_some_and(|m| m.contains_key(&key))
+        {
+            return;
+        }
+        let native_file = native(&norm);
+        let Some(parent) = native_file.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return;
+        };
+        if !parent.is_dir() {
+            return;
+        }
+        let canon_target = std::fs::canonicalize(parent)
+            .ok()
+            .and_then(|cp| native_file.file_name().map(|n| normalize_path(&cp.join(n))))
+            .filter(|c| !eq_seg(c, &norm, cfg!(windows)));
+
+        let (tx, rx) = mpsc::channel::<WatchMsg>();
+        let event_tx = tx.clone();
+        let Ok(mut raw_watcher) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let _ = event_tx.send(WatchMsg::Event(ev));
+            }
+        }) else {
+            return;
+        };
+        if raw_watcher.watch(parent, RecursiveMode::NonRecursive).is_err() {
+            return;
+        }
+
+        let watcher_arc = Arc::new(Mutex::new(raw_watcher));
+        let (app2, label2) = (app.clone(), label.to_string());
+        spawn_file_debouncer(rx, norm, canon_target, DEBOUNCE_WINDOW, move |batch| {
+            let _ = app2.emit_to(label2.as_str(), "fs:change", batch);
+        });
+
+        self.file_watches
+            .lock()
+            .unwrap()
+            .entry(label.to_string())
+            .or_default()
+            .insert(
+                key,
+                WatchEntry {
+                    _watcher: watcher_arc,
+                    stop_tx: tx,
+                },
+            );
+    }
+
+    pub fn unwatch_file(&self, label: &str, path: &str) {
+        let key = baseline_key(&normalize(path));
+        let mut guard = self.file_watches.lock().unwrap();
+        if let Some(files) = guard.get_mut(label) {
+            files.remove(&key);
+            if files.is_empty() {
+                guard.remove(label);
+            }
+        }
+    }
+
+    pub fn unwatch_all(&self, label: &str) {
+        self.map.lock().unwrap().remove(label);
+        self.file_watches.lock().unwrap().remove(label);
     }
 }
 
@@ -990,7 +1331,17 @@ impl Baselines {
 
     /// Lists all git-modified and session-modified files under `root` with exact
     /// `(added, removed)` line counts computed via `similar::TextDiff::from_lines`.
+    #[allow(dead_code)]
     pub fn list_changes(&self, root: &str, git_state: &GitState) -> Vec<SessionChange> {
+        self.list_changes_with_msys(root, git_state, None)
+    }
+
+    pub fn list_changes_with_msys(
+        &self,
+        root: &str,
+        git_state: &GitState,
+        msys_dir: Option<&Path>,
+    ) -> Vec<SessionChange> {
         let norm_root = normalize(root);
         let baselines_snapshot: Vec<(String, String)> = {
             let guard = self.map.lock().unwrap();
@@ -1049,9 +1400,11 @@ impl Baselines {
                         let old = if code == "U" || code == "A" {
                             String::new()
                         } else {
-                            crate::git::show(&path)
-                                .map(|s| normalize_newlines(&s))
-                                .unwrap_or_default()
+                            let shown = match msys_dir {
+                                Some(dir) => crate::git::show_with_msys(&path, Some(dir)),
+                                None => crate::git::show(&path),
+                            };
+                            shown.map(|s| normalize_newlines(&s)).unwrap_or_default()
                         };
                         let (added, removed) = diff_line_counts(&old, &current);
                         changes.push(SessionChange {
@@ -1068,9 +1421,11 @@ impl Baselines {
                     let old = if code == "U" || code == "A" {
                         String::new()
                     } else {
-                        crate::git::show(&path)
-                            .map(|s| normalize_newlines(&s))
-                            .unwrap_or_default()
+                        let shown = match msys_dir {
+                            Some(dir) => crate::git::show_with_msys(&path, Some(dir)),
+                            None => crate::git::show(&path),
+                        };
+                        shown.map(|s| normalize_newlines(&s)).unwrap_or_default()
                     };
                     let (added, removed) = diff_line_counts(&old, &current);
                     changes.push(SessionChange {
@@ -1293,6 +1648,7 @@ mod tests {
         assert!(should_ignore_rel(".venv/lib/python", false));
         assert!(should_ignore_rel(".git/objects/ab/1234", false));
         assert!(should_ignore_rel(".GIT/OBJECTS/ab/1234", true));
+        assert!(should_ignore_rel("src/.a.rs.byndery-tmp-123-abc", false));
         assert!(!should_ignore_rel(".git/index", false));
         assert!(!should_ignore_rel(".GIT/HEAD", true));
         assert!(!should_ignore_rel(".git/refs/heads/main", false));
@@ -1319,7 +1675,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let (batch_tx, batch_rx) = mpsc::channel();
         let base = normalize_path(&dir);
-        spawn_debouncer(rx, base, Duration::from_millis(25), None, move |batch| {
+        spawn_debouncer(rx, base, None, Duration::from_millis(25), None, move |batch| {
             let _ = batch_tx.send(batch);
         });
 
@@ -1368,6 +1724,34 @@ mod tests {
             assert!(broken.symlink);
             assert!(!broken.dir);
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn read_distinguishes_directory_and_missing_and_rename_refuses_overwrite() {
+        let dir = temp_dir("read-rename");
+        let sub = dir.join("subdir");
+        std::fs::create_dir(&sub).unwrap();
+        let r_dir = read(&normalize_path(&sub));
+        assert_eq!(r_dir.text, None);
+        assert_eq!(r_dir.reason.as_deref(), Some("directory"));
+
+        let r_miss = read(&normalize_path(&dir.join("nope.txt")));
+        assert_eq!(r_miss.text, None);
+        assert_eq!(r_miss.reason.as_deref(), Some("missing"));
+
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, "alpha").unwrap();
+        std::fs::write(&b, "beta").unwrap();
+        assert!(rename(&normalize_path(&a), &normalize_path(&b)).is_err());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "alpha");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "beta");
+
+        let c = dir.join("c.txt");
+        rename(&normalize_path(&a), &normalize_path(&c)).unwrap();
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "alpha");
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -96,6 +96,7 @@
     "agentNotifications": true,
     "longCommandNotifySeconds": 10,
     "explorerMenu": true,
+    "explorerFileMenu": true,
     "gitBashForApps": false,
     "toolsOnPath": false
   },

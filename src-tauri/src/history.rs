@@ -178,11 +178,24 @@ impl History {
         f(g.as_ref().unwrap()).map_err(|e| e.to_string())
     }
 
+    #[allow(dead_code)]
     pub fn record(&self, r: Record) -> Result<(), String> {
+        self.record_with_budget(r, None)
+    }
+
+    pub fn record_with_budget(&self, r: Record, max_output_mb: Option<u64>) -> Result<(), String> {
         let host = self.host.clone();
         // Always redact server-side rather than relying solely on the renderer.
         let command = crate::redact::redact(r.command.trim());
         let output = crate::redact::redact(&r.output);
+        let cwd = if r.cwd.trim().is_empty() {
+            String::new()
+        } else {
+            crate::paths::normalize(&r.cwd)
+        };
+        let budget_bytes = max_output_mb
+            .map(|mb| (mb.clamp(1, 16_384) as i64) * 1024 * 1024)
+            .unwrap_or(OUTPUT_BUDGET);
         self.with(|d| {
             d.execute(
                 "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
@@ -193,7 +206,7 @@ impl History {
                     r.duration_ms.max(0.0).round() as i64,
                     r.exit,
                     command,
-                    r.cwd,
+                    cwd,
                     r.session,
                     host,
                     r.shell,
@@ -209,7 +222,7 @@ impl History {
             return Ok(());
         }
         *n = 0;
-        self.with(|d| prune_db(d, MAX_ROWS, OUTPUT_BUDGET))
+        self.with(|d| prune_db(d, MAX_ROWS, budget_bytes))
     }
 
     pub fn search(&self, q: Query) -> Result<Vec<HistoryEntry>, String> {
@@ -233,18 +246,28 @@ impl History {
         }
         match (q.scope.as_str(), &q.root, &q.cwd, &q.session) {
             ("workspace", Some(root), _, _) if !root.is_empty() => {
-                wh.push("(h.cwd = ? or h.cwd like ? escape '\\')".into());
-                args.push(root.clone().into());
-                let prefix = if root.ends_with('/') {
-                    format!("{}%", escape(root))
+                let norm_root = crate::paths::normalize(root);
+                if cfg!(windows) {
+                    wh.push("(h.cwd = ? collate nocase or h.cwd like ? escape '\\')".into());
                 } else {
-                    format!("{}/%", escape(root))
+                    wh.push("(h.cwd = ? or h.cwd like ? escape '\\')".into());
+                }
+                let prefix = if norm_root.ends_with('/') {
+                    format!("{}%", escape(&norm_root))
+                } else {
+                    format!("{}/%", escape(&norm_root))
                 };
+                args.push(norm_root.into());
                 args.push(prefix.into());
             }
             ("folder", _, Some(cwd), _) if !cwd.is_empty() => {
-                wh.push("h.cwd = ?".into());
-                args.push(cwd.clone().into());
+                let norm_cwd = crate::paths::normalize(cwd);
+                if cfg!(windows) {
+                    wh.push("h.cwd = ? collate nocase".into());
+                } else {
+                    wh.push("h.cwd = ?".into());
+                }
+                args.push(norm_cwd.into());
             }
             ("session", _, _, Some(s)) if !s.is_empty() => {
                 wh.push("h.session = ?".into());
@@ -704,6 +727,46 @@ mod tests {
         // Searching with embedded NUL bytes must not cause an FTS5 syntax error.
         let nul_found = h.search(mk_query("cur\0l", None)).unwrap();
         assert_eq!(nul_found.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cwd_scope_filtering_is_case_insensitive() {
+        let (dir, h) = temp_history();
+        let mut r1 = mk_rec("cargo test", "", 1.0);
+        r1.cwd = "C:/Users/Dev/Repo".into();
+        let mut r2 = mk_rec("git status", "", 2.0);
+        r2.cwd = "C:/Users/Dev/Repo/SubDir".into();
+        h.record(r1).unwrap();
+        h.record(r2).unwrap();
+
+        let ws = h
+            .search(Query {
+                text: String::new(),
+                scope: "workspace".into(),
+                cwd: None,
+                session: None,
+                root: Some(r"c:\users\dev\repo".into()),
+                failed_only: None,
+                limit: Some(10),
+            })
+            .unwrap();
+        assert_eq!(ws.len(), 2);
+
+        let folder = h
+            .search(Query {
+                text: String::new(),
+                scope: "folder".into(),
+                cwd: Some("C:/USERS/DEV/REPO".into()),
+                session: None,
+                root: None,
+                failed_only: None,
+                limit: Some(10),
+            })
+            .unwrap();
+        assert_eq!(folder.len(), 1);
+        assert_eq!(folder[0].command, "cargo test");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

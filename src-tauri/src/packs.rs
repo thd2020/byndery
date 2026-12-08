@@ -149,6 +149,19 @@ pub struct PackManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PackInstalledItem {
+    pub kind: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PackStatus {
     pub manifest: PackManifest,
     pub supported: bool,
@@ -158,6 +171,14 @@ pub struct PackStatus {
     pub healthy: bool,
     pub missing: Vec<String>,
     pub install_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_items: Option<Vec<PackInstalledItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_packages: Option<Vec<String>>,
 }
@@ -202,6 +223,8 @@ pub struct InstalledReceipt {
     pub id: String,
     pub version: String,
     pub installed_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_bins: Vec<String>,
 }
@@ -1208,11 +1231,20 @@ impl PackManager {
     }
 
     fn build_status(&self, dirs: &Dirs, manifest: PackManifest) -> PackStatus {
-        let supported = resolve_platform_spec(&manifest, current_platform_key()).is_some();
+        let plat_spec = resolve_platform_spec(&manifest, current_platform_key());
+        let supported = plat_spec.is_some();
+        let download_size_bytes = plat_spec
+            .map(|ps| ps.artifacts.iter().map(|a| a.size).sum::<u64>())
+            .filter(|&sz| sz > 0);
         let pack_dir = dirs.pack_dir(&manifest.id);
         let receipt = read_receipt(&pack_dir);
         let installed = receipt.is_some();
         let installed_version = receipt.as_ref().map(|r| r.version.clone());
+        let installed_at = receipt.as_ref().and_then(|r| {
+            r.installed_at_ms
+                .or_else(|| parse_iso8601_utc_ms(&r.installed_at))
+                .or_else(|| receipt_mtime_ms(&pack_dir))
+        });
         let update_available = installed_version
             .as_deref()
             .map(|v| updater::compare(&manifest.version, v) == std::cmp::Ordering::Greater)
@@ -1224,7 +1256,20 @@ impl PackManager {
         };
         let healthy = installed && missing.is_empty();
         let install_path = installed.then(|| normalize_path(&pack_dir));
-        let extra_packages = if manifest.id == "msys2-zsh" && healthy {
+        let installed_size_bytes = installed.then(|| dir_size_bytes(&pack_dir));
+        let installed_items = if installed {
+            Some(collect_installed_items(
+                dirs,
+                &manifest,
+                &pack_dir,
+                receipt.as_ref(),
+                healthy,
+            ))
+        } else {
+            None
+        };
+        // Keep `extraPackages` populated for `msys2-zsh` even when `!healthy` so Repair UI can display them.
+        let extra_packages = if manifest.id == "msys2-zsh" && installed {
             Some(msys2_added_packages(&pack_dir))
         } else {
             None
@@ -1238,6 +1283,10 @@ impl PackManager {
             healthy,
             missing,
             install_path,
+            installed_at,
+            installed_size_bytes,
+            download_size_bytes,
+            installed_items,
             extra_packages,
         }
     }
@@ -1364,8 +1413,15 @@ impl PackManager {
 
             for (idx, artifact) in platform_spec.artifacts.iter().enumerate() {
                 check_cancelled(&token)?;
-                let expected_sha256 =
-                    resolve_expected_sha256(&http, &manifest, artifact, &token).await?;
+                let expected_sha256 = resolve_expected_sha256_with_mirror(
+                    &http,
+                    &manifest,
+                    artifact,
+                    &effective_mirror,
+                    custom_mirror,
+                    &token,
+                )
+                .await?;
                 let urls = candidate_urls(artifact, &effective_mirror, custom_mirror);
                 if urls.is_empty() {
                     return Err(format!("No download URL available for {}", artifact.filename));
@@ -1509,6 +1565,7 @@ impl PackManager {
                     id: manifest_clone.id.clone(),
                     version: manifest_clone.version.clone(),
                     installed_at: now_iso8601_utc(),
+                    installed_at_ms: Some(now_unix_ms()),
                     linked_bins: linked.clone(),
                 };
                 write_receipt(&pack_dir, &receipt)?;
@@ -1650,8 +1707,9 @@ impl PackManager {
         Ok(())
     }
 
-    /// Probes global (GitHub) and China (Tsinghua TUNA) endpoints with a 3s timeout
-    /// and marks the faster reachable mirror `recommended: true`.
+    /// Probes global (GitHub) and China (ghfast.top download proxy, with Tsinghua TUNA
+    /// fallback) endpoints with a 3s timeout and marks the faster reachable mirror
+    /// `recommended: true`.
     pub async fn probe_mirrors(&self) -> Vec<MirrorProbeResult> {
         let client = reqwest::Client::builder()
             .user_agent(format!("byndery/{}", env!("CARGO_PKG_VERSION")))
@@ -1662,7 +1720,12 @@ impl PackManager {
 
         let (global_ms, china_ms) = tokio::join!(
             head_latency_ms(&client, "https://github.com/robots.txt"),
-            head_latency_ms(&client, "https://mirrors.tuna.tsinghua.edu.cn/"),
+            async {
+                match head_latency_ms(&client, "https://ghfast.top/https://github.com/robots.txt").await {
+                    Some(ms) => Some(ms),
+                    None => head_latency_ms(&client, "https://mirrors.tuna.tsinghua.edu.cn/").await,
+                }
+            },
         );
 
         let (rec_global, rec_china) = match (global_ms, china_ms) {
@@ -1729,16 +1792,394 @@ fn write_receipt(pack_dir: &Path, receipt: &InstalledReceipt) -> Result<(), Stri
 }
 
 fn atomic_write_file(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     let tmp = dest.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     if cfg!(windows) && dest.exists() {
         clear_readonly(dest);
-        let _ = std::fs::remove_file(dest);
     }
-    std::fs::rename(&tmp, dest).map_err(|e| {
+    // Atomic replacement via retry loop without unlinking `dest` first so AV locks
+    // never leave a missing `pack.installed.json` receipt.
+    crate::settings::rename_with_retry(&tmp, dest).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
+}
+
+fn dir_size_bytes(root: &Path) -> u64 {
+    fn walk(dir: &Path, total: &mut u64, remaining_entries: &mut usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            if *remaining_entries == 0 {
+                return;
+            }
+            *remaining_entries -= 1;
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                walk(&p, total, remaining_entries);
+            } else if ft.is_file() {
+                *total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    let mut total = 0u64;
+    let mut budget = 100_000usize;
+    walk(root, &mut total, &mut budget);
+    total
+}
+
+fn receipt_mtime_ms(pack_dir: &Path) -> Option<i64> {
+    std::fs::metadata(pack_dir.join(RECEIPT_FILE))
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+}
+
+fn is_font_file_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
+}
+
+/// Walks actual verified files on disk for an installed pack so Settings > Optional
+/// Packs can accurately display everything added and where it lives.
+fn collect_installed_items(
+    dirs: &Dirs,
+    manifest: &PackManifest,
+    pack_dir: &Path,
+    receipt: Option<&InstalledReceipt>,
+    healthy: bool,
+) -> Vec<PackInstalledItem> {
+    let mut items: Vec<PackInstalledItem> = Vec::new();
+    let packs_bin_dir = dirs.packs_bin_dir();
+
+    // 1. Profiles
+    if let Some(profiles) = &manifest.provides.profiles {
+        for prof in profiles {
+            if manifest.id == "msys2-zsh" {
+                let zsh_exe = pack_dir.join("usr").join("bin").join("zsh.exe");
+                items.push(PackInstalledItem {
+                    kind: "profile".into(),
+                    label: "zsh (MSYS2 Pack)".into(),
+                    detail: Some("UCRT64 MSYS2 shell with zsh, git, and pacman".into()),
+                    path: Some(normalize_path(&zsh_exe)),
+                    active: Some(zsh_exe.is_file()),
+                });
+            } else if manifest.id == "clink" {
+                let lua = pack_dir.join("scripts").join("byndery_osc.lua");
+                let bat = pack_dir.join("clink.bat");
+                let active = bat.is_file() && lua.is_file();
+                items.push(PackInstalledItem {
+                    kind: "profile".into(),
+                    label: "Command Prompt + Clink".into(),
+                    detail: Some("Readline editing, history search, and OSC 133/7".into()),
+                    path: Some(normalize_path(&bat)),
+                    active: Some(active),
+                });
+            } else {
+                items.push(PackInstalledItem {
+                    kind: "profile".into(),
+                    label: prof.clone(),
+                    detail: Some("Terminal profile".into()),
+                    path: Some(normalize_path(pack_dir)),
+                    active: Some(healthy),
+                });
+            }
+        }
+    }
+
+    // 2. CLI binaries (verified in packs/bin and/or pack_dir)
+    let mut bin_names: Vec<String> = Vec::new();
+    let mut seen_bins: HashSet<String> = HashSet::new();
+    if let Some(bins) = &manifest.provides.bins {
+        for b in bins {
+            let key = b.trim_end_matches(".exe").to_ascii_lowercase();
+            if seen_bins.insert(key) {
+                bin_names.push(b.clone());
+            }
+        }
+    }
+    if let Some(rec) = receipt {
+        for linked in &rec.linked_bins {
+            let stem = linked
+                .trim_end_matches(".exe")
+                .trim_end_matches(".EXE")
+                .to_string();
+            if seen_bins.insert(stem.to_ascii_lowercase()) {
+                bin_names.push(stem);
+            }
+        }
+    }
+    for bin in bin_names {
+        let exe = exe_name(&bin);
+        let linked_path = packs_bin_dir.join(&exe);
+        let linked_ok = linked_path.is_file();
+        let pack_bin = find_binary_in_dir(pack_dir, &exe, 3);
+        let actual_path = if linked_ok {
+            Some(normalize_path(&linked_path))
+        } else {
+            pack_bin.as_ref().map(|p| normalize_path(p))
+        };
+        if actual_path.is_some() {
+            let detail = if linked_ok {
+                "Linked in packs/bin (on terminal PATH)".to_string()
+            } else {
+                "Present in pack directory".to_string()
+            };
+            items.push(PackInstalledItem {
+                kind: "bin".into(),
+                label: bin,
+                detail: Some(detail),
+                path: actual_path,
+                active: Some(linked_ok),
+            });
+        }
+    }
+
+    // 3. Fonts (group verified font files per family; also scan fonts/ for custom packs)
+    let mut accounted_font_files: HashSet<String> = HashSet::new();
+    if let Some(fonts) = &manifest.provides.fonts {
+        let mut by_family: BTreeMap<String, (usize, usize, Option<PathBuf>)> = BTreeMap::new();
+        for f in fonts {
+            let candidate = pack_dir.join(&f.file);
+            let exists = candidate.is_file();
+            if exists {
+                accounted_font_files.insert(normalize_path(&candidate).to_ascii_lowercase());
+            }
+            let entry = by_family.entry(f.family.clone()).or_insert((0, 0, None));
+            entry.1 += 1;
+            if exists {
+                entry.0 += 1;
+                if entry.2.is_none() {
+                    entry.2 = Some(candidate);
+                }
+            }
+        }
+        for (family, (verified, declared, first_path)) in by_family {
+            let fonts_dir = pack_dir.join("fonts");
+            let total_in_dir = if fonts_dir.is_dir() {
+                std::fs::read_dir(&fonts_dir)
+                    .ok()
+                    .map(|rd| rd.flatten().filter(|e| is_font_file_path(&e.path())).count())
+                    .unwrap_or(verified)
+            } else {
+                verified
+            };
+            let count = total_in_dir.max(verified);
+            let detail = if count == 1 {
+                "1 font file ready in terminals".to_string()
+            } else if count > 1 {
+                format!("{count} font files ({verified}/{declared} core weights verified)")
+            } else {
+                "Font files missing".to_string()
+            };
+            let display_path = if fonts_dir.is_dir() {
+                normalize_path(&fonts_dir)
+            } else {
+                first_path
+                    .map(|p| normalize_path(&p))
+                    .unwrap_or_else(|| normalize_path(pack_dir))
+            };
+            items.push(PackInstalledItem {
+                kind: "font".into(),
+                label: family,
+                detail: Some(detail),
+                path: Some(display_path),
+                active: Some(verified > 0 || count > 0),
+            });
+        }
+    } else if manifest.kind == PackKind::Font {
+        // Custom font pack without explicit provides.fonts: scan fonts/ and pack_dir.
+        let mut discovered = Vec::new();
+        for dir in [pack_dir.join("fonts"), pack_dir.to_path_buf()] {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_file() && is_font_file_path(&p) {
+                        let key = normalize_path(&p).to_ascii_lowercase();
+                        if accounted_font_files.insert(key) {
+                            discovered.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        discovered.sort();
+        if !discovered.is_empty() {
+            let label = manifest.name.clone();
+            let detail = format!("{} font file(s)", discovered.len());
+            items.push(PackInstalledItem {
+                kind: "font".into(),
+                label,
+                detail: Some(detail),
+                path: Some(normalize_path(
+                    discovered[0].parent().unwrap_or(pack_dir),
+                )),
+                active: Some(true),
+            });
+        }
+    }
+
+    // 4. Prompt engines
+    if let Some(prompt) = &manifest.provides.prompt {
+        match prompt.as_str() {
+            "starship" => {
+                let exe = exe_name("starship");
+                let bin = packs_bin_dir
+                    .join(&exe)
+                    .is_file()
+                    .then(|| packs_bin_dir.join(&exe))
+                    .or_else(|| find_binary_in_dir(pack_dir, &exe, 2));
+                items.push(PackInstalledItem {
+                    kind: "prompt".into(),
+                    label: "Starship Prompt".into(),
+                    detail: Some("Cross-shell prompt for zsh, bash, PowerShell & cmd+Clink".into()),
+                    path: bin.as_ref().map(|p| normalize_path(p)),
+                    active: Some(bin.is_some()),
+                });
+            }
+            "p10k" => {
+                let theme = [
+                    pack_dir.join("powerlevel10k").join("powerlevel10k.zsh-theme"),
+                    pack_dir.join("powerlevel10k.zsh-theme"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                let has_gitstatus = pack_dir.join("gitstatus").is_dir();
+                let detail = if has_gitstatus {
+                    "Zsh prompt theme + gitstatusd".to_string()
+                } else {
+                    "Zsh prompt theme".to_string()
+                };
+                items.push(PackInstalledItem {
+                    kind: "prompt".into(),
+                    label: "Powerlevel10k".into(),
+                    detail: Some(detail),
+                    path: theme.as_ref().map(|p| normalize_path(p)),
+                    active: Some(theme.is_some()),
+                });
+            }
+            other => {
+                items.push(PackInstalledItem {
+                    kind: "prompt".into(),
+                    label: other.to_string(),
+                    detail: Some("Prompt engine".into()),
+                    path: Some(normalize_path(pack_dir)),
+                    active: Some(healthy),
+                });
+            }
+        }
+    }
+
+    // 5. Zsh plugins
+    if manifest.provides.zsh_plugins == Some(true) || pack_dir.join("zsh-plugins").is_dir() {
+        let plugins_dir = pack_dir.join("zsh-plugins");
+        if let Ok(rd) = std::fs::read_dir(&plugins_dir) {
+            let mut plugin_entries: Vec<(String, PathBuf)> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') {
+                        return None;
+                    }
+                    (p.is_dir() || p.is_file()).then_some((name, p))
+                })
+                .collect();
+            plugin_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, p) in plugin_entries {
+                items.push(PackInstalledItem {
+                    kind: "plugin".into(),
+                    label: name,
+                    detail: Some("Zsh plugin".into()),
+                    path: Some(normalize_path(&p)),
+                    active: Some(true),
+                });
+            }
+        }
+    }
+
+    // 6. Theme bundles
+    if manifest.kind == PackKind::ThemeBundle || pack_dir.join("themes").is_dir() {
+        let mut theme_files: Vec<PathBuf> = Vec::new();
+        for dir in [pack_dir.join("themes"), pack_dir.to_path_buf()] {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if p.is_file()
+                        && name.to_ascii_lowercase().ends_with(".json")
+                        && !name.eq_ignore_ascii_case(RECEIPT_FILE)
+                    {
+                        theme_files.push(p);
+                    }
+                }
+            }
+        }
+        theme_files.sort();
+        for p in theme_files {
+            let label = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Theme")
+                .to_string();
+            items.push(PackInstalledItem {
+                kind: "theme".into(),
+                label,
+                detail: Some("Color scheme definition".into()),
+                path: Some(normalize_path(&p)),
+                active: Some(true),
+            });
+        }
+    }
+
+    // 7. Generic fallback for custom packs with no structured items above
+    if items.is_empty() {
+        if let Some(checks) = &manifest.health_check {
+            for rel in checks {
+                let exact = pack_dir.join(rel);
+                let found = if exact.exists() {
+                    Some(exact)
+                } else if cfg!(windows) && !rel.to_ascii_lowercase().ends_with(".exe") {
+                    let exe_p = pack_dir.join(format!("{rel}.exe"));
+                    exe_p.exists().then_some(exe_p)
+                } else {
+                    None
+                };
+                items.push(PackInstalledItem {
+                    kind: "file".into(),
+                    label: rel.clone(),
+                    detail: Some(if found.is_some() {
+                        "Verified file".into()
+                    } else {
+                        "Missing file".into()
+                    }),
+                    path: found.as_ref().map(|p| normalize_path(p)),
+                    active: Some(found.is_some()),
+                });
+            }
+        }
+    }
+
+    items
 }
 
 fn check_health(pack_dir: &Path, checks: &[String]) -> Vec<String> {
@@ -1816,17 +2257,66 @@ fn is_official_github_sidecar_origin(url: &str) -> bool {
 }
 
 /// Resolves the mandatory 64-hex SHA-256 checksum for an artifact BEFORE downloading.
-///
-/// - When `artifact.sha256` is pinned in the manifest, validates and uses it.
-/// - When an official pack artifact has an empty `sha256` (e.g. `msys2-zsh` or
-///   `zsh-powerlevel10k` release archives), fetches the official `.sha256` sidecar
-///   strictly from `github.com` (never a third-party proxy) and fails closed if
-///   the checksum cannot be obtained or parsed.
-/// - Custom packs with empty `sha256` are always rejected.
+#[allow(dead_code)]
 async fn resolve_expected_sha256(
     client: &reqwest::Client,
     manifest: &PackManifest,
     artifact: &PackArtifact,
+    token: &AtomicBool,
+) -> Result<String, String> {
+    resolve_expected_sha256_with_mirror(client, manifest, artifact, "global", "", token).await
+}
+
+async fn fetch_sha256_sidecar(
+    client: &reqwest::Client,
+    sidecar_url: &str,
+    filename: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let resp = tokio::time::timeout(timeout, client.get(sidecar_url).send())
+        .await
+        .map_err(|_| {
+            format!("Timed out fetching SHA-256 sidecar for '{filename}' from {sidecar_url}")
+        })?
+        .map_err(|e| {
+            format!("Failed to fetch SHA-256 sidecar for '{filename}' from {sidecar_url}: {e}")
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Failed to fetch SHA-256 sidecar for '{filename}' (HTTP {}) — refusing unverified download.",
+            resp.status()
+        ));
+    }
+
+    let bytes = tokio::time::timeout(timeout, resp.bytes())
+        .await
+        .map_err(|_| format!("Timed out reading SHA-256 sidecar for '{filename}'"))?
+        .map_err(|e| format!("Failed reading SHA-256 sidecar for '{filename}': {e}"))?;
+
+    if bytes.len() > MAX_SIDECAR_BYTES {
+        return Err(format!("SHA-256 sidecar for '{filename}' exceeds size limit."));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("SHA-256 sidecar for '{filename}' is not valid UTF-8."))?;
+    parse_sha256_sidecar(text, filename)
+}
+
+/// Resolves the mandatory 64-hex SHA-256 checksum for an artifact BEFORE downloading.
+///
+/// - When `artifact.sha256` is pinned in the manifest, validates and uses it.
+/// - When an official pack artifact has an empty `sha256` (e.g. `msys2-zsh` or
+///   `zsh-powerlevel10k` release archives), requires a canonical GitHub `global`
+///   URL and tries `{global_url}.sha256` first. When the active mirror is `china`
+///   or `custom` and `github.com` is unreachable, falls back to the mirror's
+///   `.sha256` sidecar (still enforcing HTTPS + strict 64-hex + filename validation).
+/// - Custom packs with empty `sha256` are always rejected.
+async fn resolve_expected_sha256_with_mirror(
+    client: &reqwest::Client,
+    manifest: &PackManifest,
+    artifact: &PackArtifact,
+    mirror_preset: &str,
+    custom_mirror: &str,
     token: &AtomicBool,
 ) -> Result<String, String> {
     check_cancelled(token)?;
@@ -1860,44 +2350,39 @@ async fn resolve_expected_sha256(
         ));
     }
 
-    let sidecar_url = format!("{global_url}.sha256");
-    let resp = tokio::time::timeout(Duration::from_secs(15), client.get(&sidecar_url).send())
-        .await
-        .map_err(|_| {
-            format!(
-                "Timed out fetching SHA-256 sidecar for '{}' from {sidecar_url}",
-                artifact.filename
-            )
-        })?
-        .map_err(|e| {
-            format!(
-                "Failed to fetch SHA-256 sidecar for '{}' from {sidecar_url}: {e}",
-                artifact.filename
-            )
-        })?;
+    let canonical_sidecar = format!("{global_url}.sha256");
+    let has_mirror_fallback =
+        mirror_preset.eq_ignore_ascii_case("china") || mirror_preset.eq_ignore_ascii_case("custom");
+    let primary_timeout = if has_mirror_fallback {
+        Duration::from_secs(6)
+    } else {
+        Duration::from_secs(15)
+    };
 
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Failed to fetch SHA-256 sidecar for '{}' (HTTP {}) — refusing unverified download.",
-            artifact.filename,
-            resp.status()
-        ));
+    match fetch_sha256_sidecar(client, &canonical_sidecar, &artifact.filename, primary_timeout).await {
+        Ok(digest) => Ok(digest),
+        Err(primary_err) => {
+            if !has_mirror_fallback {
+                return Err(primary_err);
+            }
+            // Fall back to the configured mirror's `.sha256` sidecar when github.com is blocked/unreachable.
+            let mirror_urls = candidate_urls(artifact, mirror_preset, custom_mirror);
+            for mirror_url in mirror_urls {
+                check_cancelled(token)?;
+                if mirror_url == *global_url || !is_allowed_artifact_url(&mirror_url) {
+                    continue;
+                }
+                let sidecar = format!("{mirror_url}.sha256");
+                if let Ok(digest) =
+                    fetch_sha256_sidecar(client, &sidecar, &artifact.filename, Duration::from_secs(12))
+                        .await
+                {
+                    return Ok(digest);
+                }
+            }
+            Err(primary_err)
+        }
     }
-
-    let bytes = tokio::time::timeout(Duration::from_secs(15), resp.bytes())
-        .await
-        .map_err(|_| format!("Timed out reading SHA-256 sidecar for '{}'", artifact.filename))?
-        .map_err(|e| format!("Failed reading SHA-256 sidecar for '{}': {e}", artifact.filename))?;
-
-    if bytes.len() > MAX_SIDECAR_BYTES {
-        return Err(format!(
-            "SHA-256 sidecar for '{}' exceeds size limit.",
-            artifact.filename
-        ));
-    }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| format!("SHA-256 sidecar for '{}' is not valid UTF-8.", artifact.filename))?;
-    parse_sha256_sidecar(text, &artifact.filename)
 }
 
 fn candidate_urls(artifact: &PackArtifact, mirror_preset: &str, custom_mirror: &str) -> Vec<String> {
@@ -1992,11 +2477,17 @@ async fn download_artifact_resumable(
         // Check if existing `.part` file is already complete and valid.
         let mut existing_len = tokio::fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
         if existing_len > 0 && artifact.size > 0 && existing_len == artifact.size {
+            let verify_total = bytes_before + existing_len;
+            let verify_frac = if total_bytes > 0 {
+                (verify_total as f64 / total_bytes as f64).clamp(0.0, 1.0)
+            } else {
+                ((artifact_index + 1) as f64 / artifact_count.max(1) as f64).clamp(0.0, 1.0)
+            };
             on_progress(PackProgressEvent {
                 pack_id: pack_id.into(),
                 stage: PackStage::Verifying,
-                fraction: 0.5,
-                bytes_downloaded: Some(bytes_before + existing_len),
+                fraction: verify_frac,
+                bytes_downloaded: Some(verify_total),
                 bytes_total: (total_bytes > 0).then_some(total_bytes),
                 message: Some(format!("Verifying {}...", artifact.filename)),
             });
@@ -2129,10 +2620,11 @@ async fn download_artifact_resumable(
         });
 
         // Always verify SHA-256 digest before accepting the downloaded archive.
+        // Keep progress fraction monotonic instead of jumping backward to 50%.
         on_progress(PackProgressEvent {
             pack_id: pack_id.into(),
             stage: PackStage::Verifying,
-            fraction: 0.5,
+            fraction: frac.clamp(0.0, 1.0),
             bytes_downloaded: Some(current_total),
             bytes_total: (overall_total > 0).then_some(overall_total),
             message: Some(format!("Verifying SHA-256 for {}...", artifact.filename)),
@@ -2149,7 +2641,7 @@ async fn download_artifact_resumable(
         on_progress(PackProgressEvent {
             pack_id: pack_id.into(),
             stage: PackStage::Verifying,
-            fraction: 1.0,
+            fraction: frac.clamp(0.0, 1.0),
             bytes_downloaded: Some(current_total),
             bytes_total: (overall_total > 0).then_some(overall_total),
             message: Some(format!("Verified {}", artifact.filename)),
@@ -2947,8 +3439,31 @@ pub fn clink_configure(pack_dir: &Path) -> Result<(), String> {
     let scripts_dir = verify_pack_path_no_symlink(pack_dir, Path::new("scripts"))?;
     std::fs::create_dir_all(&scripts_dir).map_err(|e| e.to_string())?;
     let lua_path = verify_pack_path_no_symlink(pack_dir, Path::new("scripts/byndery_osc.lua"))?;
-    const LUA: &str = r#"-- byndery OSC 133 + OSC 7 integration for Windows Command Prompt via Clink.
+    const LUA: &str = r#"-- byndery OSC 133 + OSC 7 and optional Starship integration for Windows Command Prompt via Clink.
 if not clink then return end
+
+-- Activate Starship prompt when the Starship pack is installed and promptStyle allows it.
+local byndery_style = os.getenv("BYNDERY_PROMPT_STYLE") or "auto"
+if byndery_style ~= "none" and byndery_style ~= "keep" and byndery_style ~= "off" and byndery_style ~= "0" then
+  local starship_env = os.getenv("BYNDERY_STARSHIP")
+  local starship_cmd = nil
+  if starship_env and #starship_env > 0 then
+    starship_cmd = '"' .. starship_env .. '"'
+  elseif byndery_style == "starship" then
+    starship_cmd = "starship"
+  end
+  if starship_cmd and (byndery_style == "starship" or byndery_style == "auto" or byndery_style == "") then
+    local pipe = io.popen(starship_cmd .. " init cmd")
+    if pipe then
+      local script = pipe:read("*a")
+      pipe:close()
+      if script and #script > 0 then
+        local fn = load(script)
+        if fn then pcall(fn) end
+      end
+    end
+  end
+end
 
 local byndery_first = true
 
@@ -2960,7 +3475,8 @@ local function encode_osc7_path(dir)
   return "file:///" .. p
 end
 
-local pf = clink.promptfilter(1)
+-- Priority 999 runs after Starship/custom filters so OSC 133;A/B wraps the final prompt.
+local pf = clink.promptfilter(999)
 function pf:filter(prompt)
   local cwd = os.getcwd() or ""
   local osc7 = "\x1b]7;" .. encode_osc7_path(cwd) .. "\x07"
@@ -3015,6 +3531,46 @@ pub fn msys2_added_packages(pack_dir: &Path) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Lightweight UTC ISO-8601 timestamp (no external datetime crate required)
 // ---------------------------------------------------------------------------
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn parse_iso8601_utc_ms(s: &str) -> Option<i64> {
+    // Expected: "YYYY-MM-DDTHH:MM:SSZ"
+    let s = s.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut dp = date.split('-');
+    let year: i64 = dp.next()?.parse().ok()?;
+    let month: i64 = dp.next()?.parse().ok()?;
+    let day: i64 = dp.next()?.parse().ok()?;
+    let mut tp = time.split(':');
+    let hour: i64 = tp.next()?.parse().ok()?;
+    let minute: i64 = tp.next()?.parse().ok()?;
+    let second_str = tp.next()?.split('.').next()?;
+    let second: i64 = second_str.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    // Inverse of Howard Hinnant's civil date algorithm.
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(secs * 1000)
+}
 
 fn now_iso8601_utc() -> String {
     let secs = SystemTime::now()
@@ -3852,6 +4408,116 @@ mod tests {
             3
         )
         .is_err());
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn china_mirror_sha256_fallback_and_installed_inventory() {
+        let tmp = std::env::temp_dir().join(format!("byndery-pack-inv-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dirs = test_dirs(&tmp);
+
+        // 1. ISO-8601 timestamp parsing round-trip.
+        let parsed = parse_iso8601_utc_ms("2026-12-08T08:30:00Z").unwrap();
+        assert_eq!(parsed, 1_796_718_600_000);
+
+        // 2. China mirror `.sha256` fallback when `global` returns 503/unreachable.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let digest = hex::encode(Sha256::digest(b"mirror-payload"));
+        let d_srv = digest.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let d = d_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /mirror/pack.tar.zst.sha256 ") {
+                        let body = format!("{d}  pack.tar.zst\n");
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else {
+                        let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let client = build_http_client();
+        let tok = AtomicBool::new(false);
+        let mut official = sample_custom_manifest(
+            "official-mirror",
+            &format!("http://{addr}/global/pack.tar.zst"),
+            "",
+            PackArchiveFormat::TarZst,
+        );
+        official.official = true;
+        let art = &mut official.platforms.get_mut("any").unwrap().artifacts[0];
+        art.filename = "pack.tar.zst".into();
+        art.urls
+            .insert("china".into(), format!("http://{addr}/mirror/pack.tar.zst"));
+        let art_ref = &official.platforms["any"].artifacts[0];
+
+        // Global preset fails closed because global returned 503.
+        assert!(
+            resolve_expected_sha256_with_mirror(&client, &official, art_ref, "global", "", &tok)
+                .await
+                .is_err()
+        );
+        // China preset falls back to the China mirror `.sha256` sidecar.
+        let got =
+            resolve_expected_sha256_with_mirror(&client, &official, art_ref, "china", "", &tok)
+                .await
+                .unwrap();
+        assert_eq!(got, digest);
+        srv.abort();
+
+        // 3. Installed inventory reports installedAt, installedSizeBytes, downloadSizeBytes, and installedItems.
+        let p10k_dir = dirs.pack_dir("zsh-powerlevel10k");
+        std::fs::create_dir_all(p10k_dir.join("powerlevel10k")).unwrap();
+        std::fs::create_dir_all(p10k_dir.join("zsh-plugins/zsh-autosuggestions")).unwrap();
+        std::fs::create_dir_all(p10k_dir.join("zsh-plugins/zsh-syntax-highlighting")).unwrap();
+        std::fs::write(p10k_dir.join("powerlevel10k/powerlevel10k.zsh-theme"), "# p10k").unwrap();
+        std::fs::write(
+            p10k_dir.join("zsh-plugins/zsh-autosuggestions/zsh-autosuggestions.zsh"),
+            "# auto",
+        )
+        .unwrap();
+        std::fs::write(
+            p10k_dir.join("zsh-plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"),
+            "# hl",
+        )
+        .unwrap();
+        write_receipt(
+            &p10k_dir,
+            &InstalledReceipt {
+                id: "zsh-powerlevel10k".into(),
+                version: "1.0.0".into(),
+                installed_at: "2026-12-08T08:30:00Z".into(),
+                installed_at_ms: Some(1_796_718_600_000),
+                linked_bins: vec![],
+            },
+        )
+        .unwrap();
+
+        let mgr = PackManager::new();
+        let status = mgr.status_for(&dirs, "zsh-powerlevel10k").unwrap();
+        assert!(status.installed);
+        assert!(status.healthy);
+        assert_eq!(status.installed_at, Some(1_796_718_600_000));
+        assert!(status.installed_size_bytes.unwrap_or(0) > 0);
+        assert_eq!(status.download_size_bytes, Some(4_500_000));
+        let items = status.installed_items.expect("installedItems");
+        assert!(items.iter().any(|i| i.kind == "prompt" && i.label == "Powerlevel10k" && i.active == Some(true)));
+        assert!(items.iter().any(|i| i.kind == "plugin" && i.label == "zsh-autosuggestions"));
+        assert!(items.iter().any(|i| i.kind == "plugin" && i.label == "zsh-syntax-highlighting"));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

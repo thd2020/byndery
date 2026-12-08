@@ -29,7 +29,7 @@ pub trait Proc: Send + Sync {
 /// The process behind a session; empty until it starts.
 pub struct Slot {
     inner: Mutex<Option<Box<dyn Proc>>>,
-    size: Mutex<(u16, u16, u16, u16)>,
+    pub(crate) size: Mutex<(u16, u16, u16, u16)>,
 }
 
 impl Slot {
@@ -171,6 +171,9 @@ impl Sessions {
     }
 
     /// Creates and spawns a new PTY session bound to `owner` and binary `channel`.
+    /// When `elevated` is true and the process is not already elevated:
+    /// - Windows spawns an in-place UAC ConPTY broker over a secured named pipe.
+    /// - Unix wraps the shell in `sudo -E` inside the normal PTY.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         &self,
@@ -184,6 +187,7 @@ impl Sessions {
         info: Value,
         extra_env: &[(String, String)],
         channel: Channel<Response>,
+        elevated: bool,
     ) -> Result<Value, String> {
         let (id, slot, info) = self.add(
             Some(owner),
@@ -194,7 +198,20 @@ impl Sessions {
             pixel_width,
             pixel_height,
         );
-        if let Err(e) = spawn(self, id, &slot, spec, cwd, extra_env) {
+        let spawn_res = if elevated && !crate::elevated_pty::is_process_elevated() {
+            #[cfg(windows)]
+            {
+                crate::elevated_pty::spawn_windows_elevated(self, id, &slot, spec, cwd, extra_env)
+            }
+            #[cfg(not(windows))]
+            {
+                let wrapped = crate::elevated_pty::wrap_unix_sudo(spec);
+                spawn(self, id, &slot, &wrapped, cwd, extra_env)
+            }
+        } else {
+            spawn(self, id, &slot, spec, cwd, extra_env)
+        };
+        if let Err(e) = spawn_res {
             self.kill(id);
             return Err(e);
         }
@@ -516,7 +533,7 @@ impl Sessions {
 }
 
 #[cfg(windows)]
-mod win_job {
+pub(crate) mod win_job {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};

@@ -148,6 +148,7 @@ export interface IntegrationsSettings {
   agentNotifications: boolean
   longCommandNotifySeconds: number
   explorerMenu: boolean
+  explorerFileMenu: boolean
   gitBashForApps: boolean
   toolsOnPath: boolean
 }

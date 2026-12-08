@@ -58,6 +58,7 @@ struct FontAccum {
     monospaced: bool,
     weights: BTreeSet<u16>,
     from_pack: Option<String>,
+    is_system: bool,
 }
 
 /// Performs an uncached scan of system fonts and installed font packs.
@@ -90,7 +91,12 @@ pub fn scan(dirs: &Dirs) -> Vec<SystemFont> {
             let Some(pack_id) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
                 continue;
             };
-            if pack_id == "bin" {
+            // Skip shared bin directory and internal temp/staging/backup/download folders.
+            if pack_id == "bin" || pack_id.starts_with('.') {
+                continue;
+            }
+            // Only load fonts from genuinely installed packs with a valid receipt.
+            if !path.join("pack.installed.json").is_file() {
                 continue;
             }
             let mut pack_db = fontdb::Database::new();
@@ -98,9 +104,7 @@ pub fn scan(dirs: &Dirs) -> Vec<SystemFont> {
             if fonts_sub.is_dir() {
                 pack_db.load_fonts_dir(&fonts_sub);
             }
-            if path.join("pack.installed.json").is_file() {
-                load_top_level_font_files(&mut pack_db, &path);
-            }
+            load_top_level_font_files(&mut pack_db, &path);
             collect_db(&pack_db, Some(&pack_id), &mut acc);
         }
     }
@@ -132,28 +136,37 @@ fn collect_db(
     acc: &mut BTreeMap<String, FontAccum>,
 ) {
     for face in db.faces() {
-        let Some((raw_family, _)) = face.families.first() else {
-            continue;
-        };
-        let family = raw_family.trim();
-        // Skip empty or hidden macOS system internal faces (e.g. ".SF NS Mono").
-        if family.is_empty() || family.starts_with('.') {
-            continue;
-        }
-        let key = family.to_ascii_lowercase();
         let weight = face.weight.0.clamp(100, 900);
-        let mono = face.monospaced || is_known_monospace_family(family);
+        // Keep all non-hidden family aliases advertised by the font face.
+        let mut seen_keys = BTreeSet::new();
+        for (raw_family, _) in &face.families {
+            let family = raw_family.trim();
+            // Skip empty or hidden macOS system internal faces (e.g. ".SF NS Mono").
+            if family.is_empty() || family.starts_with('.') {
+                continue;
+            }
+            let key = family.to_ascii_lowercase();
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let mono = face.monospaced || is_known_monospace_family(family);
 
-        let entry = acc.entry(key).or_insert_with(|| FontAccum {
-            family: family.to_string(),
-            monospaced: mono,
-            weights: BTreeSet::new(),
-            from_pack: pack_id.map(String::from),
-        });
-        entry.monospaced |= mono;
-        entry.weights.insert(weight);
-        if pack_id.is_some() {
-            entry.from_pack = pack_id.map(String::from);
+            let entry = acc.entry(key).or_insert_with(|| FontAccum {
+                family: family.to_string(),
+                monospaced: mono,
+                weights: BTreeSet::new(),
+                from_pack: pack_id.map(String::from),
+                is_system: pack_id.is_none(),
+            });
+            entry.monospaced |= mono;
+            entry.weights.insert(weight);
+            // Never overwrite a system font's `from_pack` with a pack ID.
+            if pack_id.is_none() {
+                entry.is_system = true;
+                entry.from_pack = None;
+            } else if !entry.is_system && entry.from_pack.is_none() {
+                entry.from_pack = pack_id.map(String::from);
+            }
         }
     }
 }
@@ -261,6 +274,7 @@ mod tests {
                 monospaced: false,
                 weights: [700, 400].into_iter().collect(),
                 from_pack: None,
+                is_system: true,
             },
         );
         acc.insert(
@@ -270,6 +284,7 @@ mod tests {
                 monospaced: true,
                 weights: [700, 400, 500].into_iter().collect(),
                 from_pack: Some("jetbrains-mono-nf".into()),
+                is_system: false,
             },
         );
         acc.insert(
@@ -279,6 +294,7 @@ mod tests {
                 monospaced: true,
                 weights: [400].into_iter().collect(),
                 from_pack: None,
+                is_system: true,
             },
         );
         let list = finalize(acc);

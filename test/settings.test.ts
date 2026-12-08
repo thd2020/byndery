@@ -16,6 +16,8 @@ test('the user layer merges over the defaults, nested objects deep-merge, arrays
   assert.equal(s.profileDefaults.background.stretch, 'cover')
   assert.equal(s.profileDefaults.fontFamily, 'MesloLGS NF')
   assert.equal(DEFAULT_SETTINGS.profileDefaults.fontSize, 13, 'defaults are not mutated')
+  assert.equal(DEFAULT_SETTINGS.integrations.explorerMenu, true)
+  assert.equal(DEFAULT_SETTINGS.integrations.explorerFileMenu, true)
 })
 
 test('a reset removes the value and the objects it leaves empty', () => {

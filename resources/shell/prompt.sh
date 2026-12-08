@@ -14,6 +14,9 @@
 # to always use this one. BYNDERY_PROMPT_GIT=0 turns off the file counts.
 
 __byndery_prompt_wanted() {
+  case "${BYNDERY_PROMPT_STYLE:-auto}" in
+    none|keep|off|0|starship) return 1 ;;
+  esac
   case "${BYNDERY_PROMPT:-auto}" in
     keep|off|0) return 1 ;;
     byndery|on|1) return 0 ;;

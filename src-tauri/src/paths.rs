@@ -145,14 +145,30 @@ impl Dirs {
 
 #[allow(dead_code)]
 fn sanitize_user(raw: &str) -> String {
-    let clean: String = raw
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "user".to_string();
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
         .collect();
-    if clean.is_empty() {
-        "user".to_string()
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in trimmed.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    if prefix.is_empty() {
+        format!("u-{hash:016x}")
     } else {
-        clean
+        format!("{prefix}-{hash:016x}")
     }
 }
 
@@ -173,9 +189,16 @@ pub fn to_forward_slash(p: &str) -> String {
     p.replace('\\', "/")
 }
 
-/// Forward slashes, upper-case drive letter, no doubled or trailing slash.
+/// Forward slashes, upper-case drive letter, stripped Windows `\\?\` verbatim
+/// prefix, no doubled or trailing slash.
 pub fn normalize(p: &str) -> String {
     let mut s = to_forward_slash(p);
+    // Strip Windows extended-length verbatim prefixes (`\\?\C:\...`, `\\?\UNC\server\share`).
+    if s.len() >= 8 && s[..8].eq_ignore_ascii_case("//?/UNC/") {
+        s = format!("//{}", &s[8..]);
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
     if s.len() >= 2 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_lowercase() {
         s = s[..1].to_ascii_uppercase() + &s[1..];
     }
@@ -283,6 +306,10 @@ mod tests {
     #[test]
     fn forms() {
         assert_eq!(normalize("c:\\Users\\me\\"), "C:/Users/me");
+        assert_eq!(normalize(r"\\?\c:\Users\me\"), "C:/Users/me");
+        assert_eq!(normalize(r"\\?\C:\"), "C:/");
+        assert_eq!(normalize(r"\\?\UNC\wsl.localhost\Ubuntu\home\"), "//wsl.localhost/Ubuntu/home");
+        assert_eq!(normalize(r"\\?\unc\server\share\dir\"), "//server/share/dir");
         assert_eq!(normalize("C:/"), "C:/");
         assert_eq!(normalize("/usr//bin/"), "/usr/bin");
         assert_eq!(normalize("\\\\wsl.localhost\\Ubuntu\\home\\"), "//wsl.localhost/Ubuntu/home");

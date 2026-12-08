@@ -30,8 +30,14 @@ pub struct IntegrationStatus {
     pub ctl_socket: Option<String>,
     pub detected_ides: Vec<DetectedIde>,
     pub explorer_menu: bool,
+    pub explorer_file_menu: bool,
+    pub explorer_scope: String,
+    pub app_paths: bool,
+    pub cli_on_path: bool,
+    pub tools_on_path: bool,
     pub git_bash_for_apps: bool,
     pub git_bash_path: Option<String>,
+    pub bash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -748,6 +754,35 @@ fn current_uid() -> u32 {
 }
 
 #[allow(dead_code)]
+fn pipe_user_segment(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "user".to_string();
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in trimmed.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    if prefix.is_empty() {
+        format!("u-{hash:016x}")
+    } else {
+        format!("{prefix}-{hash:016x}")
+    }
+}
+
+#[allow(dead_code)]
 fn sanitized_user() -> String {
     #[cfg(windows)]
     let raw = std::env::var("USERNAME")
@@ -759,15 +794,7 @@ fn sanitized_user() -> String {
         .or_else(|_| std::env::var("USERNAME"))
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_default();
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if clean.is_empty() {
-        "user".to_string()
-    } else {
-        clean
-    }
+    pipe_user_segment(&raw)
 }
 
 #[allow(dead_code)]
@@ -973,13 +1000,47 @@ impl CtlServer {
     }
 
     #[cfg(windows)]
-    async fn start_windows(hub: Arc<IntegrationHub>, pipe_name: String) -> Result<Self, String> {
+    fn create_windows_ctl_pipe(
+        pipe_name: &str,
+        first: bool,
+    ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
         use tokio::net::windows::named_pipe::ServerOptions;
 
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&pipe_name)
+        #[repr(C)]
+        struct SecurityAttributes {
+            n_length: u32,
+            lp_security_descriptor: *mut c_void,
+            b_inherit_handle: i32,
+        }
+
+        let mut opts = ServerOptions::new();
+        opts.first_pipe_instance(first).reject_remote_clients(true);
+
+        if let Some(sid) = crate::elevated_pty::current_user_sid_string() {
+            let sddl = format!("D:P(A;;GA;;;{sid})");
+            if let Some(sd) = crate::elevated_pty::WinSecurityDescriptor::from_sddl(&sddl) {
+                let mut sa = SecurityAttributes {
+                    n_length: size_of::<SecurityAttributes>() as u32,
+                    lp_security_descriptor: sd.as_ptr(),
+                    b_inherit_handle: 0,
+                };
+                // SAFETY: `sa` points to a valid security descriptor owned by `sd` for the duration of the call.
+                return unsafe {
+                    opts.create_with_security_attributes_raw(
+                        pipe_name,
+                        &mut sa as *mut SecurityAttributes as *mut c_void,
+                    )
+                };
+            }
+        }
+        opts.create(pipe_name)
+    }
+
+    #[cfg(windows)]
+    async fn start_windows(hub: Arc<IntegrationHub>, pipe_name: String) -> Result<Self, String> {
+        let mut server = Self::create_windows_ctl_pipe(&pipe_name, true)
             .map_err(|e| format!("Failed to create named pipe '{pipe_name}': {e}"))?;
 
         let endpoint = pipe_name.clone();
@@ -992,30 +1053,24 @@ impl CtlServer {
                     connected = server.connect() => {
                         if connected.is_err() {
                             tokio::time::sleep(Duration::from_millis(25)).await;
-                            if let Ok(next) = ServerOptions::new()
-                                .reject_remote_clients(true)
-                                .create(&pipe_name)
-                            {
+                            if let Ok(next) = Self::create_windows_ctl_pipe(&pipe_name, false) {
                                 server = next;
                             }
                             continue;
                         }
                         let conn = server;
+                        // Create the next listening pipe instance BEFORE spawning the handler
+                        // so concurrent CLI invocations never hit a gap with zero servers.
+                        let next_server = Self::create_windows_ctl_pipe(&pipe_name, false);
                         let hub_clone = hub.clone();
                         tokio::spawn(async move {
                             handle_connection(conn, hub_clone).await;
                         });
-                        server = match ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .create(&pipe_name)
-                        {
+                        server = match next_server {
                             Ok(next) => next,
                             Err(_) => {
                                 tokio::time::sleep(Duration::from_millis(25)).await;
-                                match ServerOptions::new()
-                                    .reject_remote_clients(true)
-                                    .create(&pipe_name)
-                                {
+                                match Self::create_windows_ctl_pipe(&pipe_name, false) {
                                     Ok(next) => next,
                                     Err(_) => break,
                                 }
@@ -1039,18 +1094,68 @@ impl Drop for CtlServer {
     }
 }
 
+const MAX_CTL_LINE_BYTES: usize = 256 * 1024;
+const CTL_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut raw = Vec::new();
+    loop {
+        let buf = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("Read error: {e}"))?;
+        if buf.is_empty() {
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            if raw.len() + nl + 1 > max_bytes {
+                return Err("Control request exceeded maximum line length.".into());
+            }
+            raw.extend_from_slice(&buf[..=nl]);
+            reader.consume(nl + 1);
+            break;
+        }
+        let take = buf.len();
+        if raw.len() + take > max_bytes {
+            return Err("Control request exceeded maximum line length.".into());
+        }
+        raw.extend_from_slice(buf);
+        reader.consume(take);
+    }
+    let text = String::from_utf8(raw).map_err(|_| "Control request is not valid UTF-8.".to_string())?;
+    Ok(Some(text))
+}
+
 async fn handle_connection<S>(stream: S, hub: Arc<IntegrationHub>)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
 
-    match reader.read_line(&mut line).await {
-        Ok(0) | Err(_) => return,
-        Ok(_) => {}
-    }
+    let line = match tokio::time::timeout(
+        CTL_READ_TIMEOUT,
+        read_bounded_line(&mut reader, MAX_CTL_LINE_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(Some(l))) => l,
+        Ok(Ok(None)) => return,
+        Ok(Err(msg)) => {
+            let _ = write_json_line(&mut write_half, &CtlResponse::err(msg)).await;
+            return;
+        }
+        Err(_) => {
+            let _ = write_json_line(&mut write_half, &CtlResponse::err("Control request timed out.")).await;
+            return;
+        }
+    };
 
     let req: CtlRequest = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
@@ -1080,7 +1185,7 @@ enum WaitHandle {
 
 const MAX_DIFF_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
-fn read_regular_file_bounded(path: &str) -> String {
+pub fn read_regular_file_bounded(path: &str) -> String {
     use std::io::Read;
     let Ok(meta) = std::fs::metadata(path) else {
         return String::new();
@@ -1095,7 +1200,8 @@ fn read_regular_file_bounded(path: &str) -> String {
     if file.take(MAX_DIFF_FILE_BYTES).read_to_end(&mut buf).is_err() {
         return String::new();
     }
-    String::from_utf8_lossy(&buf).into_owned()
+    let slice = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
+    String::from_utf8_lossy(slice).into_owned()
 }
 
 async fn dispatch_request<R, W>(
@@ -1484,8 +1590,14 @@ mod tests {
             ctl_socket: Some("/tmp/byndery.sock".into()),
             detected_ides: vec![],
             explorer_menu: true,
+            explorer_file_menu: true,
+            explorer_scope: "machine".into(),
+            app_paths: true,
+            cli_on_path: true,
+            tools_on_path: false,
             git_bash_for_apps: false,
             git_bash_path: None,
+            bash: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
         };
         let sv = serde_json::to_value(&status).unwrap();
         assert_eq!(sv["claudeBridgePort"], 12345);
@@ -1494,7 +1606,29 @@ mod tests {
         assert_eq!(sv["mcpToken"], "tok");
         assert_eq!(sv["ctlSocket"], "/tmp/byndery.sock");
         assert_eq!(sv["explorerMenu"], true);
+        assert_eq!(sv["explorerFileMenu"], true);
+        assert_eq!(sv["explorerScope"], "machine");
+        assert_eq!(sv["appPaths"], true);
+        assert_eq!(sv["cliOnPath"], true);
+        assert_eq!(sv["toolsOnPath"], false);
         assert_eq!(sv["gitBashForApps"], false);
+        assert_eq!(sv["bash"], r"C:\Program Files\Git\bin\bash.exe");
+    }
+
+    #[test]
+    fn non_ascii_pipe_user_segments_do_not_collide_and_bom_is_stripped() {
+        assert_eq!(pipe_user_segment("alice"), "alice");
+        assert_eq!(pipe_user_segment(""), "user");
+        let zhang = pipe_user_segment("张三");
+        let li = pipe_user_segment("李四");
+        assert_ne!(zhang, li);
+        assert!(zhang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(li.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+        let tmp = std::env::temp_dir().join(format!("byndery-bom-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, b"\xEF\xBB\xBFhello bom").unwrap();
+        assert_eq!(read_regular_file_bounded(&tmp.to_string_lossy()), "hello bom");
+        let _ = std::fs::remove_file(tmp);
     }
 
     #[cfg(unix)]

@@ -5,6 +5,7 @@
 mod claude_ide;
 mod ctl_ipc;
 mod editors;
+mod elevated_pty;
 mod files;
 mod fonts;
 mod git;
@@ -72,6 +73,7 @@ struct App {
     waiting_handoffs: Mutex<HashMap<String, Vec<u32>>>,
     main_handoff_claimed: Mutex<bool>,
     ready_windows: Mutex<HashSet<String>>,
+    force_close_windows: Mutex<HashSet<String>>,
     queued_actions: Mutex<Vec<UiAction>>,
     window_waits: Mutex<HashMap<String, Vec<String>>>,
     window_diffs: Mutex<HashMap<String, Vec<String>>>,
@@ -125,9 +127,15 @@ fn save_state_now(dirs: &Dirs, patch: Value) {
         }
     }
     let path = state_path(dirs);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = dirs
+        .data
+        .join(format!(".state.json.{}.tmp", uuid::Uuid::new_v4()));
     if std::fs::write(&tmp, s.to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+        if settings::rename_with_retry(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -367,6 +375,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         "windowsBuild": windows_build(),
         "home": paths::home(),
         "handoff": is_handoff,
+        "isElevated": elevated_pty::is_process_elevated(),
         "profileId": profile_id,
         "layout": layout,
         "openFile": spec.open_file,
@@ -556,10 +565,24 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 }
             }
         }
+        WindowEvent::CloseRequested { api, .. } => {
+            let forced = st.force_close_windows.lock().unwrap().remove(&label);
+            if !forced {
+                let confirm = st.settings.get()["general"]["confirmClose"]
+                    .as_bool()
+                    .unwrap_or(true);
+                let is_ready = st.ready_windows.lock().unwrap().contains(&label);
+                if confirm && is_ready {
+                    api.prevent_close();
+                    let _ = app.emit_to(label.as_str(), "win:close-requested", ());
+                }
+            }
+        }
         WindowEvent::Destroyed => {
             st.sessions.kill_window(&label);
-            st.watchers.unwatch(&label);
+            st.watchers.unwatch_all(&label);
             st.ready_windows.lock().unwrap().remove(&label);
+            st.force_close_windows.lock().unwrap().remove(&label);
             let orphaned_handoffs = {
                 let mut ready = st.handoff_windows.lock().unwrap();
                 let mut waiting = st.waiting_handoffs.lock().unwrap();
@@ -631,9 +654,23 @@ fn build_integration_status(st: &App) -> ctl_ipc::IntegrationStatus {
         ctl_socket,
         detected_ides: editors::detect_ides(),
         explorer_menu: integ["explorerMenu"].as_bool().unwrap_or(false),
+        explorer_file_menu: integ["explorerFileMenu"].as_bool().unwrap_or(false),
+        explorer_scope: integ["explorerScope"]
+            .as_str()
+            .unwrap_or("none")
+            .to_string(),
+        app_paths: integ["appPaths"].as_bool().unwrap_or(false),
+        cli_on_path: integ["cliOnPath"].as_bool().unwrap_or(false),
+        tools_on_path: integ["toolsOnPath"].as_bool().unwrap_or(false),
         git_bash_for_apps: integ["gitBashForApps"].as_bool().unwrap_or(false),
         git_bash_path: integ["gitBashPath"].as_str().map(String::from),
+        bash: integ["bash"].as_str().map(String::from),
     }
+}
+
+fn emit_integration_status(app: &AppHandle) {
+    let st: State<App> = app.state();
+    let _ = app.emit("integration:status", build_integration_status(&st));
 }
 
 fn sync_integration_servers(app: &AppHandle) {
@@ -706,30 +743,40 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
     let st: State<App> = app.state();
     match action {
         UiAction::OpenFile(req) => {
-            let target = {
+            let (target, dropped_wait) = {
                 let ready = st.ready_windows.lock().unwrap();
                 let mut queued = st.queued_actions.lock().unwrap();
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
-                    Some(w)
+                    (Some(w), None)
                 } else if !app.webview_windows().is_empty() {
                     if queued.len() < 128 {
                         queued.push(UiAction::OpenFile(req));
+                        return;
+                    } else {
+                        (None, req.wait_id.clone())
                     }
-                    return;
                 } else {
-                    None
+                    (None, None)
                 }
             };
+            if let Some(wid) = dropped_wait {
+                st.hub.complete_wait(&wid);
+                return;
+            }
             if let Some(w) = target {
                 record_window_wait(&st, w.label(), req.wait_id.as_deref());
                 let _ = app.emit_to(w.label(), "integration:open-file", &req);
-                if req.focus.unwrap_or(true) {
+                let should_focus = req
+                    .focus
+                    .unwrap_or_else(|| st.hub.claude_respect_focus());
+                if should_focus {
                     let _ = w.unminimize();
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
             } else {
-                let _ = create_window(
+                let wait_fallback = req.wait_id.clone();
+                if create_window(
                     app,
                     WindowLaunchSpec {
                         open_file: Some(req.file_path),
@@ -738,23 +785,35 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                         wait_id: req.wait_id,
                         ..Default::default()
                     },
-                );
+                )
+                .is_err()
+                {
+                    if let Some(wid) = wait_fallback {
+                        st.hub.complete_wait(&wid);
+                    }
+                }
             }
         }
         UiAction::OpenDiff(req) => {
-            let (target, should_spawn) = {
+            let (target, should_spawn, dropped) = {
                 let ready = st.ready_windows.lock().unwrap();
                 let mut queued = st.queued_actions.lock().unwrap();
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
-                    (Some(w), false)
+                    (Some(w), false, false)
                 } else {
                     let empty = app.webview_windows().is_empty();
                     if queued.len() < 128 {
                         queued.push(UiAction::OpenDiff(req.clone()));
+                        (None, empty, false)
+                    } else {
+                        (None, false, true)
                     }
-                    (None, empty)
                 }
             };
+            if dropped {
+                st.hub.resolve_diff(&req.tab_name, "closed", None);
+                return;
+            }
             if let Some(w) = target {
                 record_window_diff(&st, w.label(), &req.tab_name);
                 let _ = app.emit_to(w.label(), "integration:open-diff", &req);
@@ -939,6 +998,15 @@ fn win_close(window: WebviewWindow) {
 }
 
 #[tauri::command]
+fn win_force_close(window: WebviewWindow, st: State<App>) {
+    st.force_close_windows
+        .lock()
+        .unwrap()
+        .insert(window.label().to_string());
+    let _ = window.close();
+}
+
+#[tauri::command]
 async fn win_new(app: AppHandle, spec: WindowLaunchSpec) -> R<()> {
     create_window(&app, spec).map(|_| ())
 }
@@ -1063,12 +1131,16 @@ async fn ws_initial(window: WebviewWindow, st: State<'_, App>) -> R<String> {
     }
     let dirs = st.dirs.clone();
     let initial_folder = st.initial_folder.clone();
+    let restore_session = st.settings.get()["general"]["restoreSession"]
+        .as_bool()
+        .unwrap_or(true);
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let saved = load_state(&dirs);
-        for c in [initial_folder, saved["workspace"].as_str().map(String::from)]
-            .into_iter()
-            .flatten()
-        {
+        let saved_ws = if restore_session {
+            load_state(&dirs)["workspace"].as_str().map(String::from)
+        } else {
+            None
+        };
+        for c in [initial_folder, saved_ws].into_iter().flatten() {
             if paths::native(&c).is_dir() {
                 return normalize(&c);
             }
@@ -1106,12 +1178,13 @@ struct CreateArgs {
     cols: u16,
     rows: u16,
     profile: Option<String>,
+    #[serde(default)]
+    elevated: Option<bool>,
 }
 
 #[tauri::command]
 async fn term_create(
     window: WebviewWindow,
-    app: AppHandle,
     st: State<'_, App>,
     args: CreateArgs,
     on_data: Channel<Response>,
@@ -1124,6 +1197,8 @@ async fn term_create(
         map.get(&label).cloned()
     };
     let want = locked_profile.or(args.profile.clone());
+    let want_elevated = args.elevated.unwrap_or(false);
+    let effective_elevated = want_elevated || elevated_pty::is_process_elevated();
 
     let dirs = st.dirs.clone();
     let s = st.settings.get();
@@ -1137,7 +1212,7 @@ async fn term_create(
         srv.claude.as_ref().map(|c| c.env_vars()).unwrap_or_default()
     };
 
-    let (info, resolved_id, start_dir) = tauri::async_runtime::spawn_blocking(move || -> R<(Value, String, String)> {
+    let (info, resolved_id) = tauri::async_runtime::spawn_blocking(move || -> R<(Value, String)> {
         let profiles = shell::resolve_profiles(&dirs, &s);
         let default = s["general"]["defaultProfile"].as_str().unwrap_or("").to_string();
         let visible = |p: &&Value| p["hidden"] != json!(true);
@@ -1151,11 +1226,18 @@ async fn term_create(
             .ok_or("No shell was found on this system.")?;
 
         let resolved_id = p["id"].as_str().unwrap_or("shell").to_string();
-        let mut start = cwd.clone();
-        match p["startIn"].as_str() {
-            Some("~") => start = paths::home(),
-            Some(dir) if !dir.is_empty() && paths::native(dir).is_dir() => start = normalize(dir),
-            _ => {}
+        // Only fall back to profile `startIn` when `args.cwd` is empty.
+        let mut start = if cwd.trim().is_empty() {
+            String::new()
+        } else {
+            normalize(&cwd)
+        };
+        if start.is_empty() {
+            match p["startIn"].as_str() {
+                Some("~") => start = paths::home(),
+                Some(dir) if !dir.is_empty() && paths::native(dir).is_dir() => start = normalize(dir),
+                _ => start = paths::home(),
+            }
         }
         let spec = shell::spec_for(&dirs, &s, &p);
         let info = json!({
@@ -1164,11 +1246,24 @@ async fn term_create(
             "profileName": p["name"],
             "cwd": start,
             "integrated": spec.integrated,
+            "elevated": effective_elevated,
             "msys": spec.msys,
             "wsl": spec.wsl
         });
-        let created = sessions.create(label, &spec, &start, cols, rows, 0, 0, info, &extra_env, on_data)?;
-        Ok((created, resolved_id, start))
+        let created = sessions.create(
+            label,
+            &spec,
+            &start,
+            cols,
+            rows,
+            0,
+            0,
+            info,
+            &extra_env,
+            on_data,
+            want_elevated,
+        )?;
+        Ok((created, resolved_id))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1177,7 +1272,6 @@ async fn term_create(
         .lock()
         .unwrap()
         .insert(window.label().to_string(), resolved_id);
-    schedule_state_save(&app, json!({ "workspace": start_dir }));
     Ok(info)
 }
 
@@ -1288,6 +1382,7 @@ fn receive_console(app: &AppHandle, id: u32, header: handoff::Header) {
                 .lock()
                 .unwrap()
                 .insert("main".to_string(), pid.clone());
+            let _ = app.emit_to("main", "win:profile-changed", pid);
         }
         let main_ready = {
             let ready = st.handoff_windows.lock().unwrap();
@@ -1419,6 +1514,41 @@ async fn fs_watch(app: AppHandle, window: WebviewWindow, st: State<'_, App>, roo
 }
 
 #[tauri::command]
+async fn fs_unwatch(window: WebviewWindow, st: State<'_, App>) -> R<()> {
+    let watchers = st.watchers.clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || watchers.unwatch(&label))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn fs_watch_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    st: State<'_, App>,
+    path: String,
+) -> R<()> {
+    let watchers = st.watchers.clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || watchers.watch_file(&app, &label, &path))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn fs_unwatch_file(window: WebviewWindow, st: State<'_, App>, path: String) -> R<()> {
+    let watchers = st.watchers.clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || watchers.unwatch_file(&label, &path))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn fs_drives() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(files::drives)
         .await
@@ -1469,7 +1599,7 @@ async fn fs_list_session_changes(st: State<'_, App>, root: String) -> R<Vec<file
     let msys = st.dirs.msys_pack_dir();
     tauri::async_runtime::spawn_blocking(move || {
         let gs = git::status_with_msys(&root, Some(&msys));
-        baselines.list_changes(&root, &gs)
+        baselines.list_changes_with_msys(&root, &gs, Some(&msys))
     })
     .await
     .map_err(|e| e.to_string())
@@ -1554,6 +1684,7 @@ async fn packs_install(
     let s2 = s.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s2)).await;
     emit_settings_changed(&app).await;
+    emit_integration_status(&app);
     Ok(status)
 }
 
@@ -1575,7 +1706,11 @@ async fn packs_repair(
         })
         .await?;
     fonts::invalidate_cache();
+    let d2 = dirs.clone();
+    let s2 = s.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s2)).await;
     emit_settings_changed(&app).await;
+    emit_integration_status(&app);
     Ok(status)
 }
 
@@ -1589,6 +1724,7 @@ async fn packs_uninstall(app: AppHandle, st: State<'_, App>, id: String) -> R<pa
     let d2 = dirs.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s)).await;
     emit_settings_changed(&app).await;
+    emit_integration_status(&app);
     Ok(status)
 }
 
@@ -1598,18 +1734,25 @@ fn packs_cancel(st: State<'_, App>, id: String) {
 }
 
 #[tauri::command]
-async fn packs_add_custom(st: State<'_, App>, source: String) -> R<packs::PackStatus> {
-    st.packs.add_custom(&st.dirs, &source).await
+async fn packs_add_custom(app: AppHandle, st: State<'_, App>, source: String) -> R<packs::PackStatus> {
+    let status = st.packs.add_custom(&st.dirs, &source).await?;
+    emit_integration_status(&app);
+    Ok(status)
 }
 
 #[tauri::command]
-async fn packs_remove_custom(st: State<'_, App>, id: String) -> R<()> {
+async fn packs_remove_custom(app: AppHandle, st: State<'_, App>, id: String) -> R<()> {
     let pm = st.packs.clone();
     let dirs = st.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || pm.remove_custom(&dirs, &id))
         .await
         .map_err(|e| e.to_string())??;
     fonts::invalidate_cache();
+    let d2 = st.dirs.clone();
+    let s = st.settings.get();
+    let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s)).await;
+    emit_settings_changed(&app).await;
+    emit_integration_status(&app);
     Ok(())
 }
 
@@ -1744,12 +1887,18 @@ fn integrations_complete_wait(st: State<'_, App>, wait_id: String) {
 // ---------- History Commands ----------
 
 #[tauri::command]
-async fn history_record(st: State<'_, App>, record: history::Record) -> R<()> {
-    if st.settings.get()["history"]["enabled"] == json!(false) {
+async fn history_record(st: State<'_, App>, mut record: history::Record) -> R<()> {
+    let s = st.settings.get();
+    if s["history"]["enabled"] == json!(false) {
         return Ok(());
     }
+    if s["history"]["captureOutput"] == json!(false) {
+        record.output.clear();
+        record.truncated = false;
+    }
+    let max_output_mb = s["history"]["maxOutputMb"].as_u64();
     let h = st.history.clone();
-    tauri::async_runtime::spawn_blocking(move || h.record(record))
+    tauri::async_runtime::spawn_blocking(move || h.record_with_budget(record, max_output_mb))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1819,7 +1968,10 @@ fn affects_os_integration(path: &[String]) -> bool {
         [first] => first == "integrations" || first == "integration",
         [first, second, ..] => {
             (first == "integrations" || first == "integration")
-                && matches!(second.as_str(), "explorerMenu" | "gitBashForApps" | "toolsOnPath")
+                && matches!(
+                    second.as_str(),
+                    "explorerMenu" | "explorerFileMenu" | "gitBashForApps" | "toolsOnPath"
+                )
         }
     }
 }
@@ -1845,7 +1997,11 @@ async fn settings_set(app: AppHandle, st: State<'_, App>, path: Vec<String>, val
         let eff = st.settings.get();
         let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&dirs, &eff)).await;
     }
-    Ok(emit_settings_changed(&app).await)
+    let snapshot = emit_settings_changed(&app).await;
+    if is_os_integration {
+        emit_integration_status(&app);
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1860,7 +2016,11 @@ async fn settings_reset(app: AppHandle, st: State<'_, App>, path: Vec<String>) -
         let eff = st.settings.get();
         let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&dirs, &eff)).await;
     }
-    Ok(emit_settings_changed(&app).await)
+    let snapshot = emit_settings_changed(&app).await;
+    if is_os_integration {
+        emit_integration_status(&app);
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -2025,12 +2185,99 @@ fn clean_cli_path_arg(arg: &str) -> String {
     trimmed.to_string()
 }
 
+fn resolve_cli_path(raw: &str, base_cwd: &std::path::Path) -> String {
+    let cleaned = clean_cli_path_arg(raw);
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let p = std::path::Path::new(&cleaned);
+    if p.is_absolute()
+        || paths::is_windows_path(&cleaned)
+        || cleaned.starts_with(r"\\")
+        || cleaned.starts_with("//")
+    {
+        normalize(&cleaned)
+    } else {
+        normalize(&base_cwd.join(&cleaned).to_string_lossy())
+    }
+}
+
+/// Resolves a CLI target into `(normalized_path, line, col)`, checking whether the
+/// literal path exists as a file or directory BEFORE peeling `:line[:col]`.
+fn resolve_cli_location(raw: &str, base_cwd: &std::path::Path) -> (String, Option<u32>, Option<u32>) {
+    let cleaned = clean_cli_path_arg(raw);
+    let literal = resolve_cli_path(&cleaned, base_cwd);
+    let literal_native = paths::native(&literal);
+    if literal_native.is_file() || literal_native.is_dir() {
+        return (literal, None, None);
+    }
+    let (stripped, line, col) = ctl_ipc::parse_file_location(&cleaned);
+    (resolve_cli_path(&stripped, base_cwd), line, col)
+}
+
+fn existing_dir_parent(file_path: &str) -> Option<String> {
+    let native_file = paths::native(file_path);
+    native_file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(paths::normalize_path)
+}
+
+fn find_window_by_workspace(app: &AppHandle, st: &App, dir: &str) -> Option<WebviewWindow> {
+    let norm = normalize(dir);
+    let label = {
+        let map = st.window_workspaces.lock().unwrap();
+        map.iter().find_map(|(l, w)| {
+            let same = if cfg!(windows) {
+                w.eq_ignore_ascii_case(&norm)
+            } else {
+                w == &norm
+            };
+            same.then(|| l.clone())
+        })
+    }?;
+    app.get_webview_window(&label)
+}
+
+fn emit_async_diff(hub: Arc<IntegrationHub>, left: String, right: String, title: Option<String>) {
+    tauri::async_runtime::spawn(async move {
+        let right_read = right.clone();
+        let new_contents = tauri::async_runtime::spawn_blocking(move || {
+            ctl_ipc::read_regular_file_bounded(&right_read)
+        })
+        .await
+        .unwrap_or_default();
+        let tab_name = title.unwrap_or_else(|| {
+            let l = std::path::Path::new(&left)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&left);
+            let r = std::path::Path::new(&right)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&right);
+            format!("{l} <-> {r}")
+        });
+        hub.emit(UiAction::OpenDiff(ctl_ipc::AgentDiffRequest {
+            tab_name,
+            old_file_path: left,
+            new_file_path: right,
+            new_file_contents: new_contents,
+            source: "cli".into(),
+        }));
+    });
+}
+
 fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
     let st: State<App> = app.state();
+    let base_cwd = std::path::PathBuf::from(cwd);
     let mut profile_id: Option<String> = None;
     let mut layout: Option<String> = None;
     let mut new_win = false;
-    let mut target: Option<String> = None;
+    let mut diff_pair: Option<(String, String)> = None;
+    let mut diff_title: Option<String> = None;
+    let mut targets: Vec<String> = Vec::new();
+    let mut deep_link: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -2039,9 +2286,54 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
                 profile_id = Some(args[i + 1].clone());
                 i += 2;
             }
+            s if s.starts_with("--profile=") => {
+                profile_id = Some(s["--profile=".len()..].to_string());
+                i += 1;
+            }
             "--layout" if i + 1 < args.len() => {
-                layout = Some(args[i + 1].clone());
+                let l = &args[i + 1];
+                if ctl_ipc::is_valid_layout(l) {
+                    layout = Some(l.clone());
+                }
                 i += 2;
+            }
+            s if s.starts_with("--layout=") => {
+                let l = &s["--layout=".len()..];
+                if ctl_ipc::is_valid_layout(l) {
+                    layout = Some(l.to_string());
+                }
+                i += 1;
+            }
+            "--open" if i + 1 < args.len() => {
+                targets.push(args[i + 1].clone());
+                i += 2;
+            }
+            s if s.starts_with("--open=") => {
+                targets.push(s["--open=".len()..].to_string());
+                i += 1;
+            }
+            "--diff" if i + 2 < args.len() => {
+                diff_pair = Some((
+                    resolve_cli_path(&args[i + 1], &base_cwd),
+                    resolve_cli_path(&args[i + 2], &base_cwd),
+                ));
+                i += 3;
+            }
+            "--title" if i + 1 < args.len() => {
+                diff_title = Some(args[i + 1].clone());
+                i += 2;
+            }
+            s if s.starts_with("--title=") => {
+                diff_title = Some(s["--title=".len()..].to_string());
+                i += 1;
+            }
+            "--url" if i + 1 < args.len() => {
+                deep_link = Some(args[i + 1].clone());
+                i += 2;
+            }
+            s if s.starts_with("--url=") => {
+                deep_link = Some(s["--url=".len()..].to_string());
+                i += 1;
             }
             "--new-window" | "-n" => {
                 new_win = true;
@@ -2051,110 +2343,226 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
                 i += 1;
             }
             a if a.starts_with("byndery://") => {
-                if let Ok(req) = ctl_ipc::parse_deep_link(a) {
-                    match req {
-                        ctl_ipc::CtlRequest::Open { path, line, col, layout: l, profile, new_window, .. } => {
-                            if new_window || profile.is_some() {
-                                st.hub.emit(UiAction::NewWindow {
-                                    profile_id: profile,
-                                    cwd: None,
-                                    layout: l,
-                                    open_file: Some(path),
-                                    line,
-                                    col,
-                                    diff_left: None,
-                                    diff_right: None,
-                                    wait_id: None,
-                                });
-                            } else {
-                                st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
-                                    file_path: path,
-                                    line,
-                                    col,
-                                    preview: Some(false),
-                                    view: None,
-                                    focus: Some(true),
-                                    wait_id: None,
-                                }));
-                            }
-                        }
-                        ctl_ipc::CtlRequest::Diff { left, right, title, .. } => {
-                            let new_contents = std::fs::read_to_string(&right).unwrap_or_default();
-                            st.hub.emit(UiAction::OpenDiff(ctl_ipc::AgentDiffRequest {
-                                tab_name: title.unwrap_or_else(|| right.clone()),
-                                old_file_path: left,
-                                new_file_path: right,
-                                new_file_contents: new_contents,
-                                source: "cli".into(),
-                            }));
-                        }
-                        ctl_ipc::CtlRequest::Focus { workspace } => {
-                            st.hub.emit(UiAction::Focus { workspace });
-                        }
-                        ctl_ipc::CtlRequest::DeepLink { .. } => {}
-                    }
-                }
-                return;
+                deep_link = Some(a.to_string());
+                i += 1;
             }
-            a if !a.starts_with('-') && target.is_none() => {
-                target = Some(a.to_string());
+            a if !a.starts_with('-') => {
+                targets.push(a.to_string());
                 i += 1;
             }
             _ => i += 1,
         }
     }
 
-    if let Some(t) = target {
-        let cleaned = clean_cli_path_arg(&t);
-        let (raw_path, line, col) = ctl_ipc::parse_file_location(&cleaned);
-        let resolved = if std::path::Path::new(&raw_path).is_absolute()
-            || paths::is_windows_path(&raw_path)
-        {
-            normalize(&raw_path)
-        } else {
-            normalize(&std::path::Path::new(cwd).join(&raw_path).to_string_lossy())
-        };
-        if paths::native(&resolved).is_dir() {
-            st.hub.emit(UiAction::NewWindow {
-                profile_id,
-                cwd: Some(resolved),
-                layout,
-                open_file: None,
-                line: None,
-                col: None,
-                diff_left: None,
-                diff_right: None,
-                wait_id: None,
-            });
-            return;
-        }
-        if new_win || profile_id.is_some() {
-            st.hub.emit(UiAction::NewWindow {
-                profile_id,
-                cwd: Some(normalize(cwd)),
-                layout,
-                open_file: Some(resolved),
-                line,
-                col,
-                diff_left: None,
-                diff_right: None,
-                wait_id: None,
-            });
-        } else {
-            st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
-                file_path: resolved,
-                line,
-                col,
-                preview: Some(false),
-                view: None,
-                focus: Some(true),
-                wait_id: None,
-            }));
+    if let Some(url) = deep_link {
+        if let Ok(req) = ctl_ipc::parse_deep_link(&url) {
+            match req {
+                ctl_ipc::CtlRequest::Open {
+                    path,
+                    line,
+                    col,
+                    layout: l,
+                    profile,
+                    new_window,
+                    cwd: req_cwd,
+                    ..
+                } => {
+                    let norm_path = resolve_cli_path(&path, &base_cwd);
+                    let is_dir = paths::native(&norm_path).is_dir();
+                    if is_dir {
+                        if !new_window && profile.is_none() {
+                            if let Some(w) = find_window_by_workspace(app, &st, &norm_path) {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                                if let Some(layout_val) = l {
+                                    let _ = app.emit_to(w.label(), "integration:set-layout", &layout_val);
+                                }
+                                return;
+                            }
+                        }
+                        st.hub.emit(UiAction::NewWindow {
+                            profile_id: profile,
+                            cwd: Some(norm_path),
+                            layout: l,
+                            open_file: None,
+                            line: None,
+                            col: None,
+                            diff_left: None,
+                            diff_right: None,
+                            wait_id: None,
+                        });
+                    } else if new_window || profile.is_some() {
+                        let win_cwd = req_cwd
+                            .map(|c| resolve_cli_path(&c, &base_cwd))
+                            .or_else(|| existing_dir_parent(&norm_path));
+                        st.hub.emit(UiAction::NewWindow {
+                            profile_id: profile,
+                            cwd: win_cwd,
+                            layout: l,
+                            open_file: Some(norm_path),
+                            line,
+                            col,
+                            diff_left: None,
+                            diff_right: None,
+                            wait_id: None,
+                        });
+                    } else {
+                        if let Some(layout_val) = l {
+                            st.hub.emit(UiAction::SetLayout { layout: layout_val });
+                        }
+                        st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                            file_path: norm_path,
+                            line,
+                            col,
+                            preview: Some(false),
+                            view: None,
+                            focus: Some(true),
+                            wait_id: None,
+                        }));
+                    }
+                }
+                ctl_ipc::CtlRequest::Diff {
+                    left,
+                    right,
+                    title,
+                    ..
+                } => {
+                    emit_async_diff(
+                        st.hub.clone(),
+                        resolve_cli_path(&left, &base_cwd),
+                        resolve_cli_path(&right, &base_cwd),
+                        title,
+                    );
+                }
+                ctl_ipc::CtlRequest::Focus { workspace } => {
+                    st.hub.emit(UiAction::Focus { workspace });
+                }
+                ctl_ipc::CtlRequest::DeepLink { .. } => {}
+            }
         }
         return;
     }
 
-    if new_win || profile_id.is_some() || layout.is_some() {
+    if let Some((left, right)) = diff_pair {
+        if let Some(l) = layout {
+            st.hub.emit(UiAction::SetLayout { layout: l });
+        }
+        emit_async_diff(st.hub.clone(), left, right, diff_title);
+        return;
+    }
+
+    if !targets.is_empty() {
+        let mut folders: Vec<String> = Vec::new();
+        let mut files: Vec<(String, Option<u32>, Option<u32>)> = Vec::new();
+        for t in targets {
+            let (resolved, line, col) = resolve_cli_location(&t, &base_cwd);
+            if resolved.is_empty() {
+                continue;
+            }
+            if paths::native(&resolved).is_dir() {
+                folders.push(resolved);
+            } else {
+                files.push((resolved, line, col));
+            }
+        }
+
+        if let Some(folder) = folders.first().cloned() {
+            if !new_win && profile_id.is_none() {
+                if let Some(w) = find_window_by_workspace(app, &st, &folder) {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                    if let Some(ref l) = layout {
+                        let _ = app.emit_to(w.label(), "integration:set-layout", l);
+                    }
+                    for (fp, line, col) in files {
+                        st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                            file_path: fp,
+                            line,
+                            col,
+                            preview: Some(false),
+                            view: None,
+                            focus: Some(true),
+                            wait_id: None,
+                        }));
+                    }
+                    return;
+                }
+            }
+            let first_file = files.first().cloned();
+            st.hub.emit(UiAction::NewWindow {
+                profile_id,
+                cwd: Some(folder),
+                layout,
+                open_file: first_file.as_ref().map(|(p, _, _)| p.clone()),
+                line: first_file.as_ref().and_then(|(_, l, _)| *l),
+                col: first_file.as_ref().and_then(|(_, _, c)| *c),
+                diff_left: None,
+                diff_right: None,
+                wait_id: None,
+            });
+            for (fp, line, col) in files.into_iter().skip(1) {
+                st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                    file_path: fp,
+                    line,
+                    col,
+                    preview: Some(false),
+                    view: None,
+                    focus: Some(true),
+                    wait_id: None,
+                }));
+            }
+            return;
+        }
+
+        if !files.is_empty() {
+            if new_win || profile_id.is_some() {
+                let first = files[0].clone();
+                let win_cwd = existing_dir_parent(&first.0).or_else(|| Some(normalize(cwd)));
+                st.hub.emit(UiAction::NewWindow {
+                    profile_id,
+                    cwd: win_cwd,
+                    layout,
+                    open_file: Some(first.0),
+                    line: first.1,
+                    col: first.2,
+                    diff_left: None,
+                    diff_right: None,
+                    wait_id: None,
+                });
+                for (fp, line, col) in files.into_iter().skip(1) {
+                    st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                        file_path: fp,
+                        line,
+                        col,
+                        preview: Some(false),
+                        view: None,
+                        focus: Some(true),
+                        wait_id: None,
+                    }));
+                }
+            } else {
+                if let Some(l) = layout {
+                    st.hub.emit(UiAction::SetLayout { layout: l });
+                }
+                for (fp, line, col) in files {
+                    st.hub.emit(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                        file_path: fp,
+                        line,
+                        col,
+                        preview: Some(false),
+                        view: None,
+                        focus: Some(true),
+                        wait_id: None,
+                    }));
+                }
+            }
+            return;
+        }
+    }
+
+    if new_win || profile_id.is_some() {
         st.hub.emit(UiAction::NewWindow {
             profile_id,
             cwd: Some(normalize(cwd)),
@@ -2166,6 +2574,13 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
             diff_right: None,
             wait_id: None,
         });
+    } else if let Some(l) = layout {
+        st.hub.emit(UiAction::SetLayout { layout: l });
+        if let Some(w) = focused_or_any_window(app) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
     } else if let Some(w) = focused_or_any_window(app) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -2221,6 +2636,14 @@ fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::p
 
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Intercept `--elevated-pty <spec-file>` BEFORE Tauri or single-instance init so
+    // the elevated broker stays completely headless and exits when its ConPTY ends.
+    if let Some(pos) = args.iter().position(|a| a == "--elevated-pty") {
+        let spec_path = args.get(pos + 1).map(String::as_str).unwrap_or("");
+        let code = elevated_pty::run_broker(spec_path);
+        std::process::exit(code);
+    }
+
     if args.iter().any(|a| a == "--unintegrate") {
         let exe_dir = std::env::current_exe()
             .ok()
@@ -2230,12 +2653,36 @@ pub fn run() {
         std::process::exit(0);
     }
 
+    let base_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let launched_for_handoff = args.iter().any(|a| a == "--handoff");
     let mut boot_spec = WindowLaunchSpec {
         handoff: Some(launched_for_handoff),
         ..Default::default()
     };
     let mut initial_folder: Option<String> = None;
+    let mut extra_cold_actions: Vec<UiAction> = Vec::new();
+
+    let push_cold_file = |file_path: String,
+                              line: Option<u32>,
+                              col: Option<u32>,
+                              boot: &mut WindowLaunchSpec,
+                              extra: &mut Vec<UiAction>| {
+        if boot.open_file.is_none() {
+            boot.open_file = Some(file_path);
+            boot.line = line;
+            boot.col = col;
+        } else {
+            extra.push(UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+                file_path,
+                line,
+                col,
+                preview: Some(false),
+                view: None,
+                focus: Some(true),
+                wait_id: None,
+            }));
+        }
+    };
 
     let mut i = 0;
     while i < args.len() {
@@ -2244,39 +2691,179 @@ pub fn run() {
                 boot_spec.profile_id = Some(args[i + 1].clone());
                 i += 2;
             }
+            s if s.starts_with("--profile=") => {
+                boot_spec.profile_id = Some(s["--profile=".len()..].to_string());
+                i += 1;
+            }
             "--layout" if i + 1 < args.len() => {
-                boot_spec.layout = Some(args[i + 1].clone());
+                let l = &args[i + 1];
+                if ctl_ipc::is_valid_layout(l) {
+                    boot_spec.layout = Some(l.clone());
+                }
                 i += 2;
+            }
+            s if s.starts_with("--layout=") => {
+                let l = &s["--layout=".len()..];
+                if ctl_ipc::is_valid_layout(l) {
+                    boot_spec.layout = Some(l.to_string());
+                }
+                i += 1;
             }
             "--open" if i + 1 < args.len() => {
-                let cleaned = clean_cli_path_arg(&args[i + 1]);
-                let (p, l, c) = ctl_ipc::parse_file_location(&cleaned);
-                boot_spec.open_file = Some(normalize(&p));
-                boot_spec.line = l;
-                boot_spec.col = c;
+                let (resolved, l, c) = resolve_cli_location(&args[i + 1], &base_cwd);
+                if !resolved.is_empty() {
+                    if paths::native(&resolved).is_dir() && initial_folder.is_none() {
+                        initial_folder = Some(resolved.clone());
+                        boot_spec.cwd = Some(resolved);
+                    } else {
+                        push_cold_file(resolved, l, c, &mut boot_spec, &mut extra_cold_actions);
+                    }
+                }
                 i += 2;
             }
+            s if s.starts_with("--open=") => {
+                let (resolved, l, c) = resolve_cli_location(&s["--open=".len()..], &base_cwd);
+                if !resolved.is_empty() {
+                    if paths::native(&resolved).is_dir() && initial_folder.is_none() {
+                        initial_folder = Some(resolved.clone());
+                        boot_spec.cwd = Some(resolved);
+                    } else {
+                        push_cold_file(resolved, l, c, &mut boot_spec, &mut extra_cold_actions);
+                    }
+                }
+                i += 1;
+            }
             "--diff" if i + 2 < args.len() => {
-                boot_spec.diff_left = Some(normalize(&clean_cli_path_arg(&args[i + 1])));
-                boot_spec.diff_right = Some(normalize(&clean_cli_path_arg(&args[i + 2])));
+                boot_spec.diff_left = Some(resolve_cli_path(&args[i + 1], &base_cwd));
+                boot_spec.diff_right = Some(resolve_cli_path(&args[i + 2], &base_cwd));
                 i += 3;
             }
+            "--url" if i + 1 < args.len() => {
+                if let Ok(req) = ctl_ipc::parse_deep_link(&args[i + 1]) {
+                    match req {
+                        ctl_ipc::CtlRequest::Open {
+                            path,
+                            line,
+                            col,
+                            layout,
+                            profile,
+                            cwd,
+                            ..
+                        } => {
+                            if let Some(l) = layout {
+                                boot_spec.layout = Some(l);
+                            }
+                            if let Some(p) = profile {
+                                boot_spec.profile_id = Some(p);
+                            }
+                            if let Some(c) = cwd {
+                                let norm_c = resolve_cli_path(&c, &base_cwd);
+                                if paths::native(&norm_c).is_dir() && initial_folder.is_none() {
+                                    initial_folder = Some(norm_c.clone());
+                                    boot_spec.cwd = Some(norm_c);
+                                }
+                            }
+                            let norm_p = resolve_cli_path(&path, &base_cwd);
+                            if paths::native(&norm_p).is_dir() {
+                                initial_folder = Some(norm_p.clone());
+                                boot_spec.cwd = Some(norm_p);
+                            } else if !norm_p.is_empty() {
+                                push_cold_file(norm_p, line, col, &mut boot_spec, &mut extra_cold_actions);
+                            }
+                        }
+                        ctl_ipc::CtlRequest::Diff { left, right, .. } => {
+                            boot_spec.diff_left = Some(resolve_cli_path(&left, &base_cwd));
+                            boot_spec.diff_right = Some(resolve_cli_path(&right, &base_cwd));
+                        }
+                        ctl_ipc::CtlRequest::Focus { workspace } => {
+                            if let Some(ws) = workspace {
+                                let norm_ws = resolve_cli_path(&ws, &base_cwd);
+                                if paths::native(&norm_ws).is_dir() {
+                                    initial_folder = Some(norm_ws.clone());
+                                    boot_spec.cwd = Some(norm_ws);
+                                }
+                            }
+                        }
+                        ctl_ipc::CtlRequest::DeepLink { .. } => {}
+                    }
+                }
+                i += 2;
+            }
+            a if a.starts_with("byndery://") => {
+                if let Ok(req) = ctl_ipc::parse_deep_link(a) {
+                    match req {
+                        ctl_ipc::CtlRequest::Open {
+                            path,
+                            line,
+                            col,
+                            layout,
+                            profile,
+                            cwd,
+                            ..
+                        } => {
+                            if let Some(l) = layout {
+                                boot_spec.layout = Some(l);
+                            }
+                            if let Some(p) = profile {
+                                boot_spec.profile_id = Some(p);
+                            }
+                            if let Some(c) = cwd {
+                                let norm_c = resolve_cli_path(&c, &base_cwd);
+                                if paths::native(&norm_c).is_dir() && initial_folder.is_none() {
+                                    initial_folder = Some(norm_c.clone());
+                                    boot_spec.cwd = Some(norm_c);
+                                }
+                            }
+                            let norm_p = resolve_cli_path(&path, &base_cwd);
+                            if paths::native(&norm_p).is_dir() {
+                                initial_folder = Some(norm_p.clone());
+                                boot_spec.cwd = Some(norm_p);
+                            } else if !norm_p.is_empty() {
+                                push_cold_file(norm_p, line, col, &mut boot_spec, &mut extra_cold_actions);
+                            }
+                        }
+                        ctl_ipc::CtlRequest::Diff { left, right, .. } => {
+                            boot_spec.diff_left = Some(resolve_cli_path(&left, &base_cwd));
+                            boot_spec.diff_right = Some(resolve_cli_path(&right, &base_cwd));
+                        }
+                        ctl_ipc::CtlRequest::Focus { workspace } => {
+                            if let Some(ws) = workspace {
+                                let norm_ws = resolve_cli_path(&ws, &base_cwd);
+                                if paths::native(&norm_ws).is_dir() {
+                                    initial_folder = Some(norm_ws.clone());
+                                    boot_spec.cwd = Some(norm_ws);
+                                }
+                            }
+                        }
+                        ctl_ipc::CtlRequest::DeepLink { .. } => {}
+                    }
+                }
+                i += 1;
+            }
             a if !a.starts_with('-') => {
-                let cleaned = clean_cli_path_arg(a);
-                if paths::native(&cleaned).is_dir() && initial_folder.is_none() {
-                    initial_folder = Some(normalize(&cleaned));
-                    boot_spec.cwd = initial_folder.clone();
-                } else if boot_spec.open_file.is_none() {
-                    let (p, l, c) = ctl_ipc::parse_file_location(&cleaned);
-                    if paths::native(&p).is_file() {
-                        boot_spec.open_file = Some(normalize(&p));
-                        boot_spec.line = l;
-                        boot_spec.col = c;
+                let (resolved, l, c) = resolve_cli_location(a, &base_cwd);
+                if !resolved.is_empty() {
+                    if paths::native(&resolved).is_dir() && initial_folder.is_none() {
+                        initial_folder = Some(resolved.clone());
+                        boot_spec.cwd = Some(resolved);
+                    } else {
+                        // Allow opening both existing and non-existent file paths.
+                        push_cold_file(resolved, l, c, &mut boot_spec, &mut extra_cold_actions);
                     }
                 }
                 i += 1;
             }
             _ => i += 1,
+        }
+    }
+
+    // If launching with a file and no explicit folder argument, root the workspace at the file's parent dir.
+    if initial_folder.is_none() {
+        if let Some(ref open_file) = boot_spec.open_file {
+            if let Some(parent) = existing_dir_parent(open_file) {
+                initial_folder = Some(parent.clone());
+                boot_spec.cwd = Some(parent);
+            }
         }
     }
 
@@ -2408,7 +2995,8 @@ pub fn run() {
                 waiting_handoffs: Mutex::new(HashMap::new()),
                 main_handoff_claimed: Mutex::new(false),
                 ready_windows: Mutex::new(HashSet::new()),
-                queued_actions: Mutex::new(Vec::new()),
+                force_close_windows: Mutex::new(HashSet::new()),
+                queued_actions: Mutex::new(extra_cold_actions),
                 window_waits: Mutex::new(HashMap::new()),
                 window_diffs: Mutex::new(HashMap::new()),
                 window_profiles: Mutex::new(HashMap::new()),
@@ -2477,6 +3065,7 @@ pub fn run() {
             win_minimize,
             win_toggle_maximize,
             win_close,
+            win_force_close,
             win_new,
             win_ready,
             win_background,
@@ -2502,6 +3091,9 @@ pub fn run() {
             fs_export_file,
             fs_stat,
             fs_watch,
+            fs_unwatch,
+            fs_watch_file,
+            fs_unwatch_file,
             fs_drives,
             fs_find,
             fs_rename,
@@ -2603,12 +3195,12 @@ fn is_allowed_asset_ext(ext: &str) -> bool {
     matches!(
         ext,
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "avif"
-            | "ttf" | "otf" | "woff" | "woff2"
+            | "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2"
     )
 }
 
 fn is_font_ext(ext: &str) -> bool {
-    matches!(ext, "ttf" | "otf" | "woff" | "woff2")
+    matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
 }
 
 fn path_ext_lower(p: &std::path::Path) -> String {
@@ -2616,6 +3208,41 @@ fn path_ext_lower(p: &std::path::Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+/// Returns true iff `p` is a valid WSL UNC path (`//wsl.localhost/<distro>/...` or `//wsl$/<distro>/...`).
+fn is_wsl_unc_path_str(p: &str) -> bool {
+    let norm = p.replace('\\', "/");
+    let canonical = if norm.len() >= 8 && norm[..8].eq_ignore_ascii_case("//?/UNC/") {
+        format!("//{}", &norm[8..])
+    } else if let Some(rest) = norm.strip_prefix('/') {
+        if rest.starts_with("//") {
+            rest.to_string()
+        } else {
+            norm
+        }
+    } else {
+        norm
+    };
+    let lower = canonical.to_ascii_lowercase();
+    for prefix in ["//wsl.localhost/", "//wsl$/"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if let Some(slash) = rest.find('/') {
+                if slash > 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_verbatim_drive_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix(r"\\?\") else {
+        return false;
+    };
+    let b = rest.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
 fn is_unc_path_str(p: &str) -> bool {
@@ -2628,43 +3255,86 @@ fn is_unc_path_str(p: &str) -> bool {
         || p.starts_with(r"\\?\unc\")
 }
 
-fn has_forbidden_components(p: &std::path::Path) -> bool {
+fn is_wsl_root_match(candidate_wsl: &str, allowed_roots: &[std::path::PathBuf], allowed_exact: &[std::path::PathBuf]) -> bool {
+    let norm_cand = normalize(candidate_wsl).to_ascii_lowercase();
+    let in_roots = allowed_roots.iter().any(|r| {
+        let nr = paths::normalize_path(r).to_ascii_lowercase();
+        is_wsl_unc_path_str(&nr)
+            && (norm_cand == nr || norm_cand.starts_with(&format!("{nr}/")))
+    });
+    if in_roots {
+        return true;
+    }
+    allowed_exact.iter().any(|e| {
+        let ne = paths::normalize_path(e).to_ascii_lowercase();
+        is_wsl_unc_path_str(&ne) && norm_cand == ne
+    })
+}
+
+fn has_forbidden_components(p: &std::path::Path, allow_wsl_unc: bool) -> bool {
     for c in p.components() {
         match c {
             std::path::Component::ParentDir => return true,
             #[cfg(windows)]
             std::path::Component::Prefix(pre) => {
                 use std::path::Prefix;
-                if matches!(
-                    pre.kind(),
-                    Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)
-                ) {
-                    return true;
+                match pre.kind() {
+                    Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) => {
+                        let s = server.to_string_lossy();
+                        let is_wsl = s.eq_ignore_ascii_case("wsl.localhost")
+                            || s.eq_ignore_ascii_case("wsl$");
+                        if !(allow_wsl_unc && is_wsl) {
+                            return true;
+                        }
+                    }
+                    Prefix::DeviceNS(..) => return true,
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
+    #[cfg(not(windows))]
+    let _ = allow_wsl_unc;
     false
 }
 
 /// Validates and canonicalizes a `byndery-file://` URI path, rejecting NUL bytes,
-/// `..` traversal, Windows UNC paths, disallowed extensions (on both raw and canonical
-/// paths), and files outside `allowed_roots` / `allowed_exact_files`.
+/// `..` traversal, arbitrary Windows UNC paths (while allowing explicit WSL UNC
+/// workspace roots `//wsl.localhost/...` / `//wsl$/...` when inside `allowed_roots`),
+/// disallowed extensions (on both raw and canonical paths), and files outside
+/// `allowed_roots` / `allowed_exact_files`.
 fn resolve_scoped_file_path(
     raw_uri_path: &str,
     allowed_roots: &[std::path::PathBuf],
     allowed_exact_files: &[std::path::PathBuf],
 ) -> Result<(std::path::PathBuf, String), u16> {
     let mut p = percent_decode(raw_uri_path);
-    if p.is_empty() || p.contains('\0') || is_unc_path_str(&p) {
+    if p.is_empty() || p.contains('\0') {
+        return Err(403);
+    }
+    let wsl_unc = is_wsl_unc_path_str(&p);
+    if is_unc_path_str(&p) && !wsl_unc {
         return Err(403);
     }
     let pb = p.as_bytes();
     if pb.len() >= 3 && pb[0] == b'/' && pb[1].is_ascii_alphabetic() && pb[2] == b':' {
         p.remove(0);
     }
-    if is_unc_path_str(&p) || p.split(['/', '\\']).any(|seg| seg == "..") {
+    if wsl_unc {
+        // Normalize `///wsl.localhost/...` or `/\\wsl.localhost\...` to `//wsl.localhost/...`.
+        let norm_wsl = normalize(p.trim_start_matches('/'));
+        p = if norm_wsl.starts_with("//") {
+            norm_wsl
+        } else {
+            format!("//{norm_wsl}")
+        };
+        // Reject WSL UNC paths BEFORE touching the filesystem unless explicitly in an allowed WSL root.
+        if !is_wsl_root_match(&p, allowed_roots, allowed_exact_files) {
+            return Err(403);
+        }
+    }
+    if (!wsl_unc && is_unc_path_str(&p)) || p.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(403);
     }
     let raw_ext = p
@@ -2677,12 +3347,17 @@ fn resolve_scoped_file_path(
     }
 
     let native_path = paths::native(&p);
-    if has_forbidden_components(&native_path) {
+    if has_forbidden_components(&native_path, wsl_unc) {
         return Err(403);
     }
 
     let canon = std::fs::canonicalize(&native_path).map_err(|_| 404u16)?;
-    if has_forbidden_components(&canon) || is_unc_path_str(&canon.to_string_lossy()) {
+    let canon_str = canon.to_string_lossy();
+    let canon_is_wsl = is_wsl_unc_path_str(&canon_str);
+    let canon_is_local_verbatim = is_verbatim_drive_path(&canon_str);
+    if has_forbidden_components(&canon, wsl_unc)
+        || (is_unc_path_str(&canon_str) && !canon_is_local_verbatim && !(wsl_unc && canon_is_wsl))
+    {
         return Err(403);
     }
     if !canon.is_file() {
@@ -2746,6 +3421,7 @@ fn mime_for_ext(ext: &str) -> &'static str {
         "avif" => "image/avif",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
+        "ttc" | "otc" => "font/collection",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         _ => "application/octet-stream",
@@ -2859,10 +3535,26 @@ mod tests {
         assert!(affects_os_integration(&[]));
         assert!(affects_os_integration(&["integrations".into()]));
         assert!(affects_os_integration(&["integrations".into(), "explorerMenu".into()]));
+        assert!(affects_os_integration(&["integrations".into(), "explorerFileMenu".into()]));
         assert!(affects_os_integration(&["integrations".into(), "gitBashForApps".into()]));
         assert!(affects_os_integration(&["integrations".into(), "toolsOnPath".into()]));
         assert!(!affects_os_integration(&["integrations".into(), "mcpServer".into()]));
         assert!(!affects_os_integration(&["general".into(), "theme".into()]));
+
+        assert!(is_wsl_unc_path_str("//wsl.localhost/Ubuntu/home/me/img.png"));
+        assert!(is_wsl_unc_path_str(r"\\wsl$\Debian\repo\pic.png"));
+        assert!(is_wsl_unc_path_str(r"\\?\UNC\wsl.localhost\Ubuntu\home\pic.png"));
+        assert!(!is_wsl_unc_path_str("//server/share/img.png"));
+        assert!(!is_wsl_unc_path_str("//wsl.localhost/"));
+        assert!(is_font_ext("ttc"));
+        assert!(is_font_ext("otc"));
+        assert_eq!(mime_for_ext("ttc"), "font/collection");
+
+        // WSL UNC outside allowed_roots must still be rejected with 403 before touching FS.
+        assert_eq!(
+            resolve_scoped_file_path("//wsl.localhost/Ubuntu/home/pic.png", &[], &[]).unwrap_err(),
+            403
+        );
 
         assert!(!is_window_translucent(&json!({ "window": { "material": "solid", "opacity": 1.0 } })));
         assert!(is_window_translucent(&json!({ "window": { "material": "mica", "opacity": 1.0 } })));

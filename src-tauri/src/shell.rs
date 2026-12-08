@@ -604,6 +604,7 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
             });
         }
         let cmd = Path::new(&root).join("System32").join("cmd.exe");
+        let has_clink = find_clink_pack(dirs).is_some();
         out.push(Detected {
             id: "cmd".into(),
             name: "Command Prompt".into(),
@@ -611,7 +612,7 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
             accent: default_accent_for_kind("cmd", "cmd").into(),
             shell_kind: "cmd".into(),
             spec: cmd_spec(dirs, &cmd.to_string_lossy()),
-            pack_id: None,
+            pack_id: has_clink.then(|| "clink".into()),
         });
     } else {
         let login = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());

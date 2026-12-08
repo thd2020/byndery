@@ -15,6 +15,31 @@ $Global:__BynderyLoaded = $true
 $Global:__BynderyRunning = $false
 $Global:__BynderyEsc = [char]0x1b
 $Global:__BynderyBel = [char]0x07
+
+$__bynderyStyle = if ($env:BYNDERY_PROMPT_STYLE) { $env:BYNDERY_PROMPT_STYLE } else { 'auto' }
+if ($__bynderyStyle -notin @('none', 'keep', 'off', '0')) {
+    $__bynderyHasCustom = $function:prompt -and ($function:prompt.ToString() -match 'starship|oh-my-posh|Invoke-Starship')
+    $__bynderyStarship = $null
+    if ($__bynderyStyle -eq 'starship') {
+        if ($env:BYNDERY_STARSHIP -and (Test-Path -LiteralPath $env:BYNDERY_STARSHIP -PathType Leaf)) {
+            $__bynderyStarship = $env:BYNDERY_STARSHIP
+        } else {
+            $__cmd = Get-Command starship -ErrorAction SilentlyContinue
+            if ($__cmd) { $__bynderyStarship = $__cmd.Source }
+        }
+    } elseif ($__bynderyStyle -eq 'auto' -and -not $__bynderyHasCustom) {
+        if ($env:BYNDERY_STARSHIP -and (Test-Path -LiteralPath $env:BYNDERY_STARSHIP -PathType Leaf)) {
+            $__bynderyStarship = $env:BYNDERY_STARSHIP
+        }
+    }
+    if ($__bynderyStarship) {
+        try {
+            $__init = & $__bynderyStarship init powershell --print-full-init | Out-String
+            if ($__init) { Invoke-Expression $__init }
+        } catch {}
+    }
+}
+
 $Global:__BynderyPrompt = $function:prompt
 
 # Escaped the way VS Code's 633;E is: backslash doubled, ; and control characters as \xNN.

@@ -47,6 +47,14 @@ export interface PackManifest {
   healthCheck?: string[]
 }
 
+export interface PackInstalledItem {
+  kind: 'profile' | 'bin' | 'font' | 'prompt' | 'plugin' | 'theme' | 'file'
+  label: string
+  detail?: string
+  path?: string
+  active?: boolean
+}
+
 export interface PackStatus {
   manifest: PackManifest
   supported: boolean
@@ -56,6 +64,10 @@ export interface PackStatus {
   healthy: boolean
   missing: string[]
   installPath: string | null
+  installedAt?: number | null
+  installedSizeBytes?: number | null
+  downloadSizeBytes?: number | null
+  installedItems?: PackInstalledItem[]
   /** For MSYS2 pack: extra pacman packages added by the user that repair preserves. */
   extraPackages?: string[]
 }

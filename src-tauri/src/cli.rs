@@ -298,11 +298,16 @@ fn parse_args(args: &[String], cwd: &Path) -> Result<CliAction, String> {
     }
 
     if let Some(target) = open_target {
-        let (raw_path, line, col) = parse_file_location(&target);
-        if wait && raw_path.trim().is_empty() {
-            return Err("--wait requires a file path or --diff <left> <right> target.".to_string());
-        }
-        let abs_path = resolve_against_cwd(&raw_path, cwd);
+        let literal_abs = resolve_against_cwd(&target, cwd);
+        let (abs_path, line, col) = if Path::new(&literal_abs).is_file() || Path::new(&literal_abs).is_dir() {
+            (literal_abs, None, None)
+        } else {
+            let (raw_path, line, col) = parse_file_location(&target);
+            if wait && raw_path.trim().is_empty() {
+                return Err("--wait requires a file path or --diff <left> <right> target.".to_string());
+            }
+            (resolve_against_cwd(&raw_path, cwd), line, col)
+        };
         return Ok(CliAction::Control {
             request: CtlRequest::Open {
                 path: abs_path,
@@ -378,8 +383,14 @@ fn is_windows_abs(p: &str) -> bool {
 }
 
 fn resolve_against_cwd(path: &str, cwd: &Path) -> String {
-    if path.is_empty() || Path::new(path).is_absolute() || is_windows_abs(path) {
+    if path.is_empty() || Path::new(path).is_absolute() || is_windows_abs(path) || path.starts_with('/') {
         return path.to_string();
+    }
+    let cwd_s = cwd.to_string_lossy();
+    if cwd_s.starts_with('/') && !cwd_s.contains('\\') {
+        let base = cwd_s.trim_end_matches('/');
+        let rel = path.trim_start_matches("./");
+        return format!("{base}/{rel}");
     }
     cwd.join(path).to_string_lossy().into_owned()
 }
@@ -398,20 +409,41 @@ fn current_uid() -> u32 {
 }
 
 #[cfg(windows)]
+fn pipe_user_segment(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "user".to_string();
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in trimmed.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    if prefix.is_empty() {
+        format!("u-{hash:016x}")
+    } else {
+        format!("{prefix}-{hash:016x}")
+    }
+}
+
+#[cfg(windows)]
 fn sanitized_user() -> String {
     let raw = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_default();
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if clean.is_empty() {
-        "user".to_string()
-    } else {
-        clean
-    }
+    pipe_user_segment(&raw)
 }
 
 #[cfg(unix)]
@@ -454,6 +486,17 @@ fn mcp_discovery_path() -> PathBuf {
 fn sibling_gui_binary() -> PathBuf {
     let bin_name = if cfg!(windows) { "byndery.exe" } else { "byndery" };
     if let Ok(exe) = std::env::current_exe() {
+        // Avoid `std::fs::canonicalize` on Windows so we never introduce a `\\?\` verbatim prefix.
+        #[cfg(windows)]
+        let resolved = {
+            let s = exe.to_string_lossy();
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                PathBuf::from(stripped)
+            } else {
+                exe
+            }
+        };
+        #[cfg(not(windows))]
         let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
         if let Some(dir) = resolved.parent() {
             let candidate = dir.join(bin_name);
@@ -526,19 +569,33 @@ async fn run_control_request(request: CtlRequest, wait: bool) -> Result<(), Stri
 
     #[cfg(windows)]
     {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_PIPE_BUSY: i32 = 231;
+
         let pipe = control_pipe_name();
         let stream = match connect_ctl_once(&pipe).await {
             Ok(s) => s,
             Err(first_err) => {
+                if first_err.raw_os_error() == Some(ERROR_ACCESS_DENIED) {
+                    return Err(format!(
+                        "Access denied connecting to byndery control pipe '{pipe}' (is byndery running under another account?)."
+                    ));
+                }
                 // ERROR_PIPE_BUSY (231) means GUI is already running; otherwise spawn it.
-                if first_err.raw_os_error() != Some(231) {
+                if first_err.raw_os_error() != Some(ERROR_PIPE_BUSY) {
                     spawn_gui_detached()?;
                 }
                 let deadline = Instant::now() + CONNECT_RETRY_TIMEOUT;
                 loop {
                     tokio::time::sleep(CONNECT_RETRY_INTERVAL).await;
-                    if let Ok(s) = connect_ctl_once(&pipe).await {
-                        break s;
+                    match connect_ctl_once(&pipe).await {
+                        Ok(s) => break s,
+                        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                            return Err(format!(
+                                "Access denied connecting to byndery control pipe '{pipe}'."
+                            ));
+                        }
+                        Err(_) => {}
                     }
                     if Instant::now() >= deadline {
                         return Err(format!(

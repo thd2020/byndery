@@ -121,10 +121,12 @@ impl FrameReader {
     }
 
     /// Convenience wrapper over [`Self::try_push`] that returns an empty vector on frame-limit error.
+    #[allow(dead_code)]
     pub fn push(&mut self, chunk: &[u8]) -> Vec<(u8, Vec<u8>)> {
         self.try_push(chunk).unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn is_err(&self) -> bool {
         self.failed
     }
@@ -138,8 +140,25 @@ pub mod server {
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use tokio::sync::mpsc;
 
+    fn current_windows_username() -> String {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn GetUserNameW(lp_buffer: *mut u16, pcb_buffer: *mut u32) -> i32;
+        }
+        let mut buf = [0u16; 257];
+        let mut len: u32 = buf.len() as u32;
+        let ok = unsafe { GetUserNameW(buf.as_mut_ptr(), &mut len) };
+        if ok != 0 && len > 1 {
+            let s = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        std::env::var("USERNAME").unwrap_or_default()
+    }
+
     fn pipe_name() -> String {
-        let user = std::env::var("USERNAME").unwrap_or_default();
+        let user = current_windows_username();
         format!(r"\\.\pipe\byndery-handoff-{user}")
     }
 
@@ -171,7 +190,10 @@ pub mod server {
         tauri::async_runtime::spawn(async move {
             loop {
                 // Only one byndery process can own the pipe; others retry if it exits.
-                let server = match ServerOptions::new().first_pipe_instance(true).create(pipe_name())
+                let server = match ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create(pipe_name())
                 {
                     Ok(s) => s,
                     Err(_) => {
@@ -194,7 +216,10 @@ pub mod server {
                 return;
             }
             let conn = server;
-            server = match ServerOptions::new().create(pipe_name()) {
+            server = match ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(pipe_name())
+            {
                 Ok(s) => s,
                 Err(_) => return,
             };
@@ -297,8 +322,7 @@ pub mod server {
             }
         }
 
-        loop {
-            let Ok(n) = rd.read(&mut buf).await else { break };
+        while let Ok(n) = rd.read(&mut buf).await {
             if n == 0 {
                 break;
             }

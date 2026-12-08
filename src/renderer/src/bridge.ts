@@ -3,9 +3,17 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { readImage, readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { message, open, save } from '@tauri-apps/plugin-dialog'
 import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
-import type { Bridge, WindowBootInfo } from '../../shared/api'
+import type { Bridge, MenuItem, WindowBootInfo } from '../../shared/api'
 import { capOutput, outputAllowed, redact, shouldRemember } from '../../shared/history'
 import type { PackProgressEvent } from '../../shared/packs'
+
+type CustomMenuRenderer = (items: MenuItem[], anchor?: { x: number; y: number }) => Promise<string | null>
+
+let customMenuRenderer: CustomMenuRenderer | null = null
+
+export function setCustomMenuRenderer(fn: CustomMenuRenderer | null): void {
+  customMenuRenderer = fn
+}
 
 declare global {
   interface Window {
@@ -31,7 +39,24 @@ function toUint8(payload: unknown): Uint8Array {
 
 function createTauriBridge(): Bridge {
   const me = getCurrentWebviewWindow()
-  const on = <T>(event: string, cb: (payload: T) => void): void => void me.listen<T>(event, (e) => cb(e.payload))
+  const listen = <T>(event: string, cb: (payload: T) => void): (() => void) => {
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void me.listen<T>(event, (e) => {
+      if (!cancelled) cb(e.payload)
+    }).then((u) => {
+      if (cancelled) u()
+      else unlisten = u
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+      unlisten = null
+    }
+  }
+  const on = <T>(event: string, cb: (payload: T) => void): void => {
+    void listen<T>(event, cb)
+  }
 
   // Links open in the user's browser or mail client, never inside the app.
   window.open = ((url?: string | URL) => {
@@ -40,13 +65,19 @@ function createTauriBridge(): Bridge {
     return null
   }) as typeof window.open
 
+  const sys: WindowBootInfo = { ...boot.sys, windowsBuild: boot.sys.windowsBuild ?? undefined }
+  on<string>('win:profile-changed', (profileId) => {
+    if (profileId) sys.profileId = profileId
+  })
+
   return {
     platform: boot.platform,
-    sys: { ...boot.sys, windowsBuild: boot.sys.windowsBuild ?? undefined },
+    sys,
     win: {
       minimize: () => void invoke('win_minimize'),
       toggleMaximize: () => void invoke('win_toggle_maximize'),
       close: () => void invoke('win_close'),
+      forceClose: () => void invoke('win_force_close'),
       newWindow: (spec) => invoke('win_new', { spec: spec ?? {} }),
       setTitleBarColors: (bg, fg) =>
         void invoke('win_background', { color: bg, fg, translucent: bg === 'transparent' }),
@@ -57,6 +88,7 @@ function createTauriBridge(): Bridge {
       requestAttention: (critical) => void invoke('win_request_attention', { critical: !!critical }),
       onMaximized: (cb) => on<boolean>('win:maximized', cb),
       onFocusChange: (cb) => on<boolean>('win:focus', cb),
+      onCloseRequested: (cb) => listen<void>('win:close-requested', () => cb()),
       onDragDrop: (cb) => {
         void me.onDragDropEvent((ev) => {
           const p = ev.payload
@@ -88,17 +120,20 @@ function createTauriBridge(): Bridge {
       }
     },
     term: {
-      create: (cwd, cols, rows, profile, onData) => {
+      create: (cwd, cols, rows, profile, onData, opts) => {
         const ch = new Channel<ArrayBuffer | Uint8Array | number[]>()
         ch.onmessage = (chunk) => onData(toUint8(chunk))
-        return invoke('term_create', { args: { cwd, cols, rows, profile }, onData: ch })
+        return invoke('term_create', {
+          args: { cwd, cols, rows, profile, elevated: opts?.elevated ?? false },
+          onData: ch
+        })
       },
       write: (id, data) => void invoke('term_write', { id, data }),
       ack: (id, n) => void invoke('term_ack', { id, n }),
       resize: (id, cols, rows, pixelWidth, pixelHeight) =>
         void invoke('term_resize', { id, cols, rows, pixelWidth: pixelWidth ?? 0, pixelHeight: pixelHeight ?? 0 }),
       kill: (id) => void invoke('term_kill', { id }),
-      onExit: (cb) => on<[number, number]>('term:exit', ([id, code]) => cb(id, code)),
+      onExit: (cb) => listen<[number, number]>('term:exit', ([id, code]) => cb(id, code)),
       attach: (id, cols, rows, onData) => {
         const ch = new Channel<ArrayBuffer | Uint8Array | number[]>()
         ch.onmessage = (chunk) => onData(toUint8(chunk))
@@ -122,9 +157,15 @@ function createTauriBridge(): Bridge {
       },
       stat: (path) => invoke('fs_stat', { path }),
       watch: (root) => invoke('fs_watch', { root }),
+      unwatch: () => invoke('fs_unwatch'),
+      watchFile: (path) => invoke('fs_watch_file', { path }),
+      unwatchFile: (path) => invoke('fs_unwatch_file', { path }),
       onChange: (cb) => on('fs:change', cb),
       reveal: (p) => void revealItemInDir(native(p)),
-      openExternal: (p) => void openPath(native(p)),
+      openExternal: (p) => {
+        if (/^(?:https?|mailto):/i.test(p)) void openUrl(p)
+        else void openPath(native(p))
+      },
       drives: () => invoke('fs_drives'),
       find: (root) => invoke('fs_find', { root }),
       rename: (from, to) => invoke('fs_rename', { from, to }),
@@ -248,7 +289,10 @@ function createTauriBridge(): Bridge {
       const rooted = path.startsWith('/') ? path : '/' + path
       return boot.platform === 'win32' ? `http://byndery-file.localhost${rooted}` : `byndery-file://localhost${rooted}`
     },
-    menu: (items) => invoke('menu_popup', { items }),
+    menu: (items, anchor) => {
+      if (customMenuRenderer) return customMenuRenderer(items, anchor)
+      return invoke('menu_popup', { items })
+    },
     confirm: async (text, detail, buttons) => {
       const [first, second = 'Cancel', third] = buttons
       const choice = await message(detail ? `${text}\n\n${detail}` : text, {
@@ -269,7 +313,16 @@ function createTauriBridge(): Bridge {
 // Browser preview fallback (active only when running Vite directly outside Tauri).
 import { createBrowserPreviewBridge } from './preview-bridge'
 
-export const api: Bridge = isTauri ? createTauriBridge() : createBrowserPreviewBridge()
+const rawApi: Bridge = isTauri ? createTauriBridge() : createBrowserPreviewBridge()
+if (!isTauri) {
+  const fallbackMenu = rawApi.menu.bind(rawApi)
+  rawApi.menu = (items, anchor) => {
+    if (customMenuRenderer) return customMenuRenderer(items, anchor)
+    return fallbackMenu(items, anchor)
+  }
+}
+
+export const api: Bridge = rawApi
 
 /** Picks a folder via native dialog without overwriting the persisted workspace state. */
 export async function pickFolder(): Promise<string | null> {

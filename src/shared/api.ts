@@ -14,6 +14,7 @@ export interface TermInfo {
   profileName: string
   cwd: string
   integrated: boolean
+  elevated?: boolean
   msys?: MsysMounts
   wsl?: string
   title?: string
@@ -74,8 +75,14 @@ export interface IntegrationStatus {
   ctlSocket: string | null
   detectedIdes: DetectedIde[]
   explorerMenu: boolean
+  explorerFileMenu?: boolean
+  explorerScope?: 'machine' | 'user' | 'none'
+  appPaths?: boolean
+  cliOnPath?: boolean
+  toolsOnPath?: boolean
   gitBashForApps: boolean
   gitBashPath: string | null
+  bash?: string | null
 }
 
 export interface McpSnippet {
@@ -174,6 +181,7 @@ export interface WindowBootInfo {
   windowsBuild?: number
   home: string
   handoff: boolean
+  isElevated?: boolean
   /** Locked shell profile ID for this window (rigorously one shell per window). */
   profileId?: string
   layout?: LayoutMode
@@ -197,6 +205,7 @@ export interface Bridge {
     minimize(): void
     toggleMaximize(): void
     close(): void
+    forceClose(): void
     newWindow(spec?: WindowLaunchSpec): Promise<void>
     setTitleBarColors(bg: string, fg: string): void
     setTheme(theme: 'system' | 'light' | 'dark'): void
@@ -206,6 +215,7 @@ export interface Bridge {
     requestAttention(critical?: boolean): void
     onMaximized(cb: (max: boolean) => void): void
     onFocusChange(cb: (focused: boolean) => void): void
+    onCloseRequested(cb: () => void): () => void
     onDragDrop(cb: (ev: { type: 'enter' | 'over' | 'drop' | 'leave'; paths: string[]; x: number; y: number }) => void): void
     ready(): void
   }
@@ -222,13 +232,14 @@ export interface Bridge {
       cols: number,
       rows: number,
       profile: string,
-      onData: (bytes: Uint8Array) => void
+      onData: (bytes: Uint8Array) => void,
+      opts?: { elevated?: boolean }
     ): Promise<TermInfo>
     write(id: number, data: string): void
     ack(id: number, chars: number): void
     resize(id: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): void
     kill(id: number): void
-    onExit(cb: (id: number, code: number) => void): void
+    onExit(cb: (id: number, code: number) => void): () => void
     attach(id: number, cols: number, rows: number, onData: (bytes: Uint8Array) => void): Promise<TermInfo | null>
     handoffs(): Promise<number[]>
     onHandoff(cb: (id: number) => void): void
@@ -241,6 +252,9 @@ export interface Bridge {
     exportFile(defaultPath: string, content: string): Promise<string | null>
     stat(path: string): Promise<{ dir: boolean; size: number; mtime: number } | null>
     watch(root: string): Promise<void>
+    unwatch(): Promise<void>
+    watchFile(path: string): Promise<void>
+    unwatchFile(path: string): Promise<void>
     onChange(cb: (changes: FileChange[]) => void): void
     reveal(path: string): void
     openExternal(path: string): void
@@ -325,7 +339,7 @@ export interface Bridge {
     set(enabled: boolean): Promise<DefaultTerminalState>
   }
   fileUrl(path: string): string
-  menu(items: MenuItem[]): Promise<string | null>
+  menu(items: MenuItem[], anchor?: { x: number; y: number }): Promise<string | null>
   confirm(message: string, detail: string, buttons: string[]): Promise<number>
   devtools(): void
   sys: WindowBootInfo
@@ -337,4 +351,10 @@ export interface MenuItem {
   accel?: string
   enabled?: boolean
   separator?: boolean
+  icon?: string
+  danger?: boolean
+  checked?: boolean
+  hint?: string
+  header?: boolean
+  submenu?: MenuItem[]
 }

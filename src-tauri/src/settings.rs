@@ -287,12 +287,36 @@ fn atomic_write(target: &Path, content: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    let rename_res = std::fs::rename(&tmp, target);
+    let rename_res = rename_with_retry(&tmp, target);
     if let Err(e) = rename_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     Ok(())
+}
+
+/// Atomic rename with transient AV-lock retries on Windows.
+pub(crate) fn rename_with_retry(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match std::fs::rename(tmp, target) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1) as u64));
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(tmp, target)
+    }
 }
 
 struct Inner {

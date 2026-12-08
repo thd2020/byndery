@@ -19,7 +19,8 @@ ZDOTDIR=$BYNDERY_USER_ZDOTDIR
 # Optional prompt pack: Starship or Powerlevel10k (installed via byndery Packs).
 # Skipped when the user configured their own prompt.
 () {
-  case ${BYNDERY_PROMPT_STYLE:-auto} in
+  local style=${BYNDERY_PROMPT_STYLE:-auto}
+  case $style in
     none|keep|off|0) return ;;
     starship)
       if [[ -n $BYNDERY_STARSHIP && -x $BYNDERY_STARSHIP ]]; then
@@ -32,23 +33,28 @@ ZDOTDIR=$BYNDERY_USER_ZDOTDIR
       return
       ;;
   esac
-  [[ -n $BYNDERY_P10K && -r $BYNDERY_P10K/powerlevel10k.zsh-theme ]] || return
-  case ${BYNDERY_PROMPT_STYLE:-auto} in
+  local has_user_prompt=0
+  case $style in
     rainbow|lean|p10k|on|1) ;;
     *)
-      (( $+functions[p10k] )) && return
-      (( $+functions[starship_precmd] || $+functions[_omp_precmd] )) && return
-      [[ -n $ZSH_THEME && $ZSH_THEME != robbyrussell ]] && return
-      [[ -n $__byndery_user_zshrc && $PROMPT != $__byndery_prompt_before ]] && return
+      (( $+functions[p10k] )) && has_user_prompt=1
+      (( $+functions[starship_precmd] || $+functions[_omp_precmd] )) && has_user_prompt=1
+      [[ -n $ZSH_THEME && $ZSH_THEME != robbyrussell ]] && has_user_prompt=1
+      [[ -n $__byndery_user_zshrc && $PROMPT != $__byndery_prompt_before ]] && has_user_prompt=1
       ;;
   esac
-  source $BYNDERY_P10K/powerlevel10k.zsh-theme
-  if [[ -r $BYNDERY_USER_ZDOTDIR/.p10k.zsh ]]; then
-    source $BYNDERY_USER_ZDOTDIR/.p10k.zsh
-  elif [[ ${BYNDERY_PROMPT_STYLE:-rainbow} == lean ]]; then
-    source $BYNDERY_ZDOTDIR/p10k.zsh
-  else
-    source $BYNDERY_ZDOTDIR/p10k-rainbow.zsh
+  (( has_user_prompt )) && return
+  if [[ -n $BYNDERY_P10K && -r $BYNDERY_P10K/powerlevel10k.zsh-theme ]]; then
+    source $BYNDERY_P10K/powerlevel10k.zsh-theme
+    if [[ -r $BYNDERY_USER_ZDOTDIR/.p10k.zsh ]]; then
+      source $BYNDERY_USER_ZDOTDIR/.p10k.zsh
+    elif [[ $style == lean ]]; then
+      source $BYNDERY_ZDOTDIR/p10k.zsh
+    else
+      source $BYNDERY_ZDOTDIR/p10k-rainbow.zsh
+    fi
+  elif [[ $style == auto && -n $BYNDERY_STARSHIP && -x $BYNDERY_STARSHIP ]]; then
+    eval "$("$BYNDERY_STARSHIP" init zsh)"
   fi
 }
 unset __byndery_prompt_before __byndery_user_zshrc

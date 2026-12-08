@@ -76,7 +76,31 @@ if [ -z "$__byndery_loaded" ]; then
     printf '\e]133;C\a'
   }
 
-  [ -r "${BASH_SOURCE[0]%/*}/prompt.sh" ] && . "${BASH_SOURCE[0]%/*}/prompt.sh"
+  __byndery_starship_on=0
+  case "${BYNDERY_PROMPT_STYLE:-auto}" in
+    none|keep|off|0) ;;
+    starship)
+      if [ -n "$BYNDERY_STARSHIP" ] && [ -x "$BYNDERY_STARSHIP" ]; then
+        eval "$("$BYNDERY_STARSHIP" init bash)" && __byndery_starship_on=1
+      elif command -v starship >/dev/null 2>&1; then
+        eval "$(starship init bash)" && __byndery_starship_on=1
+      fi
+      ;;
+    auto|'')
+      case "${PROMPT_COMMAND[*]}" in
+        *starship*|*_omp_*|*__vsc_*|*_p9k*) ;;
+        *)
+          if [ -n "$BYNDERY_STARSHIP" ] && [ -x "$BYNDERY_STARSHIP" ]; then
+            eval "$("$BYNDERY_STARSHIP" init bash)" && __byndery_starship_on=1
+          fi
+          ;;
+      esac
+      ;;
+  esac
+
+  if [ "$__byndery_starship_on" = 0 ] && [ -r "${BASH_SOURCE[0]%/*}/prompt.sh" ]; then
+    . "${BASH_SOURCE[0]%/*}/prompt.sh"
+  fi
   __byndery_tail=__byndery_wrap_ps1
   [ -n "$__byndery_theme_on" ] && __byndery_tail="__byndery_theme; __byndery_wrap_ps1"
 
