@@ -335,8 +335,9 @@
   ${EndIf}
 
   ; 7. Compatibility with legacy 0.0.1 updater (`/S --force-run`).
+  ${GetParameters} $InstallerArgs
   ClearErrors
-  ${GetOptions} $CMDLINE "--force-run" $0
+  ${GetOptions} $InstallerArgs "--force-run" $0
   ${IfNot} ${Errors}
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}

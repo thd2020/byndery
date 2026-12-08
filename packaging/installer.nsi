@@ -94,6 +94,7 @@ ${StrRep}
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
 Var NoShortcutMode ; /NS
+Var InstallerArgs  ; Command-line arguments with argv[0] stripped via GetParameters
 
 ; Start menu folder picked in the start menu page,
 ; also used by the uninstaller to find the shortcut to delete
@@ -335,6 +336,7 @@ FunctionEnd
 ; -----------------------------------------------------------------------------
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
+; Non-empty default satisfies NSIS warning 6040 for pages\reinstall.nsh's legacy fallback under /WX
 LangString choowHowToInstall 0 "Choose how you want to install ${PRODUCTNAME}."
 {{/each}}
 !insertmacro MUI_RESERVEFILE_LANGDLL
@@ -355,20 +357,22 @@ Function .onInit
   StrCpy $DefaultTermProbed 0
   StrCpy $OptionsPathValid 1
 
+  ${GetParameters} $InstallerArgs
+
   ClearErrors
-  ${GetOptions} $CMDLINE "/P" $0
+  ${GetOptions} $InstallerArgs "/P" $0
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/NS" $0
+  ${GetOptions} $InstallerArgs "/NS" $0
   ${IfNot} ${Errors}
     StrCpy $NoShortcutMode 1
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/UPDATE" $0
+  ${GetOptions} $InstallerArgs "/UPDATE" $0
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
@@ -417,31 +421,31 @@ Function .onInit
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/NOFOLDERMENU" $0
+  ${GetOptions} $InstallerArgs "/NOFOLDERMENU" $0
   ${IfNot} ${Errors}
     StrCpy $OptExplorerFolder 0
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/NOFILEMENU" $0
+  ${GetOptions} $InstallerArgs "/NOFILEMENU" $0
   ${IfNot} ${Errors}
     StrCpy $OptExplorerFile 0
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/NOCLIPATH" $0
+  ${GetOptions} $InstallerArgs "/NOCLIPATH" $0
   ${IfNot} ${Errors}
     StrCpy $OptAddCliPath 0
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/ADDCLI" $0
+  ${GetOptions} $InstallerArgs "/ADDCLI" $0
   ${IfNot} ${Errors}
     StrCpy $OptAddCliPath 1
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/DEFAULTTERM" $0
+  ${GetOptions} $InstallerArgs "/DEFAULTTERM" $0
   ${IfNot} ${Errors}
     StrCpy $OptDefaultTerm 1
   ${EndIf}
@@ -1087,12 +1091,13 @@ Var LaunchArgs
 Function .onInstSuccess
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
+    ${GetParameters} $InstallerArgs
     ClearErrors
-    ${GetOptions} $CMDLINE "/R" $LaunchArgs
+    ${GetOptions} $InstallerArgs "/R" $LaunchArgs
     ${IfNot} ${Errors}
       StrCpy $LaunchArgs ""
       ClearErrors
-      ${GetOptions} $CMDLINE "/ARGS" $LaunchArgs
+      ${GetOptions} $InstallerArgs "/ARGS" $LaunchArgs
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$LaunchArgs"
     ${EndIf}
   ${EndIf}
@@ -1115,20 +1120,22 @@ Function un.onInit
 
   !insertmacro MUI_UNGETLANGUAGE
 
+  ${un.GetParameters} $InstallerArgs
+
   ClearErrors
-  ${GetOptions} $CMDLINE "/P" $0
+  ${GetOptions} $InstallerArgs "/P" $0
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/UPDATE" $0
+  ${GetOptions} $InstallerArgs "/UPDATE" $0
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
 
   ClearErrors
-  ${GetOptions} $CMDLINE "/DELETEAPPDATA" $0
+  ${GetOptions} $InstallerArgs "/DELETEAPPDATA" $0
   ${IfNot} ${Errors}
     StrCpy $DeleteAppDataCheckboxState 1
   ${EndIf}
