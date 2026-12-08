@@ -444,6 +444,7 @@ mod tests {
         };
 
         run_git(&["init"]);
+        run_git(&["config", "core.autocrlf", "false"]);
         run_git(&["config", "user.email", "test@byndery.local"]);
         run_git(&["config", "user.name", "Byndery Test"]);
 

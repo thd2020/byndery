@@ -1521,7 +1521,7 @@ mod tests {
         let own_lock = lock_dir.join(format!("{}.lock", server.port()));
         let updated: Value =
             serde_json::from_str(&std::fs::read_to_string(&own_lock).unwrap()).unwrap();
-        assert_eq!(updated["workspaceFolders"], json!(["/repo/b"]));
+        assert_eq!(updated["workspaceFolders"], json!([format_lock_workspace("/repo/b")]));
 
         drop(ws);
         server.shutdown();
