@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-12-08
+
+Windows installer modernization, system-wide Explorer shortcuts, in-place Administrator terminal tabs, modern themed context menus, and Optional Packs / workspace polish.
+
+- **Per-machine Windows NSIS installer & elevated updater:** Switched Windows Setup to per-machine (`C:\Program Files\byndery`) with a modernized Install Location & Options wizard (eliminating the legacy `SHAutoComplete` / `Filesl` path-edit bug), custom branded sidebar and header artwork, clean migration from legacy per-user installs (`%LOCALAPPDATA%\Programs\byndery` and `%LOCALAPPDATA%\byndery`) preserving user settings and packs, proper CLI option parsing via `GetParameters`, and elevated `ShellExecuteW` auto-updates.
+- **Windows Explorer & system shortcuts:** Added machine-wide "Open in byndery" for folders, folder backgrounds, and drives, "Open with byndery" for files, Windows "Open with" app registration, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol handler, and optional Machine `PATH` registration for `byndery-cli`.
+- **In-place Administrator terminal tabs:** Added elevated terminal tabs inside standard windows via `Alt+Shift+T`, the tab bar shield button, profile popover, and right-click menus—backed by a Windows UAC ConPTY broker (and Unix `sudo`), distinguished by an amber Admin badge and accent bar.
+- **Modern custom context menus & `Ctrl+Shift+C` path copy:** Replaced native Win32 popup menus with modern themed custom context menus and added consistent `Ctrl+Shift+C` path copying across the File Tree, Editor, Terminal, and Path Bar.
+- **Optional Packs & workspace refinements:** Overhauled Settings → Optional Packs to display verified installed items, install path (`Open Folder` / `Copy Path`), disk size, and direct "Use it now" actions, alongside Settings Studio, Integrations Hub, Terminal, Diff, and Markdown WYSIWYG refinements.
+
 ## [0.1.0] - 2026-12-04
 
 Commercial overhaul across terminal architecture, settings, IDE/agent integration, optional packs, and Markdown editing.

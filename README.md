@@ -10,6 +10,12 @@ The name comes from a bindery, the workshop where loose sheets are sewn into one
 
 ## Recent changes
 
+- **2026-12-08.** Windows installer, system integration, in-place admin tabs, and UX polish:
+  - **Per-machine Windows installer & elevated updater.** Windows Setup now installs per-machine to `C:\Program Files\byndery` with Administrator permissions, a redesigned Install Location & Options wizard (replacing the legacy `SHAutoComplete` directory edit box that caused partial-edit / `Filesl` path corruption), custom branded artwork, clean migration from legacy per-user installs (`%LOCALAPPDATA%\Programs\byndery` and `%LOCALAPPDATA%\byndery`) while preserving user settings and packs, and elevated `ShellExecuteW` auto-updates.
+  - **Windows Explorer & system shortcuts.** Registers "Open in byndery" for folders, folder backgrounds, and drives, "Open with byndery" for files, Windows "Open with" app support, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol links, and optional Machine `PATH` for `byndery-cli`.
+  - **In-place Administrator terminal tabs.** Open elevated tabs directly inside your normal window via `Alt+Shift+T`, the tab bar shield button, the profile popover, or right-click menus—powered by a Windows UAC ConPTY broker (and `sudo` on macOS/Linux) with an amber Admin badge and accent bar.
+  - **Modern context menus & everywhere path copy.** Replaced native Win32 popup menus with modern themed custom context menus (with icons, shortcut labels, and keyboard navigation) and added window-wide `Ctrl+Shift+C` path copying across the File Tree, Editor, Terminal, and Path Bar.
+  - **Optional Packs & workspace refinements.** Overhauled Settings → Optional Packs to show verified installed items, install folders (`Open Folder` / `Copy Path`), disk size, and direct "Use it now" actions, alongside Settings Studio, Terminal, Diff, and Markdown WYSIWYG refinements.
 - **2026-12-04.** 0.1.0 overhauls byndery across six areas:
   - **One shell per window.** Prompt-level shell blending and the Commands router are gone. Each window is bound to one shell profile (with its own theme, background, accent and path dialect); choosing another profile opens a dedicated window in the same folder.
   - **Native terminal replacement.** PTY output streams over binary Tauri channels instead of JSON events, all backend I/O runs asynchronously off the UI thread, and terminals gain binary-tree split panes, floating regex search (`Ctrl+F`), ligatures, OSC 0/2/7/8/9;4/9;9/52/99/133/633/777 support, DECSET 1004 focus reporting, native OS drag-and-drop paths, and native Mica/Tabbed/Acrylic/Vibrancy window materials.
@@ -53,6 +59,8 @@ On Windows 11 22H2 and later, byndery can be the system default terminal: consol
 | `Ctrl+P` | Go to a file; `>` for commands, `:` for a line, or paste an absolute path |
 | `F1` or `Ctrl+Shift+P` | Commands |
 | `Ctrl+T` | New terminal tab in this window's shell; in the editor, a new file |
+| `Alt+Shift+T` | New Administrator / elevated terminal tab inside the current window |
+| `Ctrl+Shift+C` | Copy active path (Tree selection, Editor file, Terminal folder, or Workspace root) |
 | `Ctrl+W` | Close the focused terminal pane/tab or the focused editor tab |
 | `Ctrl+Shift+N` | Open a new window |
 | `Alt+Shift+=` / `Alt+Shift+-` | Split active terminal pane horizontally or vertically |

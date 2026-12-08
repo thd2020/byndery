@@ -1,5 +1,7 @@
 # Installers and updates
 
+2026-12-08: Windows NSIS Setup now installs per-machine into `C:\Program Files\byndery` with Administrator permissions, a modernized Install Location & Options wizard (eliminating the legacy `SHAutoComplete` / `Filesl` edit box bug) with branded sidebar and header artwork, clean migration from earlier per-user installs (`%LOCALAPPDATA%\Programs\byndery` and `%LOCALAPPDATA%\byndery`) without touching user data, system-wide Explorer shortcuts ("Open in byndery" for folders/backgrounds/drives, "Open with byndery" for files, Windows "Open with" registration, `App Paths` for `Win+R` → `byndery`, `byndery://` protocol, and optional Machine `PATH` for `byndery-cli`), and elevated `ShellExecuteW` automatic updates.
+
 2026-12-04: 0.1.0 removes MSYS2 and Powerlevel10k from the core installers—reducing Windows x64 installer size dramatically—and ships them as optional SHA-256-verified packs under Settings → Optional Packs (`npm run packs:build` produces standalone pack archives). Core installers now also include the lightweight `byndery-cli` console binary for `$EDITOR --wait`, `--diff`, and `byndery-cli mcp`. Windows Default Terminal handoffs respect strict single-shell windowing (`newWindow` or `reuseSameShell`).
 
 2026-11-13: byndery 0.0.2 moved to Tauri with installers for six desktop platform and architecture pairs, verified updates on Windows NSIS and Linux AppImage, and Windows 11 Default Terminal support.
@@ -8,7 +10,7 @@
 
 | Platform | Architecture | Package |
 |---|---|---|
-| Windows | x64, ARM64 | Per-user NSIS Setup.exe |
+| Windows | x64, ARM64 | Per-machine NSIS Setup.exe (`C:\Program Files\byndery`) |
 | macOS | Intel, Apple Silicon | DMG |
 | Linux | x64, ARM64 | AppImage, deb and rpm |
 
@@ -18,13 +20,13 @@ byndery is a Tauri app: a Rust backend with the page drawn by the system's own w
 
 Optional environments and tools install on demand into `%LOCALAPPDATA%\com.holarky.byndery\packs` (Windows) or the local data directory (macOS/Linux) from Settings → Optional Packs. Every download supports Global and China mirrors, resumable streaming progress, and mandatory SHA-256 verification before safe extraction. Packs survive app updates; for the `msys2-zsh` pack on Windows x64, Repair restores base files while keeping user-added pacman packages.
 
-Settings → Integrations & Agents manages OS links per user (undone by the uninstaller): "Open in byndery" in Explorer's context menu, `CLAUDE_CODE_GIT_BASH_PATH` pointing at your installed MSYS2 pack or Git for Windows, and optional user PATH entries for installed packs.
+Settings → Integrations & Agents manages OS integrations and per-user overrides (cleaned up by the uninstaller): Explorer "Open in byndery" (folders/backgrounds/drives) and "Open with byndery" (files), Windows "Open with" registration, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol, Machine `PATH` for `byndery-cli`, `CLAUDE_CODE_GIT_BASH_PATH` pointing at your installed MSYS2 pack or Git for Windows, and optional user PATH entries for installed packs.
 
-## Updating from 0.0.1
+## Updating from earlier per-user builds (0.0.1, 0.0.2, 0.1.0)
 
-0.0.1 was an Electron build installed in `%LOCALAPPDATA%\Programs\byndery`. Installing 0.0.2, by hand or through 0.0.1's updater, removes it and installs into `%LOCALAPPDATA%\byndery`. Settings, command history and window state stay where they were (`%APPDATA%\byndery`), and so does the default-terminal choice. The release files keep 0.0.1's names, so 0.0.1's updater finds them, and "Install now" in 0.0.1 opens the new byndery when the installer finishes.
+0.0.1 was an Electron build in `%LOCALAPPDATA%\Programs\byndery`, and earlier Tauri builds installed per-user in `%LOCALAPPDATA%\byndery`. Installing the per-machine Windows Setup removes any previous per-user copy and installs into `C:\Program Files\byndery`. Settings, command history, window state (`%APPDATA%\byndery`), optional packs (`%LOCALAPPDATA%\com.holarky.byndery\packs`), and the default-terminal choice are preserved.
 
-The Windows installer installs under the current user's profile and does not ask for administrator access. Byndery runs as `asInvoker`; PowerShell and Command Prompt inherit the same account permissions as byndery.
+The Windows installer requests Administrator access via UAC so it can install into `C:\Program Files\byndery` and register machine-wide Explorer menus, `App Paths`, `byndery://`, and optional Machine `PATH`. Normal byndery windows still run unprivileged (`asInvoker`); individual tabs can be opened as Administrator in-place via the UAC ConPTY broker (`Alt+Shift+T`).
 
 ## Default terminal on Windows
 
@@ -42,7 +44,7 @@ The Windows and macOS packages are unsigned. Windows may show SmartScreen, and m
 
 Byndery checks for updates 30 seconds after launch and every six hours after that. Automatic downloads are on by default for supported installer types. Settings → Updates can turn them off or check manually.
 
-Windows NSIS and Linux AppImage updates download in the background, verify the SHA-256 published by GitHub or the release's `.sha256` file, then install when byndery closes. The app and updater keep the current user's permissions. Linux deb and rpm packages need the system package manager to install, so byndery opens the release page instead. macOS DMGs also use the release page because the app is unsigned.
+Windows NSIS and Linux AppImage updates download in the background, verify the SHA-256 published by GitHub or the release's `.sha256` file, then install when byndery closes (or immediately via "Install now"). On Windows, the updater launches the verified per-machine NSIS installer elevated via `ShellExecuteW("runas")` so upgrades into `C:\Program Files\byndery` succeed cleanly and relaunch byndery unprivileged. Linux deb and rpm packages need the system package manager to install, so byndery opens the release page instead. macOS DMGs also use the release page because the app is unsigned.
 
 Each installer and package release includes a SHA-256 sidecar and a GitHub build attestation. The updater refuses downloads without a matching checksum.
 
