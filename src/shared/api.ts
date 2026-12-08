@@ -45,7 +45,7 @@ export interface FileChange {
 
 export interface ReadResult {
   text: string | null
-  reason?: 'binary' | 'too-large' | 'missing'
+  reason?: 'binary' | 'too-large' | 'missing' | 'permission' | 'directory' | 'error'
   size: number
   mtime: number
   bom?: boolean
@@ -339,10 +339,18 @@ export interface Bridge {
     set(enabled: boolean): Promise<DefaultTerminalState>
   }
   fileUrl(path: string): string
-  menu(items: MenuItem[], anchor?: { x: number; y: number }): Promise<string | null>
+  menu(items: MenuItem[], anchor?: MenuAnchor): Promise<string | null>
   confirm(message: string, detail: string, buttons: string[]): Promise<number>
   devtools(): void
   sys: WindowBootInfo
+}
+
+export interface MenuAnchor {
+  x: number
+  y: number
+  rect?: DOMRect
+  preferAbove?: boolean
+  align?: 'left' | 'right'
 }
 
 export interface MenuItem {

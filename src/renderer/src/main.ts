@@ -8,8 +8,7 @@ import type { DetectedIde, GitState, IntegrationStatus, SelectionSnapshot } from
 import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
-import * as bridgeMod from './bridge'
-import { api, h, isMac } from './bridge'
+import { api, h, isMac, setCustomMenuRenderer } from './bridge'
 import { anchorFromElement, popupMenu, showContextMenu, type RichMenuItem } from './context-menu'
 import { EditorArea, type OpenDiffRequest, type OpenOptions } from './editor/host'
 import { HistoryPanel } from './history-panel'
@@ -26,40 +25,10 @@ import { showToast } from './toast'
 
 // Wire our modern custom themed context menu into bridge.ts so every `api.menu(...)`
 // call across tree, editor, terminal, pathbar, statusbar, and titlebar upgrades automatically.
-const registerCustomMenu = (
-  bridgeMod as unknown as {
-    setCustomMenuRenderer?: (fn: typeof showContextMenu | null) => void
-  }
-).setCustomMenuRenderer
-if (typeof registerCustomMenu === 'function') {
-  registerCustomMenu(showContextMenu)
-} else {
-  // Pre-merge fallback before backend branch adds `setCustomMenuRenderer`.
-  ;(api as unknown as { menu: typeof showContextMenu }).menu = showContextMenu
-}
+setCustomMenuRenderer(showContextMenu)
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T
 if (isMac) document.body.classList.add('mac')
-
-// Defensive optional-API bridges for parallel workstreams (`backend` & `terminal-editor`).
-interface ExtendedWinApi {
-  onCloseRequested?: (cb: () => void) => () => void
-  forceClose?: () => void
-}
-interface ExtendedSysInfo {
-  isElevated?: boolean
-}
-interface ExtendedPackStatus extends PackStatus {
-  installedItems?: { kind: string; label: string; detail?: string; path?: string; active?: boolean }[]
-  installedSizeBytes?: number | null
-}
-interface ExtendedTerminalArea {
-  openAdmin?: (cwd?: string) => Promise<void>
-  splitAdmin?: (direction: 'horizontal' | 'vertical') => Promise<void>
-  isActiveElevated?: () => boolean
-  sendCommand?: (cmd: string) => void
-  refreshFonts?: () => void
-}
 
 function formatBytesShort(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -277,55 +246,26 @@ async function toggleSettings(): Promise<void> {
 // ============================================================================
 
 function syncAdminStatus(): void {
-  const t = terms as unknown as ExtendedTerminalArea
-  const sys = api.sys as unknown as ExtendedSysInfo
-  statusBar.setElevated(!!t.isActiveElevated?.(), !!sys.isElevated)
+  statusBar.setElevated(terms.isActiveElevated(), !!api.sys.isElevated)
 }
 
 function sendTerminalCommand(cmd: string): void {
-  const t = terms as unknown as ExtendedTerminalArea
-  if (typeof t.sendCommand === 'function') {
-    t.sendCommand(cmd)
-    terms.focus()
-    return
-  }
-  // Pre-merge fallback before terminal-editor branch adds `sendCommand`.
-  const activeId = terms.activeId
-  if (activeId != null) {
-    api.term.write(activeId, cmd + '\r')
-    terms.focus()
-  } else {
-    void terms.open(currentCwd()).then(() => {
-      const id = terms.activeId
-      if (id != null) api.term.write(id, cmd + '\r')
-      else terms.insert(cmd + '\r')
-      terms.focus()
-    })
-  }
+  terms.sendCommand(cmd)
+  terms.focus()
 }
 
 function openAdminTerminal(dir?: string): void {
   if (layoutMode === 'reader' || layoutMode === 'companion') {
     setLayout('workspace', { autoOpenTerminal: false })
   }
-  const t = terms as unknown as ExtendedTerminalArea
-  if (typeof t.openAdmin === 'function') {
-    void t.openAdmin(dir ?? currentCwd()).finally(() => syncAdminStatus())
-  } else {
-    showToast('Admin terminal is unavailable in this build', 'warn')
-  }
+  void terms.openAdmin(dir ?? currentCwd()).finally(() => syncAdminStatus())
 }
 
 function splitAdminTerminal(direction: 'horizontal' | 'vertical'): void {
   if (layoutMode === 'reader' || layoutMode === 'companion') {
     setLayout('workspace', { autoOpenTerminal: false })
   }
-  const t = terms as unknown as ExtendedTerminalArea
-  if (typeof t.splitAdmin === 'function') {
-    void t.splitAdmin(direction).finally(() => syncAdminStatus())
-  } else {
-    showToast('Admin terminal split is unavailable in this build', 'warn')
-  }
+  void terms.splitAdmin(direction).finally(() => syncAdminStatus())
 }
 
 /**
@@ -427,12 +367,10 @@ if (!isMac) {
 let closeConfirmPending = false
 
 function forceCloseWindow(): void {
-  const extWin = api.win as unknown as ExtendedWinApi
-  if (typeof extWin.forceClose === 'function') extWin.forceClose()
-  else api.win.close()
+  api.win.forceClose()
 }
 
-;(api.win as unknown as ExtendedWinApi).onCloseRequested?.(() => {
+api.win.onCloseRequested(() => {
   if (closeConfirmPending) return
   if (!state.effective.general.confirmClose) {
     forceCloseWindow()
@@ -610,7 +548,7 @@ async function openBridgeMenu(anchorEl?: HTMLElement): Promise<void> {
 
 async function openPacksMenu(anchorEl?: HTMLElement): Promise<void> {
   const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove: true, align: 'right' }) : undefined
-  const installed = lastPacks.filter((p) => p.installed) as ExtendedPackStatus[]
+  const installed = lastPacks.filter((p) => p.installed)
   const items: RichMenuItem[] = []
   if (installed.length > 0) {
     items.push({ header: true, label: `Installed Packs (${installed.length})` })
@@ -637,7 +575,8 @@ async function openPacksMenu(anchorEl?: HTMLElement): Promise<void> {
 
   const picked = await popupMenu(items, anchor)
   if (!picked) return
-  void openSettings('packs')
+  if (picked.startsWith('pack:')) void openSettings(picked)
+  else void openSettings('packs')
 }
 
 async function openLayoutMenu(anchorEl?: HTMLElement): Promise<void> {
@@ -928,6 +867,7 @@ async function setWorkspace(dir: string): Promise<void> {
   statusBar.setGit(null, 0)
   await sidebar.setRoot(root)
   if (!/^([A-Z]:)?\/$/.test(root)) void api.fs.watch(root)
+  else void api.fs.unwatch()
   void api.integrations.updateWorkspace(root).catch(() => {})
   void refreshGit()
 }
@@ -1473,9 +1413,7 @@ async function loadInstalledPackFonts(preloaded?: PackStatus[]): Promise<void> {
   }
 
   if (changed) {
-    const t = terms as unknown as ExtendedTerminalArea
-    if (typeof t.refreshFonts === 'function') t.refreshFonts()
-    else terms.applySettings()
+    terms.refreshFonts()
     editor.applySettings()
   }
 }

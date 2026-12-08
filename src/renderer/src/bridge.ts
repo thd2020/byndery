@@ -3,11 +3,11 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { readImage, readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { message, open, save } from '@tauri-apps/plugin-dialog'
 import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
-import type { Bridge, MenuItem, WindowBootInfo } from '../../shared/api'
+import type { Bridge, MenuAnchor, MenuItem, WindowBootInfo } from '../../shared/api'
 import { capOutput, outputAllowed, redact, shouldRemember } from '../../shared/history'
 import type { PackProgressEvent } from '../../shared/packs'
 
-type CustomMenuRenderer = (items: MenuItem[], anchor?: { x: number; y: number }) => Promise<string | null>
+type CustomMenuRenderer = (items: MenuItem[], anchor?: MenuAnchor) => Promise<string | null>
 
 let customMenuRenderer: CustomMenuRenderer | null = null
 

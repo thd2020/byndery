@@ -28,7 +28,7 @@ export interface EditorDocument {
   eol: '\n' | '\r\n' | '\r'
   mtime: number
   conflict?: string
-  unreadable?: 'binary' | 'too-large' | 'missing'
+  unreadable?: 'binary' | 'too-large' | 'missing' | 'permission' | 'directory' | 'error'
   /** Optional diff payload when opened in diff mode. */
   diff?: {
     tabName: string

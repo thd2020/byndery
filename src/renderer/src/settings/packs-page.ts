@@ -1,6 +1,7 @@
 import {
   PACK_KIND_LABELS,
   type MirrorProbeResult,
+  type PackInstalledItem,
   type PackKind,
   type PackManifest,
   type PackMirrorPreset,
@@ -14,33 +15,18 @@ import { showToast } from '../toast'
 
 type PackFilter = 'all' | 'installed' | PackKind
 
-export interface PackInstalledItem {
-  kind: 'profile' | 'bin' | 'font' | 'prompt' | 'plugin' | 'theme' | 'file'
-  label: string
-  detail?: string
-  path?: string
-  active?: boolean
-}
-
-export type ExtendedPackStatus = PackStatus & {
-  installedAt?: number | string | null
-  installedSizeBytes?: number | null
-  downloadSizeBytes?: number | null
-  installedItems?: PackInstalledItem[]
-}
-
 export interface PacksPageCallbacks {
   getState: () => SettingsState
   setSetting: (path: string[], value: unknown, debounceMs?: number) => void
   onPacksChanged: () => void
   onNavigate?: (pageId: string, settingPath?: string) => void
   onOpenNewWindow?: (profileId: string) => void
-  onPacksLoaded?: (packs: ExtendedPackStatus[]) => void
+  onPacksLoaded?: (packs: PackStatus[]) => void
 }
 
 interface PackCardHandle {
   el: HTMLElement
-  status: ExtendedPackStatus
+  status: PackStatus
   progressWrap: HTMLElement
   progressFill: HTMLElement
   progressLabel: HTMLElement
@@ -89,7 +75,7 @@ const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
  */
 export class PacksPage {
   readonly el = h('div', 'st-packs-page')
-  private packs: ExtendedPackStatus[] = []
+  private packs: PackStatus[] = []
   private loading = false
   private loaded = false
   private filter: PackFilter = 'all'
@@ -662,7 +648,7 @@ export class PacksPage {
     this.customSubmitBtn.disabled = true
     this.customSubmitBtn.textContent = 'Adding…'
     try {
-      const added = (await api.packs.addCustom(src)) as ExtendedPackStatus
+      const added = await api.packs.addCustom(src)
       showToast(`Added "${added.manifest.name}" to your pack catalog.`, 'success', {
         detail: 'Click Install on the card when you are ready to download and verify its files.'
       })
@@ -719,7 +705,7 @@ export class PacksPage {
       this.gridEl.replaceChildren(h('div', 'st-empty-inline', 'Loading optional packs…'))
     }
     try {
-      this.packs = (await api.packs.list()) as ExtendedPackStatus[]
+      this.packs = await api.packs.list()
       this.loaded = true
       this.syncFilterButtons()
       this.renderOverview()
@@ -807,7 +793,7 @@ export class PacksPage {
     }
   }
 
-  private createPackCard(status: ExtendedPackStatus): PackCardHandle {
+  private createPackCard(status: PackStatus): PackCardHandle {
     const m = status.manifest
     const isFresh = this.justInstalledId === m.id
     const card = h(
@@ -978,7 +964,7 @@ export class PacksPage {
     return { el: card, status, progressWrap, progressFill, progressLabel, cancelBtn, actionsWrap }
   }
 
-  private buildInstalledContentsPanel(status: ExtendedPackStatus): HTMLElement {
+  private buildInstalledContentsPanel(status: PackStatus): HTMLElement {
     const m = status.manifest
     const st = this.cb.getState()
     const items = resolveInstalledItems(status, st)
@@ -1188,7 +1174,7 @@ export class PacksPage {
   }
 
   private buildUseItNowRow(
-    status: ExtendedPackStatus,
+    status: PackStatus,
     st: SettingsState,
     items: PackInstalledItem[]
   ): HTMLElement | null {
@@ -1350,7 +1336,7 @@ export class PacksPage {
     return row.childElementCount > 0 ? row : null
   }
 
-  private populateCardActions(wrap: HTMLElement, status: ExtendedPackStatus): void {
+  private populateCardActions(wrap: HTMLElement, status: PackStatus): void {
     wrap.replaceChildren()
     const m = status.manifest
     const busy = this.activeJobs.has(m.id)
@@ -1421,9 +1407,9 @@ export class PacksPage {
         this.activeJobs.set(id, ev)
         this.updateCardProgress(id, ev)
       }
-      const nextStatus = (isRepair
+      const nextStatus = isRepair
         ? await api.packs.repair(id, onProg)
-        : await api.packs.install(id, onProg)) as ExtendedPackStatus
+        : await api.packs.install(id, onProg)
 
       this.activeJobs.delete(id)
       this.cancelling.delete(id)
@@ -1469,7 +1455,7 @@ export class PacksPage {
     }
   }
 
-  private buildPostInstallToastAction(status: ExtendedPackStatus): { label: string; run: () => void } | undefined {
+  private buildPostInstallToastAction(status: PackStatus): { label: string; run: () => void } | undefined {
     const m = status.manifest
     if (m.kind === 'font' && m.provides.fonts?.length) {
       const family = m.provides.fonts[0].family
@@ -1539,7 +1525,7 @@ export class PacksPage {
     handle.progressLabel.textContent = parts.join(' ')
   }
 
-  private async uninstallPack(status: ExtendedPackStatus): Promise<void> {
+  private async uninstallPack(status: PackStatus): Promise<void> {
     const nativeLoc = status.installPath ? toNativePath(status.installPath) : 'its pack folder'
     const res = await api.confirm(
       `Uninstall "${status.manifest.name}"?`,
@@ -1548,7 +1534,7 @@ export class PacksPage {
     )
     if (res !== 0) return
     try {
-      const updated = (await api.packs.uninstall(status.manifest.id)) as ExtendedPackStatus
+      const updated = await api.packs.uninstall(status.manifest.id)
       this.packErrors.delete(status.manifest.id)
       const idx = this.packs.findIndex((p) => p.manifest.id === status.manifest.id)
       if (idx >= 0) this.packs[idx] = updated
@@ -1561,7 +1547,7 @@ export class PacksPage {
     }
   }
 
-  private async removeCustomPack(status: ExtendedPackStatus): Promise<void> {
+  private async removeCustomPack(status: PackStatus): Promise<void> {
     const detail = status.installed
       ? `Removes this custom pack from your catalog and deletes its installed files under ${status.installPath ? toNativePath(status.installPath) : 'its pack folder'}.`
       : 'Removes this custom pack manifest from your catalog. No files are installed on disk.'
@@ -1647,7 +1633,7 @@ function toNativePath(p: string): string {
   return api.platform === 'win32' ? p.replace(/\//g, '\\') : p
 }
 
-function findPacksRootDir(installed: ExtendedPackStatus[]): string | null {
+function findPacksRootDir(installed: PackStatus[]): string | null {
   for (const p of installed) {
     if (!p.installPath) continue
     const trimmed = p.installPath.replace(/[\\/]+$/, '')
@@ -1669,7 +1655,7 @@ function isCompatibleWithCurrentOs(platformKeys: string[]): boolean {
   return platformKeys.some((k) => k.startsWith(osPrefix))
 }
 
-function estimateDownloadSize(status: ExtendedPackStatus): number {
+function estimateDownloadSize(status: PackStatus): number {
   if (typeof status.downloadSizeBytes === 'number' && status.downloadSizeBytes > 0) {
     return status.downloadSizeBytes
   }
@@ -1718,7 +1704,7 @@ function buildProvidesPreviewChips(provides?: PackManifest['provides']): string[
   return out
 }
 
-function findProfileForPack(status: ExtendedPackStatus, profiles: Profile[]): Profile | null {
+function findProfileForPack(status: PackStatus, profiles: Profile[]): Profile | null {
   const byPackId = profiles.find((p) => p.packId === status.manifest.id)
   if (byPackId) return byPackId
   const declared = status.manifest.provides.profiles ?? []
@@ -1735,7 +1721,7 @@ function findProfileForPack(status: ExtendedPackStatus, profiles: Profile[]): Pr
   return null
 }
 
-function resolveInstalledItems(status: ExtendedPackStatus, st: SettingsState): PackInstalledItem[] {
+function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInstalledItem[] {
   if (status.installedItems && status.installedItems.length > 0) {
     return status.installedItems
   }
@@ -1809,7 +1795,7 @@ function resolveInstalledItems(status: ExtendedPackStatus, st: SettingsState): P
   return items
 }
 
-function summarizeWhatWasAdded(status: ExtendedPackStatus): string {
+function summarizeWhatWasAdded(status: PackStatus): string {
   const m = status.manifest
   const parts: string[] = []
   if (m.provides.profiles?.length) {

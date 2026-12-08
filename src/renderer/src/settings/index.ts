@@ -522,8 +522,14 @@ export class SettingsSheet {
       this.restoreFocus = document.activeElement as HTMLElement | null
     }
     this.localState = this.getExternalState()
+    let targetPackId: string | null = null
     if (page) {
-      this.page = this.resolvePageId(page)
+      if (page.startsWith('pack:')) {
+        targetPackId = page.slice(5)
+        this.page = 'packs'
+      } else {
+        this.page = this.resolvePageId(page)
+      }
       this.searchQuery = ''
       this.searchInput.value = ''
       this.searchClearBtn.hidden = true
@@ -539,6 +545,7 @@ export class SettingsSheet {
     this.syncModifiedBadge()
     this.syncErrorBanner()
     this.mountPage(this.page, true)
+    if (targetPackId) this.packsPage?.focusPack(targetPackId)
     this.updateSearchView()
 
     if (!wasOpen) {

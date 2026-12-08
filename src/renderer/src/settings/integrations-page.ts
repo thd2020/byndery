@@ -4,19 +4,6 @@ import { api, h } from '../bridge'
 import { svgIcon } from '../icons'
 import { showToast } from '../toast'
 
-type ExtendedIntegrationStatus = IntegrationStatus & {
-  explorerFileMenu?: boolean
-  explorerScope?: 'machine' | 'user' | 'none'
-  appPaths?: boolean
-  cliOnPath?: boolean
-  toolsOnPath?: boolean
-  bash?: string | null
-}
-
-type ExtendedIntegrationsSettings = SettingsState['effective']['integrations'] & {
-  explorerFileMenu?: boolean
-}
-
 export interface IntegrationsPageCallbacks {
   getState: () => SettingsState
   setSetting: (path: string[], value: unknown, debounceMs?: number) => void
@@ -31,7 +18,7 @@ export interface IntegrationsPageCallbacks {
  */
 export class IntegrationsPage {
   readonly el = h('div', 'st-integrations-page')
-  private status: ExtendedIntegrationStatus | null = null
+  private status: IntegrationStatus | null = null
   private ides: DetectedIde[] = []
   private snippets: McpSnippet[] = []
   private loaded = false
@@ -76,7 +63,7 @@ export class IntegrationsPage {
   constructor(private cb: IntegrationsPageCallbacks) {
     this.build()
     api.integrations.onStatusChange((st) => {
-      this.status = st as ExtendedIntegrationStatus
+      this.status = st
       if (st.detectedIdes?.length) this.ides = st.detectedIdes
       this.syncLiveStatus()
       this.renderIdeCards()
@@ -385,7 +372,7 @@ export class IntegrationsPage {
         api.editors.detect(),
         api.integrations.snippets()
       ])
-      this.status = status as ExtendedIntegrationStatus
+      this.status = status
       this.ides = detected.length ? detected : status.detectedIdes
       this.snippets = snippets
       this.lastSnippetStatusSig = `${status.mcpServerPort ?? ''}:${status.mcpToken ?? ''}`
@@ -422,7 +409,7 @@ export class IntegrationsPage {
   }
 
   sync(state: SettingsState): void {
-    const it = state.effective.integrations as ExtendedIntegrationsSettings
+    const it = state.effective.integrations
     if (document.activeElement !== this.claudeToggle) this.claudeToggle.checked = !!it.claudeIdeBridge
     if (document.activeElement !== this.claudeFocusToggle) this.claudeFocusToggle.checked = !!it.claudeRespectFocus
     if (document.activeElement !== this.mcpToggle) this.mcpToggle.checked = !!it.mcpServer
@@ -469,7 +456,7 @@ export class IntegrationsPage {
   private syncLiveStatus(): void {
     const st = this.status
     const state = this.cb.getState()
-    const it = state.effective.integrations as ExtendedIntegrationsSettings
+    const it = state.effective.integrations
 
     // Claude Bridge live badge
     if (!it.claudeIdeBridge) {

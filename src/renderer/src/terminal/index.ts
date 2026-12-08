@@ -2,7 +2,7 @@
 // terminal workspace with floating search bar, OSC 9;4 progress ring & taskbar sync,
 // attention indicators, and profile switcher popover (new tab vs new window ↗).
 
-import type { MenuItem } from '../../../shared/api'
+import type { MenuItem, TermInfo } from '../../../shared/api'
 import type { Profile, SettingsState } from '../../../shared/settings'
 import { normalize, shellQuote, toDialect } from '../../../shared/paths'
 import { api, Emitter, h, isMac } from '../bridge'
@@ -28,7 +28,6 @@ import {
   TerminalPane,
   clearTerminalFontCache,
   evictHiddenWebglContexts,
-  type ElevatedTermInfo,
   type PaneHostCallbacks,
   type PaneNotification,
   type PaneProgress,
@@ -36,15 +35,6 @@ import {
 } from './pane'
 import { TerminalSearchBar } from './search-bar'
 import './terminal.css'
-
-type RichMenuItem = MenuItem & {
-  icon?: string
-  danger?: boolean
-  checked?: boolean
-  hint?: string
-  header?: boolean
-  submenu?: RichMenuItem[]
-}
 
 const SHIELD_PATH =
   '<path d="M8 2.2 13.2 4.3v3.5c0 3.1-2.2 5.2-5.2 6.2-3-1-5.2-3.1-5.2-6.2V4.3L8 2.2Z"/><path d="M8 5.2v5.4M5.8 7.9h4.4"/>'
@@ -250,11 +240,10 @@ export class TerminalArea {
     document.addEventListener('pointerdown', this.onDocPointerDown, true)
     document.addEventListener('keydown', this.onDocKeyDown, true)
 
-    const maybeUnsub = api.term.onExit((id, code) => {
+    this.unsubExit = api.term.onExit((id, code) => {
       if (this.disposed) return
       this.handleProcessExit(id, code)
-    }) as unknown as (() => void) | undefined
-    if (typeof maybeUnsub === 'function') this.unsubExit = maybeUnsub
+    })
 
     this.unsubTheme = onThemeChange(() => {
       for (const tab of this.tabs) {
@@ -970,7 +959,7 @@ export class TerminalArea {
           showToast(`Could not open ${roleLabel} terminal`, 'warn', { detail: error })
         }
       },
-      onReady: (pane, info: ElevatedTermInfo | null) => {
+      onReady: (pane, info: TermInfo | null) => {
         if (this.disposed || !this.tabs.includes(tab)) return
         if (info) {
           this.byTermId.set(info.id, { tab, pane })
@@ -1348,7 +1337,7 @@ export class TerminalArea {
     const elevated = this.isTabElevated(tab)
     const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
 
-    const items: RichMenuItem[] = [
+    const items: MenuItem[] = [
       { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },
       { id: 'new-admin', label: `New ${adminLabel} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
       { id: 'dup', label: 'Duplicate Tab', icon: 'copy' },

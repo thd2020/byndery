@@ -2,27 +2,13 @@
 // Replaces native OS popups with an accessible, keyboard-navigable, submenu-capable
 // surface matching byndery's refined editorial/craft design system.
 
-import type { MenuItem } from '../../shared/api'
+import type { MenuAnchor, MenuItem } from '../../shared/api'
 import { api, h } from './bridge'
 import { hasIcon, shellIconFor, svgIcon, type IconName } from './icons'
 import { formatKey } from './keymap'
 
-export interface RichMenuItem extends MenuItem {
-  icon?: string
-  danger?: boolean
-  checked?: boolean
-  hint?: string
-  header?: boolean
-  submenu?: RichMenuItem[]
-}
-
-export interface MenuAnchor {
-  x: number
-  y: number
-  rect?: DOMRect
-  preferAbove?: boolean
-  align?: 'left' | 'right'
-}
+export type { MenuAnchor }
+export type RichMenuItem = MenuItem
 
 interface MenuEntry {
   item: RichMenuItem
@@ -740,13 +726,8 @@ export function showContextMenu(
 }
 
 /**
- * Convenience wrapper that invokes `api.menu` with rich items and optional anchor
- * while remaining type-safe before and after `backend`'s `MenuItem` extension merges.
+ * Convenience wrapper that invokes `api.menu` with rich items and optional anchor.
  */
 export function popupMenu(items: RichMenuItem[], anchor?: MenuAnchor): Promise<string | null> {
-  const fn = api.menu as unknown as (
-    menuItems: RichMenuItem[],
-    menuAnchor?: MenuAnchor
-  ) => Promise<string | null>
-  return fn(items, anchor)
+  return api.menu(items, anchor)
 }

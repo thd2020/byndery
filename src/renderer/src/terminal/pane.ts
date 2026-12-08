@@ -42,26 +42,6 @@ import { svgIcon } from '../icons'
 import { hexWithAlpha, resolveProfilePalette, terminalThemeForProfile } from '../theme'
 import { showToast } from '../toast'
 
-export type ElevatedTermInfo = TermInfo & { elevated?: boolean }
-
-type TermCreateFn = (
-  cwd: string,
-  cols: number,
-  rows: number,
-  profile: string,
-  onData: (bytes: Uint8Array) => void,
-  opts?: { elevated?: boolean }
-) => Promise<ElevatedTermInfo>
-
-type RichMenuItem = MenuItem & {
-  icon?: string
-  danger?: boolean
-  checked?: boolean
-  hint?: string
-  header?: boolean
-  submenu?: RichMenuItem[]
-}
-
 /** One id per window load; combined with the PTY id it identifies a command history session. */
 const RUN_ID = Math.random().toString(36).slice(2, 8)
 
@@ -109,7 +89,7 @@ export interface PaneHostCallbacks {
   onRestartPane: (pane: TerminalPane) => void
   onClosePane: (pane: TerminalPane) => void
   onStartFailed: (pane: TerminalPane, error: string, wasElevated: boolean) => void
-  onReady: (pane: TerminalPane, info: ElevatedTermInfo | null) => void
+  onReady: (pane: TerminalPane, info: TermInfo | null) => void
 }
 
 interface Mark {
@@ -342,11 +322,11 @@ export class TerminalPane {
   readonly el: HTMLDivElement
   readonly xterm: Terminal
   readonly searchAddon: SearchAddon
-  readonly ready: Promise<ElevatedTermInfo | null>
+  readonly ready: Promise<TermInfo | null>
   readonly requestedElevated: boolean
 
   profileId: string
-  info: ElevatedTermInfo | null = null
+  info: TermInfo | null = null
   elevated: boolean
   cwd: string
   customTitle = ''
@@ -547,11 +527,10 @@ export class TerminalPane {
     const rows = Math.max(1, this.xterm.rows || 24)
     const onData = (bytes: Uint8Array): void => this.handlePtyBytes(bytes)
 
-    const createFn = api.term.create as unknown as TermCreateFn
-    const started: Promise<ElevatedTermInfo | null> =
+    const started: Promise<TermInfo | null> =
       attachId == null
-        ? createFn(startCwd, cols, rows, this.profileId, onData, this.requestedElevated ? { elevated: true } : undefined)
-        : (api.term.attach(attachId, cols, rows, onData) as Promise<ElevatedTermInfo | null>)
+        ? api.term.create(startCwd, cols, rows, this.profileId, onData, this.requestedElevated ? { elevated: true } : undefined)
+        : api.term.attach(attachId, cols, rows, onData)
 
     this.ready = started
       .then((info) => {
@@ -1993,7 +1972,7 @@ export class TerminalPane {
     const zoomed = this.host.isZoomed()
     const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
 
-    const items: RichMenuItem[] = [
+    const items: MenuItem[] = [
       { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', icon: 'copy', enabled: hasSel },
       { id: 'paste', label: 'Paste', accel: 'CmdOrCtrl+V', icon: 'clipboard', enabled: !isExited },
       { id: 'copy-cwd', label: 'Copy Working Directory', accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!this.cwd },

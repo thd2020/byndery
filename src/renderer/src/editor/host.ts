@@ -26,15 +26,6 @@ import {
   type ModeHostContext
 } from './modes'
 
-type RichMenuItem = MenuItem & {
-  icon?: string
-  danger?: boolean
-  checked?: boolean
-  hint?: string
-  header?: boolean
-  submenu?: RichMenuItem[]
-}
-
 export interface OpenOptions {
   line?: number
   col?: number
@@ -69,7 +60,7 @@ interface EditorTab {
   prevDiskText: string | null
   reloadSeq: number
   deletedOnDisk: boolean
-  unreadableOnDisk?: 'binary' | 'too-large'
+  unreadableOnDisk?: 'binary' | 'too-large' | 'permission' | 'directory' | 'error'
   conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r' }
   externalNoticeTimer?: number
   externalNoticeVisible: boolean
@@ -764,7 +755,7 @@ export class EditorArea {
         return
       }
 
-      if (reason === 'binary' || reason === 'too-large') {
+      if (reason === 'binary' || reason === 'too-large' || reason === 'permission' || reason === 'directory' || reason === 'error') {
         if (this.isTabDirty(tab)) {
           tab.unreadableOnDisk = reason
           tab.deletedOnDisk = false
@@ -1616,11 +1607,20 @@ export class EditorArea {
       return
     }
 
-    // Priority 0b: dirty file replaced on disk by a binary or >8MB file
+    // Priority 0b: dirty file replaced on disk by an unreadable file
     if (tab.unreadableOnDisk) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
-      const kindLabel = tab.unreadableOnDisk === 'binary' ? 'a binary file' : 'larger than 8 MB'
+      const kindLabel =
+        tab.unreadableOnDisk === 'binary'
+          ? 'a binary file'
+          : tab.unreadableOnDisk === 'too-large'
+            ? 'larger than 8 MB'
+            : tab.unreadableOnDisk === 'permission'
+              ? 'unreadable (permission denied)'
+              : tab.unreadableOnDisk === 'directory'
+                ? 'a directory'
+                : 'unreadable'
       const msg = h(
         'span',
         'ed-notice-msg',
@@ -1774,19 +1774,31 @@ export class EditorArea {
     const reason = tab.doc.unreadable
     const card = h('div', 'ed-empty-card ed-unreadable-card')
 
-    const iconName = reason === 'missing' ? 'warning' : 'file'
+    const iconName = reason === 'missing' || reason === 'permission' || reason === 'error' ? 'warning' : reason === 'directory' ? 'folder' : 'file'
     const heading =
       reason === 'binary'
         ? 'Binary file'
         : reason === 'too-large'
           ? 'File exceeds 8 MB limit'
-          : 'File was removed from disk'
+          : reason === 'permission'
+            ? 'Permission denied'
+            : reason === 'directory'
+              ? 'Path is a directory'
+              : reason === 'error'
+                ? 'Could not read file'
+                : 'File was removed from disk'
     const subtitle =
       reason === 'binary'
         ? 'Open this file in its default application to view or edit it.'
         : reason === 'too-large'
           ? 'Large files are not loaded into the text editor.'
-          : 'The file is no longer at its original location.'
+          : reason === 'permission'
+            ? 'You do not have permission to read this file.'
+            : reason === 'directory'
+              ? 'Open this folder in the explorer sidebar instead.'
+              : reason === 'error'
+                ? 'An I/O error occurred while reading this file from disk.'
+                : 'The file is no longer at its original location.'
 
     card.append(
       svgIcon(iconName, 'ed-unreadable-ic'),
@@ -1830,7 +1842,7 @@ export class EditorArea {
           ? 'Reveal in File Explorer'
           : 'Show in File Manager'
 
-    const items: RichMenuItem[] = [
+    const items: MenuItem[] = [
       { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close', danger: true },
       { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1, icon: 'close', danger: true },
       { id: 'all', label: 'Close All', icon: 'trash', danger: true },
