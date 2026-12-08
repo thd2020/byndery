@@ -1,17 +1,97 @@
 import type { ITheme } from '@xterm/xterm'
-import { parseHexColor, resolveSchemePalette, type ColorScheme, type TerminalPalette } from '../../shared/schemes'
+import {
+  contrastRatio,
+  parseHexColor,
+  resolveSchemePalette,
+  type ColorScheme,
+  type TerminalPalette
+} from '../../shared/schemes'
 import type { Profile, Settings } from '../../shared/settings'
+
+const DEFAULT_DARK_ACCENT = '#2bb68b'
+const DEFAULT_LIGHT_ACCENT = '#1d9470'
+const LIGHT_SURFACE_REF = '#eae6df'
+const DARK_SURFACE_REF = '#232329'
+const TARGET_TEXT_CONTRAST = 4.6
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 let themeSetting: 'system' | 'light' | 'dark' = 'system'
+let lastAccentRaw = ''
 const listeners = new Set<() => void>()
 
 const emit = () => {
   for (const fn of listeners) fn()
 }
 
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)))
+  return `#${[clamp(r), clamp(g), clamp(b)].map((c) => c.toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * Computes a WCAG-AA (>= 4.6:1) contrast-safe text variant of `accentHex`
+ * against chrome/subtle surfaces in both light and dark modes.
+ */
+function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
+  const rgb = parseHexColor(accentHex)
+  if (!rgb) return dark ? '#4fd6ac' : '#137356'
+
+  const surface = dark ? DARK_SURFACE_REF : LIGHT_SURFACE_REF
+  const baseRatio = contrastRatio(accentHex, surface)
+  if (baseRatio != null && baseRatio >= TARGET_TEXT_CONTRAST) {
+    // Give dark-mode mint a crisp lift for small text while preserving custom colors.
+    if (dark && accentHex.toLowerCase() === DEFAULT_DARK_ACCENT) return '#4fd6ac'
+    return accentHex
+  }
+
+  const target = dark ? 255 : 0
+  let lo = 0
+  let hi = 1
+  let best = dark ? '#ffffff' : '#000000'
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2
+    const candidate = rgbToHex(
+      rgb[0] + (target - rgb[0]) * mid,
+      rgb[1] + (target - rgb[1]) * mid,
+      rgb[2] + (target - rgb[2]) * mid
+    )
+    const ratio = contrastRatio(candidate, surface) ?? 0
+    if (ratio >= TARGET_TEXT_CONTRAST) {
+      best = candidate
+      hi = mid
+    } else {
+      lo = mid
+    }
+  }
+  return best
+}
+
+function applyAccentTokens(): void {
+  const dark = isDark()
+  const root = document.documentElement
+  const raw = lastAccentRaw.trim()
+  const isDefaultAccent = !raw || raw.toLowerCase() === DEFAULT_DARK_ACCENT
+  const accent = isDefaultAccent ? (dark ? DEFAULT_DARK_ACCENT : DEFAULT_LIGHT_ACCENT) : raw
+  const rgb = parseHexColor(accent)
+
+  root.style.setProperty('--accent', accent)
+  if (rgb) {
+    root.style.setProperty('--accent-rgb', `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`)
+    root.style.setProperty('--accent-text', computeAccessibleAccentText(accent, dark))
+    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.16 : 0.12})`)
+    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.2})`)
+  } else {
+    root.style.removeProperty('--accent-rgb')
+    root.style.removeProperty('--accent-text')
+    root.style.removeProperty('--accent-soft')
+    root.style.removeProperty('--selection')
+  }
+}
+
 media.addEventListener('change', () => {
+  if (themeSetting !== 'system') return
   applyDocumentTheme()
+  applyAccentTokens()
   emit()
 })
 
@@ -38,17 +118,11 @@ export function applyDocumentTheme(): void {
 export function applyAppAppearance(settings: Settings): void {
   const prevDark = isDark()
   themeSetting = settings.general.theme
+  lastAccentRaw = settings.general.accentColor || ''
   applyDocumentTheme()
+  applyAccentTokens()
 
   const root = document.documentElement
-  const accent = settings.general.accentColor || '#2bb68b'
-  const rgb = parseHexColor(accent)
-  root.style.setProperty('--accent', accent)
-  if (rgb) {
-    root.style.setProperty('--accent-rgb', `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`)
-    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${isDark() ? 0.16 : 0.12})`)
-    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${isDark() ? 0.28 : 0.2})`)
-  }
 
   // UI typography choice (default crisp modern system sans, switchable to serif/mono/custom).
   const uiMode = settings.general.uiFont

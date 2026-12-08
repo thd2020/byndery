@@ -1,7 +1,8 @@
-import { rank } from '../../shared/fuzzy'
+import { rank, score } from '../../shared/fuzzy'
 import { h } from './bridge'
 import { fileIconFor, svgIcon, type IconName } from './icons'
 import { formatKey } from './keymap'
+import { toOsPath } from './pathbar'
 
 export interface Command {
   id: string
@@ -12,7 +13,7 @@ export interface Command {
   run: () => void
 }
 
-type Mode = 'files' | 'commands' | 'line'
+export type PaletteMode = 'files' | 'commands' | 'line'
 
 interface PaletteItem {
   label: string
@@ -32,6 +33,7 @@ interface PaletteItem {
 export class Palette {
   private items: PaletteItem[] = []
   private index = 0
+  private emptyMessage = ''
   private restoreFocus: HTMLElement | null = null
   private backdrop: HTMLDivElement | null = null
   private seq = 0
@@ -45,6 +47,7 @@ export class Palette {
       commands: () => Command[]
       openFile: (rel: string) => void
       gotoLine: (n: number) => void
+      hasActiveEditor?: () => boolean
       /** An absolute path typed or pasted in either form, C:\x or /c/x, or null. */
       absolute: (input: string) => { path: string; line?: number } | null
       openPath: (path: string, line?: number) => void
@@ -76,13 +79,17 @@ export class Palette {
       this.accept()
     })
 
-    // Mode shortcut pills if present in palette footer/header.
+    // Mode shortcut pills: support both pointer click and keyboard Enter/Space activation.
     for (const btn of el.querySelectorAll<HTMLButtonElement>('[data-palette-prefix]')) {
       btn.addEventListener('mousedown', (e) => {
+        // Keep focus steady on mouse press while still letting `click` run.
         e.preventDefault()
+      })
+      btn.addEventListener('click', () => {
         const prefix = btn.dataset.palettePrefix ?? ''
         this.input.value = prefix
         this.input.focus()
+        this.input.setSelectionRange(prefix.length, prefix.length)
         void this.refresh()
       })
     }
@@ -90,6 +97,10 @@ export class Palette {
 
   get isOpen(): boolean {
     return !this.el.hidden
+  }
+
+  get currentMode(): PaletteMode {
+    return this.mode()
   }
 
   show(prefix = ''): void {
@@ -113,7 +124,7 @@ export class Palette {
     if (restore) this.restoreFocus?.focus()
   }
 
-  private mode(): Mode {
+  private mode(): PaletteMode {
     const v = this.input.value
     if (v.startsWith('>')) return 'commands'
     if (v.startsWith(':')) return 'line'
@@ -141,30 +152,36 @@ export class Palette {
     this.syncPlaceholder()
 
     if (mode === 'line') {
-      const n = Number(v.slice(1).trim())
-      this.items =
-        Number.isInteger(n) && n > 0
-          ? [{ label: `Go to line ${n}`, icon: 'arrowRight', run: () => this.source.gotoLine(n) }]
-          : []
+      const hasEd = this.source.hasActiveEditor ? this.source.hasActiveEditor() : true
+      const rawLine = v.slice(1).trim()
+      const n = Number(rawLine)
+      if (!hasEd) {
+        this.items = []
+        this.emptyMessage = 'Open a file in the editor to jump to a line'
+      } else if (!rawLine) {
+        this.items = []
+        this.emptyMessage = 'Type a line number to jump to (e.g. :42)'
+      } else if (!Number.isInteger(n) || n <= 0) {
+        this.items = []
+        this.emptyMessage = 'Enter a positive line number'
+      } else {
+        this.items = [{ label: `Go to line ${n}`, icon: 'arrowRight', run: () => this.source.gotoLine(n) }]
+        this.emptyMessage = ''
+      }
     } else if (mode === 'commands') {
       const cmds = this.source.commands()
       const q = v.slice(1).trim()
-      const keyed = cmds.map((c, idx) => ({
-        cmd: c,
-        search: c.category ? `${c.category}: ${c.label}` : c.label,
-        uniqueKey: `${c.category ? `${c.category}: ` : ''}${c.label}\u0000${idx}`
-      }))
-      const byUnique = new Map(keyed.map((k) => [k.uniqueKey, k]))
-      const ranked = rank(
-        q,
-        keyed.map((k) => k.uniqueKey),
-        200
-      )
-      this.items = ranked.map((r) => {
-        const rec = byUnique.get(r.item)!
-        const c = rec.cmd
+      const scored: { cmd: Command; search: string; score: number; hits: number[] }[] = []
+      for (const c of cmds) {
+        const search = c.category ? `${c.category}: ${c.label}` : c.label
+        const res = score(q, search)
+        if (!res) continue
+        scored.push({ cmd: c, search, score: res.score, hits: res.hits })
+      }
+      scored.sort((a, b) => b.score - a.score || a.search.length - b.search.length)
+      this.items = scored.slice(0, 200).map(({ cmd: c, hits }) => {
         const catPrefixLen = c.category ? c.category.length + 2 : 0
-        const labelHits = r.hits
+        const labelHits = hits
           .filter((pos) => pos >= catPrefixLen && pos < catPrefixLen + c.label.length)
           .map((pos) => pos - catPrefixLen)
         return {
@@ -176,17 +193,19 @@ export class Palette {
           run: c.run
         }
       })
+      this.emptyMessage = 'No matching commands'
     } else {
       const abs = this.source.absolute(v.trim())
       if (abs) {
         this.items = [
           {
-            label: abs.path + (abs.line ? `:${abs.line}` : ''),
+            label: toOsPath(abs.path) + (abs.line ? `:${abs.line}` : ''),
             key: 'Open',
             icon: 'file',
             run: () => this.source.openPath(abs.path, abs.line)
           }
         ]
+        this.emptyMessage = ''
         this.index = 0
         this.render()
         return
@@ -205,6 +224,7 @@ export class Palette {
           run: () => this.source.openFile(r.item)
         }
       })
+      this.emptyMessage = 'No matching files'
     }
 
     this.index = 0
@@ -214,7 +234,8 @@ export class Palette {
   private render(): void {
     const frag = document.createDocumentFragment()
     if (!this.items.length) {
-      const empty = h('li', 'empty', this.mode() === 'files' ? 'No matching files' : 'No matching commands')
+      const fallback = this.mode() === 'files' ? 'No matching files' : 'No matching commands'
+      const empty = h('li', 'empty', this.emptyMessage || fallback)
       empty.setAttribute('role', 'option')
       empty.setAttribute('aria-disabled', 'true')
       frag.append(empty)
@@ -293,11 +314,16 @@ export class Palette {
     }
     if (e.key === 'Tab') {
       // Focus trap: keep Tab navigation inside the dialog.
-      const focusables = [...this.el.querySelectorAll<HTMLElement>('input, button:not([hidden]):not(:disabled)')]
+      const focusables = [...this.el.querySelectorAll<HTMLElement>('input, button:not([hidden]):not(:disabled)')].filter(
+        (el) => el.offsetParent !== null
+      )
       if (!focusables.length) return
       e.preventDefault()
       const idx = focusables.indexOf(document.activeElement as HTMLElement)
-      const next = focusables[(idx + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length]
+      const next =
+        idx < 0
+          ? focusables[0]
+          : focusables[(idx + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length]
       next.focus()
       return
     }
@@ -321,7 +347,8 @@ export class Palette {
 
   private accept(): void {
     const it = this.items[this.index]
+    if (!it) return
     this.close(false)
-    it?.run()
+    it.run()
   }
 }

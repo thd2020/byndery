@@ -4,16 +4,19 @@ import '@fontsource-variable/source-serif-4/opsz-italic.css'
 import './terminal/terminal.css'
 import './editor/editor.css'
 
-import type { DetectedIde, GitState, IntegrationStatus, MenuItem, SelectionSnapshot } from '../../shared/api'
+import type { DetectedIde, GitState, IntegrationStatus, SelectionSnapshot } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
+import * as bridgeMod from './bridge'
 import { api, h, isMac } from './bridge'
+import { anchorFromElement, popupMenu, showContextMenu, type RichMenuItem } from './context-menu'
 import { EditorArea, type OpenDiffRequest, type OpenOptions } from './editor/host'
 import { HistoryPanel } from './history-panel'
-import { shellIconFor, svgIcon, type IconName } from './icons'
-import { chordOf, focusScope, formatKey, Keymap, type Action } from './keymap'
+import { profileIconFor, svgIcon, type IconName } from './icons'
+import { chordOf, focusScope, formatKey, Keymap, normalizeChord, type Action } from './keymap'
 import { Palette, type Command } from './palette'
+import { revealInOsLabel, toOsPath } from './pathbar'
 import type { SettingsSheet } from './settings/index'
 import { Sidebar, type SidebarTab } from './sidebar'
 import { StatusBar } from './statusbar'
@@ -21,8 +24,48 @@ import { TerminalArea } from './terminal/index'
 import { applyAppAppearance, cssVar, isDark, onThemeChange } from './theme'
 import { showToast } from './toast'
 
+// Wire our modern custom themed context menu into bridge.ts so every `api.menu(...)`
+// call across tree, editor, terminal, pathbar, statusbar, and titlebar upgrades automatically.
+const registerCustomMenu = (
+  bridgeMod as unknown as {
+    setCustomMenuRenderer?: (fn: typeof showContextMenu | null) => void
+  }
+).setCustomMenuRenderer
+if (typeof registerCustomMenu === 'function') {
+  registerCustomMenu(showContextMenu)
+} else {
+  // Pre-merge fallback before backend branch adds `setCustomMenuRenderer`.
+  ;(api as unknown as { menu: typeof showContextMenu }).menu = showContextMenu
+}
+
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T
 if (isMac) document.body.classList.add('mac')
+
+// Defensive optional-API bridges for parallel workstreams (`backend` & `terminal-editor`).
+interface ExtendedWinApi {
+  onCloseRequested?: (cb: () => void) => () => void
+  forceClose?: () => void
+}
+interface ExtendedSysInfo {
+  isElevated?: boolean
+}
+interface ExtendedPackStatus extends PackStatus {
+  installedItems?: { kind: string; label: string; detail?: string; path?: string; active?: boolean }[]
+  installedSizeBytes?: number | null
+}
+interface ExtendedTerminalArea {
+  openAdmin?: (cwd?: string) => Promise<void>
+  splitAdmin?: (direction: 'horizontal' | 'vertical') => Promise<void>
+  isActiveElevated?: () => boolean
+  sendCommand?: (cmd: string) => void
+  refreshFonts?: () => void
+}
+
+function formatBytesShort(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 // ============================================================================
 // Persisted Per-Layout Preferences
@@ -95,6 +138,7 @@ let alwaysOnTop = false
 let windowFocused = true
 let filesCache: string[] | null = null
 let lastGit: GitState | null = null
+let lastPacks: PackStatus[] = []
 let integrationStatus: IntegrationStatus | null = null
 let detectedIdes: DetectedIde[] = []
 
@@ -138,14 +182,18 @@ function syncWindowTitle(): void {
 const keymap = new Keymap()
 
 const statusBar = new StatusBar($('#statusbar'), {
-  onOpenProfileMenu: () => void openProfileMenu(),
+  onOpenProfileMenu: (anchorEl) => void openProfileMenu(anchorEl, true),
+  onOpenAdminMenu: (anchorEl) => void openAdminMenu(anchorEl, true),
   onOpenChanges: () => openSidebarChanges(),
+  onOpenBridgeMenu: (anchorEl) => void openBridgeMenu(anchorEl),
+  onOpenPacksMenu: (anchorEl) => void openPacksMenu(anchorEl),
   onOpenSettings: (page) => void openSettings(page),
-  onChooseLayout: () => void openLayoutMenu()
+  onChooseLayout: (anchorEl) => void openLayoutMenu(anchorEl)
 })
 
 const sidebar = new Sidebar($('#sidebar'), {
   getDefaultIde: () => state.effective.integrations.defaultIde,
+  getCustomIdeCommand: () => state.effective.integrations.customIdeCommand,
   getConfirmDelete: () => state.effective.files.confirmDelete,
   getDetectedIdes: async () => {
     if (!detectedIdes.length) detectedIdes = await api.editors.detect().catch(() => [])
@@ -175,7 +223,9 @@ const editor = new EditorArea(
   () => state.effective
 )
 
-const historyPanel = new HistoryPanel()
+const historyPanel = new HistoryPanel({
+  getScopeChord: () => keymap.keysOf('history')[0] || 'Mod+K'
+})
 
 // Lazy-loaded Settings Studio so Terminal-only boot stays blazing fast.
 let settingsSheet: SettingsSheet | null = null
@@ -223,8 +273,102 @@ async function toggleSettings(): Promise<void> {
 }
 
 // ============================================================================
+// Admin Terminal & Command Execution Helpers
+// ============================================================================
+
+function syncAdminStatus(): void {
+  const t = terms as unknown as ExtendedTerminalArea
+  const sys = api.sys as unknown as ExtendedSysInfo
+  statusBar.setElevated(!!t.isActiveElevated?.(), !!sys.isElevated)
+}
+
+function sendTerminalCommand(cmd: string): void {
+  const t = terms as unknown as ExtendedTerminalArea
+  if (typeof t.sendCommand === 'function') {
+    t.sendCommand(cmd)
+    terms.focus()
+    return
+  }
+  // Pre-merge fallback before terminal-editor branch adds `sendCommand`.
+  const activeId = terms.activeId
+  if (activeId != null) {
+    api.term.write(activeId, cmd + '\r')
+    terms.focus()
+  } else {
+    void terms.open(currentCwd()).then(() => {
+      const id = terms.activeId
+      if (id != null) api.term.write(id, cmd + '\r')
+      else terms.insert(cmd + '\r')
+      terms.focus()
+    })
+  }
+}
+
+function openAdminTerminal(dir?: string): void {
+  if (layoutMode === 'reader' || layoutMode === 'companion') {
+    setLayout('workspace', { autoOpenTerminal: false })
+  }
+  const t = terms as unknown as ExtendedTerminalArea
+  if (typeof t.openAdmin === 'function') {
+    void t.openAdmin(dir ?? currentCwd()).finally(() => syncAdminStatus())
+  } else {
+    showToast('Admin terminal is unavailable in this build', 'warn')
+  }
+}
+
+function splitAdminTerminal(direction: 'horizontal' | 'vertical'): void {
+  if (layoutMode === 'reader' || layoutMode === 'companion') {
+    setLayout('workspace', { autoOpenTerminal: false })
+  }
+  const t = terms as unknown as ExtendedTerminalArea
+  if (typeof t.splitAdmin === 'function') {
+    void t.splitAdmin(direction).finally(() => syncAdminStatus())
+  } else {
+    showToast('Admin terminal split is unavailable in this build', 'warn')
+  }
+}
+
+/**
+ * Window-wide `Mod+Shift+C` (`copy.path`): copies the most relevant OS-native path
+ * based on active pane focus (File Tree -> Editor -> Terminal CWD -> Workspace root).
+ */
+function copyActivePath(): void {
+  const scope = focusScope()
+  let target: string | null = null
+
+  if (scope === 'tree') {
+    target = tree.selectedPath || root
+  } else if (scope === 'editor') {
+    target = editor.activePath || root
+  } else if (scope !== 'terminal' && editor.visible && editor.activePath) {
+    target = editor.activePath
+  } else {
+    target = terms.activeCwd || root
+  }
+
+  if (!target) {
+    showToast('No path available to copy', 'warn', { durationMs: 1800 })
+    return
+  }
+
+  const formatted = toOsPath(target)
+  api.clipboard.write(formatted)
+  showToast(`Copied path: ${formatted}`, 'info', { durationMs: 2200 })
+}
+
+// ============================================================================
 // Titlebar Chrome & Window Controls
 // ============================================================================
+
+function captionSvg(kind: 'maximize' | 'restore'): SVGSVGElement {
+  const t = document.createElement('template')
+  const inner =
+    kind === 'restore'
+      ? '<path d="M3.2 3.2V1.5h5.3v5.3H6.8" /><rect x="1.5" y="3.2" width="5.3" height="5.3" />'
+      : '<rect x="1.5" y="1.5" width="7" height="7" />'
+  t.innerHTML = `<svg viewBox="0 0 10 10" aria-hidden="true">${inner}</svg>`
+  return t.content.firstElementChild as SVGSVGElement
+}
 
 function isWindowTranslucent(): boolean {
   return state.effective.window.material !== 'solid' || state.effective.window.opacity < 0.99
@@ -275,9 +419,65 @@ if (!isMac) {
     const btn = $('#cap-max')
     btn.title = max ? 'Restore' : 'Maximize'
     btn.setAttribute('aria-label', max ? 'Restore' : 'Maximize')
-    btn.replaceChildren(svgIcon(max ? 'restore' : 'maximize', 'cap-ic'))
+    btn.replaceChildren(captionSvg(max ? 'restore' : 'maximize'))
   })
 }
+
+// Graceful window close confirmation when unsaved edits or running terminals exist.
+let closeConfirmPending = false
+
+function forceCloseWindow(): void {
+  const extWin = api.win as unknown as ExtendedWinApi
+  if (typeof extWin.forceClose === 'function') extWin.forceClose()
+  else api.win.close()
+}
+
+;(api.win as unknown as ExtendedWinApi).onCloseRequested?.(() => {
+  if (closeConfirmPending) return
+  if (!state.effective.general.confirmClose) {
+    forceCloseWindow()
+    return
+  }
+
+  const dirtyTabs = editor.getOpenTabs().filter((t) => t.isDirty)
+  const hasDirty = editor.hasDirty() || dirtyTabs.length > 0
+  const runningTabs = terms.listTabs().filter((t) => t.status === 'busy' || t.status === 'attention')
+  const hasRunning = terms.hasRunning() || runningTabs.length > 0
+
+  if (!hasDirty && !hasRunning) {
+    forceCloseWindow()
+    return
+  }
+
+  const lines: string[] = []
+  if (hasDirty) {
+    const names = dirtyTabs.slice(0, 5).map((t) => `• ${t.label}`)
+    const extra = dirtyTabs.length > 5 ? `\n• +${dirtyTabs.length - 5} more` : ''
+    lines.push(
+      dirtyTabs.length > 0
+        ? `Unsaved files (${dirtyTabs.length}):\n${names.join('\n')}${extra}`
+        : 'There are unsaved file changes in the editor.'
+    )
+  }
+  if (hasRunning) {
+    const count = runningTabs.length
+    lines.push(
+      count > 0
+        ? `${count} terminal ${count === 1 ? 'process is' : 'processes are'} still running.`
+        : 'A terminal process is still running.'
+    )
+  }
+
+  closeConfirmPending = true
+  void api
+    .confirm('Close window?', lines.join('\n\n'), ['Close Anyway', 'Cancel'])
+    .then((choice) => {
+      if (choice === 0) forceCloseWindow()
+    })
+    .finally(() => {
+      closeConfirmPending = false
+    })
+})
 
 function renderProfilePill(): void {
   const pill = $('#profile-pill')
@@ -292,29 +492,45 @@ function renderProfilePill(): void {
   dot.style.background = profile.accent || 'var(--accent)'
   pill.replaceChildren(
     dot,
-    svgIcon(shellIconFor(profile.shellKind), 'pill-ic'),
+    svgIcon(profileIconFor(profile), 'pill-ic'),
     h('span', 'pill-label', profile.name),
     svgIcon('chevronDown', 'pill-chev')
   )
-  pill.title = `Shell profile: ${profile.name} (locked to this window) — Click to launch another shell in a new window`
+  pill.title = `Shell profile: ${profile.name} (locked to this window) — Click for profile & pack options`
 }
 
-async function openProfileMenu(): Promise<void> {
+async function openProfileMenu(anchorEl?: HTMLElement, preferAbove = false): Promise<void> {
   const visible = state.profiles.filter((p) => !p.hidden)
-  if (!visible.length) return
-  const items: MenuItem[] = [
-    ...visible.map((p) => ({
-      id: `profile:${p.id}`,
-      label: p.id === windowProfileId ? `${p.name} (this window — new tab)` : `${p.name}  ↗`
-    })),
+  const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
+  const adminAccel = keymap.keysOf('term.newAdmin')[0]
+  const items: RichMenuItem[] = [
+    ...(visible.length
+      ? [
+          { header: true, label: 'Shell Profiles' },
+          ...visible.map<RichMenuItem>((p) => ({
+            id: `profile:${p.id}`,
+            label: p.name,
+            icon: profileIconFor(p),
+            checked: p.id === windowProfileId,
+            hint: p.id === windowProfileId ? 'New tab' : 'New window ↗'
+          })),
+          { separator: true }
+        ]
+      : []),
+    { id: 'new-admin', label: 'New Admin Terminal Tab', icon: 'shield', accel: adminAccel },
+    { id: 'new-win-same', label: `New ${currentProfile()?.name ?? 'Shell'} Window`, icon: 'windowNew', hint: '↗' },
     { separator: true },
-    { id: 'new-win-same', label: `New ${currentProfile()?.name ?? 'Shell'} Window  ↗` },
-    { id: 'manage', label: 'Manage Profiles…' }
+    { id: 'packs', label: 'Install Optional Packs…', icon: 'package' },
+    { id: 'manage', label: 'Manage Profiles…', icon: 'settings' }
   ]
-  const picked = await api.menu(items)
+  const picked = await popupMenu(items, anchor)
   if (!picked) return
   if (picked === 'manage') {
     void openSettings('profiles')
+  } else if (picked === 'packs') {
+    void openSettings('packs')
+  } else if (picked === 'new-admin') {
+    openAdminTerminal(currentCwd())
   } else if (picked === 'new-win-same') {
     void api.win.newWindow({ profileId: windowProfileId, cwd: currentCwd() })
   } else if (picked.startsWith('profile:')) {
@@ -328,14 +544,117 @@ async function openProfileMenu(): Promise<void> {
   }
 }
 
-async function openLayoutMenu(): Promise<void> {
+async function openAdminMenu(anchorEl?: HTMLElement, preferAbove = true): Promise<void> {
+  const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
+  const items: RichMenuItem[] = [
+    { header: true, label: 'Administrator Terminal' },
+    { id: 'new', label: 'New Admin Terminal Tab', icon: 'shield', accel: keymap.keysOf('term.newAdmin')[0] },
+    { id: 'split-h', label: 'Split Admin Pane Right', icon: 'splitH' },
+    { id: 'split-v', label: 'Split Admin Pane Down', icon: 'splitV' }
+  ]
+  const picked = await popupMenu(items, anchor)
+  if (picked === 'new') openAdminTerminal(currentCwd())
+  else if (picked === 'split-h') splitAdminTerminal('horizontal')
+  else if (picked === 'split-v') splitAdminTerminal('vertical')
+}
+
+async function openBridgeMenu(anchorEl?: HTMLElement): Promise<void> {
+  const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove: true, align: 'left' }) : undefined
+  const claudeOn = state.effective.integrations.claudeIdeBridge
+  const mcpOn = state.effective.integrations.mcpServer
+  const items: RichMenuItem[] = [
+    { header: true, label: 'Integrations & Agents' },
+    {
+      id: 'toggle-claude',
+      label: 'Claude IDE Bridge',
+      icon: 'plug',
+      checked: claudeOn,
+      hint: integrationStatus?.claudeBridgePort ? `:${integrationStatus.claudeBridgePort}` : 'Off'
+    },
+    {
+      id: 'toggle-mcp',
+      label: 'MCP Server',
+      icon: 'sparkle',
+      checked: mcpOn,
+      hint: integrationStatus?.mcpServerPort ? `:${integrationStatus.mcpServerPort}` : 'Off'
+    },
+    { separator: true },
+    { id: 'copy-snippet', label: 'Copy MCP Config Snippet', icon: 'copy' },
+    { id: 'settings', label: 'Open Integrations Settings…', icon: 'settings' }
+  ]
+  const picked = await popupMenu(items, anchor)
+  if (!picked) return
+  if (picked === 'toggle-claude') {
+    await api.settings.set(['integrations', 'claudeIdeBridge'], !claudeOn)
+    showToast(`Claude IDE Bridge ${!claudeOn ? 'enabled' : 'disabled'}`, 'info', { durationMs: 2000 })
+  } else if (picked === 'toggle-mcp') {
+    await api.settings.set(['integrations', 'mcpServer'], !mcpOn)
+    showToast(`MCP Server ${!mcpOn ? 'enabled' : 'disabled'}`, 'info', { durationMs: 2000 })
+  } else if (picked === 'copy-snippet') {
+    try {
+      const snippets = await api.integrations.snippets()
+      const first = snippets[0]
+      if (first?.snippet) {
+        api.clipboard.write(first.snippet)
+        showToast(`Copied ${first.label} snippet`, 'success', { durationMs: 2200 })
+      } else {
+        showToast('No MCP snippet available', 'warn', { detail: 'Enable MCP Server in Integrations settings first.' })
+      }
+    } catch (err) {
+      showToast('Could not fetch MCP snippet', 'error', { detail: String(err) })
+    }
+  } else if (picked === 'settings') {
+    void openSettings('integrations')
+  }
+}
+
+async function openPacksMenu(anchorEl?: HTMLElement): Promise<void> {
+  const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove: true, align: 'right' }) : undefined
+  const installed = lastPacks.filter((p) => p.installed) as ExtendedPackStatus[]
+  const items: RichMenuItem[] = []
+  if (installed.length > 0) {
+    items.push({ header: true, label: `Installed Packs (${installed.length})` })
+    for (const p of installed) {
+      let hint = p.installedVersion ?? p.manifest.version
+      if (!p.healthy) hint = 'Needs repair'
+      else if (p.updateAvailable) hint = 'Update'
+      else if (typeof p.installedSizeBytes === 'number' && p.installedSizeBytes > 0) {
+        hint = formatBytesShort(p.installedSizeBytes)
+      } else if (p.installedItems?.length) {
+        hint = `${p.installedItems.length} item${p.installedItems.length === 1 ? '' : 's'}`
+      }
+      items.push({
+        id: `pack:${p.manifest.id}`,
+        label: p.manifest.name,
+        icon: !p.healthy ? 'warning' : 'package',
+        checked: p.healthy,
+        hint
+      })
+    }
+    items.push({ separator: true })
+  }
+  items.push({ id: 'manage', label: 'Manage Optional Packs…', icon: 'package' })
+
+  const picked = await popupMenu(items, anchor)
+  if (!picked) return
+  void openSettings('packs')
+}
+
+async function openLayoutMenu(anchorEl?: HTMLElement): Promise<void> {
+  const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove: true, align: 'right' }) : undefined
   const modes: LayoutMode[] = ['workspace', 'terminal', 'reader', 'companion']
-  const picked = await api.menu(
-    modes.map((m) => ({
-      id: m,
-      label: `${m === layoutMode ? '● ' : '   '}${LAYOUT_BUTTON_META[m].label}`,
-      accel: keymap.keysOf(LAYOUT_BUTTON_META[m].actionId)[0]?.replace(/\bMod\b/g, 'CmdOrCtrl')
-    }))
+  const picked = await popupMenu(
+    [
+      { header: true, label: 'Layout Mode' },
+      ...modes.map<RichMenuItem>((m) => ({
+        id: m,
+        label: LAYOUT_BUTTON_META[m].label,
+        icon: LAYOUT_BUTTON_META[m].icon,
+        checked: m === layoutMode,
+        accel: keymap.keysOf(LAYOUT_BUTTON_META[m].actionId)[0]
+      }))
+    ],
+    anchor
   )
   if (picked) setLayout(picked as LayoutMode)
 }
@@ -348,7 +667,7 @@ function syncShortcutLabels(): void {
   $('#search-button').title = quickOpenKey ? `Go to file (${formatKey(quickOpenKey)})` : 'Go to file'
 
   const openFolderKey = keymap.keysOf('folder.open')[0]
-  $('#ws-button').title = `${root || 'Workspace'}${openFolderKey ? `\nOpen folder (${formatKey(openFolderKey)})` : ''}`
+  $('#ws-button').title = `${root ? toOsPath(root) : 'Workspace'}${openFolderKey ? `\nOpen folder (${formatKey(openFolderKey)})` : ''}`
 
   for (const [mode, btn] of layoutBtns) {
     const meta = LAYOUT_BUTTON_META[mode]
@@ -364,27 +683,56 @@ function syncShortcutLabels(): void {
 
   const setKey = keymap.keysOf('settings')[0]
   $('#settings-button').title = setKey ? `Settings (${formatKey(setKey)})` : 'Settings'
+
+  const upKey = keymap.keysOf('tree.up')[0]
+  $('#tree-up').title = upKey ? `Parent folder (${formatKey(upKey)})` : 'Parent folder'
 }
 
 // ============================================================================
 // 4-Mode Layout Engine & Companion Bar
 // ============================================================================
 
+function syncEditorStatusVisibility(): void {
+  const show =
+    layoutMode === 'reader' ||
+    (layoutMode === 'workspace' && editor.visible) ||
+    (layoutMode === 'companion' && companionPane === 'editor')
+  statusBar.setEditorVisible(show)
+}
+
+function clampStoredEditorWidth(desired: number): number {
+  const layoutEl = $('#layout')
+  const totalW = layoutEl.getBoundingClientRect().width
+  if (totalW <= 0) return desired
+  const sbHidden =
+    layoutMode === 'terminal' ||
+    layoutMode === 'companion' ||
+    prefs.sidebarHiddenByMode[layoutMode] === true
+  const sbW = sbHidden ? 0 : (prefs.sidebarByMode[layoutMode] ?? 256)
+  const minTermW = 220
+  const maxEditor = Math.max(260, totalW - sbW - minTermW - 4)
+  return Math.max(260, Math.min(desired, maxEditor))
+}
+
 function applyLayoutStyles(): void {
   const body = document.body
   body.dataset.layout = layoutMode
   body.dataset.companionPane = companionPane
+
+  const sbHidden = layoutMode === 'workspace' || layoutMode === 'reader' ? prefs.sidebarHiddenByMode[layoutMode] === true : false
+  body.classList.toggle('no-sidebar', sbHidden)
 
   const sbW = prefs.sidebarByMode[layoutMode]
   if (typeof sbW === 'number') body.style.setProperty('--sidebar-w', `${sbW}px`)
   else body.style.removeProperty('--sidebar-w')
 
   const edW = prefs.editorByMode[layoutMode]
-  if (typeof edW === 'number') body.style.setProperty('--editor-w', `${edW}px`)
-  else body.style.removeProperty('--editor-w')
-
-  const sbHidden = layoutMode === 'workspace' || layoutMode === 'reader' ? prefs.sidebarHiddenByMode[layoutMode] === true : false
-  body.classList.toggle('no-sidebar', sbHidden)
+  if (typeof edW === 'number') {
+    const clamped = layoutMode === 'workspace' ? Math.round(clampStoredEditorWidth(edW)) : edW
+    body.style.setProperty('--editor-w', `${clamped}px`)
+  } else {
+    body.style.removeProperty('--editor-w')
+  }
 
   $('#sidebar-toggle').setAttribute('aria-pressed', String(!sbHidden && layoutMode !== 'terminal'))
   $('#follow-button').setAttribute('aria-pressed', String(follow))
@@ -400,7 +748,7 @@ function applyLayoutStyles(): void {
   }
 
   statusBar.setLayout(layoutMode)
-  statusBar.setEditorVisible(editor.visible || layoutMode === 'reader' || (layoutMode === 'companion' && companionPane === 'editor'))
+  syncEditorStatusVisibility()
 }
 
 function setLayout(mode: LayoutMode, opts: { autoOpenTerminal?: boolean } = {}): void {
@@ -483,33 +831,67 @@ function setPinned(next: boolean, persistSetting = false): void {
   if (persistSetting) void api.settings.set(['window', 'alwaysOnTop'], next)
 }
 
-// Draggable sashes persisting per layout mode.
+// Re-clamp layout widths cleanly when window resizes so #editor never clips off-screen.
+window.addEventListener('resize', () => {
+  if (layoutMode === 'workspace' && typeof prefs.editorByMode.workspace === 'number') {
+    applyLayoutStyles()
+  }
+})
+
+// Draggable sashes persisting per layout mode, with full pointercancel/lostpointercapture cleanup.
 for (const sash of document.querySelectorAll<HTMLElement>('.sash')) {
   sash.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
     e.preventDefault()
-    sash.setPointerCapture(e.pointerId)
+    try {
+      sash.setPointerCapture(e.pointerId)
+    } catch {
+      // Capture may fail on synthetic pointer events; continue gracefully.
+    }
     sash.classList.add('dragging')
     const which = sash.dataset.sash
     const rect = $('#layout').getBoundingClientRect()
+    let ended = false
+
     const move = (ev: PointerEvent): void => {
+      if (ended) return
       if (which === 'sidebar') {
-        const w = Math.max(180, Math.min(ev.clientX - rect.left, rect.width * 0.5))
+        const reserveRight = layoutMode === 'workspace' && editor.visible ? 260 + 220 : 220
+        const maxSidebar = Math.max(180, Math.min(rect.width * 0.5, rect.width - reserveRight))
+        const w = Math.max(180, Math.min(ev.clientX - rect.left, maxSidebar))
         prefs.sidebarByMode[layoutMode] = Math.round(w)
       } else {
-        const w = Math.max(260, Math.min(rect.right - ev.clientX, rect.width - 280))
+        const sbHidden = document.body.classList.contains('no-sidebar')
+        const sidebarActualW = sbHidden ? 0 : $('#sidebar').getBoundingClientRect().width
+        const minTermW = 220
+        const maxEditor = Math.max(260, rect.width - sidebarActualW - minTermW - 4)
+        const w = Math.max(260, Math.min(rect.right - ev.clientX, maxEditor))
         prefs.editorByMode[layoutMode] = Math.round(w)
       }
       applyLayoutStyles()
     }
-    const up = (): void => {
+
+    const end = (): void => {
+      if (ended) return
+      ended = true
       sash.classList.remove('dragging')
       sash.removeEventListener('pointermove', move)
-      sash.removeEventListener('pointerup', up)
+      sash.removeEventListener('pointerup', end)
+      sash.removeEventListener('pointercancel', end)
+      sash.removeEventListener('lostpointercapture', end)
+      try {
+        if (sash.hasPointerCapture(e.pointerId)) sash.releasePointerCapture(e.pointerId)
+      } catch {
+        // Already released.
+      }
       savePrefs()
       terms.fit()
     }
+
     sash.addEventListener('pointermove', move)
-    sash.addEventListener('pointerup', up)
+    sash.addEventListener('pointerup', end)
+    sash.addEventListener('pointercancel', end)
+    sash.addEventListener('lostpointercapture', end)
   })
   sash.addEventListener('dblclick', () => {
     if (sash.dataset.sash === 'sidebar') delete prefs.sidebarByMode[layoutMode]
@@ -524,12 +906,26 @@ for (const sash of document.querySelectorAll<HTMLElement>('.sash')) {
 // Workspace, Navigation, Git & File Watch
 // ============================================================================
 
+const isUncShareRoot = (p: string): boolean => /^\/\/[^/]+\/[^/]+$/.test(p)
+
+function syncUpButton(): void {
+  const upBtn = $<HTMLButtonElement>('#tree-up')
+  const atUnixRoot = api.platform !== 'win32' && root === '/'
+  const atUncRoot = isUncShareRoot(root)
+  upBtn.disabled = atUnixRoot || atUncRoot
+}
+
 async function setWorkspace(dir: string): Promise<void> {
   root = normalize(dir)
   filesCache = null
+  lastGit = null
+  window.clearTimeout(gitTimer)
   $('#ws-name').textContent = basename(root) || root
   syncWindowTitle()
   syncShortcutLabels()
+  syncUpButton()
+  renderBranchPill(null)
+  statusBar.setGit(null, 0)
   await sidebar.setRoot(root)
   if (!/^([A-Z]:)?\/$/.test(root)) void api.fs.watch(root)
   void api.integrations.updateWorkspace(root).catch(() => {})
@@ -562,11 +958,22 @@ function goForward(): void {
 }
 
 async function goUp(): Promise<void> {
+  if (isUncShareRoot(root)) return
   const up = dirname(root)
   if (!samePath(up, root)) return navigate(up)
+  if (api.platform !== 'win32') return
   const drives = await api.fs.drives()
   if (drives.length < 2) return
-  const id = await api.menu(drives.map((d) => ({ id: d, label: d.replace(/\/$/, ''), enabled: !samePath(d, root) })))
+  const id = await popupMenu(
+    drives.map<RichMenuItem>((d) => ({
+      id: d,
+      label: d.replace(/\/$/, ''),
+      icon: 'folder',
+      checked: samePath(d, root),
+      enabled: !samePath(d, root)
+    })),
+    anchorFromElement($('#tree-up'), { preferAbove: false, align: 'left' })
+  )
   if (id) void navigate(id)
 }
 
@@ -584,19 +991,26 @@ let gitQueued = false
 
 async function refreshGit(): Promise<void> {
   if (!root) return
+  window.clearTimeout(gitTimer)
   if (gitRunning) {
     gitQueued = true
     return
   }
+  const targetRoot = root
   gitRunning = true
   try {
-    const s = await api.git.status(root)
+    const s = await api.git.status(targetRoot)
+    if (!samePath(targetRoot, root)) return
     lastGit = s
     sidebar.setGit(s)
     renderBranchPill(s)
     statusBar.setGit(s, sidebar.changeCount)
   } catch {
-    // Non-git folder or git unavailable.
+    if (!samePath(targetRoot, root)) return
+    lastGit = null
+    sidebar.setGit(null)
+    renderBranchPill(null)
+    statusBar.setGit(null, sidebar.changeCount)
   } finally {
     gitRunning = false
     if (gitQueued) {
@@ -606,9 +1020,9 @@ async function refreshGit(): Promise<void> {
   }
 }
 
-function renderBranchPill(s: GitState): void {
+function renderBranchPill(s: GitState | null): void {
   const b = $('#branch')
-  if (!s.branch) {
+  if (!s?.branch) {
     b.hidden = true
     return
   }
@@ -639,6 +1053,19 @@ api.fs.onChange((changes) => {
 // ============================================================================
 // Editor, IDE Handoff, & Agent Integration Helpers
 // ============================================================================
+
+async function recaptureOpenEditorBaselines(): Promise<void> {
+  const tabs = editor.getOpenTabs()
+  await Promise.all(
+    tabs.map(async (tab) => {
+      if (!tab.path || tab.languageId === 'diff') return
+      const r = await api.fs.read(tab.path).catch(() => null)
+      if (r?.text != null) {
+        await api.fs.captureBaseline(tab.path, r.text).catch(() => {})
+      }
+    })
+  )
+}
 
 async function openFileInApp(path: string, opts: OpenOptions & { focus?: boolean } = {}): Promise<void> {
   if (layoutMode === 'terminal') setLayout('workspace')
@@ -742,6 +1169,7 @@ async function sendSelectionToAgentOrTerminal(preformattedRef?: string): Promise
 // ============================================================================
 
 terms.onCwd.on((cwd) => {
+  syncAdminStatus()
   if (!cwd) return
   if (follow && relative(root, cwd) == null) {
     void navigate(cwd, { fromTerminal: true })
@@ -752,6 +1180,7 @@ terms.onCwd.on((cwd) => {
 
 let hadTerminal = false
 terms.onActivity.on(() => {
+  syncAdminStatus()
   if (terms.count > 0) hadTerminal = true
   else if (hadTerminal && api.sys.handoff) {
     api.win.close()
@@ -787,10 +1216,16 @@ terms.onAttention.on((ev) => {
 })
 
 sidebar.onOpenDiff.on((req) => {
-  void openDiffInApp({ ...req, editable: true })
+  void openDiffInApp({ ...req, editable: req.editable !== false })
 })
 
 sidebar.onRefreshGit.on(() => void refreshGit())
+sidebar.onRefreshFiles.on(() => {
+  filesCache = null
+})
+sidebar.onResetBaseline.on(() => {
+  void recaptureOpenEditorBaselines()
+})
 
 sidebar.onCountChange.on((count) => {
   const badge = $('#companion-changes-badge')
@@ -816,9 +1251,12 @@ tree.terminalHere.on((dir) => {
   if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace')
   void terms.open(dir)
 })
+tree.adminTerminalHere.on((dir) => {
+  openAdminTerminal(dir)
+})
 tree.agentHere.on(({ dir, command }) => {
   if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace')
-  void terms.open(dir).then(() => terms.send(command + '\r'))
+  void terms.open(dir).then(() => sendTerminalCommand(command))
 })
 tree.sendToTerminal.on((paths) => {
   if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace')
@@ -829,11 +1267,15 @@ tree.dropOnTerminal.on(({ path, x, y }) => {
   if (!terms.handleOsDrop([path], x, y)) terms.sendPath(path)
   terms.focus()
 })
+tree.dropOnEditor.on((path) => {
+  void openFileInApp(path, { pin: true })
+})
 tree.openInIde.on(({ path, ideId }) => void openPathInIde(ideId, path))
 pathBar.navigate.on((dir) => void navigate(dir))
+pathBar.openAdminHere.on((dir) => openAdminTerminal(dir))
 
-editor.onVisibility.on((visible) => {
-  statusBar.setEditorVisible(visible || layoutMode === 'reader')
+editor.onVisibility.on(() => {
+  syncEditorStatusVisibility()
   if (layoutMode === 'workspace') requestAnimationFrame(() => terms.fit())
 })
 
@@ -862,6 +1304,7 @@ api.win.onFocusChange((focused) => {
   windowFocused = focused
   document.body.classList.toggle('unfocused', !focused)
   terms.setWindowFocused(focused)
+  if (focused) syncAdminStatus()
 })
 
 const IMAGE_DROP_RE = /\.(?:png|jpe?g|gif|webp|svg|avif)$/i
@@ -1030,13 +1473,17 @@ async function loadInstalledPackFonts(preloaded?: PackStatus[]): Promise<void> {
   }
 
   if (changed) {
-    terms.applySettings()
+    const t = terms as unknown as ExtendedTerminalArea
+    if (typeof t.refreshFonts === 'function') t.refreshFonts()
+    else terms.applySettings()
+    editor.applySettings()
   }
 }
 
 async function refreshPacksAndFonts(): Promise<void> {
   try {
     const packs = await api.packs.list()
+    lastPacks = packs
     statusBar.setPacks(packs)
     await loadInstalledPackFonts(packs)
   } catch {
@@ -1086,8 +1533,17 @@ function syncFollowChanged(): void {
   else void tree.setCwd(cwd, follow)
 }
 
+function packSignature(s: SettingsState): string {
+  const packProfiles = s.profiles
+    .filter((p) => p.packId)
+    .map((p) => `${p.id}:${p.packId}`)
+    .join(',')
+  return `${JSON.stringify(s.effective.packs)}|${packProfiles}`
+}
+
 function applySettings(next: SettingsState): void {
   const prev = settingsLoaded ? state : null
+  const prevPackSig = prev ? packSignature(prev) : ''
   state = next
   settingsLoaded = true
 
@@ -1113,7 +1569,8 @@ function applySettings(next: SettingsState): void {
   applyZoom()
 
   settingsSheet?.refresh()
-  if (prev) {
+  // Avoid scanning disk via `api.packs.list()` on every unrelated setting change.
+  if (prev && prevPackSig !== packSignature(next)) {
     void refreshPacksAndFonts()
   }
 
@@ -1132,13 +1589,69 @@ api.settings.onChange(applySettings)
 
 function toggleFocus(): void {
   if (layoutMode === 'terminal') return terms.focus()
-  if (layoutMode === 'reader') return editor.focus()
+  if (layoutMode === 'reader') {
+    const inTree = !!document.activeElement?.closest('#sidebar')
+    if (inTree || prefs.sidebarHiddenByMode.reader === true) editor.focus()
+    else tree.focus()
+    return
+  }
+  if (layoutMode === 'companion') {
+    setCompanionPane(companionPane === 'editor' ? 'files' : 'editor', true)
+    return
+  }
   const inTerm = !!document.activeElement?.closest('#terminals')
   if (inTerm && editor.visible) editor.focus()
   else {
     if (terms.count === 0) void terms.open(root)
     terms.focus()
   }
+}
+
+function ensureTerminalVisible(): void {
+  if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace')
+}
+
+function focusFileTree(): void {
+  if (layoutMode === 'terminal') setLayout('workspace')
+  if (layoutMode === 'companion') {
+    setCompanionPane('files', true)
+    return
+  }
+  prefs.sidebarHiddenByMode[layoutMode] = false
+  sidebar.setTab('files')
+  applyLayoutStyles()
+  savePrefs()
+  requestAnimationFrame(() => terms.fit())
+  tree.focus()
+}
+
+function openNewEditorNote(): void {
+  if (layoutMode === 'terminal') setLayout('workspace')
+  if (layoutMode === 'companion') setCompanionPane('editor', true)
+  void editor.newUntitled()
+}
+
+function reopenEditorPanel(): void {
+  if (layoutMode === 'terminal') setLayout('workspace')
+  if (layoutMode === 'companion') {
+    setCompanionPane('editor', true)
+    return
+  }
+  editor.reopen()
+  editor.focus()
+}
+
+function hideEditorPanel(): void {
+  if (layoutMode === 'reader') {
+    setLayout('workspace')
+    editor.hide()
+    return
+  }
+  if (layoutMode === 'companion') {
+    setCompanionPane('files', true)
+    return
+  }
+  editor.hide()
 }
 
 function openPalette(prefix = ''): void {
@@ -1148,7 +1661,7 @@ function openPalette(prefix = ''): void {
 
 function openHistory(): void {
   palette.close(false)
-  if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace')
+  ensureTerminalVisible()
   const info = terms.getActiveInfo()
   const session = terms.getActiveSessionKey() ?? 'default'
   const cwd = info?.cwd || root
@@ -1159,16 +1672,39 @@ function openHistory(): void {
     put: (text, run) => {
       const activeId = terms.activeId
       if (activeId != null) api.term.write(activeId, '\x15')
-      terms.insert(run ? text + '\r' : text)
-      terms.focus()
+      if (run) {
+        sendTerminalCommand(text)
+      } else {
+        terms.insert(text)
+        terms.focus()
+      }
     }
   })
 }
+
+const terminalTabSelectActions: Action[] = Array.from({ length: 9 }, (_, idx) => {
+  const num = idx + 1
+  return {
+    id: `term.tab${num}`,
+    label: `Switch to Terminal Tab ${num}`,
+    category: 'Terminal',
+    keys: [`Mod+${num}`],
+    scope: 'terminal',
+    hidden: true,
+    run: () => {
+      if (terms.count === 0) return
+      const target = num === 9 && terms.count > 9 ? terms.count - 1 : idx
+      terms.select(target)
+      syncAdminStatus()
+    }
+  }
+})
 
 const actions: Action[] = [
   // General & Navigation
   { id: 'palette.files', label: 'Go to File', category: 'Navigation', keys: ['Mod+P'], scope: 'window', run: () => openPalette('') },
   { id: 'palette.commands', label: 'Show All Commands', category: 'Navigation', keys: ['Mod+Shift+P', 'F1'], scope: 'window', run: () => openPalette('>'), hidden: true },
+  { id: 'copy.path', label: 'Copy Active Path', category: 'Navigation', keys: ['Mod+Shift+C'], scope: 'window', run: copyActivePath },
   { id: 'settings', label: 'Open Settings', category: 'App', keys: ['Mod+,'], scope: 'window', run: () => void toggleSettings() },
   { id: 'history', label: 'Search Command History', category: 'Terminal', keys: ['Mod+K'], scope: 'window', run: openHistory },
   { id: 'folder.open', label: 'Open Folder…', category: 'Workspace', keys: ['Mod+O'], scope: 'window', run: () => void openFolder() },
@@ -1182,27 +1718,31 @@ const actions: Action[] = [
   { id: 'layout.reader', label: 'Switch to Reader Layout', category: 'Layout', keys: ['Mod+Shift+3'], scope: 'window', run: () => setLayout('reader') },
   { id: 'layout.companion', label: 'Switch to Companion Layout', category: 'Layout', keys: ['Mod+Shift+4'], scope: 'window', run: () => setLayout('companion') },
 
-  // Terminal (tab, splits, search, zoom, prompts)
-  { id: 'term.new', label: 'New Terminal Tab', category: 'Terminal', keys: ['Mod+T', 'Mod+Shift+`'], scope: 'window', run: () => { if (layoutMode === 'reader' || layoutMode === 'companion') setLayout('workspace'); void terms.open(currentCwd()) } },
+  // Terminal (tab, admin, splits, search, zoom, prompts)
+  { id: 'term.new', label: 'New Terminal Tab', category: 'Terminal', keys: ['Mod+T', 'Mod+Shift+`'], scope: 'window', run: () => { ensureTerminalVisible(); void terms.open(currentCwd()) } },
+  { id: 'term.newAdmin', label: 'New Admin Terminal Tab', category: 'Terminal', keys: ['Alt+Shift+T'], scope: 'window', run: () => openAdminTerminal(currentCwd()) },
+  { id: 'term.splitAdminRight', label: 'Split Admin Terminal Right', category: 'Terminal', keys: [], scope: 'window', run: () => splitAdminTerminal('horizontal') },
+  { id: 'term.splitAdminDown', label: 'Split Admin Terminal Down', category: 'Terminal', keys: [], scope: 'window', run: () => splitAdminTerminal('vertical') },
   { id: 'term.close', label: 'Close Terminal Pane or Tab', category: 'Terminal', keys: ['Mod+W'], scope: 'terminal', run: () => terms.closeActivePaneOrTab() },
-  { id: 'term.splitH', label: 'Split Terminal Right', category: 'Terminal', keys: ['Alt+Shift+Equal'], scope: 'terminal', run: () => void terms.split('horizontal') },
-  { id: 'term.splitV', label: 'Split Terminal Down', category: 'Terminal', keys: ['Alt+Shift+Minus'], scope: 'terminal', run: () => void terms.split('vertical') },
-  { id: 'term.search', label: 'Find in Terminal', category: 'Terminal', keys: ['Mod+F'], scope: 'terminal', run: () => terms.openSearch() },
-  { id: 'term.zoom', label: 'Zoom Terminal Pane', category: 'Terminal', keys: ['Mod+Shift+Z'], scope: 'terminal', run: () => terms.toggleZoom() },
+  { id: 'term.splitH', label: 'Split Terminal Right', category: 'Terminal', keys: ['Alt+Shift+Equal'], scope: 'terminal', run: () => { ensureTerminalVisible(); void terms.split('horizontal') } },
+  { id: 'term.splitV', label: 'Split Terminal Down', category: 'Terminal', keys: ['Alt+Shift+Minus'], scope: 'terminal', run: () => { ensureTerminalVisible(); void terms.split('vertical') } },
+  { id: 'term.search', label: 'Find in Terminal', category: 'Terminal', keys: ['Mod+F'], scope: 'terminal', run: () => { ensureTerminalVisible(); terms.openSearch() } },
+  { id: 'term.zoom', label: 'Zoom Terminal Pane', category: 'Terminal', keys: ['Mod+Shift+Z'], scope: 'terminal', run: () => { ensureTerminalVisible(); terms.toggleZoom() } },
   { id: 'term.focusLeft', label: 'Focus Split Pane Left', category: 'Terminal', keys: ['Alt+ArrowLeft'], scope: 'terminal', run: () => terms.focusSplit('left') },
   { id: 'term.focusRight', label: 'Focus Split Pane Right', category: 'Terminal', keys: ['Alt+ArrowRight'], scope: 'terminal', run: () => terms.focusSplit('right') },
   { id: 'term.focusUp', label: 'Focus Split Pane Up', category: 'Terminal', keys: ['Alt+ArrowUp'], scope: 'terminal', run: () => terms.focusSplit('up') },
   { id: 'term.focusDown', label: 'Focus Split Pane Down', category: 'Terminal', keys: ['Alt+ArrowDown'], scope: 'terminal', run: () => terms.focusSplit('down') },
   { id: 'term.prevCommand', label: 'Previous Command Prompt', category: 'Terminal', keys: ['Mod+Up'], scope: 'terminal', run: () => terms.jumpToPrompt(-1) },
   { id: 'term.nextCommand', label: 'Next Command Prompt', category: 'Terminal', keys: ['Mod+Down'], scope: 'terminal', run: () => terms.jumpToPrompt(1) },
-  { id: 'term.selectCommand', label: 'Select Last Command Output', category: 'Terminal', keys: [], scope: 'terminal', run: () => terms.selectCommand() },
-  { id: 'term.clear', label: 'Clear Terminal', category: 'Terminal', keys: [], scope: 'terminal', run: () => terms.clear() },
-  { id: 'term.next', label: 'Next Terminal Tab', category: 'Terminal', keys: ['Mod+Tab', 'Mod+PageDown'], scope: 'terminal', run: () => terms.next() },
-  { id: 'term.prev', label: 'Previous Terminal Tab', category: 'Terminal', keys: ['Mod+Shift+Tab', 'Mod+PageUp'], scope: 'terminal', run: () => terms.prev() },
+  { id: 'term.selectCommand', label: 'Select Last Command Output', category: 'Terminal', keys: [], scope: 'terminal', run: () => { ensureTerminalVisible(); terms.selectCommand() } },
+  { id: 'term.clear', label: 'Clear Terminal', category: 'Terminal', keys: [], scope: 'terminal', run: () => { ensureTerminalVisible(); terms.clear() } },
+  { id: 'term.next', label: 'Next Terminal Tab', category: 'Terminal', keys: ['Ctrl+Tab', 'Mod+PageDown'], scope: 'terminal', run: () => { terms.next(); syncAdminStatus() } },
+  { id: 'term.prev', label: 'Previous Terminal Tab', category: 'Terminal', keys: ['Ctrl+Shift+Tab', 'Mod+PageUp'], scope: 'terminal', run: () => { terms.prev(); syncAdminStatus() } },
+  ...terminalTabSelectActions,
   { id: 'focus.toggle', label: 'Switch Focus Between Terminal and Editor', category: 'Navigation', keys: ['Mod+`'], scope: 'window', run: toggleFocus },
 
   // Sidebar & Tree
-  { id: 'tree.focus', label: 'Focus File Tree', category: 'Sidebar', keys: ['Mod+Shift+E'], scope: 'window', run: () => { if (layoutMode === 'terminal') setLayout('workspace'); sidebar.setTab('files'); tree.focus() } },
+  { id: 'tree.focus', label: 'Focus File Tree', category: 'Sidebar', keys: ['Mod+Shift+E'], scope: 'window', run: focusFileTree },
   { id: 'sidebar.changes', label: 'Show Changes & Agent Review', category: 'Sidebar', keys: ['Mod+Shift+G'], scope: 'window', run: openSidebarChanges },
   { id: 'tree.toggle', label: 'Toggle Sidebar', category: 'Sidebar', keys: ['Mod+B'], scope: 'window', run: toggleSidebar },
   { id: 'tree.follow', label: 'Sync File Tree with Terminal Folder', category: 'Sidebar', keys: [], scope: 'window', run: toggleFollow },
@@ -1212,22 +1752,46 @@ const actions: Action[] = [
   { id: 'tree.forward', label: 'Go Forward', category: 'Sidebar', keys: ['Alt+Right'], scope: 'tree', run: goForward },
   { id: 'tree.editPath', label: 'Edit Folder Path', category: 'Sidebar', keys: ['Mod+Shift+L'], scope: 'tree', run: () => pathBar.edit() },
 
-  // Editor (Mod+W and Mod+Tab strictly scoped to 'editor' — zero bleed!)
-  { id: 'editor.new', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+T', 'Mod+N'], scope: 'editor', run: () => { if (layoutMode === 'terminal') setLayout('workspace'); void editor.newUntitled() } },
+  // Editor (`Mod+N` works from any pane; `Mod+T` inside editor also opens a new note)
+  { id: 'editor.new', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+N'], scope: 'window', run: openNewEditorNote },
+  { id: 'editor.newInPane', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+T'], scope: 'editor', hidden: true, run: openNewEditorNote },
   { id: 'editor.save', label: 'Save File', category: 'Editor', keys: ['Mod+S'], scope: 'window', run: () => void editor.save() },
   { id: 'editor.saveAs', label: 'Save File As…', category: 'Editor', keys: ['Mod+Shift+S'], scope: 'editor', run: () => void editor.saveAs() },
   { id: 'editor.close', label: 'Close Editor Tab', category: 'Editor', keys: ['Mod+W'], scope: 'editor', run: () => editor.close() },
-  { id: 'editor.next', label: 'Next Editor Tab', category: 'Editor', keys: ['Mod+Tab', 'Mod+PageDown'], scope: 'editor', run: () => editor.next() },
-  { id: 'editor.prev', label: 'Previous Editor Tab', category: 'Editor', keys: ['Mod+Shift+Tab', 'Mod+PageUp'], scope: 'editor', run: () => editor.prev() },
-  { id: 'editor.reopen', label: 'Reopen Editor Panel', category: 'Editor', keys: ['Mod+Shift+T'], scope: 'window', run: () => editor.reopen() },
-  { id: 'editor.hide', label: 'Hide Editor', category: 'Editor', keys: [], scope: 'window', run: () => editor.hide() },
+  { id: 'editor.next', label: 'Next Editor Tab', category: 'Editor', keys: ['Ctrl+Tab', 'Mod+PageDown'], scope: 'editor', run: () => editor.next() },
+  { id: 'editor.prev', label: 'Previous Editor Tab', category: 'Editor', keys: ['Ctrl+Shift+Tab', 'Mod+PageUp'], scope: 'editor', run: () => editor.prev() },
+  { id: 'editor.reopen', label: 'Reopen Editor Panel', category: 'Editor', keys: ['Mod+Shift+T'], scope: 'window', run: reopenEditorPanel },
+  { id: 'editor.hide', label: 'Hide Editor', category: 'Editor', keys: [], scope: 'window', run: hideEditorPanel },
   { id: 'editor.toggleMarkdown', label: 'Toggle Markdown Visual / Source', category: 'Editor', keys: ['Mod+E'], scope: 'editor', run: () => { if (!editor.handleAction('editor.toggleMarkdown')) editor.toggleMode() } },
   { id: 'editor.toggleSplit', label: 'Toggle Markdown Split Preview', category: 'Editor', keys: ['Mod+Backslash'], scope: 'editor', run: () => { editor.handleAction('editor.toggleSplit') } },
   { id: 'editor.send', label: 'Send Selection to Claude / Terminal', category: 'Editor', keys: ['Mod+L'], scope: 'editor', run: () => void sendSelectionToAgentOrTerminal() },
   { id: 'editor.gotoLine', label: 'Go to Line', category: 'Editor', keys: ['Mod+G'], scope: 'editor', run: () => openPalette(':') },
-  { id: 'editor.reveal', label: 'Reveal Active File in Tree', category: 'Editor', keys: [], scope: 'window', run: () => { if (editor.activePath) { sidebar.setTab('files'); void tree.reveal(editor.activePath) } } },
-  { id: 'editor.revealOs', label: isMac ? 'Reveal Active File in Finder' : 'Reveal Active File in File Explorer', category: 'Editor', keys: [], scope: 'window', run: () => { if (editor.activePath) api.fs.reveal(editor.activePath) } },
-  { id: 'editor.copyPath', label: 'Copy Active File Path', category: 'Editor', keys: [], scope: 'window', run: () => { if (editor.activePath) { api.clipboard.write(editor.activePath); showToast('Copied file path', 'info', { durationMs: 1600 }) } } },
+  {
+    id: 'editor.reveal',
+    label: 'Reveal Active File in Tree',
+    category: 'Editor',
+    keys: [],
+    scope: 'window',
+    run: () => {
+      if (!editor.activePath) return
+      focusFileTree()
+      void tree.reveal(editor.activePath, true)
+    }
+  },
+  { id: 'editor.revealOs', label: `Active File: ${revealInOsLabel()}`, category: 'Editor', keys: [], scope: 'window', run: () => { if (editor.activePath) api.fs.reveal(editor.activePath) } },
+  {
+    id: 'editor.copyPath',
+    label: 'Copy Active File Path',
+    category: 'Editor',
+    keys: [],
+    scope: 'window',
+    run: () => {
+      if (!editor.activePath) return
+      const osPath = toOsPath(editor.activePath)
+      api.clipboard.write(osPath)
+      showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
+    }
+  },
 
   // View & Diagnostics
   { id: 'zoom.in', label: 'Increase Font Size', category: 'View', keys: ['Mod+='], scope: 'window', run: () => zoom(1) },
@@ -1239,6 +1803,13 @@ const actions: Action[] = [
 
 keymap.define(actions)
 
+// Mode command IDs already represented by first-class keymap actions (avoid duplicates in Palette).
+const DUPLICATE_MODE_CMD_IDS = new Set([
+  'editor.saveAs',
+  'markdown.toggleView',
+  'markdown.toggleSplit'
+])
+
 function buildPaletteCommands(): Command[] {
   const cmds: Command[] = keymap
     .all()
@@ -1248,11 +1819,16 @@ function buildPaletteCommands(): Command[] {
       label: a.label,
       category: a.category,
       key: keymap.keysOf(a.id)[0],
+      icon: a.id.includes('Admin') ? 'shield' : undefined,
       run: a.run
     }))
 
-  // Merge active Editor Mode commands (Markdown Visual/Split/TOC/Export, Diff Accept/Reject, etc.).
+  const seenIds = new Set(cmds.map((c) => c.id))
+
+  // Merge active Editor Mode commands (Markdown TOC/Export, Diff Accept/Reject, etc.) without duplicates.
   for (const mc of editor.getCommands()) {
+    if (seenIds.has(mc.id) || DUPLICATE_MODE_CMD_IDS.has(mc.id)) continue
+    seenIds.add(mc.id)
     cmds.push({
       id: `mode:${mc.id}`,
       label: mc.label,
@@ -1270,7 +1846,7 @@ function buildPaletteCommands(): Command[] {
       id: `ide:${ide.id}`,
       label: activeFile ? `Open Current File in ${ide.name}` : `Open Workspace in ${ide.name}`,
       category: 'IDE',
-      icon: 'external',
+      icon: 'externalLink',
       run: () => void openPathInIde(ide.id, activeFile ?? root, editor.activeSelection?.startLine)
     })
   }
@@ -1281,7 +1857,7 @@ function buildPaletteCommands(): Command[] {
       id: `profile-window:${profile.id}`,
       label: `New Window with ${profile.name}`,
       category: 'Profile',
-      icon: shellIconFor(profile.shellKind),
+      icon: profileIconFor(profile),
       run: () => void api.win.newWindow({ profileId: profile.id, cwd: currentCwd() })
     })
   }
@@ -1308,7 +1884,13 @@ const palette = new Palette(
     files: async () => (filesCache ??= await api.fs.find(root)),
     commands: buildPaletteCommands,
     openFile: (rel) => void openFileInApp(join(root, rel), { pin: true }),
-    gotoLine: (n) => editor.goto(n),
+    gotoLine: (n) => {
+      if (layoutMode === 'terminal') setLayout('workspace')
+      if (layoutMode === 'companion') setCompanionPane('editor', true)
+      editor.goto(n)
+      editor.focus()
+    },
+    hasActiveEditor: () => !!editor.activePath || editor.getOpenTabs().length > 0,
     absolute: (input) => {
       let s = input.replace(/^["']|["']$/g, '')
       let line: number | undefined
@@ -1317,6 +1899,7 @@ const palette = new Palette(
         line = Number(pos[1])
         s = s.slice(0, pos.index)
       }
+      if (/^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]/.test(s)) return { path: normalize(s), line }
       if (isWindowsPath(s)) return { path: normalize(s), line }
       if (/^\/[A-Za-z](\/|$)/.test(s)) return { path: fromMsys(s), line }
       if (s.startsWith('~/')) return { path: join(api.sys.home, s.slice(2)), line }
@@ -1326,7 +1909,7 @@ const palette = new Palette(
     openPath: (path, line) => {
       void api.fs.stat(path).then(async (st) => {
         if (!st) {
-          showToast('Path not found', 'warn', { detail: path })
+          showToast('Path not found', 'warn', { detail: toOsPath(path) })
           return
         }
         if (!st.dir) {
@@ -1340,23 +1923,69 @@ const palette = new Palette(
   }
 )
 
-// Capture-phase keyboard router: modals with [data-own-keys] own their keys,
-// terminal-claimed chords (search bar, copy-with-selection, paste) stay in terminal,
-// Markdown formatting shortcuts (Mod+B/K/0) pass through to CodeMirror inside Markdown,
-// otherwise the focused pane scope matches before window scope.
+// Capture-phase keyboard router:
+// - Allows switching directly between Palette / History / Settings via global shortcuts.
+// - Modals with [data-own-keys] own all other keys (including custom context menu & inline inputs).
+// - Terminal-claimed chords (search bar, copy-with-selection, paste) stay in terminal.
+// - Markdown formatting shortcuts (Mod+B/K/0) pass through to CodeMirror unless explicitly overridden in user keymap.
 window.addEventListener(
   'keydown',
   (e) => {
     const active = document.activeElement as HTMLElement | null
+
+    // Allow switching between Palette, History, and Settings while Palette or History is open.
+    if (palette.isOpen) {
+      const winAction = keymap.match(e, 'window')
+      if (winAction) {
+        if (winAction.id === 'palette.files') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (palette.currentMode === 'files') palette.close()
+          else palette.show('')
+          return
+        }
+        if (winAction.id === 'palette.commands') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (palette.currentMode === 'commands') palette.close()
+          else palette.show('>')
+          return
+        }
+        if (winAction.id === 'history' || winAction.id === 'settings') {
+          e.preventDefault()
+          e.stopPropagation()
+          winAction.run()
+          return
+        }
+      }
+    } else if (historyPanel.isOpen) {
+      const winAction = keymap.match(e, 'window')
+      if (
+        winAction &&
+        (winAction.id === 'palette.files' || winAction.id === 'palette.commands' || winAction.id === 'settings')
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        winAction.run()
+        return
+      }
+    }
+
     if (active?.closest('[data-own-keys]')) return
     const scope = focusScope()
     if (scope === 'terminal' && terms.claimsKey(e)) return
-    if (scope === 'editor' && active?.closest('.md-root .cm-content, .md-root .cm-editor')) {
-      const chord = chordOf(e)
-      if (chord === 'Mod+B' || chord === 'Mod+K' || chord === 'Mod+0') return
-    }
+
     const action = keymap.match(e, scope)
     if (!action) return
+
+    if (scope === 'editor' && active?.closest('.md-root .cm-content, .md-root .cm-editor')) {
+      const chord = chordOf(e)
+      if (chord === 'Mod+B' || chord === 'Mod+K' || chord === 'Mod+0') {
+        const userOverridden = state.effective.keys[action.id]?.some((k) => normalizeChord(k) === chord)
+        if (!userOverridden) return
+      }
+    }
+
     e.preventDefault()
     e.stopPropagation()
     action.run()
@@ -1369,7 +1998,7 @@ window.addEventListener(
 // ============================================================================
 
 $('#ws-button').addEventListener('click', () => void openFolder())
-$('#profile-pill').addEventListener('click', () => void openProfileMenu())
+$('#profile-pill').addEventListener('click', () => void openProfileMenu($('#profile-pill'), false))
 $('#branch').addEventListener('click', () => openSidebarChanges())
 $('#search-button').addEventListener('click', () => openPalette(''))
 $('#pin-button').addEventListener('click', () => setPinned(!alwaysOnTop, true))
@@ -1380,11 +2009,6 @@ $('#tree-up').addEventListener('click', () => void goUp())
 $('#sidebar').addEventListener('mouseup', (e) => {
   if (e.button === 3) goBack()
   if (e.button === 4) goForward()
-})
-$('#titlebar').addEventListener('dblclick', (e) => {
-  const t = e.target as HTMLElement
-  if (t.closest('button')) return
-  if (isMac) api.win.toggleMaximize()
 })
 
 window.addEventListener('beforeunload', () => {
@@ -1455,6 +2079,8 @@ async function boot(): Promise<void> {
       }, 15_000)
     }
 
+    syncAdminStatus()
+
     // Background metadata hydration (non-blocking for fast first paint).
     void api.integrations
       .status()
@@ -1490,6 +2116,8 @@ void boot()
   navigate,
   setLayout,
   openSettings,
+  openAdminTerminal,
+  copyActivePath,
   get profileId() {
     return windowProfileId
   },

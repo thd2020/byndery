@@ -112,7 +112,11 @@ const WIN_KEY_LABELS: Record<string, string> = {
   Up: '↑',
   Down: '↓',
   Left: '←',
-  Right: '→'
+  Right: '→',
+  Delete: 'Del',
+  Escape: 'Esc',
+  PageUp: 'PgUp',
+  PageDown: 'PgDn'
 }
 
 /** The key of an event, from its physical position, so Shift and keyboard layouts do not change it. */
@@ -129,6 +133,8 @@ function keyName(e: KeyboardEvent): string | null {
 
 /** "Mod+Shift+P" for a key event, or null for a bare modifier. */
 export function chordOf(e: KeyboardEvent): string | null {
+  // Ignore Windows/Super key combinations on non-macOS so OS shortcuts never collide.
+  if (!isMac && e.metaKey) return null
   const key = keyName(e)
   if (!key) return null
   const parts: string[] = []
@@ -153,10 +159,26 @@ function canonicalKey(raw: string): string {
 
 /** Puts modifiers and key aliases in one canonical order so "Alt+Shift+Equal" and "Shift+Alt+=" compare equal. */
 export function normalizeChord(s: string): string {
-  const parts = s
-    .split('+')
-    .map((p) => p.trim())
-    .filter(Boolean)
+  const trimmed = s.trim()
+  if (!trimmed) return ''
+  let parts: string[]
+  if (trimmed === '+') {
+    parts = ['+']
+  } else if (/\+\s*\+$/.test(trimmed)) {
+    const prefix = trimmed.replace(/\+\s*\+$/, '')
+    parts = [
+      ...prefix
+        .split('+')
+        .map((p) => p.trim())
+        .filter(Boolean),
+      '+'
+    ]
+  } else {
+    parts = trimmed
+      .split('+')
+      .map((p) => p.trim())
+      .filter(Boolean)
+  }
   if (!parts.length) return ''
   const rawKey = parts.pop() ?? ''
   const mods = new Set(parts.map((p) => p.toLowerCase()))
@@ -275,6 +297,6 @@ export function focusScope(): Scope | null {
   if (!el || el === document.body) return null
   if (el.closest('#terminals')) return 'terminal'
   if (el.closest('#editor')) return 'editor'
-  if (el.closest('#sidebar')) return 'tree'
+  if (el.closest('#sidebar-files-pane')) return 'tree'
   return null
 }

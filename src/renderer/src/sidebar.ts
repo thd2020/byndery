@@ -14,6 +14,7 @@ export interface SidebarDiffOpenEvent {
   originalText: string
   proposedText: string
   source: 'git' | 'session'
+  editable?: boolean
 }
 
 interface MergedChange {
@@ -25,9 +26,14 @@ interface MergedChange {
   removed: number
 }
 
+const pathKey = (p: string): string => {
+  const n = normalize(p)
+  return api.platform === 'win32' ? n.toLowerCase() : n
+}
+
 /**
  * Tabbed `Files | Changes (N)` sidebar hosting `FileTree` + Agent/Git Changes
- * review with inline Stage, Revert, Reset Agent Baseline, and 1-click Diff open.
+ * review with inline Stage, Revert / Discard, Reset Agent Baseline, and 1-click Diff open.
  */
 export class Sidebar {
   readonly tree: FileTree
@@ -37,14 +43,17 @@ export class Sidebar {
   readonly onCountChange = new Emitter<number>()
   readonly onOpenDiff = new Emitter<SidebarDiffOpenEvent>()
   readonly onRefreshGit = new Emitter<void>()
+  readonly onRefreshFiles = new Emitter<void>()
+  readonly onResetBaseline = new Emitter<void>()
 
   private activeTab: SidebarTab = 'files'
   private root = ''
   private gitState: GitState | null = null
   private items: MergedChange[] = []
-  private stagedPaths = new Set<string>()
+  private stagedKeys = new Set<string>()
   private changesSeq = 0
 
+  private tablistEl: HTMLElement | null
   private filesTabBtn: HTMLButtonElement
   private changesTabBtn: HTMLButtonElement
   private changesBadge: HTMLSpanElement
@@ -59,6 +68,7 @@ export class Sidebar {
     private el: HTMLElement,
     treeOpts: FileTreeOptions = {}
   ) {
+    this.tablistEl = el.querySelector('.sidebar-tabs')
     this.filesTabBtn = el.querySelector('#sb-tab-files') as HTMLButtonElement
     this.changesTabBtn = el.querySelector('#sb-tab-changes') as HTMLButtonElement
     this.changesBadge = el.querySelector('#sb-changes-badge') as HTMLSpanElement
@@ -75,14 +85,27 @@ export class Sidebar {
     this.filesTabBtn.addEventListener('click', () => this.setTab('files'))
     this.changesTabBtn.addEventListener('click', () => this.setTab('changes'))
 
+    // Standard WAI-ARIA tablist keyboard navigation (ArrowLeft/ArrowRight/Home/End).
+    this.tablistEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault()
+        let next: SidebarTab
+        if (e.key === 'Home') next = 'files'
+        else if (e.key === 'End') next = 'changes'
+        else next = this.activeTab === 'files' ? 'changes' : 'files'
+        this.setTab(next)
+        ;(next === 'files' ? this.filesTabBtn : this.changesTabBtn).focus()
+      }
+    })
+
     // Quick action buttons for Files tab
     const btnNewFile = el.querySelector('#sb-new-file') as HTMLButtonElement
     const btnNewFolder = el.querySelector('#sb-new-folder') as HTMLButtonElement
     const btnRefresh = el.querySelector('#sb-refresh') as HTMLButtonElement
     const btnCollapse = el.querySelector('#sb-collapse') as HTMLButtonElement
 
-    btnNewFile.append(svgIcon('file', 'ic'))
-    btnNewFolder.append(svgIcon('folder', 'ic'))
+    btnNewFile.append(svgIcon('filePlus', 'ic'))
+    btnNewFolder.append(svgIcon('folderPlus', 'ic'))
     btnRefresh.append(svgIcon('refresh', 'ic'))
     btnCollapse.append(svgIcon('chevronDown', 'ic'))
 
@@ -96,20 +119,18 @@ export class Sidebar {
     })
     btnRefresh.addEventListener('click', () => {
       void this.tree.refresh()
+      this.onRefreshFiles.emit()
       this.onRefreshGit.emit()
     })
     btnCollapse.addEventListener('click', () => this.tree.collapseAll())
 
-    // Quick action buttons for Changes tab (keep one clean Reset baseline button in Changes header)
+    // Quick action buttons for Changes tab
     const btnChangesRefresh = el.querySelector('#sb-changes-refresh') as HTMLButtonElement
-    const btnResetBaseline = el.querySelector('#sb-reset-baseline') as HTMLButtonElement | null
     const btnResetInline = el.querySelector('#changes-reset-inline') as HTMLButtonElement
 
     btnChangesRefresh.append(svgIcon('refresh', 'ic'))
-    btnResetBaseline?.remove()
     btnChangesRefresh.addEventListener('click', () => {
       this.onRefreshGit.emit()
-      void this.refreshChanges()
     })
     btnResetInline.addEventListener('click', () => void this.resetBaseline())
 
@@ -136,8 +157,10 @@ export class Sidebar {
     const isFiles = this.activeTab === 'files'
     this.filesTabBtn.classList.toggle('active', isFiles)
     this.filesTabBtn.setAttribute('aria-selected', String(isFiles))
+    this.filesTabBtn.tabIndex = isFiles ? 0 : -1
     this.changesTabBtn.classList.toggle('active', !isFiles)
     this.changesTabBtn.setAttribute('aria-selected', String(!isFiles))
+    this.changesTabBtn.tabIndex = isFiles ? -1 : 0
     this.filesActionsEl.hidden = !isFiles
     this.changesActionsEl.hidden = isFiles
     this.filesPane.hidden = !isFiles
@@ -147,17 +170,24 @@ export class Sidebar {
 
   async setRoot(root: string): Promise<void> {
     this.root = normalize(root)
-    this.stagedPaths.clear()
+    this.gitState = null
+    this.stagedKeys.clear()
+    this.items = []
+    this.updateBadge()
+    this.renderChanges()
     this.pathBar.set(this.root)
     await this.tree.setRoot(this.root)
-    await this.refreshChanges()
   }
 
-  setGit(state: GitState): void {
+  setGit(state: GitState | null): void {
     this.gitState = state
-    const currentFiles = new Set(Object.keys(state.files).map((p) => normalize(p)))
-    for (const p of this.stagedPaths) {
-      if (!currentFiles.has(p)) this.stagedPaths.delete(p)
+    if (state) {
+      const currentFiles = new Set(Object.keys(state.files).map((p) => pathKey(p)))
+      for (const k of this.stagedKeys) {
+        if (!currentFiles.has(k)) this.stagedKeys.delete(k)
+      }
+    } else {
+      this.stagedKeys.clear()
     }
     this.tree.setGit(state)
     void this.refreshChanges()
@@ -174,12 +204,15 @@ export class Sidebar {
     }
     if (seq !== this.changesSeq) return
 
-    const byPath = new Map<string, MergedChange>()
+    const byKey = new Map<string, MergedChange>()
     for (const sc of sessionList) {
       const p = normalize(sc.path)
-      byPath.set(p, {
+      const rel = relative(this.root, p)
+      if (rel == null) continue
+      const k = pathKey(p)
+      byKey.set(k, {
         path: p,
-        relPath: sc.relPath || relative(this.root, p) || basename(p),
+        relPath: sc.relPath || rel || basename(p),
         source: sc.source,
         gitCode: sc.gitCode,
         added: sc.added,
@@ -190,14 +223,18 @@ export class Sidebar {
     if (this.gitState) {
       for (const [rawPath, code] of Object.entries(this.gitState.files)) {
         const p = normalize(rawPath)
-        const existing = byPath.get(p)
+        const rel = relative(this.root, p)
+        // Filter out git files outside the current workspace root.
+        if (rel == null || rel === '') continue
+        const k = pathKey(p)
+        const existing = byKey.get(k)
         if (existing) {
           existing.gitCode = existing.gitCode ?? code
           if (existing.source === 'session') existing.source = 'both'
         } else {
-          byPath.set(p, {
+          byKey.set(k, {
             path: p,
-            relPath: relative(this.root, p) || basename(p),
+            relPath: rel,
             source: 'git',
             gitCode: code,
             added: 0,
@@ -207,7 +244,7 @@ export class Sidebar {
       }
     }
 
-    this.items = [...byPath.values()].sort((a, b) => {
+    this.items = [...byKey.values()].sort((a, b) => {
       const aAgent = a.source !== 'git' ? 0 : 1
       const bAgent = b.source !== 'git' ? 0 : 1
       if (aAgent !== bAgent) return aAgent - bAgent
@@ -264,7 +301,7 @@ export class Sidebar {
         topLine.append(h('span', 'change-dir', parent))
       }
 
-      const isStaged = item.gitCode === 'A' || this.stagedPaths.has(item.path)
+      const isStaged = item.gitCode === 'A' || this.stagedKeys.has(pathKey(item.path))
       const metaLine = h('div', 'change-meta')
       if (item.source === 'session' || item.source === 'both') {
         metaLine.append(h('span', 'change-pill pill-agent', 'Agent'))
@@ -300,6 +337,8 @@ export class Sidebar {
 
       const canSessionRevert = item.source === 'session' || item.source === 'both'
       const canGitRevert = inGitRepo && !!item.gitCode && item.gitCode !== 'U'
+      const isUntracked = inGitRepo && item.gitCode === 'U'
+
       if (canSessionRevert || canGitRevert) {
         const useGit = !canSessionRevert && canGitRevert
         const revertBtn = h('button', 'icon-btn change-act danger')
@@ -312,6 +351,17 @@ export class Sidebar {
           void this.revertFile(item, useGit)
         })
         actions.append(revertBtn)
+      } else if (isUntracked) {
+        const discardBtn = h('button', 'icon-btn change-act danger')
+        discardBtn.type = 'button'
+        discardBtn.title = 'Discard untracked file (Move to Trash)'
+        discardBtn.setAttribute('aria-label', `Discard untracked file ${name}`)
+        discardBtn.append(svgIcon('trash', 'ic'))
+        discardBtn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          void this.discardUntracked(item)
+        })
+        actions.append(discardBtn)
       }
 
       row.append(mainBtn, actions)
@@ -322,8 +372,30 @@ export class Sidebar {
   }
 
   private async openDiffFor(item: MergedChange): Promise<void> {
+    const name = basename(item.path)
     try {
       const current = await api.fs.read(item.path)
+
+      // Guard binary and >8MB files so editable diffs can never wipe binary data.
+      if (current.text == null) {
+        if (current.reason === 'binary') {
+          showToast('Cannot open diff for binary file', 'warn', {
+            detail: `${name} is a binary file and cannot be edited in text diff view.`
+          })
+          return
+        }
+        if (current.reason === 'too-large') {
+          showToast('File too large for diff view', 'warn', {
+            detail: `${name} exceeds the 8 MB text diff limit.`
+          })
+          return
+        }
+        if (item.gitCode !== 'D') {
+          showToast('File is unavailable on disk', 'warn', { detail: name })
+          return
+        }
+      }
+
       const proposedText = current.text ?? ''
       let originalText: string | null = null
       let source: 'git' | 'session' = item.source === 'git' ? 'git' : 'session'
@@ -345,29 +417,48 @@ export class Sidebar {
         }
       }
 
-      const name = basename(item.path)
       const label = source === 'session' ? 'Agent Diff' : 'Git Diff'
       this.onOpenDiff.emit({
         tabName: `${name} (${label})`,
         filePath: item.path,
         originalText: originalText ?? '',
         proposedText,
-        source
+        source,
+        editable: current.text != null
       })
     } catch (err) {
-      showToast(`Could not load diff for ${basename(item.path)}`, 'error', { detail: String(err) })
+      showToast(`Could not load diff for ${name}`, 'error', { detail: String(err) })
     }
   }
 
   private async stageFile(item: MergedChange): Promise<void> {
     try {
       await api.git.stageFile(item.path)
-      this.stagedPaths.add(item.path)
+      this.stagedKeys.add(pathKey(item.path))
       showToast(`Staged ${basename(item.path)}`, 'success', { durationMs: 2000 })
       this.onRefreshGit.emit()
-      await this.refreshChanges()
     } catch (err) {
       showToast(`Could not stage ${basename(item.path)}`, 'error', { detail: String(err) })
+    }
+  }
+
+  private async discardUntracked(item: MergedChange): Promise<void> {
+    const name = basename(item.path)
+    const choice = await api.confirm(
+      `Discard untracked file "${name}"?`,
+      'This new untracked file will be moved to the system trash.',
+      ['Move to Trash', 'Cancel']
+    )
+    if (choice !== 0) return
+
+    try {
+      await api.fs.trash(item.path)
+      this.stagedKeys.delete(pathKey(item.path))
+      showToast(`Discarded ${name}`, 'info', { durationMs: 2200 })
+      await this.tree.changed([item.path])
+      this.onRefreshGit.emit()
+    } catch (err) {
+      showToast(`Could not discard ${name}`, 'error', { detail: String(err) })
     }
   }
 
@@ -388,6 +479,10 @@ export class Sidebar {
       } else {
         const baseline = await api.fs.getBaseline(item.path)
         if (baseline == null) {
+          if (item.gitCode === 'U') {
+            await this.discardUntracked(item)
+            return
+          }
           showToast('No baseline snapshot available', 'warn', { detail: name })
           return
         }
@@ -397,10 +492,9 @@ export class Sidebar {
           eol: cur?.eol
         })
       }
-      this.stagedPaths.delete(item.path)
+      this.stagedKeys.delete(pathKey(item.path))
       showToast(`Reverted ${name}`, 'info', { durationMs: 2200 })
       this.onRefreshGit.emit()
-      await this.refreshChanges()
     } catch (err) {
       showToast(`Could not revert ${name}`, 'error', { detail: String(err) })
     }
@@ -410,6 +504,7 @@ export class Sidebar {
     if (!this.root) return
     try {
       await api.fs.resetBaselines(this.root)
+      this.onResetBaseline.emit()
       showToast('Agent baseline reset', 'info', {
         detail: 'Current files are now the baseline for session changes.',
         durationMs: 2400

@@ -76,8 +76,8 @@
       <aside id="sidebar" data-tab="files">
         <div class="sidebar-head">
           <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-            <button id="sb-tab-files" type="button" class="sb-tab active" role="tab" aria-selected="true">Files</button>
-            <button id="sb-tab-changes" type="button" class="sb-tab" role="tab" aria-selected="false">
+            <button id="sb-tab-files" type="button" class="sb-tab active" role="tab" aria-selected="true" aria-controls="sidebar-files-pane" tabindex="0">Files</button>
+            <button id="sb-tab-changes" type="button" class="sb-tab" role="tab" aria-selected="false" aria-controls="sidebar-changes-pane" tabindex="-1">
               <span>Changes</span>
               <span id="sb-changes-badge" class="sb-badge" hidden>0</span>
             </button>
@@ -90,13 +90,12 @@
           </div>
           <div id="sb-changes-actions" class="sidebar-actions" hidden>
             <button id="sb-changes-refresh" type="button" class="icon-btn" title="Refresh changes" aria-label="Refresh changes"></button>
-            <button id="sb-reset-baseline" type="button" class="icon-btn" title="Reset agent baseline" aria-label="Reset agent baseline"></button>
           </div>
         </div>
 
-        <div id="sidebar-files-pane" class="sidebar-pane">
+        <div id="sidebar-files-pane" class="sidebar-pane" role="tabpanel" aria-labelledby="sb-tab-files">
           <div class="pane-head tree-nav" id="tree-head">
-            <button id="tree-up" type="button" class="icon-btn" title="Parent folder (Alt+↑)" aria-label="Parent folder">
+            <button id="tree-up" type="button" class="icon-btn" title="Parent folder" aria-label="Parent folder">
               <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M8 12.5v-9" />
                 <path d="M4.5 7 8 3.5 11.5 7" />
@@ -113,7 +112,7 @@
           <div id="tree" tabindex="0" role="tree" aria-label="Files"></div>
         </div>
 
-        <div id="sidebar-changes-pane" class="sidebar-pane" hidden>
+        <div id="sidebar-changes-pane" class="sidebar-pane" role="tabpanel" aria-labelledby="sb-tab-changes" hidden>
           <div class="changes-bar">
             <span id="changes-summary" class="changes-summary">0 files</span>
             <button id="changes-reset-inline" type="button" class="text-btn" title="Mark current file contents as the new agent baseline">Reset baseline</button>
