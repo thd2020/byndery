@@ -94,6 +94,7 @@ export function createBrowserPreviewBridge(): Bridge {
   let userLayer: Record<string, unknown> = {}
   const settingsListeners = new Set<(s: SettingsState) => void>()
   const packsListeners = new Set<() => void>()
+  const openTabListeners = new Set<(req: { profileId: string; elevated?: boolean }) => void>()
   const exitListeners = new Set<(id: number, code: number) => void>()
   const termStreams = new Map<number, (b: Uint8Array) => void>()
   let nextTermId = 1
@@ -205,6 +206,13 @@ export function createBrowserPreviewBridge(): Bridge {
       newWindow: async () => {},
       onSettingsNavigate: () => () => {},
       openFileInMain: async () => {},
+      openTabInMain: async (profileId, opts) => {
+        for (const fn of openTabListeners) fn({ profileId, elevated: !!opts?.elevated })
+      },
+      onOpenTab: (cb) => {
+        openTabListeners.add(cb)
+        return () => { openTabListeners.delete(cb) }
+      },
       setTitleBarColors: () => {},
       setTheme: () => {},
       setEffects: async () => {},
@@ -431,10 +439,18 @@ export function createBrowserPreviewBridge(): Bridge {
       get: async () => buildSettings(),
       set: async (path, value) => {
         setPath(userLayer, path, value)
-        userLayer = pruneUserDefaults(userLayer, DEFAULT_SETTINGS, (pid) => {
-          const prof = profiles.find((p) => p.id === pid)
-          return prof ? defaultSchemeForShell(prof.shellKind) : undefined
-        })
+        userLayer = pruneUserDefaults(
+          userLayer,
+          DEFAULT_SETTINGS,
+          (pid) => {
+            const prof = profiles.find((p) => p.id === pid)
+            return prof ? defaultSchemeForShell(prof.shellKind) : undefined
+          },
+          (pid) => {
+            const prof = profiles.find((p) => p.id === pid)
+            return prof ? defaultCursorForShell(prof.shellKind) : undefined
+          }
+        )
         const s = buildSettings()
         for (const fn of settingsListeners) fn(s)
         return s

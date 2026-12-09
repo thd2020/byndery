@@ -358,7 +358,8 @@ function pruneObjectAgainst(
 export function pruneUserDefaults(
   user: Record<string, unknown>,
   baseDefaults: Settings = DEFAULT_SETTINGS,
-  profileSchemeDefault?: (profileId: string) => string | undefined
+  profileSchemeDefault?: (profileId: string) => string | undefined,
+  profileCursorDefault?: (profileId: string) => string | undefined
 ): Record<string, unknown> {
   const out = structuredClone(user) as Record<string, unknown>
   const defs = baseDefaults as unknown as Record<string, unknown>
@@ -368,8 +369,10 @@ export function pruneUserDefaults(
     const pdBase = (defs.profileDefaults ?? {}) as Record<string, unknown>
     const pdUser = isObject(out.profileDefaults) ? out.profileDefaults : {}
     const effPd = merge(pdBase, pdUser) as Record<string, unknown>
+    const userSetPdScheme = Object.prototype.hasOwnProperty.call(pdUser, 'colorScheme')
+    const userSetPdCursor = Object.prototype.hasOwnProperty.call(pdUser, 'cursorStyle')
     const effScheme = typeof effPd.colorScheme === 'string' ? effPd.colorScheme : 'byndery'
-    const effSchemeIsDefault = !effScheme || effScheme === 'byndery' || effScheme === 'auto'
+    const effCursor = typeof effPd.cursorStyle === 'string' ? effPd.cursorStyle : 'bar'
 
     for (const pid of Object.keys(out.profiles)) {
       const entry = out.profiles[pid]
@@ -377,7 +380,12 @@ export function pruneUserDefaults(
       for (const field of Object.keys(entry)) {
         const val = entry[field]
         if (field === 'colorScheme') {
-          const inherited = (effSchemeIsDefault ? profileSchemeDefault?.(pid) : undefined) ?? effScheme
+          const inherited = (!userSetPdScheme ? profileSchemeDefault?.(pid) : undefined) ?? effScheme
+          if (valuesEqual(val, inherited)) delete entry[field]
+          continue
+        }
+        if (field === 'cursorStyle') {
+          const inherited = (!userSetPdCursor ? profileCursorDefault?.(pid) : undefined) ?? effCursor
           if (valuesEqual(val, inherited)) delete entry[field]
           continue
         }

@@ -8,8 +8,7 @@ import type { DetectedIde, GitState, IntegrationStatus, SelectionSnapshot } from
 import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
-import * as bridgeMod from './bridge'
-import { api, h, isMac, setCustomMenuRenderer } from './bridge'
+import { api, h, isMac, setCustomConfirmRenderer, setCustomMenuRenderer } from './bridge'
 import {
   anchorFromElement,
   lastMenuClickModifiers,
@@ -32,66 +31,13 @@ import { applyAppAppearance, cssVar, isDark, onThemeChange, resolveEffectiveMate
 import { showToast } from './toast'
 
 // ============================================================================
-// Cross-Stream Defensive Extension Types (win-core, term-ux, settings-ui)
+// Custom Menu, Instant Custom Confirm Modal & Global Context Menu Guard
 // ============================================================================
 
 type ActiveLayoutMode = 'workspace' | 'terminal' | 'reader'
 
-type BridgeModuleExt = typeof bridgeMod & {
-  setCustomConfirmRenderer?: (
-    fn: ((message: string, detail: string, buttons: string[]) => Promise<number>) | null
-  ) => void
-}
-
-type BootSysExt = typeof api.sys & {
-  view?: 'workspace' | 'settings'
-  settingsPage?: string | null
-}
-
-type WinBridgeExt = typeof api.win & {
-  openSettings?: (page?: string) => Promise<void>
-  onSettingsNavigate?: (cb: (page: string | null) => void) => () => void
-  openFileInMain?: (path: string) => Promise<void>
-}
-
-type PacksBridgeExt = typeof api.packs & {
-  onChanged?: (cb: () => void) => () => void
-}
-
-interface TerminalAreaCrossStream {
-  open(cwd?: string, opts?: { profileId?: string; elevated?: boolean }): Promise<void>
-  activeProfileId?: () => string
-  onProfileChange?: { on: (cb: (profileId: string) => void) => () => void }
-  clearPromptLine?: () => void
-}
-
-type SettingsSheetExt = SettingsSheet & {
-  mountStandalone?: (initialPage?: string) => void
-}
-
-const winExt = api.win as WinBridgeExt
-const sysExt = api.sys as BootSysExt
-
-// ============================================================================
-// Custom Menu, Instant Custom Confirm Modal & Global Context Menu Guard
-// ============================================================================
-
 setCustomMenuRenderer(showContextMenu)
-
-function wireCustomConfirmRenderer(): void {
-  const ext = bridgeMod as BridgeModuleExt
-  if (typeof ext.setCustomConfirmRenderer === 'function') {
-    ext.setCustomConfirmRenderer(showConfirmDialog)
-  } else {
-    try {
-      ;(api as { confirm: typeof showConfirmDialog }).confirm = showConfirmDialog
-    } catch {
-      // Non-writable bridge proxy; setCustomConfirmRenderer handles it once merged.
-    }
-  }
-}
-
-wireCustomConfirmRenderer()
+setCustomConfirmRenderer(showConfirmDialog)
 
 if (isMac) document.body.classList.add('mac')
 
@@ -329,7 +275,7 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
 ]
 
 function isSettingsWindowView(): boolean {
-  if (sysExt.view === 'settings') return true
+  if (api.sys.view === 'settings') return true
   try {
     return new URLSearchParams(window.location.search).get('view') === 'settings'
   } catch {
@@ -360,21 +306,20 @@ async function bootSettingsWindow(): Promise<void> {
   const keymap = new Keymap()
   keymap.define(APP_ACTION_DESCRIPTORS.map((d) => ({ ...d, run: () => {} })))
 
-  let sheet: SettingsSheetExt | null = null
+  let sheet: SettingsSheet | null = null
 
   const applySettingsTheme = (next: SettingsState): void => {
     currentState = next
-    applyAppAppearance(next.effective)
+    // Native Settings OS window stays solid & opaque while live preview reflects translucency.
+    applyAppAppearance(next.effective, { forceSolid: true })
     api.win.setTheme(next.effective.general.theme)
     keymap.setOverrides(next.effective.keys)
-    const mat = resolveEffectiveMaterial(next.effective.window.material, api.sys.windowsBuild)
-    void api.win.setEffects(mat, isDark())
+    void api.win.setEffects('solid', isDark())
     sheet?.refresh()
   }
 
   onThemeChange(() => {
-    const mat = resolveEffectiveMaterial(currentState.effective.window.material, api.sys.windowsBuild)
-    void api.win.setEffects(mat, isDark())
+    void api.win.setEffects('solid', isDark())
   })
 
   api.settings.onChange(applySettingsTheme)
@@ -388,7 +333,7 @@ async function bootSettingsWindow(): Promise<void> {
     applySettingsTheme(initialSettings)
 
     const initialPage =
-      sysExt.settingsPage?.trim() ||
+      api.sys.settingsPage?.trim() ||
       new URLSearchParams(window.location.search).get('page')?.trim() ||
       undefined
 
@@ -402,25 +347,16 @@ async function bootSettingsWindow(): Promise<void> {
         '',
       keymap,
       (filePath) => {
-        if (typeof winExt.openFileInMain === 'function') {
-          void winExt.openFileInMain(filePath)
-        } else {
-          api.fs.openExternal(filePath)
-        }
+        void api.win.openFileInMain(filePath)
       },
-      (profileId) => void api.win.newWindow({ profileId })
-    ) as SettingsSheetExt
+      (profileId) => void api.win.newWindow({ profileId }),
+      (profileId, elevated) => void api.win.openTabInMain(profileId, { elevated })
+    )
 
     sheet = instance
+    instance.mountStandalone(initialPage)
 
-    if (typeof instance.mountStandalone === 'function') {
-      instance.mountStandalone(initialPage)
-    } else {
-      document.body.classList.add('settings-standalone-fallback')
-      instance.open(initialPage)
-    }
-
-    winExt.onSettingsNavigate?.((page) => {
+    api.win.onSettingsNavigate((page) => {
       const target = page?.trim()
       if (!target) return
       instance.open(target)
@@ -525,7 +461,7 @@ function bootWorkspaceWindow(): void {
     api.platform === 'win32' ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b)
 
   function effectiveActiveProfileId(): string {
-    const fromTerm = termsExt.activeProfileId?.()?.trim()
+    const fromTerm = terms.activeProfileId().trim()
     if (fromTerm) return fromTerm
     if (activeProfileIdOverride) return activeProfileIdOverride
     return windowProfileId
@@ -597,7 +533,6 @@ function bootWorkspaceWindow(): void {
     () => windowProfileId,
     (profileId, cwd) => void api.win.newWindow({ profileId, cwd })
   )
-  const termsExt = terms as unknown as TerminalAreaCrossStream
 
   const editor = new EditorArea(
     $('#editor'),
@@ -628,7 +563,11 @@ function bootWorkspaceWindow(): void {
           () => effectiveActiveProfileId(),
           keymap,
           (p) => void openFileInApp(p, { pin: true }),
-          (profileId) => void api.win.newWindow({ profileId, cwd: currentCwd() })
+          (profileId) => void api.win.newWindow({ profileId, cwd: currentCwd() }),
+          (profileId, elevated) => {
+            sheet.close()
+            void openTerminalTab(currentCwd(), { profileId, elevated })
+          }
         )
         settingsSheet = sheet
         return sheet
@@ -643,9 +582,9 @@ function bootWorkspaceWindow(): void {
   async function openSettings(page?: string): Promise<void> {
     palette.close(false)
     historyPanel.close(false)
-    if (typeof winExt.openSettings === 'function') {
+    if (typeof api.win.openSettings === 'function') {
       try {
-        await winExt.openSettings(page)
+        await api.win.openSettings(page)
         return
       } catch (err) {
         showToast('Could not open Settings', 'error', { detail: String(err) })
@@ -661,7 +600,7 @@ function bootWorkspaceWindow(): void {
   }
 
   async function toggleSettings(): Promise<void> {
-    if (typeof winExt.openSettings === 'function') {
+    if (typeof api.win.openSettings === 'function') {
       await openSettings()
       return
     }
@@ -685,14 +624,7 @@ function bootWorkspaceWindow(): void {
 
   function openTerminalTab(cwd?: string, opts?: { profileId?: string; elevated?: boolean }): Promise<void> {
     if (layoutMode === 'reader') setLayout('workspace', { autoOpenTerminal: false })
-    if (opts && (opts.profileId || opts.elevated)) {
-      return termsExt.open(cwd ?? currentCwd(), opts).finally(() => {
-        syncAdminStatus()
-        renderProfilePill()
-        syncWindowTitle()
-      })
-    }
-    return terms.open(cwd ?? currentCwd()).finally(() => {
+    return terms.open(cwd ?? currentCwd(), opts).finally(() => {
       syncAdminStatus()
       renderProfilePill()
       syncWindowTitle()
@@ -703,15 +635,7 @@ function bootWorkspaceWindow(): void {
     if (layoutMode === 'reader') {
       setLayout('workspace', { autoOpenTerminal: false })
     }
-    if (profileId) {
-      void termsExt.open(dir ?? currentCwd(), { profileId, elevated: true }).finally(() => {
-        syncAdminStatus()
-        renderProfilePill()
-        syncWindowTitle()
-      })
-      return
-    }
-    void terms.openAdmin(dir ?? currentCwd()).finally(() => {
+    void terms.openAdmin(dir ?? currentCwd(), profileId).finally(() => {
       syncAdminStatus()
       renderProfilePill()
       syncWindowTitle()
@@ -1506,11 +1430,18 @@ function bootWorkspaceWindow(): void {
 
   // ---- Cross-Pane Coupling & Bridge Events ----
 
-  termsExt.onProfileChange?.on((profileId) => {
+  terms.onProfileChange.on((profileId) => {
     activeProfileIdOverride = profileId?.trim() ?? ''
     renderProfilePill()
     syncWindowTitle()
     syncAdminStatus()
+  })
+
+  api.win.onOpenTab(({ profileId, elevated }) => {
+    void openTerminalTab(currentCwd(), {
+      profileId: profileId?.trim() || undefined,
+      elevated: !!elevated
+    })
   })
 
   terms.onCwd.on((cwd) => {
@@ -1745,7 +1676,10 @@ function bootWorkspaceWindow(): void {
     statusBar.setIntegrationStatus(st)
   })
 
-  window.addEventListener('byndery:open-settings', () => void openSettings())
+  window.addEventListener('byndery:open-settings', (ev) => {
+    const page = (ev as CustomEvent<{ page?: string }>).detail?.page
+    void openSettings(page)
+  })
 
   // ---- Optional Pack Dynamic Font Loader ----
 
@@ -1819,7 +1753,7 @@ function bootWorkspaceWindow(): void {
     void refreshPacksAndFonts()
   })
 
-  ;(api.packs as PacksBridgeExt).onChanged?.(() => {
+  api.packs.onChanged(() => {
     void refreshPacksAndFonts()
   })
 
@@ -1977,16 +1911,7 @@ function bootWorkspaceWindow(): void {
       root,
       session,
       put: (text, run) => {
-        if (typeof termsExt.clearPromptLine === 'function') {
-          termsExt.clearPromptLine()
-        } else {
-          const activeId = terms.activeId
-          const shell = info?.shell?.toLowerCase() ?? ''
-          if (activeId != null) {
-            const isWinShell = shell.includes('pwsh') || shell.includes('powershell') || shell.includes('cmd')
-            api.term.write(activeId, isWinShell ? '\x1b' : '\x05\x15')
-          }
-        }
+        terms.clearPromptLine()
         if (run) {
           sendTerminalCommand(text)
         } else {
@@ -2393,7 +2318,9 @@ function bootWorkspaceWindow(): void {
       }
 
       if (!handed.length && !api.sys.handoff && (layoutMode === 'workspace' || layoutMode === 'terminal')) {
-        if (terms.count === 0) await terms.open(root)
+        if (terms.count === 0) {
+          await terms.open(root, api.sys.initialElevated ? { elevated: true } : undefined)
+        }
       } else if (!handed.length && api.sys.handoff) {
         window.setTimeout(() => {
           if (terms.count === 0) void terms.open(root)

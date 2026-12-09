@@ -88,6 +88,9 @@ function createTauriBridge(): Bridge {
       openSettings: (page) => invoke('win_open_settings', { page: page ?? null }),
       onSettingsNavigate: (cb) => listen<string | null>('settings:navigate', cb),
       openFileInMain: (path) => invoke('win_open_file_in_main', { path }),
+      openTabInMain: (profileId, opts) =>
+        invoke('win_open_tab_in_main', { profileId, elevated: opts?.elevated ?? false }),
+      onOpenTab: (cb) => listen<{ profileId: string; elevated?: boolean }>('win:open-tab', cb),
       setTitleBarColors: (bg, fg) =>
         void invoke('win_background', { color: bg, fg, translucent: bg === 'transparent' }),
       setTheme: (theme) => void invoke('win_set_theme', { theme }),

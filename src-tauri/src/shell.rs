@@ -113,6 +113,7 @@ pub fn on_path(exe: &str) -> Option<String> {
         return None;
     }
     let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
     let has_ext = Path::new(trimmed).extension().is_some();
     #[cfg(windows)]
     let exts: Vec<String> = if has_ext {
@@ -145,7 +146,6 @@ pub fn on_path(exe: &str) -> Option<String> {
         }
         #[cfg(not(windows))]
         {
-            let _ = has_ext;
             let candidate = dir.join(trimmed);
             if let Ok(meta) = std::fs::metadata(&candidate) {
                 use std::os::unix::fs::PermissionsExt;

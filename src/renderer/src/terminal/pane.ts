@@ -30,7 +30,14 @@ import type {
   Profile,
   SettingsState
 } from '../../../shared/settings'
-import * as Schemes from '../../../shared/schemes'
+import {
+  allSchemes,
+  contrastRatio,
+  defaultCursorForShell,
+  defaultSchemeForShell,
+  isLightHex,
+  type TerminalPalette
+} from '../../../shared/schemes'
 import { findPaths } from '../../../shared/links'
 import { unescapeCommandLine } from '../../../shared/history'
 import {
@@ -47,16 +54,10 @@ import {
 } from '../../../shared/paths'
 import { api, h, isMac } from '../bridge'
 import { profileIconFor, svgIcon } from '../icons'
-import { hexWithAlpha, resolveProfilePalette, terminalThemeForProfile } from '../theme'
+import { hexWithAlpha, resolveEffectiveMaterial, resolveProfilePalette, terminalThemeForProfile } from '../theme'
 import { showToast } from '../toast'
 
 const MIN_CONTRAST_RATIO = 4.5
-
-type SchemesExt = typeof Schemes & {
-  defaultSchemeForShell?: (shellKind?: string) => string
-  defaultCursorForShell?: (shellKind?: string) => CursorStyle
-}
-const schemesExt = Schemes as SchemesExt
 
 /** One id per window load; combined with the PTY id it identifies a command history session. */
 const RUN_ID = Math.random().toString(36).slice(2, 8)
@@ -490,7 +491,7 @@ export class TerminalPane {
     const modLabel = isMac ? '⌘' : 'Ctrl'
     const resolvedCursor = this.resolveCursorStyle(s, p)
     const initialPalette = this.resolveEffectivePalette(s, p)
-    const initialMinContrast = Schemes.isLightHex(initialPalette.background) ? MIN_CONTRAST_RATIO : 1
+    const initialMinContrast = isLightHex(initialPalette.background) ? MIN_CONTRAST_RATIO : 1
 
     this.xterm = new Terminal({
       allowProposedApi: true,
@@ -872,15 +873,8 @@ export class TerminalPane {
     void fontReady(family, weight, boldWeight).then(redraw)
   }
 
-  private effectiveWindowMaterial(s: SettingsState): SettingsState['effective']['window']['material'] {
-    const raw = s.effective.window.material
-    const isWin10 = api.platform === 'win32' && !!api.sys.windowsBuild && api.sys.windowsBuild < 22000
-    if (isWin10 && (raw === 'mica' || raw === 'tabbed')) return 'solid'
-    return raw
-  }
-
   private shouldUseTransparency(s: SettingsState, p: Profile | undefined): boolean {
-    if (this.effectiveWindowMaterial(s) !== 'solid') return true
+    if (resolveEffectiveMaterial(s.effective.window.material) !== 'solid') return true
     if (s.effective.window.opacity < 0.99) return true
     if (p?.background?.image?.trim()) return true
     return false
@@ -910,8 +904,8 @@ export class TerminalPane {
       rawScheme === 'auto' ||
       (!userPinnedScheme && rawScheme === 'byndery')
     ) {
-      const shellDefault = schemesExt.defaultSchemeForShell?.(base.shellKind)
-      if (shellDefault && Schemes.allSchemes(s.effective.schemes).some((sc) => sc.id === shellDefault)) {
+      const shellDefault = defaultSchemeForShell(base.shellKind)
+      if (shellDefault && allSchemes(s.effective.schemes).some((sc) => sc.id === shellDefault)) {
         colorScheme = shellDefault
       }
     }
@@ -926,7 +920,7 @@ export class TerminalPane {
     }
   }
 
-  private resolveEffectivePalette(s: SettingsState, p: Profile | undefined): Schemes.TerminalPalette {
+  private resolveEffectivePalette(s: SettingsState, p: Profile | undefined): TerminalPalette {
     const colorProfile = this.resolveEffectiveColorProfile(s, p)
     return resolveProfilePalette(colorProfile, s.effective.schemes)
   }
@@ -936,8 +930,7 @@ export class TerminalPane {
     const userDefaults = s.user.profileDefaults as { cursorStyle?: CursorStyle } | undefined
     const userPinned = Boolean((p?.id && userProfiles?.[p.id]?.cursorStyle) || userDefaults?.cursorStyle)
     if (!userPinned) {
-      const shellCursor = schemesExt.defaultCursorForShell?.(p?.shellKind)
-      if (shellCursor) return shellCursor
+      return defaultCursorForShell(p?.shellKind)
     }
     return p?.cursorStyle ?? 'bar'
   }
@@ -948,7 +941,7 @@ export class TerminalPane {
     const theme = terminalThemeForProfile(colorProfile, s.effective.schemes, { transparentBackground: false })
 
     // Guarantee a crisp, unmistakable cursor in both Light and Dark themes.
-    const curRatio = theme.cursor ? (Schemes.contrastRatio(theme.cursor, palette.background) ?? 0) : 0
+    const curRatio = theme.cursor ? (contrastRatio(theme.cursor, palette.background) ?? 0) : 0
     if (curRatio < MIN_CONTRAST_RATIO) {
       theme.cursor = palette.foreground
     }
@@ -998,7 +991,7 @@ export class TerminalPane {
 
     // Enforce WCAG AA 4.5:1 minimum contrast on light palettes so PSReadLine's pale
     // gray/yellow/white tokens stay crisp even on user-imported light themes.
-    const nextContrast = Schemes.isLightHex(palette.background) ? MIN_CONTRAST_RATIO : 1
+    const nextContrast = isLightHex(palette.background) ? MIN_CONTRAST_RATIO : 1
     if (this.xterm.options.minimumContrastRatio !== nextContrast) {
       this.xterm.options.minimumContrastRatio = nextContrast
     }
@@ -1013,7 +1006,7 @@ export class TerminalPane {
     this.el.style.setProperty('--term-pad-left', `${Math.max(14, pad)}px`)
 
     // Floor color behind background image & xterm canvas (alpha applies ONLY to background, never text).
-    const isTranslucentWin = this.effectiveWindowMaterial(s) !== 'solid' || s.effective.window.opacity < 0.99
+    const isTranslucentWin = resolveEffectiveMaterial(s.effective.window.material) !== 'solid' || s.effective.window.opacity < 0.99
     if (!useTransparentBg) {
       this.bgFloorEl.style.background = palette.background
     } else if (isTranslucentWin) {
@@ -1270,13 +1263,9 @@ export class TerminalPane {
   }
 
   private shouldTrimTrailingNewline(): boolean {
-    const p = this.profile() as (Profile & { trimTrailingNewlineOnPaste?: boolean }) | undefined
+    const p = this.profile()
     if (typeof p?.trimTrailingNewlineOnPaste === 'boolean') return p.trimTrailingNewlineOnPaste
-    const defaults = this.host.getSettings().effective.profileDefaults as
-      | (Profile & { trimTrailingNewlineOnPaste?: boolean })
-      | undefined
-    if (typeof defaults?.trimTrailingNewlineOnPaste === 'boolean') return defaults.trimTrailingNewlineOnPaste
-    return true
+    return this.host.getSettings().effective.profileDefaults.trimTrailingNewlineOnPaste ?? true
   }
 
   getSelectedText(): string {

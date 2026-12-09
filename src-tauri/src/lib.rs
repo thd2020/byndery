@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::{Channel, Response};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
 #[cfg(any(windows, target_os = "macos"))]
-use tauri::window::Effect;
-use tauri::window::{EffectState, EffectsBuilder, ProgressBarState, ProgressBarStatus};
+use tauri::window::{Effect, EffectState, EffectsBuilder};
+use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, UserAttentionType, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -102,6 +102,7 @@ struct WindowLaunchSpec {
     diff_left: Option<String>,
     diff_right: Option<String>,
     wait_id: Option<String>,
+    elevated: Option<bool>,
     handoff: Option<bool>,
     #[serde(skip)]
     handoff_id: Option<u32>,
@@ -497,6 +498,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         "diffLeft": spec.diff_left,
         "diffRight": spec.diff_right,
         "waitId": spec.wait_id,
+        "initialElevated": spec.elevated.unwrap_or(false),
     });
     let init = format!(
         "window.__BYNDERY__ = {};",
@@ -650,7 +652,14 @@ fn apply_theme(app: &AppHandle, s: &Value) {
 ///   `MARGINS{-1,-1,-1,-1}` (preventing the bright 1px top caption border bleed on undecorated
 ///   windows); `solid` + opaque clears effects, resets margins, and restores opaque background.
 fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
-    let eff_mat = effective_material_for_build(material, windows_build());
+    // Keep the native decorated Settings OS window solid & opaque so its OS frame never glitches.
+    let is_settings = window.label() == "settings";
+    let eff_mat = if is_settings {
+        "solid"
+    } else {
+        effective_material_for_build(material, windows_build())
+    };
+    let eff_opacity = if is_settings { 1.0 } else { opacity };
 
     #[cfg(windows)]
     {
@@ -728,13 +737,13 @@ fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opac
             let _ = window.set_effects(None);
             if let Some(h) = hwnd {
                 set_backdrop(h, 1); // DWMSBT_NONE
-                if opacity >= 0.99 {
+                if eff_opacity >= 0.99 {
                     extend_margins(h, 0);
                 } else {
                     extend_margins(h, -1);
                 }
             }
-            if opacity >= 0.99 {
+            if eff_opacity >= 0.99 {
                 let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
             } else {
                 let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -754,7 +763,7 @@ fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opac
             let _ = window.set_effects(cfg);
         } else {
             let _ = window.set_effects(None);
-            if opacity >= 0.99 {
+            if eff_opacity >= 0.99 {
                 let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
             } else {
                 let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -764,7 +773,7 @@ fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opac
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (eff_mat, opacity);
+        let _ = (eff_mat, eff_opacity);
         let _ = window.set_effects(None);
         let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
     }
@@ -1232,8 +1241,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                     diff_left,
                     diff_right,
                     wait_id,
-                    handoff: None,
-                    handoff_id: None,
+                    ..Default::default()
                 },
             );
         }
@@ -1369,6 +1377,41 @@ async fn win_open_file_in_main(app: AppHandle, path: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn win_open_tab_in_main(
+    app: AppHandle,
+    st: State<'_, App>,
+    profile_id: String,
+    elevated: Option<bool>,
+) -> R<()> {
+    let pid = profile_id.trim().to_string();
+    let want_elevated = elevated.unwrap_or(false);
+    let target = {
+        let ready = st.ready_windows.lock().unwrap();
+        focused_or_any_ready_window(&app, &ready).or_else(|| focused_or_any_window(&app))
+    };
+    if let Some(w) = target {
+        let _ = app.emit_to(
+            w.label(),
+            "win:open-tab",
+            json!({ "profileId": pid, "elevated": want_elevated }),
+        );
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    create_window(
+        &app,
+        WindowLaunchSpec {
+            profile_id: (!pid.is_empty()).then_some(pid),
+            elevated: Some(want_elevated),
+            ..Default::default()
+        },
+    )
+    .map(|_| ())
+}
+
+#[tauri::command]
 async fn win_ready(window: WebviewWindow, app: AppHandle, st: State<'_, App>) -> R<()> {
     let label = window.label().to_string();
     if label == "main" {
@@ -1405,7 +1448,7 @@ fn win_background(
     translucent: Option<bool>,
 ) {
     let settings_val = st.settings.get();
-    let allowed_translucent = is_window_translucent(&settings_val);
+    let allowed_translucent = window.label() != "settings" && is_window_translucent(&settings_val);
     let want_translucent = translucent.unwrap_or(allowed_translucent) && allowed_translucent;
     if want_translucent {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -3465,6 +3508,7 @@ pub fn run() {
             win_new,
             win_open_settings,
             win_open_file_in_main,
+            win_open_tab_in_main,
             win_ready,
             win_background,
             win_set_theme,
@@ -3958,7 +4002,13 @@ mod tests {
             &json!({ "window": { "material": "solid", "opacity": 1.0 } }),
             Some(22631)
         ));
+        #[cfg(any(windows, target_os = "macos"))]
         assert!(is_window_translucent_for_build(
+            &json!({ "window": { "material": "mica", "opacity": 1.0 } }),
+            Some(22631)
+        ));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert!(!is_window_translucent_for_build(
             &json!({ "window": { "material": "mica", "opacity": 1.0 } }),
             Some(22631)
         ));

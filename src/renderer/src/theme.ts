@@ -139,7 +139,7 @@ export function applyDocumentTheme(): void {
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
 
-export function applyAppAppearance(settings: Settings): void {
+export function applyAppAppearance(settings: Settings, opts?: { forceSolid?: boolean }): void {
   const prevDark = isDark()
   themeSetting = settings.general.theme
   lastAccentRaw = settings.general.accentColor || ''
@@ -158,8 +158,8 @@ export function applyAppAppearance(settings: Settings): void {
 
   // Window chrome density & surface-only translucency hooks (text, icons, menus, dialogs stay opacity: 1).
   root.dataset.density = settings.window.tabBarDensity || 'comfortable'
-  const effectiveMaterial = resolveEffectiveMaterial(settings.window.material)
-  const clampedOpacity = Math.max(0.4, Math.min(1, settings.window.opacity))
+  const effectiveMaterial = opts?.forceSolid ? 'solid' : resolveEffectiveMaterial(settings.window.material)
+  const clampedOpacity = opts?.forceSolid ? 1 : Math.max(0.4, Math.min(1, settings.window.opacity))
   const hasTransparency = effectiveMaterial !== 'solid' || clampedOpacity < 0.99
   root.dataset.material = effectiveMaterial
   root.dataset.translucent = hasTransparency ? '1' : '0'

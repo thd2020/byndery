@@ -1119,7 +1119,7 @@ export class PacksPage {
         keyError: 'Alias names may contain letters, numbers, and _ . + -'
       })
 
-      this.appendSubHeader(card, 'Shared Environment Variables', 'Injected into new Zsh and Bash sessions.')
+      this.appendSubHeader(card, 'Shared Environment Variables', 'Injected into new terminal sessions.')
       this.appendKeyValueSetting(card, ['shell', 'env'], {
         keyPlaceholder: 'VARIABLE_NAME',
         valPlaceholder: 'Value',

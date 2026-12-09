@@ -2,7 +2,14 @@ import './settings.css'
 import type { DefaultTerminalState, MenuItem, SystemFont, UpdateState } from '../../../shared/api'
 import { score as fuzzyScore } from '../../../shared/fuzzy'
 import type { PackStatus } from '../../../shared/packs'
-import { allSchemes, slugifySchemeId, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
+import {
+  allSchemes,
+  defaultCursorForShell,
+  defaultSchemeForShell,
+  slugifySchemeId,
+  type ColorScheme,
+  type TerminalPalette
+} from '../../../shared/schemes'
 import {
   DEFAULT_SETTINGS,
   SHELL_PLUGINS,
@@ -155,10 +162,6 @@ const TERMINAL_SETTING_KEYS: string[] = [
 
 const TERMINAL_SETTING_KEY_SET = new Set(TERMINAL_SETTING_KEYS)
 
-const FALLBACK_FIELD_DEFAULTS: Record<string, unknown> = {
-  trimTrailingNewlineOnPaste: true
-}
-
 /**
  * 3-zone Settings interface (modal fallback + full-bleed standalone OS window):
  *   Zone 1 (Left Rail 252px): Search + @modified filter + grouped nav + Profiles + footer actions
@@ -241,7 +244,8 @@ export class SettingsSheet {
     private readonly getActiveProfileId: () => string,
     private readonly keymap: Keymap,
     private readonly onOpenFile: (path: string) => void,
-    private readonly onOpenNewWindow: (profileId: string) => void
+    private readonly onOpenNewWindow: (profileId: string) => void,
+    private readonly onOpenTab?: (profileId: string, elevated: boolean) => void
   ) {
     this.searchIndex = buildSearchIndex()
     this.buildShell()
@@ -274,7 +278,16 @@ export class SettingsSheet {
           if (defVal !== undefined) setPath(draftProfile, rest, structuredClone(defVal))
         } else if (path[0] === 'profiles' && path[1] === p.id && path.length >= 3) {
           const rest = path.slice(2)
-          const defVal = getPath(nextEff.profileDefaults, rest)
+          const userSetPdScheme = Object.prototype.hasOwnProperty.call(userDefaults, 'colorScheme')
+          const userSetPdCursor = Object.prototype.hasOwnProperty.call(userDefaults, 'cursorStyle')
+          let defVal: unknown
+          if (rest.length === 1 && rest[0] === 'colorScheme' && !userSetPdScheme) {
+            defVal = defaultSchemeForShell(p.shellKind)
+          } else if (rest.length === 1 && rest[0] === 'cursorStyle' && !userSetPdCursor) {
+            defVal = defaultCursorForShell(p.shellKind)
+          } else {
+            defVal = getPath(nextEff.profileDefaults, rest)
+          }
           if (defVal !== undefined) setPath(draftProfile, rest, structuredClone(defVal))
         }
       }
@@ -462,6 +475,7 @@ export class SettingsSheet {
       }
 
       if (e.key === 'Escape') {
+        if (document.querySelector('.modal-dialog-backdrop, .ctx-menu')) return
         if (this.activePopoverClose) {
           e.preventDefault()
           e.stopPropagation()
@@ -547,6 +561,16 @@ export class SettingsSheet {
       if (this.isOpen && this.mountedPage === 'general') {
         this.syncFromState()
       }
+    })
+
+    api.packs.onChanged(() => {
+      this.cachedFonts = null
+      this.fontsLoading = null
+      if (!this.isOpen) return
+      void api.packs
+        .list()
+        .then((packs) => this.applyLoadedPacks(packs))
+        .catch(() => {})
     })
   }
 
@@ -832,6 +856,7 @@ export class SettingsSheet {
     const items: MenuItem[] = [
       { id: 'open-tab', label: 'Open New Tab', icon: 'terminal' },
       { id: 'run-admin', label: 'Run as Administrator', icon: 'shield' },
+      { id: 'open-window', label: 'Open in New Window', icon: 'windowNew' },
       { separator: true },
       { id: 'set-default', label: 'Set as Default', icon: 'check', checked: isDefault },
       { id: 'duplicate', label: 'Duplicate', icon: 'copy' }
@@ -844,13 +869,25 @@ export class SettingsSheet {
     if (!choice) return
 
     if (choice === 'open-tab') {
-      this.onOpenNewWindow(profile.id)
-      showToast(`Opened ${profile.name}.`, 'info')
+      if (this.onOpenTab) {
+        this.onOpenTab(profile.id, false)
+      } else {
+        void api.win.openTabInMain(profile.id, { elevated: false }).catch((err) => {
+          showToast('Could not open profile tab.', 'error', { detail: String(err) })
+        })
+      }
+      showToast(`Opened ${profile.name} tab.`, 'info')
     } else if (choice === 'run-admin') {
-      const launch = api.win.newWindow as (spec?: Record<string, unknown>) => Promise<void>
-      void launch({ profileId: profile.id, elevated: true }).catch((err) => {
-        showToast('Could not launch profile as Administrator.', 'error', { detail: String(err) })
-      })
+      if (this.onOpenTab) {
+        this.onOpenTab(profile.id, true)
+      } else {
+        void api.win.openTabInMain(profile.id, { elevated: true }).catch((err) => {
+          showToast('Could not launch profile as Administrator.', 'error', { detail: String(err) })
+        })
+      }
+    } else if (choice === 'open-window') {
+      this.onOpenNewWindow(profile.id)
+      showToast(`Opened ${profile.name} in a new window.`, 'info')
     } else if (choice === 'set-default') {
       this.setSetting(['general', 'defaultProfile'], isDefault ? '' : profile.id, 0)
       showToast(isDefault ? 'Cleared default shell profile.' : `Set "${profile.name}" as default shell.`, 'success')
@@ -1227,31 +1264,29 @@ export class SettingsSheet {
   }
 
   private valueAt(st: SettingsState, path: Path): unknown {
-    let val: unknown
     if (path[0] === 'profiles' && path.length >= 3) {
       const p = st.profiles.find((x) => x.id === path[1])
-      val = p ? getPath(p, path.slice(2)) : undefined
-    } else {
-      val = getPath(st.effective, path)
+      return p ? getPath(p, path.slice(2)) : undefined
     }
-    if (val === undefined) {
-      const leaf = path[path.length - 1]
-      if (leaf && leaf in FALLBACK_FIELD_DEFAULTS) return FALLBACK_FIELD_DEFAULTS[leaf]
-    }
-    return val
+    return getPath(st.effective, path)
   }
 
   private inheritedDefaultAt(st: SettingsState, path: Path): { source: string; value: unknown } {
     if (path[0] === 'profiles' && path.length >= 3) {
+      const profileId = path[1]
       const rest = path.slice(2)
       const topKey = rest[0]
       if (topKey && TERMINAL_SETTING_KEY_SET.has(topKey)) {
+        const userPd = (st.user.profileDefaults as Record<string, unknown> | undefined) ?? {}
+        const prof = st.profiles.find((p) => p.id === profileId)
+        if (rest.length === 1 && topKey === 'colorScheme' && !Object.prototype.hasOwnProperty.call(userPd, 'colorScheme') && prof) {
+          return { source: 'shell default', value: defaultSchemeForShell(prof.shellKind) }
+        }
+        if (rest.length === 1 && topKey === 'cursorStyle' && !Object.prototype.hasOwnProperty.call(userPd, 'cursorStyle') && prof) {
+          return { source: 'shell default', value: defaultCursorForShell(prof.shellKind) }
+        }
         const defVal = getPath(st.effective.profileDefaults, rest)
         if (defVal !== undefined) return { source: 'Profile Defaults', value: defVal }
-        const leaf = rest[rest.length - 1]
-        if (leaf && leaf in FALLBACK_FIELD_DEFAULTS) {
-          return { source: 'Profile Defaults', value: FALLBACK_FIELD_DEFAULTS[leaf] }
-        }
       }
       if (rest.length === 1) {
         if (topKey === 'command' || topKey === 'startIn') return { source: 'profile default', value: '' }
@@ -1262,10 +1297,6 @@ export class SettingsSheet {
     }
     const def = getPath(DEFAULT_SETTINGS, path)
     if (def !== undefined) return { source: 'default', value: def }
-    const leaf = path[path.length - 1]
-    if (leaf && leaf in FALLBACK_FIELD_DEFAULTS) {
-      return { source: 'default', value: FALLBACK_FIELD_DEFAULTS[leaf] }
-    }
     return { source: 'default', value: undefined }
   }
 
@@ -2909,7 +2940,7 @@ export class SettingsSheet {
         keyError: 'Alias names may contain letters, numbers, and _ . + -'
       })
 
-      const envCard = this.card('Shared Shell Environment', 'Injected into new Zsh and Bash tabs.')
+      const envCard = this.card('Shared Shell Environment', 'Injected into new terminal tabs.')
       this.addKeyValueEditor(envCard, ['shell', 'env'], {
         keyPlaceholder: 'VARIABLE_NAME',
         valPlaceholder: 'Value',
@@ -2917,7 +2948,7 @@ export class SettingsSheet {
         keyError: 'Variable names must start with a letter or underscore.'
       })
 
-      const pathCard = this.card('Extra PATH Folders', 'Appended to PATH in new Zsh and Bash tabs, one per line.')
+      const pathCard = this.card('Extra PATH Folders', 'Appended to PATH in new terminal tabs, one per line.')
       pathCard.dataset.settingPath = 'shell.path'
       const areaWrap = h('div', 'st-card-pad-all')
       const area = h('textarea', 'st-textarea')

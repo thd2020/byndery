@@ -170,6 +170,7 @@ export interface WindowLaunchSpec {
   profileId?: string
   cwd?: string
   layout?: LayoutMode
+  elevated?: boolean
   openFile?: string
   line?: number
   col?: number
@@ -182,6 +183,8 @@ export interface WindowBootInfo {
   home: string
   handoff: boolean
   isElevated?: boolean
+  /** Start the initial terminal tab elevated when launched from "Run as Administrator". */
+  initialElevated?: boolean
   /** Initial shell profile ID for this window (tabs may use any profile). */
   profileId?: string
   layout?: LayoutMode
@@ -214,6 +217,8 @@ export interface Bridge {
     openSettings?(page?: string): Promise<void>
     onSettingsNavigate(cb: (page: string | null) => void): () => void
     openFileInMain(path: string): Promise<void>
+    openTabInMain(profileId: string, opts?: { elevated?: boolean }): Promise<void>
+    onOpenTab(cb: (req: { profileId: string; elevated?: boolean }) => void): () => void
     setTitleBarColors(bg: string, fg: string): void
     setTheme(theme: 'system' | 'light' | 'dark'): void
     setEffects(material: WindowMaterial, dark: boolean): Promise<void>
