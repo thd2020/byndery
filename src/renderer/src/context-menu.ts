@@ -143,7 +143,19 @@ interface ActiveMenuSession {
   close: (result: string | null, restoreFocus?: boolean) => void
 }
 
+export interface MenuClickModifiers {
+  shift: boolean
+  ctrl: boolean
+  alt: boolean
+  meta: boolean
+}
+
 let activeSession: ActiveMenuSession | null = null
+let lastModifiers: MenuClickModifiers = { shift: false, ctrl: false, alt: false, meta: false }
+
+export function lastMenuClickModifiers(): MenuClickModifiers {
+  return { ...lastModifiers }
+}
 
 export function closeActiveContextMenu(): void {
   activeSession?.close(null, false)
@@ -158,6 +170,7 @@ export function showContextMenu(
   anchor?: { x: number; y: number } & Partial<MenuAnchor>
 ): Promise<string | null> {
   activeSession?.close(null, false)
+  lastModifiers = { shift: false, ctrl: false, alt: false, meta: false }
 
   const items = sanitizeItems(rawItems)
   if (!items.length) return Promise.resolve(null)
@@ -570,6 +583,7 @@ export function showContextMenu(
             openSubmenu(panel, entry, true)
             return
           }
+          lastModifiers = { shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey }
           finish(item.id ?? null, false)
         })
 
@@ -668,6 +682,7 @@ export function showContextMenu(
           openSubmenu(top, cur, true)
           return
         }
+        lastModifiers = { shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey }
         finish(cur.item.id ?? null, false)
         return
       }

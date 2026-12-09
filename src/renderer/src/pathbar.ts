@@ -28,7 +28,6 @@ function samePath(a: string, b: string): boolean {
  */
 export class PathBar {
   readonly navigate = new Emitter<string>()
-  readonly openAdminHere = new Emitter<string>()
 
   private path = ''
   private editing = false
@@ -87,8 +86,7 @@ export class PathBar {
       { id: 'copy', label: 'Copy Path', icon: 'copy', accel: 'Mod+Shift+C' },
       { id: 'edit', label: 'Edit Path', icon: 'edit', accel: 'Mod+Shift+L' },
       { separator: true },
-      { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' },
-      { id: 'admin', label: 'Open New Admin Tab Here', icon: 'shield' }
+      { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' }
     ]
     const id = await popupMenu(items)
     if (!id) return
@@ -104,9 +102,6 @@ export class PathBar {
         break
       case 'reveal':
         api.fs.reveal(targetPath)
-        break
-      case 'admin':
-        this.openAdminHere.emit(targetPath)
         break
     }
   }

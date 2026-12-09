@@ -14,18 +14,23 @@ export interface StatusBarActions {
   onChooseLayout: (anchorEl: HTMLElement) => void
 }
 
-const LAYOUT_LABELS: Record<LayoutMode, { label: string; icon: IconName }> = {
+type ActiveLayoutMode = 'workspace' | 'terminal' | 'reader'
+
+const LAYOUT_LABELS: Record<ActiveLayoutMode, { label: string; icon: IconName }> = {
   workspace: { label: 'Workspace', icon: 'layoutWorkspace' },
   terminal: { label: 'Terminal', icon: 'layoutTerminal' },
-  reader: { label: 'Reader', icon: 'layoutReader' },
-  companion: { label: 'Companion', icon: 'layoutCompanion' }
+  reader: { label: 'Reader', icon: 'layoutReader' }
+}
+
+function normalizeLayoutMode(mode: LayoutMode | string): ActiveLayoutMode {
+  if (mode === 'terminal' || mode === 'reader') return mode
+  return 'workspace'
 }
 
 /**
- * Compact 24px commercial bottom status bar showing this window's locked shell
- * profile, elevated Admin indicator, git/session changes state, live Claude IDE /
- * MCP bridge menu, installed packs menu, active Editor Mode status slot, and
- * current layout mode.
+ * Clean 28px bottom status bar displaying the active shell profile, restrained
+ * Administrator indicator (only when elevated), Git branch & change count,
+ * agent bridge state, installed packs summary, active editor slot, and layout mode.
  */
 export class StatusBar {
   /** Populated directly by the active Editor Mode (cursor, EOL, word count, etc.). */
@@ -101,10 +106,8 @@ export class StatusBar {
       return
     }
     this.profileBtn.hidden = false
-    const dot = h('span', 'sb-dot')
-    dot.style.background = profile.accent || 'var(--accent)'
-    this.profileBtn.append(dot, svgIcon(profileIconFor(profile), 'sb-ic'), h('span', 'sb-label', profile.name))
-    this.profileBtn.title = `Window shell: ${profile.name} — Click for shell profile options`
+    this.profileBtn.append(svgIcon(profileIconFor(profile), 'sb-ic'), h('span', 'sb-label', profile.name))
+    this.profileBtn.title = `Active shell: ${profile.name}`
   }
 
   setElevated(activePaneElevated: boolean, processElevated = false): void {
@@ -112,8 +115,8 @@ export class StatusBar {
     this.adminBtn.hidden = !elevated
     if (!elevated) return
     this.adminBtn.title = processElevated
-      ? 'Running as Administrator (elevated window) — Click for Admin terminal options'
-      : 'Active terminal pane is running as Administrator — Click for Admin terminal options'
+      ? 'Running as Administrator'
+      : 'Active terminal pane is running as Administrator'
     this.adminBtn.setAttribute(
       'aria-label',
       processElevated ? 'Administrator window' : 'Active terminal running as Administrator'
@@ -144,15 +147,15 @@ export class StatusBar {
       const syncDetail = syncParts.length ? ` (${syncParts.join(' ')})` : ''
       const changeDetail = changeCount > 0 ? ` · ${changeCount} changed` : ''
       this.branchBtn.title = hasBranch
-        ? `Git branch ${label}${syncDetail}${changeDetail} — Click to review changes`
-        : `Git detached HEAD${changeDetail} — Click to review changes`
+        ? `Git branch ${label}${syncDetail}${changeDetail}`
+        : `Git detached HEAD${changeDetail}`
       return
     }
 
-    // Non-git folder with active session/agent changes.
+    // Non-git folder with active session changes.
     const label = changeCount === 1 ? '1 change' : `${changeCount} changes`
     this.branchBtn.replaceChildren(svgIcon('diff', 'sb-ic'), h('span', 'sb-label', label))
-    this.branchBtn.title = `${label} tracked in this session — Click to review changes`
+    this.branchBtn.title = `${label} in this session`
   }
 
   setIntegrationStatus(status: IntegrationStatus | null): void {
@@ -163,28 +166,24 @@ export class StatusBar {
 
     this.bridgeBtn.hidden = false
     this.bridgeBtn.replaceChildren()
-    const dot = h('span', 'sb-dot')
-    let label = 'Agent Bridge'
-    let title = 'Integrations & Agents — Click for quick controls'
+    let label = 'Bridge Off'
+    let title = 'Integrations disabled'
+    let live = false
 
     if (status.claudeClients > 0) {
-      dot.classList.add('live')
+      live = true
       label = status.claudeClients === 1 ? 'Claude Connected' : `Claude (${status.claudeClients})`
-      title = `Claude IDE Bridge active on :${status.claudeBridgePort ?? '?'} (${status.claudeClients} client connected) — Click for options`
+      title = `Claude IDE Bridge active on :${status.claudeBridgePort ?? '?'} (${status.claudeClients} connected)`
     } else if (status.claudeBridgePort || status.mcpServerPort) {
-      dot.classList.add('ready')
       const parts: string[] = []
       if (status.claudeBridgePort) parts.push(`Claude :${status.claudeBridgePort}`)
       if (status.mcpServerPort) parts.push(`MCP :${status.mcpServerPort}`)
       label = status.claudeBridgePort && status.mcpServerPort ? 'Bridge Ready' : parts[0]
-      title = `${parts.join(' · ')} — Click for quick toggles & snippets`
-    } else {
-      dot.classList.add('off')
-      label = 'Bridge Off'
-      title = 'Claude IDE & MCP bridges disabled — Click to enable'
+      title = parts.join(' · ')
     }
 
-    this.bridgeBtn.append(dot, svgIcon('plug', 'sb-ic'), h('span', '', label))
+    this.bridgeBtn.classList.toggle('is-live', live)
+    this.bridgeBtn.append(svgIcon('plug', 'sb-ic'), h('span', '', label))
     this.bridgeBtn.title = title
   }
 
@@ -193,18 +192,15 @@ export class StatusBar {
     const updates = installed.filter((p) => p.updateAvailable).length
     const unhealthy = installed.filter((p) => !p.healthy).length
     this.packsBtn.replaceChildren(svgIcon('package', 'sb-ic'))
-    const text = installed.length === 1 ? '1 pack' : `${installed.length} packs`
+
+    let text = installed.length === 0 ? 'Packs' : installed.length === 1 ? '1 pack' : `${installed.length} packs`
+    if (unhealthy > 0) text += ' · repair'
+    else if (updates > 0) text += ` · ${updates} update${updates === 1 ? '' : 's'}`
     this.packsBtn.append(h('span', '', text))
 
     const srParts: string[] = [`${installed.length} optional ${installed.length === 1 ? 'pack' : 'packs'} installed`]
-    if (unhealthy > 0) {
-      this.packsBtn.append(h('span', 'sb-dot danger'))
-      srParts.push(`${unhealthy} ${unhealthy === 1 ? 'needs' : 'need'} repair`)
-    } else if (updates > 0) {
-      this.packsBtn.append(h('span', 'sb-dot warn'))
-      srParts.push(`${updates} ${updates === 1 ? 'update' : 'updates'} available`)
-    }
-    this.packsBtn.append(h('span', 'sr-only', ` (${srParts.join(', ')})`))
+    if (unhealthy > 0) srParts.push(`${unhealthy} ${unhealthy === 1 ? 'needs' : 'need'} repair`)
+    else if (updates > 0) srParts.push(`${updates} ${updates === 1 ? 'update' : 'updates'} available`)
     this.packsBtn.setAttribute('aria-label', srParts.join(', '))
 
     const tooltipLines: string[] = []
@@ -218,14 +214,14 @@ export class StatusBar {
     }
     if (unhealthy > 0) tooltipLines.push(`${unhealthy} pack${unhealthy === 1 ? '' : 's'} need repair`)
     if (updates > 0) tooltipLines.push(`${updates} update${updates === 1 ? '' : 's'} available`)
-    tooltipLines.push('Click to inspect installed packs or manage Optional Packs')
     this.packsBtn.title = tooltipLines.join('\n')
   }
 
   setLayout(mode: LayoutMode): void {
-    const meta = LAYOUT_LABELS[mode]
+    const normalized = normalizeLayoutMode(mode)
+    const meta = LAYOUT_LABELS[normalized]
     this.layoutBtn.replaceChildren(svgIcon(meta.icon, 'sb-ic'), h('span', '', meta.label))
-    this.layoutBtn.title = `Layout: ${meta.label} — Click to switch layout mode`
+    this.layoutBtn.title = `Layout: ${meta.label}`
   }
 
   setEditorVisible(visible: boolean): void {

@@ -12,6 +12,7 @@ import type {
 import { basename, dirname, normalize, relative, relativeFrom } from '../../../shared/paths'
 import type { Settings } from '../../../shared/settings'
 import { api, Emitter, h } from '../bridge'
+import { anchorFromElement } from '../context-menu'
 import { fileIconFor, svgIcon } from '../icons'
 import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
@@ -1563,9 +1564,11 @@ export class EditorArea {
       const chosen = await api.menu(
         modes.map((m) => ({
           id: m.id,
-          label: m.id === tab.modeId ? `✓ ${m.label}` : m.label,
+          label: m.label,
+          checked: m.id === tab.modeId,
           enabled: m.id !== tab.modeId
-        }))
+        })),
+        anchorFromElement(btn, { preferAbove: false, align: 'right' })
       )
       if (chosen && chosen !== tab.modeId) {
         await this.switchTabMode(tab, chosen)
@@ -1843,9 +1846,9 @@ export class EditorArea {
           : 'Show in File Manager'
 
     const items: MenuItem[] = [
-      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close', danger: true },
-      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1, icon: 'close', danger: true },
-      { id: 'all', label: 'Close All', icon: 'trash', danger: true },
+      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close' },
+      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1, icon: 'close' },
+      { id: 'all', label: 'Close All', icon: 'close' },
       ...(modes.length > 1
         ? [
             { separator: true },

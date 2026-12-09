@@ -49,7 +49,7 @@ export class FileTree {
   private cancelActiveRename: (() => void) | null = null
   private cancelActiveCreate: (() => void) | null = null
   private frame = 0
-  private rowH = 24
+  private rowH = 28
   private suppressNextClick = false
 
   readonly open = new Emitter<{ path: string; pin: boolean }>()
@@ -63,8 +63,6 @@ export class FileTree {
   readonly enter = new Emitter<string>()
   /** Open a terminal in this folder. */
   readonly terminalHere = new Emitter<string>()
-  /** Open an elevated Admin terminal tab in this folder. */
-  readonly adminTerminalHere = new Emitter<string>()
   /** A coding agent to start in a new terminal in this folder. */
   readonly agentHere = new Emitter<{ dir: string; command: string }>()
 
@@ -93,7 +91,7 @@ export class FileTree {
 
   private syncRowHeight(): void {
     const raw = parseFloat(getComputedStyle(this.el).getPropertyValue('--row'))
-    const next = Number.isFinite(raw) && raw >= 18 ? Math.round(raw) : 24
+    const next = Number.isFinite(raw) && raw >= 18 ? Math.round(raw) : 28
     if (next !== this.rowH) {
       this.rowH = next
       this.spacer.style.height = `${this.rows.length * this.rowH}px`
@@ -252,7 +250,8 @@ export class FileTree {
       }
       this.onClick(el, e)
     })
-    el.addEventListener('dblclick', () => {
+    el.addEventListener('dblclick', (e) => {
+      e.preventDefault()
       const r = this.rows[Number(el.dataset.i)]
       if (!r) return
       if (r.entry.dir) this.enter.emit(r.entry.path)
@@ -830,7 +829,6 @@ export class FileTree {
         ? [{ id: 'up', label: 'Go to Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
       { id: 'terminal', label: 'Open Terminal Here', icon: 'terminal' },
-      ...(target.dir ? [{ id: 'terminal-admin', label: 'Open Admin Terminal Here', icon: 'shield' }] : []),
       { id: 'agent:claude', label: 'Run Claude Code Here', icon: 'sparkle' },
       { id: 'agent:codex', label: 'Run Codex Here', icon: 'sparkle' },
       { separator: true },
@@ -870,9 +868,6 @@ export class FileTree {
         break
       case 'terminal':
         this.terminalHere.emit(dir)
-        break
-      case 'terminal-admin':
-        this.adminTerminalHere.emit(dir)
         break
       case 'agent:claude':
       case 'agent:codex':

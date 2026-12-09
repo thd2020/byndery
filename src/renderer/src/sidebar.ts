@@ -107,7 +107,7 @@ export class Sidebar {
     btnNewFile.append(svgIcon('filePlus', 'ic'))
     btnNewFolder.append(svgIcon('folderPlus', 'ic'))
     btnRefresh.append(svgIcon('refresh', 'ic'))
-    btnCollapse.append(svgIcon('chevronDown', 'ic'))
+    btnCollapse.append(svgIcon('collapseAll', 'ic'))
 
     btnNewFile.addEventListener('click', () => {
       this.setTab('files')
@@ -272,11 +272,7 @@ export class Sidebar {
 
     if (!this.items.length) {
       const empty = h('div', 'changes-empty')
-      empty.append(
-        svgIcon('diff', 'changes-empty-ic'),
-        h('div', 'changes-empty-title', 'Working tree clean'),
-        h('div', 'changes-empty-hint', 'Edits made here or by coding agents appear for side-by-side diff review.')
-      )
+      empty.append(svgIcon('diff', 'changes-empty-ic'), h('div', 'changes-empty-title', 'No changed files.'))
       this.changesListEl.replaceChildren(empty)
       return
     }

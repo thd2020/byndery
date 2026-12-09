@@ -109,6 +109,16 @@
   background: var(--bg-pane);
 }
 
+:root[data-translucent='1'] .ed-host-root,
+:root[data-translucent='1'] .ed-empty,
+:root[data-translucent='1'] .ed-mode-mount .cm-editor,
+:root[data-translucent='1'] #editor-host .cm-editor,
+:root[data-translucent='1'] .ed-mode-mount .cm-gutters,
+:root[data-translucent='1'] #editor-host .cm-gutters,
+:root[data-translucent='1'] .diff-root {
+  background: transparent;
+}
+
 .ed-mode-mount {
   flex: 1 1 0;
   min-height: 0;
@@ -153,11 +163,11 @@
 .ed-tb-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-2);
   background: transparent;
@@ -191,14 +201,14 @@
 
 .ed-tb-ic,
 .ed-mode-caret {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
 }
 
 .ed-mode-caret {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   opacity: 0.7;
 }
 
@@ -206,14 +216,14 @@
 
 #editor .tab {
   position: relative;
-  padding: 0 4px 0 8px;
-  gap: 5px;
+  padding: 0 5px 0 9px;
+  gap: 6px;
   cursor: pointer;
 }
 
 #editor .tab .tab-ic {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
   color: var(--text-3);
 }
@@ -227,13 +237,13 @@
 }
 
 #editor .tab .tab-badge {
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 2px 5px;
-  border-radius: 99px;
-  background: var(--accent-soft, var(--accent-weak, rgba(43, 182, 139, 0.15)));
-  color: var(--accent-text, var(--accent));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-subtle);
+  color: var(--text-2);
   flex: 0 0 auto;
 }
 
@@ -262,10 +272,10 @@
 .ed-notice {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  line-height: 1.35;
+  gap: 9px;
+  padding: 7px 12px;
+  font-size: 13px;
+  line-height: 1.4;
   border-bottom: 1px solid var(--line);
   flex: 0 0 auto;
 }
@@ -300,13 +310,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
 }
 
 .ed-notice-btn {
-  height: 22px;
-  padding: 0 9px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   border: 1px solid var(--line-strong);
   background: var(--bg-raised);
@@ -387,17 +398,18 @@
   align-items: center;
   text-align: center;
   gap: 12px;
-  max-width: 340px;
+  max-width: 360px;
+  user-select: text;
 }
 
 .ed-empty-title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
 
 .ed-empty-sub {
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--text-2);
   line-height: 1.5;
 }
@@ -413,17 +425,17 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .ed-empty-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: var(--radius, 6px);
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--text);
   background: var(--bg-raised);
@@ -451,11 +463,15 @@
 }
 
 .ed-empty-ic {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 
 /* ── CodeMirror 6 core & code mode ──────────────────────────────────────── */
+
+.cm-editor .cm-content {
+  user-select: text;
+}
 
 .ed-mode-mount .cm-editor,
 #editor-host .cm-editor {
@@ -664,7 +680,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -730,16 +746,17 @@
 .diff-file {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
+  user-select: text;
 }
 
 .diff-file-ic {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   color: var(--text-2);
   flex: 0 0 auto;
 }
@@ -862,10 +879,10 @@
 }
 
 .diff-seg-btn {
-  height: 20px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 9px;
   border-radius: 4px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-2);
   cursor: pointer;
@@ -892,11 +909,11 @@
 .diff-act-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 10px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
