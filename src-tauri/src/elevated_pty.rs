@@ -15,18 +15,26 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_AUTH: u8 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_OUTPUT: u8 = 2;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_INPUT: u8 = 3;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_RESIZE: u8 = 4;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_KILL: u8 = 5;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FRAME_EXIT: u8 = 6;
 
 /// Maximum permitted payload size for a single elevated-PTY frame (16 MiB).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 /// JSON launch specification passed once to the elevated Windows broker via a
 /// temporary file (deleted immediately by the broker on read).
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElevatedPtySpec {
@@ -64,6 +72,7 @@ pub fn is_process_elevated() -> bool {
 }
 
 /// Generates a 32-byte (64 lowercase hex character) random session token.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn generate_auth_token() -> String {
     let mut bytes = [0u8; 32];
     #[cfg(windows)]
@@ -86,6 +95,7 @@ pub fn generate_auth_token() -> String {
 }
 
 /// Constant-time token verification against the expected lowercase hex token.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn verify_token(expected: &str, candidate: &[u8]) -> bool {
     let exp = expected.as_bytes();
     if exp.is_empty() || exp.len() != candidate.len() {
@@ -99,6 +109,7 @@ pub fn verify_token(expected: &str, candidate: &[u8]) -> bool {
 }
 
 /// Encodes a framed message `[kind: u8][len: u32 LE][payload]`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(5 + payload.len());
     out.push(kind);
@@ -107,6 +118,7 @@ pub fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn encode_resize(cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) -> Vec<u8> {
     let mut payload = [0u8; 8];
     payload[0..2].copy_from_slice(&cols.to_le_bytes());
@@ -116,6 +128,7 @@ pub fn encode_resize(cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) 
     encode_frame(FRAME_RESIZE, &payload)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn decode_resize(payload: &[u8]) -> Option<(u16, u16, u16, u16)> {
     if payload.len() < 8 {
         return None;
@@ -128,10 +141,12 @@ pub fn decode_resize(payload: &[u8]) -> Option<(u16, u16, u16, u16)> {
     ))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn encode_exit(code: i32) -> Vec<u8> {
     encode_frame(FRAME_EXIT, &code.to_le_bytes())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn decode_exit(payload: &[u8]) -> Option<i32> {
     if payload.len() < 4 {
         return None;
@@ -142,6 +157,7 @@ pub fn decode_exit(payload: &[u8]) -> Option<i32> {
 }
 
 /// Writes a single frame to `w` and flushes.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn write_frame<W: Write>(w: &mut W, kind: u8, payload: &[u8]) -> io::Result<()> {
     if payload.len() > MAX_FRAME_SIZE {
         return Err(io::Error::new(
@@ -159,6 +175,7 @@ pub fn write_frame<W: Write>(w: &mut W, kind: u8, payload: &[u8]) -> io::Result<
 /// Returns `Ok(None)` on clean EOF at a frame boundary, `Err(InvalidData)` when
 /// the declared payload exceeds [`MAX_FRAME_SIZE`], or `Err(UnexpectedEof)` on
 /// a truncated header or payload.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn read_frame<R: Read>(r: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0u8; 5];
     let mut got = 0usize;
