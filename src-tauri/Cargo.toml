@@ -1,6 +1,6 @@
 [package]
 name = "byndery"
-version = "0.1.1"
+version = "0.1.2"
 description = "A fast native terminal, file tree and WYSIWYG Markdown workspace built to replace your default terminal and sit beside coding agents and IDEs."
 authors = ["thd2020"]
 license = "MIT"
