@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] - 2026-12-08
+## [0.1.1] - 2026-12-09
 
 Windows installer modernization, system-wide Explorer shortcuts, in-place Administrator terminal tabs, modern themed context menus, and Optional Packs / workspace polish.
 
