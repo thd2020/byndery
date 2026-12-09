@@ -7,10 +7,11 @@ import { h } from './bridge'
 import { svgIcon } from './icons'
 
 interface PendingConfirm {
+  key: string
   message: string
   detail: string
   buttons: string[]
-  resolve: (index: number) => void
+  resolvers: ((index: number) => void)[]
 }
 
 const DESTRUCTIVE_RE =
@@ -18,7 +19,12 @@ const DESTRUCTIVE_RE =
 const CANCEL_RE = /^(cancel|close|keep|no|dismiss)$/i
 
 const queue: PendingConfirm[] = []
-let active = false
+let activeReq: PendingConfirm | null = null
+let activePrimaryBtn: HTMLButtonElement | null = null
+
+function confirmKey(message: string, detail: string, buttons: string[]): string {
+  return `${message}\u0000${detail}\u0000${buttons.join('\u0001')}`
+}
 
 function isDestructiveLabel(label: string): boolean {
   const s = label.trim()
@@ -34,10 +40,9 @@ function findCancelIndex(buttons: string[]): number {
 }
 
 function pumpQueue(): void {
-  if (active || queue.length === 0) return
-  active = true
-  const req = queue.shift()!
-  mountDialog(req)
+  if (activeReq || queue.length === 0) return
+  activeReq = queue.shift()!
+  mountDialog(activeReq)
 }
 
 function mountDialog(req: PendingConfirm): void {
@@ -87,17 +92,22 @@ function mountDialog(req: PendingConfirm): void {
   orderedIndices.push(0)
 
   let closed = false
+  const inertSiblings: HTMLElement[] = []
 
   const close = (choice: number): void => {
     if (closed) return
     closed = true
     window.removeEventListener('keydown', onKeyDown, true)
     backdrop.remove()
+    for (const el of inertSiblings) {
+      el.inert = false
+    }
     if (restoreFocusEl && document.contains(restoreFocusEl)) {
       restoreFocusEl.focus({ preventScroll: true })
     }
-    active = false
-    req.resolve(choice)
+    activeReq = null
+    activePrimaryBtn = null
+    for (const resolve of req.resolvers) resolve(choice)
     pumpQueue()
   }
 
@@ -138,6 +148,7 @@ function mountDialog(req: PendingConfirm): void {
     if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       close(cancelIdx)
       return
     }
@@ -145,6 +156,7 @@ function mountDialog(req: PendingConfirm): void {
     if (e.key === 'Enter') {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       const focusedBtn = btnEls.find((b) => b === document.activeElement)
       if (focusedBtn?.dataset.choice != null) {
         close(Number(focusedBtn.dataset.choice))
@@ -157,6 +169,7 @@ function mountDialog(req: PendingConfirm): void {
     if (e.key === 'Tab') {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       if (!btnEls.length) return
       const curIdx = btnEls.indexOf(document.activeElement as HTMLButtonElement)
       const nextIdx =
@@ -173,6 +186,7 @@ function mountDialog(req: PendingConfirm): void {
       if (!btnEls.length) return
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       const dir = e.key === 'ArrowRight' ? 1 : -1
       const curIdx = btnEls.indexOf(document.activeElement as HTMLButtonElement)
       const nextIdx = curIdx < 0 ? btnEls.length - 1 : (curIdx + dir + btnEls.length) % btnEls.length
@@ -189,8 +203,15 @@ function mountDialog(req: PendingConfirm): void {
     e.stopPropagation()
   }
 
+  for (const child of Array.from(document.body.children)) {
+    if (child instanceof HTMLElement && !child.inert) {
+      child.inert = true
+      inertSiblings.push(child)
+    }
+  }
   document.body.append(backdrop)
   window.addEventListener('keydown', onKeyDown, true)
+  activePrimaryBtn = primaryBtn
 
   // Instant focus onto primary action so Enter immediately confirms primary.
   if (primaryBtn) primaryBtn.focus({ preventScroll: true })
@@ -203,14 +224,26 @@ function mountDialog(req: PendingConfirm): void {
 /**
  * Displays a crisp, non-blocking custom confirmation modal and resolves to the
  * clicked button's index in `buttons` (or the Cancel button index on Escape / backdrop click).
+ * Deduplicates identical concurrent prompts so double-clicks never stack duplicate modals.
  */
 export function showConfirmDialog(
   message: string,
   detail: string,
   buttons: string[]
 ): Promise<number> {
+  const key = confirmKey(message, detail, buttons)
   return new Promise<number>((resolve) => {
-    queue.push({ message, detail, buttons: [...buttons], resolve })
+    if (activeReq && activeReq.key === key) {
+      activeReq.resolvers.push(resolve)
+      activePrimaryBtn?.focus({ preventScroll: true })
+      return
+    }
+    const existing = queue.find((item) => item.key === key)
+    if (existing) {
+      existing.resolvers.push(resolve)
+      return
+    }
+    queue.push({ key, message, detail, buttons: [...buttons], resolvers: [resolve] })
     pumpQueue()
   })
 }

@@ -1318,8 +1318,8 @@ async fn win_open_settings(app: AppHandle, st: State<'_, App>, page: Option<Stri
     let nav_app = app.clone();
     let w = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?view=settings".into()))
         .title("byndery Settings")
-        .inner_size(1100.0, 760.0)
-        .min_inner_size(820.0, 560.0)
+        .inner_size(1240.0, 780.0)
+        .min_inner_size(860.0, 560.0)
         .center()
         .decorations(true)
         .visible(false)

@@ -65,6 +65,7 @@ interface RevertedRecord {
   previousValue: unknown
   restoredValue: unknown
   onOpen?: () => void
+  pending?: boolean
 }
 
 const ACCENT_PRESETS = [
@@ -208,6 +209,7 @@ export class SettingsSheet {
   private bindings: FieldBinding[] = []
   private pageSyncHooks: ((state: SettingsState) => void)[] = []
   private pendingWrites = new Map<string, PendingWrite>()
+  private inFlightResets = new Set<string>()
   private recentlyReverted = new Map<string, RevertedRecord>()
   private activePopoverClose: (() => void) | null = null
   private activePopoverAnchor: HTMLElement | null = null
@@ -1004,6 +1006,7 @@ export class SettingsSheet {
 
     // If user manually edited a setting that was in recentlyReverted, drop the reverted record
     if (!matchesDefault) {
+      this.inFlightResets.delete(key)
       this.recentlyReverted.delete(key)
     }
 
@@ -1046,11 +1049,18 @@ export class SettingsSheet {
   }
 
   private async commitReset(path: Path): Promise<void> {
+    const key = pathKey(path)
     try {
       const next = await api.settings.reset(path)
+      this.inFlightResets.delete(key)
+      const rec = this.recentlyReverted.get(key)
+      if (rec) rec.pending = false
       this.localState = next
       if (this.isOpen) this.syncFromState()
     } catch (err) {
+      this.inFlightResets.delete(key)
+      this.recentlyReverted.delete(key)
+      if (this.isOpen && (this.searchQuery || this.modifiedOnly)) this.renderSearchResults()
       showToast('Could not reset setting.', 'error', { detail: String(err) })
     }
   }
@@ -2331,7 +2341,7 @@ export class SettingsSheet {
     this.addFontPicker(themeCard, ['general', 'uiFontFamily'], 'Interface Font', {
       monospaceDefault: false,
       placeholder: 'System default',
-      hint: 'Leave blank to use the native system UI font.',
+      hint: 'Used for menus, sidebars, and dialogs.',
       onSelectValue: (val) => {
         const trimmed = val.trim()
         this.setSetting(['general', 'uiFontFamily'], trimmed, 0)
@@ -3454,8 +3464,9 @@ export class SettingsSheet {
     const q = this.searchQuery
     this.searchHost.replaceChildren()
 
-    // Drop any reverted records that became modified again
+    // Drop any reverted records that became modified again (skip in-flight resets awaiting IPC)
     for (const [k, rec] of this.recentlyReverted) {
+      if (rec.pending || this.inFlightResets.has(k)) continue
       if (this.isValueModified(st, rec.entry.path)) {
         this.recentlyReverted.delete(k)
       }
@@ -3537,8 +3548,9 @@ export class SettingsSheet {
 
     for (const entry of entries) {
       const k = pathKey(entry.path)
-      const modified = this.isValueModified(st, entry.path)
       const rev = this.modifiedOnly ? this.recentlyReverted.get(k) : undefined
+      const isPendingRev = Boolean(rev && (rev.pending || this.inFlightResets.has(k)))
+      const modified = !isPendingRev && this.isValueModified(st, entry.path)
       if (this.modifiedOnly && !modified && !rev) continue
 
       const scored = scoreQuery(entry)
@@ -3602,6 +3614,7 @@ export class SettingsSheet {
     if (this.modifiedOnly) {
       const userSchemes = (st.user.schemes ?? {}) as Record<string, ColorScheme>
       for (const [id, sc] of Object.entries(userSchemes)) {
+        if (this.inFlightResets.has(pathKey(['schemes', id]))) continue
         const entry: SearchEntry = {
           pageId: 'schemes',
           pageLabel: 'Color Schemes',
@@ -3624,6 +3637,7 @@ export class SettingsSheet {
       }
       const userKeys = (st.user.keys ?? {}) as Record<string, string[]>
       for (const [id, keys] of Object.entries(userKeys)) {
+        if (this.inFlightResets.has(pathKey(['keys', id]))) continue
         if (!this.isValueModified(st, ['keys', id])) continue
         const act = this.keymap.get(id)
         const entry: SearchEntry = {
@@ -3702,7 +3716,9 @@ export class SettingsSheet {
         undoBtn.type = 'button'
         undoBtn.addEventListener('click', (e) => {
           e.stopPropagation()
-          this.recentlyReverted.delete(pathKey(entry.path))
+          const k = pathKey(entry.path)
+          this.inFlightResets.delete(k)
+          this.recentlyReverted.delete(k)
           this.setSetting(entry.path, reverted.previousValue, 0)
         })
         right.append(undoBtn)
@@ -3768,11 +3784,14 @@ export class SettingsSheet {
       restoredValue = this.inheritedDefaultAt(st, entry.path).value
     }
 
-    this.recentlyReverted.set(pathKey(entry.path), {
+    const key = pathKey(entry.path)
+    this.inFlightResets.add(key)
+    this.recentlyReverted.set(key, {
       entry,
       previousValue,
       restoredValue,
-      onOpen
+      onOpen,
+      pending: true
     })
     this.resetSetting(entry.path)
     // Immediate optimistic update so row settles cleanly without flashing away

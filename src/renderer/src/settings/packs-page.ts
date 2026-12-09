@@ -529,16 +529,32 @@ export class PacksPage {
       return
     }
 
-    // Keep current selection if still visible; otherwise select first visible item
-    if (!this.selectedId || !visible.some((p) => p.manifest.id === this.selectedId)) {
-      this.selectedId = visible[0].manifest.id
-    }
-
-    // Group visible extensions by category, omitting any empty categories!
+    // Order visible extensions by displayed category order so default selection
+    // always starts at the very top of the visible list (never off-screen at the bottom).
+    const grouped: [string, PackStatus[]][] = []
+    const orderedVisible: PackStatus[] = []
+    const seenIds = new Set<string>()
     for (const [kind, catLabel] of CATEGORY_ORDER) {
       const group = visible.filter((p) => p.manifest.kind === kind)
       if (!group.length) continue
+      grouped.push([catLabel, group])
+      for (const p of group) {
+        orderedVisible.push(p)
+        seenIds.add(p.manifest.id)
+      }
+    }
+    const remainder = visible.filter((p) => !seenIds.has(p.manifest.id))
+    if (remainder.length) {
+      grouped.push(['Other', remainder])
+      orderedVisible.push(...remainder)
+    }
 
+    // Keep current selection if still visible; otherwise select first displayed item
+    if (!this.selectedId || !orderedVisible.some((p) => p.manifest.id === this.selectedId)) {
+      this.selectedId = orderedVisible[0].manifest.id
+    }
+
+    for (const [catLabel, group] of grouped) {
       const section = h('div', 'st-ext-cat-group')
       section.append(h('div', 'st-ext-cat-head', catLabel))
 
@@ -550,7 +566,7 @@ export class PacksPage {
       this.listEl.append(section)
     }
 
-    const selected = visible.find((p) => p.manifest.id === this.selectedId) ?? visible[0]
+    const selected = orderedVisible.find((p) => p.manifest.id === this.selectedId) ?? orderedVisible[0]
     this.renderDetail(selected)
   }
 
@@ -686,13 +702,17 @@ export class PacksPage {
     }
 
     const meta = h('div', 'st-ext-detail-meta')
-    const metaParts: (Node | string)[] = [
+    const textParts: string[] = [
       `v${status.installedVersion || m.version}`,
       KIND_SINGULAR[m.kind] ?? m.kind
     ]
     const dlBytes = estimateDownloadSize(status)
-    if (dlBytes > 0) metaParts.push(formatBytes(dlBytes))
-    if (m.license) metaParts.push(m.license)
+    if (dlBytes > 0) textParts.push(formatBytes(dlBytes))
+    if (m.license) textParts.push(m.license)
+
+    const metaText = h('span', 'st-ext-detail-meta-text', textParts.join(' · '))
+    meta.append(metaText)
+
     if (m.homepage && /^https?:\/\//i.test(m.homepage.trim())) {
       const url = m.homepage.trim()
       const link = h('a', 'st-ext-link')
@@ -703,13 +723,8 @@ export class PacksPage {
         e.preventDefault()
         api.fs.openExternal(url)
       })
-      metaParts.push(link)
+      meta.append(link)
     }
-
-    metaParts.forEach((part, idx) => {
-      if (idx > 0) meta.append(h('span', 'st-dot-sep', '·'))
-      meta.append(typeof part === 'string' ? h('span', '', part) : part)
-    })
 
     titleCol.append(titleLine, meta)
     headMain.append(iconTile, titleCol)
