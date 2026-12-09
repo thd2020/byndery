@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.2] - 2026-12-09
+
+Standalone native Settings window, multi-shell tabs in one window, Master-Detail Extensions manager, per-shell Light/Dark palettes, shell tree-sync fix, and desktop UI polish.
+
+- **Standalone native Settings OS window:** `Ctrl+,` now opens Settings in its own native OS window (zero workspace/terminal overhead, opaque surface, live cross-window settings sync, and direct navigation via window IPC) instead of an in-window overlay. Added selectable text and custom context menus inside Settings, lingering revert rows with inline `Undo` under `@modified`, and automatic pruning of settings that match defaults.
+- **Multi-shell tabs & unified shell picker:** Removed the single-shell-per-window restriction so tabs and split panes from different shell profiles (PowerShell, zsh, Git Bash, Command Prompt, WSL) can run side-by-side inside the same window. Unified `+ ▾` and the title bar shell pill into one picker (`click` opens a new tab in the current window, `Ctrl+click` opens an Administrator tab, `Shift+click` or the `New Window` submenu opens a new window).
+- **Shell folder-sync CSI clear-line fix:** Bound a dedicated CSI clear-line sequence across PowerShell (PSReadLine Windows/Emacs/Vi modes), Bash, Zsh, and Clink so file-tree-to-terminal folder sync clears any partial command buffer reliably before sending `cd`.
+- **Per-shell Light/Dark palettes & translucency fixes:** Added 5 adaptive high-contrast per-shell schemes (`shell-powershell`, `shell-cmd`, `shell-gitbash`, `shell-wsl`, `shell-zsh`, bringing built-in schemes to 30), fixed opaque terminal text rendering over translucent surfaces, and fixed Windows 10 Acrylic backdrop fallback and DWM surface behavior.
+- **Split-pane ergonomics & paste safety:** Enforced a `220×120` px minimum split-pane size guard, added compact pane headers with direct Close and Zoom controls, and enabled trailing newline trimming on paste by default (`trimTrailingNewlineOnPaste`).
+- **Master-Detail Extensions manager:** Replaced the Optional Packs card grid with a Master-Detail `Settings → Extensions` view (`Installed | Browse` switch, grouped list, compact Sources drawer, and detail inspector) and moved extension-specific configuration (zsh plugins, prompt style, Clink integration, PATH entries) into each extension's detail panel.
+- **3-mode layout & desktop polish:** Removed the `Companion` layout mode in favor of three focused modes (`Workspace`, `Terminal`, `Reader`, `Ctrl+Shift+1..3`; legacy `--layout companion` maps to `workspace`), replaced native blocking confirm dialogs with an instant custom confirm modal, and upgraded desktop typography scale and `24×24` icon clarity.
+
 ## [0.1.1] - 2026-12-09
 
 Windows installer modernization, system-wide Explorer shortcuts, in-place Administrator terminal tabs, modern themed context menus, and Optional Packs / workspace polish.

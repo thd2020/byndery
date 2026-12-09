@@ -1,8 +1,10 @@
 # Installers and updates
 
+2026-12-09: `v0.1.2` moves Settings into a standalone native OS window, supports multi-shell tabs inside one workspace window, redesigns pack management as Master-Detail `Settings → Extensions`, streamlines layouts to three modes (`Workspace`, `Terminal`, `Reader`), and fixes Windows 10 Acrylic/DWM rendering.
+
 2026-12-08: Windows NSIS Setup now installs per-machine into `C:\Program Files\byndery` with Administrator permissions, a modernized Install Location & Options wizard (eliminating the legacy `SHAutoComplete` / `Filesl` edit box bug) with branded sidebar and header artwork, clean migration from earlier per-user installs (`%LOCALAPPDATA%\Programs\byndery` and `%LOCALAPPDATA%\byndery`) without touching user data, system-wide Explorer shortcuts ("Open in byndery" for folders/backgrounds/drives, "Open with byndery" for files, Windows "Open with" registration, `App Paths` for `Win+R` → `byndery`, `byndery://` protocol, and optional Machine `PATH` for `byndery-cli`), and elevated `ShellExecuteW` automatic updates.
 
-2026-12-04: 0.1.0 removes MSYS2 and Powerlevel10k from the core installers—reducing Windows x64 installer size dramatically—and ships them as optional SHA-256-verified packs under Settings → Optional Packs (`npm run packs:build` produces standalone pack archives). Core installers now also include the lightweight `byndery-cli` console binary for `$EDITOR --wait`, `--diff`, and `byndery-cli mcp`. Windows Default Terminal handoffs respect strict single-shell windowing (`newWindow` or `reuseSameShell`).
+2026-12-04: 0.1.0 removes MSYS2 and Powerlevel10k from the core installers—reducing Windows x64 installer size dramatically—and ships them as optional SHA-256-verified packs under Settings → Extensions (`npm run packs:build` produces standalone pack archives). Core installers now also include the lightweight `byndery-cli` console binary for `$EDITOR --wait`, `--diff`, and `byndery-cli mcp`. Windows Default Terminal handoffs respect the configured Console Handoff Behavior (`newWindow` or `reuseSameShell`).
 
 2026-11-13: byndery 0.0.2 moved to Tauri with installers for six desktop platform and architecture pairs, verified updates on Windows NSIS and Linux AppImage, and Windows 11 Default Terminal support.
 
@@ -16,11 +18,11 @@
 
 byndery is a Tauri app: a Rust backend with the page drawn by the system's own web view (WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux). Core installers include the app, `byndery-cli`, bundled fonts (`Source Serif 4`, `MesloLGS NF`), lightweight shell integration scripts, Windows handoff helper (`byndery-handoff.exe` on Windows), and third-party notices.
 
-## Optional packs (MSYS2, prompts, fonts and CLI tools)
+## Optional extensions (MSYS2, prompts, fonts and CLI tools)
 
-Optional environments and tools install on demand into `%LOCALAPPDATA%\com.holarky.byndery\packs` (Windows) or the local data directory (macOS/Linux) from Settings → Optional Packs. Every download supports Global and China mirrors, resumable streaming progress, and mandatory SHA-256 verification before safe extraction. Packs survive app updates; for the `msys2-zsh` pack on Windows x64, Repair restores base files while keeping user-added pacman packages.
+Optional environments and tools install on demand into `%LOCALAPPDATA%\com.holarky.byndery\packs` (Windows) or the local data directory (macOS/Linux) from Settings → Extensions. Every download supports Global and China mirrors, resumable streaming progress, and mandatory SHA-256 verification before safe extraction. Installed extensions survive app updates; for the `msys2-zsh` pack on Windows x64, Repair restores base files while keeping user-added pacman packages.
 
-Settings → Integrations & Agents manages OS integrations and per-user overrides (cleaned up by the uninstaller): Explorer "Open in byndery" (folders/backgrounds/drives) and "Open with byndery" (files), Windows "Open with" registration, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol, Machine `PATH` for `byndery-cli`, `CLAUDE_CODE_GIT_BASH_PATH` pointing at your installed MSYS2 pack or Git for Windows, and optional user PATH entries for installed packs.
+Settings → Integrations manages OS integrations and per-user overrides (cleaned up by the uninstaller): Explorer "Open in byndery" (folders/backgrounds/drives) and "Open with byndery" (files), Windows "Open with" registration, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol, Machine `PATH` for `byndery-cli`, `CLAUDE_CODE_GIT_BASH_PATH` pointing at your installed MSYS2 pack or Git for Windows, and optional user PATH entries for installed packs.
 
 ## Updating from earlier per-user builds (0.0.1, 0.0.2, 0.1.0)
 
@@ -30,7 +32,7 @@ The Windows installer requests Administrator access via UAC so it can install in
 
 ## Default terminal on Windows
 
-On Windows 11 22H2 and later, byndery can take the place of the PowerShell and Command Prompt windows Windows opens for console programs started from Start, Explorer, Run or a shortcut. An interactive install asks at the end whether to make byndery the default; Settings → General → Default terminal turns it on or off at any time.
+On Windows 11 22H2 and later, byndery can take the place of the PowerShell and Command Prompt windows Windows opens for console programs started from Start, Explorer, Run or a shortcut. An interactive install asks at the end whether to make byndery the default; Settings → General & Updates → Default terminal turns it on or off at any time.
 
 Windows decides where a new console goes from two values in `HKCU\Console\%%Startup`. `DelegationConsole` names the console server, and byndery uses the OpenConsole that comes with Windows Terminal (keeping Preview or Canary if one of those was chosen). `DelegationTerminal` names the terminal, a COM class that byndery registers for the current user in `HKCU\Software\Classes\CLSID\{F4426754-7044-4E2A-A169-EA8A4D3E9DE5}`. Its server is `handoff\byndery-handoff.exe` in the install folder (`src/handoff`): OpenConsole calls its `ITerminalHandoff3::EstablishPtyHandoff`, or `ITerminalHandoff2` with an older Windows Terminal, with the console's pipes. The helper passes the console to byndery over the named pipe `\\.\pipe\byndery-handoff-<user name>`, starting byndery with `--handoff` when it is not running, and byndery opens it as a tab. The helper only talks to a pipe owned by the same Windows account.
 
@@ -42,7 +44,7 @@ The Windows and macOS packages are unsigned. Windows may show SmartScreen, and m
 
 ## Automatic updates
 
-Byndery checks for updates 30 seconds after launch and every six hours after that. Automatic downloads are on by default for supported installer types. Settings → Updates can turn them off or check manually.
+Byndery checks for updates 30 seconds after launch and every six hours after that. Automatic downloads are on by default for supported installer types. Settings → General & Updates can turn them off or check manually.
 
 Windows NSIS and Linux AppImage updates download in the background, verify the SHA-256 published by GitHub or the release's `.sha256` file, then install when byndery closes (or immediately via "Install now"). On Windows, the updater launches the verified per-machine NSIS installer elevated via `ShellExecuteW("runas")` so upgrades into `C:\Program Files\byndery` succeed cleanly and relaunch byndery unprivileged. Linux deb and rpm packages need the system package manager to install, so byndery opens the release page instead. macOS DMGs also use the release page because the app is unsigned.
 
