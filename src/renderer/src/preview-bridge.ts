@@ -3,7 +3,17 @@
 
 import type { Bridge, DirEntry, SessionChange } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
-import { DEFAULT_SETTINGS, deletePath, merge, setPath, type Profile, type Settings, type SettingsState } from '../../shared/settings'
+import { defaultCursorForShell, defaultSchemeForShell } from '../../shared/schemes'
+import {
+  DEFAULT_SETTINGS,
+  deletePath,
+  merge,
+  pruneUserDefaults,
+  setPath,
+  type Profile,
+  type Settings,
+  type SettingsState
+} from '../../shared/settings'
 
 const SAMPLE_MD = `---
 title: Byndery Architecture Notes
@@ -14,13 +24,13 @@ updated: 2026-12-04
 
 # Byndery Workspace Guide
 
-Byndery combines a **native single-shell terminal**, a *fast file explorer*, and a \`WYSIWYG\` Markdown editor in one lightweight window. Press ==Ctrl+E== to switch between **Visual**, **Split**, and **Source** modes at any time.
+Byndery combines a **multi-shell terminal**, a *fast file explorer*, and a \`WYSIWYG\` Markdown editor in one lightweight window. Press ==Ctrl+E== to switch between **Visual**, **Split**, and **Source** modes at any time.
 
 > [!TIP]+ Keyboard-first workflow
 > Type \`/\` on any blank line for the block picker, select text for the floating formatting toolbar, or press \`Ctrl+L\` to send lines straight to Claude Code or Codex as \`@path#L1-10\`.
 
-> [!WARNING]
-> Each window runs **rigorously one shell profile**. Opening another shell spawns a dedicated window with its own theme, path dialect, and environment.
+> [!TIP]
+> Open any installed shell (PowerShell, Git Bash, WSL, Command Prompt, or Zsh) as a tab or split pane in the same window, or open it in its own window.
 
 ## Feature Comparison
 
@@ -83,6 +93,7 @@ export function createTerminalTheme(schemeId: string, dark: boolean) {
 export function createBrowserPreviewBridge(): Bridge {
   let userLayer: Record<string, unknown> = {}
   const settingsListeners = new Set<(s: SettingsState) => void>()
+  const packsListeners = new Set<() => void>()
   const exitListeners = new Set<(id: number, code: number) => void>()
   const termStreams = new Map<number, (b: Uint8Array) => void>()
   let nextTermId = 1
@@ -117,9 +128,18 @@ export function createBrowserPreviewBridge(): Bridge {
 
   const buildSettings = (): SettingsState => {
     const effective = merge(DEFAULT_SETTINGS, userLayer) as Settings
+    const userPd = (userLayer.profileDefaults && typeof userLayer.profileDefaults === 'object'
+      ? userLayer.profileDefaults
+      : {}) as Record<string, unknown>
     const resolved = profiles.map((p) => {
       const ov = effective.profiles[p.id] ?? {}
-      return merge({ ...p, ...effective.profileDefaults }, ov) as Profile
+      const shellBase = {
+        ...DEFAULT_SETTINGS.profileDefaults,
+        colorScheme: defaultSchemeForShell(p.shellKind),
+        cursorStyle: defaultCursorForShell(p.shellKind)
+      }
+      const withUserPd = merge(shellBase, userPd)
+      return merge({ ...p, ...withUserPd }, ov) as Profile
     })
     return {
       effective,
@@ -143,8 +163,8 @@ export function createBrowserPreviewBridge(): Bridge {
     {
       manifest: {
         id: 'starship', name: 'Starship Prompt', version: '1.22.1', kind: 'prompt',
-        summary: 'Minimal, blazing-fast Rust prompt for zsh, bash, PowerShell, and cmd.',
-        description: 'Cross-shell prompt binary installed cleanly into byndery packs without touching global PATH unless enabled.',
+        summary: 'Cross-shell prompt written in Rust for zsh, bash, PowerShell, and cmd.',
+        description: 'Installs the Starship prompt binary inside byndery packs without modifying global PATH unless enabled.',
         license: 'ISC', homepage: 'https://starship.rs', official: true,
         platforms: { any: { artifacts: [] } }, provides: { prompt: 'starship', bins: ['starship'] }
       },
@@ -163,7 +183,7 @@ export function createBrowserPreviewBridge(): Bridge {
     {
       manifest: {
         id: 'cli-essentials', name: 'CLI Essentials (rg, fd, fzf, bat, jq)', version: '2026.11', kind: 'cli-tools',
-        summary: 'Fast modern search and inspection utilities for terminal sessions.',
+        summary: 'Standalone search and inspection tools (rg, fd, fzf, bat, jq) for terminal sessions.',
         description: 'Installs ripgrep, fd, fzf, bat, and jq into your local packs bin folder.',
         license: 'MIT / Apache-2.0', homepage: 'https://github.com/thd2020/byndery', official: true,
         platforms: { any: { artifacts: [] } }, provides: { bins: ['rg', 'fd', 'fzf', 'bat', 'jq'] }
@@ -183,6 +203,8 @@ export function createBrowserPreviewBridge(): Bridge {
       close: () => {},
       forceClose: () => {},
       newWindow: async () => {},
+      onSettingsNavigate: () => () => {},
+      openFileInMain: async () => {},
       setTitleBarColors: () => {},
       setTheme: () => {},
       setEffects: async () => {},
@@ -317,24 +339,33 @@ export function createBrowserPreviewBridge(): Bridge {
         onProgress({ packId: id, stage: 'done', fraction: 1 })
         const p = packs.find((x) => x.manifest.id === id)!
         p.installed = true; p.healthy = true; p.installedVersion = p.manifest.version
+        for (const fn of packsListeners) fn()
         return p
       },
       repair: async (id, onProgress) => {
         onProgress({ packId: id, stage: 'done', fraction: 1 })
+        for (const fn of packsListeners) fn()
         return packs.find((x) => x.manifest.id === id)!
       },
       uninstall: async (id) => {
         const p = packs.find((x) => x.manifest.id === id)!
         p.installed = false; p.healthy = false; p.installedVersion = null
+        for (const fn of packsListeners) fn()
         return p
       },
       cancel: async () => {},
       addCustom: async () => packs[0],
-      removeCustom: async () => {},
+      removeCustom: async () => {
+        for (const fn of packsListeners) fn()
+      },
       probeMirrors: async () => [
         { preset: 'global', latencyMs: 42, recommended: true },
         { preset: 'china', latencyMs: 118, recommended: false }
-      ]
+      ],
+      onChanged: (cb) => {
+        packsListeners.add(cb)
+        return () => { packsListeners.delete(cb) }
+      }
     },
     editors: {
       detect: async () => [
@@ -400,6 +431,10 @@ export function createBrowserPreviewBridge(): Bridge {
       get: async () => buildSettings(),
       set: async (path, value) => {
         setPath(userLayer, path, value)
+        userLayer = pruneUserDefaults(userLayer, DEFAULT_SETTINGS, (pid) => {
+          const prof = profiles.find((p) => p.id === pid)
+          return prof ? defaultSchemeForShell(prof.shellKind) : undefined
+        })
         const s = buildSettings()
         for (const fn of settingsListeners) fn(s)
         return s

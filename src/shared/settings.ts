@@ -3,7 +3,7 @@
 // Built-in defaults sit under the user's settings.json, which stores only
 // overrides. Every terminal profile inherits from `profileDefaults` and can
 // override typography, colors, backgrounds, cursor, bell, and shell behavior.
-// Each window runs rigorously one shell profile — there is no shell blending.
+// Windows support tabs and split panes across any configured shell profile.
 
 import defaults from './default-settings.json' with { type: 'json' }
 import type { ColorScheme, TerminalPalette } from './schemes'
@@ -11,7 +11,7 @@ import type { PackMirrorPreset } from './packs'
 
 export type CursorStyle = 'bar' | 'block' | 'underline'
 export type PromptStyle = 'auto' | 'none' | 'starship' | 'rainbow' | 'lean'
-export type LayoutMode = 'workspace' | 'terminal' | 'reader' | 'companion'
+export type LayoutMode = 'workspace' | 'terminal' | 'reader'
 export type WindowMaterial = 'solid' | 'mica' | 'tabbed' | 'acrylic' | 'vibrancy'
 export type TabBarDensity = 'compact' | 'comfortable'
 export type UiFontMode = 'sans' | 'serif' | 'mono' | 'custom'
@@ -60,6 +60,7 @@ export interface TerminalSettings {
   rightClickPastes: boolean
   confirmMultilinePaste: boolean
   trimTrailingWhitespace: boolean
+  trimTrailingNewlineOnPaste: boolean
   bellStyle: BellStyle
   osc52Clipboard: Osc52Policy
   padding: number
@@ -83,7 +84,7 @@ export interface ProfileEntry extends DeepPartial<TerminalSettings> {
 
 export type ShellKind = 'zsh' | 'bash' | 'pwsh' | 'powershell' | 'cmd' | 'wsl' | 'fish' | 'nu' | 'sh' | 'custom'
 
-/** A fully resolved profile ready to launch a dedicated shell window. */
+/** A fully resolved profile ready to launch a terminal tab or window. */
 export interface Profile extends TerminalSettings {
   id: string
   name: string
@@ -112,7 +113,7 @@ export type ShellPlugin =
 
 export const SHELL_PLUGINS: [ShellPlugin, string, string][] = [
   ['autosuggestions', 'Suggestions as you type', 'Grey completions from history; right arrow accepts.'],
-  ['syntaxHighlighting', 'Syntax colours', 'Commands, strings, and errors highlighted as you type.'],
+  ['syntaxHighlighting', 'Syntax highlighting', 'Commands, strings, and errors highlighted as you type.'],
   ['completions', 'Extra completions', 'Tab completion for hundreds of CLI tools.'],
   ['historySubstringSearch', 'Arrow-key history search', 'Up and down filter earlier commands matching what you typed.'],
   ['gitAliases', 'Git aliases', 'Short forms like gst, gco, gp when the zsh plugin pack is installed.']
@@ -284,6 +285,9 @@ export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
     out.integrations = { ...out.integration }
     delete out.integration
   }
+  if (isObject(out.general) && out.general.defaultLayout === 'companion') {
+    out.general = { ...out.general, defaultLayout: 'workspace' }
+  }
   if (isObject(out.editor) && typeof out.editor.markdownPreview === 'boolean') {
     const ed = { ...out.editor }
     if (ed.defaultMarkdownView === undefined) {
@@ -291,6 +295,125 @@ export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
     }
     delete ed.markdownPreview
     out.editor = ed
+  }
+  return out
+}
+
+export function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (Number.isNaN(a) && Number.isNaN(b)) return true
+    return Math.abs(a - b) < 1e-12
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!valuesEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (isObject(a) && isObject(b)) {
+    const ka = Object.keys(a)
+    const kb = Object.keys(b)
+    if (ka.length !== kb.length) return false
+    for (const k of ka) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) return false
+      if (!valuesEqual(a[k], b[k])) return false
+    }
+    return true
+  }
+  return false
+}
+
+const DYNAMIC_TOP_SECTIONS = new Set(['profiles', 'schemes', 'keys'])
+
+function pruneObjectAgainst(
+  userObj: Record<string, unknown>,
+  defaultObj: Record<string, unknown>,
+  skipKeys?: Set<string>
+): void {
+  for (const key of Object.keys(userObj)) {
+    if (skipKeys?.has(key)) continue
+    const uVal = userObj[key]
+    if (!(key in defaultObj)) continue
+    const dVal = defaultObj[key]
+    if (isObject(uVal) && isObject(dVal)) {
+      if (Object.keys(dVal).length === 0) {
+        if (Object.keys(uVal).length === 0) delete userObj[key]
+      } else {
+        pruneObjectAgainst(uVal, dVal)
+        if (Object.keys(uVal).length === 0) delete userObj[key]
+      }
+    } else if (valuesEqual(uVal, dVal)) {
+      delete userObj[key]
+    }
+  }
+}
+
+/**
+ * Removes keys from a user override layer whose values match defaults (or
+ * inherited `profileDefaults` for `profiles.<id>.*`), pruning empty parent
+ * objects left behind.
+ */
+export function pruneUserDefaults(
+  user: Record<string, unknown>,
+  baseDefaults: Settings = DEFAULT_SETTINGS,
+  profileSchemeDefault?: (profileId: string) => string | undefined
+): Record<string, unknown> {
+  const out = structuredClone(user) as Record<string, unknown>
+  const defs = baseDefaults as unknown as Record<string, unknown>
+  pruneObjectAgainst(out, defs, DYNAMIC_TOP_SECTIONS)
+
+  if (isObject(out.profiles)) {
+    const pdBase = (defs.profileDefaults ?? {}) as Record<string, unknown>
+    const pdUser = isObject(out.profileDefaults) ? out.profileDefaults : {}
+    const effPd = merge(pdBase, pdUser) as Record<string, unknown>
+    const effScheme = typeof effPd.colorScheme === 'string' ? effPd.colorScheme : 'byndery'
+    const effSchemeIsDefault = !effScheme || effScheme === 'byndery' || effScheme === 'auto'
+
+    for (const pid of Object.keys(out.profiles)) {
+      const entry = out.profiles[pid]
+      if (!isObject(entry)) continue
+      for (const field of Object.keys(entry)) {
+        const val = entry[field]
+        if (field === 'colorScheme') {
+          const inherited = (effSchemeIsDefault ? profileSchemeDefault?.(pid) : undefined) ?? effScheme
+          if (valuesEqual(val, inherited)) delete entry[field]
+          continue
+        }
+        if (field in effPd) {
+          const dVal = effPd[field]
+          if (isObject(val) && isObject(dVal)) {
+            if (Object.keys(dVal).length === 0) {
+              if (Object.keys(val).length === 0) delete entry[field]
+            } else {
+              pruneObjectAgainst(val, dVal)
+              if (Object.keys(val).length === 0) delete entry[field]
+            }
+          } else if (valuesEqual(val, dVal)) {
+            delete entry[field]
+          }
+          continue
+        }
+        if (
+          (field === 'hidden' && val === false) ||
+          (field === 'command' && val === '') ||
+          (field === 'startIn' && val === '') ||
+          (field === 'args' && Array.isArray(val) && val.length === 0) ||
+          (field === 'env' && isObject(val) && Object.keys(val).length === 0)
+        ) {
+          delete entry[field]
+        }
+      }
+      if (Object.keys(entry).length === 0) delete out.profiles[pid]
+    }
+    if (Object.keys(out.profiles).length === 0) delete out.profiles
+  }
+
+  for (const key of ['schemes', 'keys'] as const) {
+    if (isObject(out[key]) && Object.keys(out[key] as Record<string, unknown>).length === 0) {
+      delete out[key]
+    }
   }
   return out
 }

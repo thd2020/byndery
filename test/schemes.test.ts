@@ -1,19 +1,114 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  ANSI_KEYS,
   BUILTIN_SCHEMES,
   contrastRatio,
+  defaultCursorForShell,
+  defaultSchemeForShell,
   exportWindowsTerminalScheme,
   importGhosttyScheme,
   importItermColors,
   importWindowsTerminalSchemes,
+  isLightHex,
   resolveSchemePalette
 } from '../src/shared/schemes.ts'
 
-test('built-in catalog ships at least 20 distinct schemes with valid contrast', () => {
-  assert.ok(BUILTIN_SCHEMES.length >= 20)
+test('built-in catalog ships at least 25 distinct schemes with per-shell adaptive palettes', () => {
+  assert.ok(BUILTIN_SCHEMES.length >= 25)
   const ids = new Set(BUILTIN_SCHEMES.map((s) => s.id))
   assert.equal(ids.size, BUILTIN_SCHEMES.length)
+
+  for (const id of ['shell-powershell', 'shell-cmd', 'shell-gitbash', 'shell-wsl', 'shell-zsh']) {
+    const scheme = BUILTIN_SCHEMES.find((s) => s.id === id)
+    assert.ok(scheme, `missing per-shell scheme ${id}`)
+    assert.equal(scheme.appearance, 'adaptive')
+    assert.ok(scheme.lightPalette, `${id} must provide a lightPalette`)
+    assert.equal(isLightHex(scheme.palette.background), false, `${id} dark bg must be dark`)
+    assert.equal(isLightHex(scheme.lightPalette.background), true, `${id} light bg must be light`)
+  }
+
+  assert.equal(defaultSchemeForShell('pwsh'), 'shell-powershell')
+  assert.equal(defaultSchemeForShell('powershell'), 'shell-powershell')
+  assert.equal(defaultSchemeForShell('cmd'), 'shell-cmd')
+  assert.equal(defaultSchemeForShell('bash'), 'shell-gitbash')
+  assert.equal(defaultSchemeForShell('wsl'), 'shell-wsl')
+  assert.equal(defaultSchemeForShell('zsh'), 'shell-zsh')
+  assert.equal(defaultSchemeForShell('custom'), 'byndery')
+
+  assert.equal(defaultCursorForShell('pwsh'), 'bar')
+  assert.equal(defaultCursorForShell('cmd'), 'underline')
+  assert.equal(defaultCursorForShell('wsl'), 'block')
+  assert.equal(defaultCursorForShell('zsh'), 'bar')
+})
+
+test('all built-in light and adaptive-light palettes enforce WCAG contrast across all 16 ANSI colors', () => {
+  for (const scheme of BUILTIN_SCHEMES) {
+    const lightPalettes =
+      scheme.appearance === 'light'
+        ? [scheme.palette]
+        : scheme.appearance === 'adaptive' && scheme.lightPalette
+          ? [scheme.lightPalette]
+          : []
+    for (const p of lightPalettes) {
+      const fgRatio = contrastRatio(p.foreground, p.background) ?? 0
+      assert.ok(
+        fgRatio >= 7.0,
+        `${scheme.id} light foreground ${p.foreground} on ${p.background} has low contrast ${fgRatio.toFixed(2)}`
+      )
+      for (const k of ANSI_KEYS) {
+        const ratio = contrastRatio(p[k], p.background) ?? 0
+        assert.ok(
+          ratio >= 4.5,
+          `${scheme.id} light ANSI ${k}=${p[k]} on ${p.background} has contrast ${ratio.toFixed(2)} (< 4.5)`
+        )
+      }
+      assert.notEqual(p.white.toLowerCase(), p.background.toLowerCase())
+      assert.notEqual(p.brightWhite.toLowerCase(), p.background.toLowerCase())
+    }
+  }
+})
+
+test('all built-in dark and adaptive-dark palettes enforce strong foreground and bright ANSI readability', () => {
+  const curatedAdaptive = new Set([
+    'byndery',
+    'byndery-dark',
+    'shell-powershell',
+    'shell-cmd',
+    'shell-gitbash',
+    'shell-wsl',
+    'shell-zsh'
+  ])
+
+  for (const scheme of BUILTIN_SCHEMES) {
+    const darkPalettes = scheme.appearance === 'light' ? [] : [scheme.palette]
+    for (const p of darkPalettes) {
+      const fgRatio = contrastRatio(p.foreground, p.background) ?? 0
+      const minFg = curatedAdaptive.has(scheme.id) ? 10.0 : 4.5
+      assert.ok(
+        fgRatio >= minFg,
+        `${scheme.id} dark foreground ${p.foreground} on ${p.background} has low contrast ${fgRatio.toFixed(2)}`
+      )
+      const whiteRatio = contrastRatio(p.white, p.background) ?? 0
+      const brightWhiteRatio = contrastRatio(p.brightWhite, p.background) ?? 0
+      assert.ok(whiteRatio >= 4.5, `${scheme.id} dark white contrast ${whiteRatio.toFixed(2)}`)
+      assert.ok(brightWhiteRatio >= 5.0, `${scheme.id} dark brightWhite contrast ${brightWhiteRatio.toFixed(2)}`)
+
+      if (curatedAdaptive.has(scheme.id)) {
+        for (const k of [
+          'red', 'green', 'yellow', 'blue', 'magenta', 'cyan',
+          'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan'
+        ] as const) {
+          const ratio = contrastRatio(p[k], p.background) ?? 0
+          assert.ok(
+            ratio >= 4.5,
+            `${scheme.id} dark ${k}=${p[k]} on ${p.background} has contrast ${ratio.toFixed(2)} (< 4.5)`
+          )
+        }
+      }
+    }
+  }
+
   const dark = resolveSchemePalette('byndery', true)
   const light = resolveSchemePalette('byndery', false)
   assert.notEqual(dark.background, light.background)

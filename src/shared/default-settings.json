@@ -54,6 +54,7 @@
     "rightClickPastes": false,
     "confirmMultilinePaste": true,
     "trimTrailingWhitespace": true,
+    "trimTrailingNewlineOnPaste": true,
     "bellStyle": "badge",
     "osc52Clipboard": "write",
     "padding": 10,

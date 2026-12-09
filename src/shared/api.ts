@@ -9,7 +9,7 @@ import type { ColorScheme } from './schemes'
 export interface TermInfo {
   id: number
   shell: string
-  /** The profile this terminal (and its owning window) runs. */
+  /** The shell profile this terminal session runs. */
   profile: string
   profileName: string
   cwd: string
@@ -182,9 +182,13 @@ export interface WindowBootInfo {
   home: string
   handoff: boolean
   isElevated?: boolean
-  /** Locked shell profile ID for this window (rigorously one shell per window). */
+  /** Initial shell profile ID for this window (tabs may use any profile). */
   profileId?: string
   layout?: LayoutMode
+  /** Window view role: normal workspace window or standalone native Settings window. */
+  view?: 'workspace' | 'settings'
+  /** Optional initial Settings page when `view === 'settings'`. */
+  settingsPage?: string | null
   openFile?: string
   line?: number
   col?: number
@@ -207,6 +211,9 @@ export interface Bridge {
     close(): void
     forceClose(): void
     newWindow(spec?: WindowLaunchSpec): Promise<void>
+    openSettings?(page?: string): Promise<void>
+    onSettingsNavigate(cb: (page: string | null) => void): () => void
+    openFileInMain(path: string): Promise<void>
     setTitleBarColors(bg: string, fg: string): void
     setTheme(theme: 'system' | 'light' | 'dark'): void
     setEffects(material: WindowMaterial, dark: boolean): Promise<void>
@@ -226,7 +233,7 @@ export interface Bridge {
     saveAs(defaultPath: string): Promise<string | null>
   }
   term: {
-    /** Starts a terminal strictly using the given profile (this window's locked profile). */
+    /** Starts a terminal using the requested profile (or active window/default profile). */
     create(
       cwd: string,
       cols: number,
@@ -287,6 +294,7 @@ export interface Bridge {
     addCustom(source: string): Promise<PackStatus>
     removeCustom(id: string): Promise<void>
     probeMirrors(): Promise<MirrorProbeResult[]>
+    onChanged(cb: () => void): () => void
   }
   editors: {
     detect(): Promise<DetectedIde[]>

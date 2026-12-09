@@ -76,22 +76,262 @@ const BYNDERY_LIGHT: TerminalPalette = {
   cursor: '#1a8b68',
   cursorAccent: '#faf8f5',
   selectionBackground: 'rgba(26, 139, 104, 0.18)',
-  black: '#2c2925',
-  red: '#b83232',
-  green: '#1b7a58',
-  yellow: '#9a6310',
-  blue: '#295fa3',
-  magenta: '#7f3e94',
-  cyan: '#177575',
-  white: '#e7e2da',
-  brightBlack: '#767067',
-  brightRed: '#d14343',
-  brightGreen: '#23946c',
-  brightYellow: '#b47717',
-  brightBlue: '#3974bf',
-  brightMagenta: '#9851b0',
-  brightCyan: '#1e8f8f',
-  brightWhite: '#faf8f5'
+  black: '#1e1c19',
+  red: '#b42318',
+  green: '#146c4e',
+  yellow: '#8a5308',
+  blue: '#1d4ed8',
+  magenta: '#7e22ce',
+  cyan: '#0f6b6e',
+  white: '#475569',
+  brightBlack: '#57534e',
+  brightRed: '#c81e1e',
+  brightGreen: '#157347',
+  brightYellow: '#945805',
+  brightBlue: '#2557b8',
+  brightMagenta: '#862e9c',
+  brightCyan: '#0e747a',
+  brightWhite: '#1e293b'
+}
+
+const SHELL_POWERSHELL_DARK: TerminalPalette = {
+  background: '#0e1525',
+  foreground: '#e6eef8',
+  cursor: '#38bdf8',
+  cursorAccent: '#0e1525',
+  selectionBackground: 'rgba(56, 189, 248, 0.25)',
+  black: '#1a2438',
+  red: '#f87171',
+  green: '#4ade80',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#38bdf8',
+  white: '#cbd5e1',
+  brightBlack: '#7b8da6',
+  brightRed: '#fca5a5',
+  brightGreen: '#86efac',
+  brightYellow: '#fde047',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#7dd3fc',
+  brightWhite: '#f8fafc'
+}
+
+const SHELL_POWERSHELL_LIGHT: TerminalPalette = {
+  background: '#f5f8fc',
+  foreground: '#0f172a',
+  cursor: '#0284c7',
+  cursorAccent: '#f5f8fc',
+  selectionBackground: 'rgba(2, 132, 199, 0.18)',
+  black: '#0f172a',
+  red: '#be123c',
+  green: '#047857',
+  yellow: '#8c5200',
+  blue: '#1d4ed8',
+  magenta: '#6d28d9',
+  cyan: '#0369a1',
+  white: '#475569',
+  brightBlack: '#526074',
+  brightRed: '#b91c1c',
+  brightGreen: '#0f766e',
+  brightYellow: '#9a5500',
+  brightBlue: '#1e40af',
+  brightMagenta: '#7c3aed',
+  brightCyan: '#026aa7',
+  brightWhite: '#0f172a'
+}
+
+const SHELL_CMD_DARK: TerminalPalette = {
+  background: '#121316',
+  foreground: '#e6e8ec',
+  cursor: '#f4f5f7',
+  cursorAccent: '#121316',
+  selectionBackground: 'rgba(110, 168, 254, 0.26)',
+  black: '#1f2228',
+  red: '#f07178',
+  green: '#5cc98f',
+  yellow: '#e5b567',
+  blue: '#6ea8fe',
+  magenta: '#c792ea',
+  cyan: '#56c8d8',
+  white: '#ced4da',
+  brightBlack: '#7c828d',
+  brightRed: '#ff8b92',
+  brightGreen: '#7be0aa',
+  brightYellow: '#f4cc7f',
+  brightBlue: '#8ec0ff',
+  brightMagenta: '#dbb0f7',
+  brightCyan: '#7ae0ee',
+  brightWhite: '#f8f9fa'
+}
+
+const SHELL_CMD_LIGHT: TerminalPalette = {
+  background: '#f8f9fa',
+  foreground: '#181a1f',
+  cursor: '#1f2937',
+  cursorAccent: '#f8f9fa',
+  selectionBackground: 'rgba(29, 78, 216, 0.16)',
+  black: '#181a1f',
+  red: '#b91c1c',
+  green: '#157347',
+  yellow: '#8a5800',
+  blue: '#1d4ed8',
+  magenta: '#7e22ce',
+  cyan: '#0f6e78',
+  white: '#4b5563',
+  brightBlack: '#525866',
+  brightRed: '#c81e1e',
+  brightGreen: '#166534',
+  brightYellow: '#925c00',
+  brightBlue: '#2553b8',
+  brightMagenta: '#86198f',
+  brightCyan: '#0e7490',
+  brightWhite: '#111827'
+}
+
+const SHELL_GITBASH_DARK: TerminalPalette = {
+  background: '#15171c',
+  foreground: '#ece7df',
+  cursor: '#e58d58',
+  cursorAccent: '#15171c',
+  selectionBackground: 'rgba(229, 141, 88, 0.25)',
+  black: '#23262e',
+  red: '#ec7464',
+  green: '#5bc98b',
+  yellow: '#e8b55d',
+  blue: '#76a9ec',
+  magenta: '#cf93dc',
+  cyan: '#5cc3c3',
+  white: '#d4cec3',
+  brightBlack: '#858079',
+  brightRed: '#f5917e',
+  brightGreen: '#7de0a8',
+  brightYellow: '#f5ca7a',
+  brightBlue: '#96c0f8',
+  brightMagenta: '#e0aef0',
+  brightCyan: '#7ad9d9',
+  brightWhite: '#f7f3ec'
+}
+
+const SHELL_GITBASH_LIGHT: TerminalPalette = {
+  background: '#f9f6f1',
+  foreground: '#241f1b',
+  cursor: '#c2410c',
+  cursorAccent: '#f9f6f1',
+  selectionBackground: 'rgba(194, 65, 12, 0.16)',
+  black: '#241f1b',
+  red: '#b82d22',
+  green: '#18704a',
+  yellow: '#8a5508',
+  blue: '#2357a0',
+  magenta: '#81358a',
+  cyan: '#0f6d73',
+  white: '#57534e',
+  brightBlack: '#5c544d',
+  brightRed: '#c2381c',
+  brightGreen: '#1c7a52',
+  brightYellow: '#965a06',
+  brightBlue: '#1d4ed8',
+  brightMagenta: '#8e3c99',
+  brightCyan: '#14747a',
+  brightWhite: '#1c1917'
+}
+
+const SHELL_WSL_DARK: TerminalPalette = {
+  background: '#1e131c',
+  foreground: '#f2eaf0',
+  cursor: '#f47448',
+  cursorAccent: '#1e131c',
+  selectionBackground: 'rgba(244, 116, 72, 0.26)',
+  black: '#2f1e2c',
+  red: '#f2746b',
+  green: '#60d394',
+  yellow: '#f0be63',
+  blue: '#7eb2f7',
+  magenta: '#d69ae6',
+  cyan: '#5fd0d0',
+  white: '#d9cdd6',
+  brightBlack: '#968292',
+  brightRed: '#fa9470',
+  brightGreen: '#84e6af',
+  brightYellow: '#fad37f',
+  brightBlue: '#9cc6ff',
+  brightMagenta: '#e6b8f2',
+  brightCyan: '#82e3e3',
+  brightWhite: '#faf5f9'
+}
+
+const SHELL_WSL_LIGHT: TerminalPalette = {
+  background: '#fbf7fa',
+  foreground: '#2a1b26',
+  cursor: '#c84418',
+  cursorAccent: '#fbf7fa',
+  selectionBackground: 'rgba(200, 68, 24, 0.17)',
+  black: '#2a1b26',
+  red: '#b9252c',
+  green: '#18704c',
+  yellow: '#8a5406',
+  blue: '#2756a8',
+  magenta: '#7d2e83',
+  cyan: '#0e6d78',
+  white: '#5b4b57',
+  brightBlack: '#63525f',
+  brightRed: '#c23c14',
+  brightGreen: '#1c7852',
+  brightYellow: '#965905',
+  brightBlue: '#1e4db7',
+  brightMagenta: '#8c3294',
+  brightCyan: '#127480',
+  brightWhite: '#241520'
+}
+
+const SHELL_ZSH_DARK: TerminalPalette = {
+  background: '#111615',
+  foreground: '#e6f0ec',
+  cursor: '#34d399',
+  cursorAccent: '#111615',
+  selectionBackground: 'rgba(52, 211, 153, 0.24)',
+  black: '#1d2624',
+  red: '#f07582',
+  green: '#4ad49d',
+  yellow: '#e8be66',
+  blue: '#74acf5',
+  magenta: '#ca96e8',
+  cyan: '#53cfc8',
+  white: '#c8d6d1',
+  brightBlack: '#758a84',
+  brightRed: '#f8939e',
+  brightGreen: '#74e6b7',
+  brightYellow: '#f5d282',
+  brightBlue: '#93c2ff',
+  brightMagenta: '#dcb3f5',
+  brightCyan: '#7ae3dd',
+  brightWhite: '#f2faf7'
+}
+
+const SHELL_ZSH_LIGHT: TerminalPalette = {
+  background: '#f5faf8',
+  foreground: '#12211d',
+  cursor: '#059669',
+  cursorAccent: '#f5faf8',
+  selectionBackground: 'rgba(5, 150, 105, 0.17)',
+  black: '#12211d',
+  red: '#b82436',
+  green: '#0d7251',
+  yellow: '#875405',
+  blue: '#1f55ad',
+  magenta: '#7c3094',
+  cyan: '#0c6d75',
+  white: '#445954',
+  brightBlack: '#4d635d',
+  brightRed: '#c42c3e',
+  brightGreen: '#0f7a57',
+  brightYellow: '#915a04',
+  brightBlue: '#1d4ed8',
+  brightMagenta: '#8a36a3',
+  brightCyan: '#0d767f',
+  brightWhite: '#0f1f1b'
 }
 
 export const BUILTIN_SCHEMES: ColorScheme[] = [
@@ -116,6 +356,46 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: BYNDERY_LIGHT
+  },
+  {
+    id: 'shell-powershell',
+    name: 'PowerShell Modern',
+    appearance: 'adaptive',
+    builtIn: true,
+    palette: SHELL_POWERSHELL_DARK,
+    lightPalette: SHELL_POWERSHELL_LIGHT
+  },
+  {
+    id: 'shell-cmd',
+    name: 'Command Prompt Crisp',
+    appearance: 'adaptive',
+    builtIn: true,
+    palette: SHELL_CMD_DARK,
+    lightPalette: SHELL_CMD_LIGHT
+  },
+  {
+    id: 'shell-gitbash',
+    name: 'Git Bash Editorial',
+    appearance: 'adaptive',
+    builtIn: true,
+    palette: SHELL_GITBASH_DARK,
+    lightPalette: SHELL_GITBASH_LIGHT
+  },
+  {
+    id: 'shell-wsl',
+    name: 'Ubuntu WSL',
+    appearance: 'adaptive',
+    builtIn: true,
+    palette: SHELL_WSL_DARK,
+    lightPalette: SHELL_WSL_LIGHT
+  },
+  {
+    id: 'shell-zsh',
+    name: 'Zsh Studio',
+    appearance: 'adaptive',
+    builtIn: true,
+    palette: SHELL_ZSH_DARK,
+    lightPalette: SHELL_ZSH_LIGHT
   },
   {
     id: 'catppuccin-mocha',
@@ -165,12 +445,12 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: {
-      background: '#eff1f5', foreground: '#4c4f69', cursor: '#dc8a78', cursorAccent: '#eff1f5',
+      background: '#eff1f5', foreground: '#3c3f58', cursor: '#dc8a78', cursorAccent: '#eff1f5',
       selectionBackground: 'rgba(30, 102, 245, 0.18)',
-      black: '#5c5f77', red: '#d20f39', green: '#40a02b', yellow: '#df8e1d',
-      blue: '#1e66f5', magenta: '#ea76cb', cyan: '#179299', white: '#acb0be',
-      brightBlack: '#6c6f85', brightRed: '#d20f39', brightGreen: '#40a02b', brightYellow: '#df8e1d',
-      brightBlue: '#1e66f5', brightMagenta: '#ea76cb', brightCyan: '#179299', brightWhite: '#bcc0cc'
+      black: '#3c3f58', red: '#c00d34', green: '#257322', yellow: '#8a5508',
+      blue: '#1853cc', magenta: '#8839ef', cyan: '#0e6d74', white: '#52566e',
+      brightBlack: '#5c607a', brightRed: '#d20f39', brightGreen: '#216b20', brightYellow: '#945c09',
+      brightBlue: '#1e54cf', brightMagenta: '#9838b5', brightCyan: '#0b7178', brightWhite: '#2e3147'
     }
   },
   {
@@ -207,12 +487,12 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: {
-      background: '#e1e2e7', foreground: '#3760bf', cursor: '#3760bf', cursorAccent: '#e1e2e7',
-      selectionBackground: 'rgba(55, 96, 191, 0.18)',
-      black: '#b4b5b9', red: '#f52a65', green: '#587539', yellow: '#8c6c3e',
-      blue: '#2e7de9', magenta: '#9854f1', cyan: '#007197', white: '#6172b0',
-      brightBlack: '#a1a6c5', brightRed: '#f52a65', brightGreen: '#587539', brightYellow: '#8c6c3e',
-      brightBlue: '#2e7de9', brightMagenta: '#9854f1', brightCyan: '#007197', brightWhite: '#3760bf'
+      background: '#e1e2e7', foreground: '#283457', cursor: '#283457', cursorAccent: '#e1e2e7',
+      selectionBackground: 'rgba(40, 52, 87, 0.18)',
+      black: '#283457', red: '#b81845', green: '#3c631c', yellow: '#785317',
+      blue: '#1f55b8', magenta: '#6d35bd', cyan: '#005e80', white: '#485378',
+      brightBlack: '#515c7f', brightRed: '#b21644', brightGreen: '#355c18', brightYellow: '#7d5616',
+      brightBlue: '#1a4fb0', brightMagenta: '#7838cc', brightCyan: '#006285', brightWhite: '#1f2947'
     }
   },
   {
@@ -225,7 +505,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
       selectionBackground: 'rgba(64, 61, 82, 0.7)',
       black: '#26233a', red: '#eb6f92', green: '#31748f', yellow: '#f6c177',
       blue: '#9ccfd8', magenta: '#c4a7e7', cyan: '#ebbcba', white: '#e0def4',
-      brightBlack: '#6e6a86', brightRed: '#eb6f92', brightGreen: '#31748f', brightYellow: '#f6c177',
+      brightBlack: '#6e6a86', brightRed: '#eb6f92', brightGreen: '#569fba', brightYellow: '#f6c177',
       brightBlue: '#9ccfd8', brightMagenta: '#c4a7e7', brightCyan: '#ebbcba', brightWhite: '#e0def4'
     }
   },
@@ -235,12 +515,12 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: {
-      background: '#faf4ed', foreground: '#575279', cursor: '#cecacd', cursorAccent: '#575279',
-      selectionBackground: 'rgba(223, 218, 217, 0.7)',
-      black: '#f2e9e1', red: '#b4637a', green: '#286983', yellow: '#ea9d34',
-      blue: '#56949f', magenta: '#907aa9', cyan: '#d7827e', white: '#575279',
-      brightBlack: '#9893a5', brightRed: '#b4637a', brightGreen: '#286983', brightYellow: '#ea9d34',
-      brightBlue: '#56949f', brightMagenta: '#907aa9', brightCyan: '#d7827e', brightWhite: '#575279'
+      background: '#faf4ed', foreground: '#3f3a5c', cursor: '#575279', cursorAccent: '#faf4ed',
+      selectionBackground: 'rgba(144, 122, 169, 0.22)',
+      black: '#3f3a5c', red: '#a33b56', green: '#1e667e', yellow: '#8f570d',
+      blue: '#2b6d7a', magenta: '#734b96', cyan: '#9e4444', white: '#575279',
+      brightBlack: '#635e7c', brightRed: '#b33e5c', brightGreen: '#1c6b82', brightYellow: '#965c0e',
+      brightBlue: '#276878', brightMagenta: '#7e52a3', brightCyan: '#a84747', brightWhite: '#342f4f'
     }
   },
   {
@@ -265,10 +545,10 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     palette: {
       background: '#fbf1c7', foreground: '#3c3836', cursor: '#3c3836', cursorAccent: '#fbf1c7',
       selectionBackground: 'rgba(189, 174, 147, 0.5)',
-      black: '#fbf1c7', red: '#cc241d', green: '#98971a', yellow: '#d79921',
-      blue: '#458588', magenta: '#b16286', cyan: '#689d6a', white: '#7c6f64',
-      brightBlack: '#928374', brightRed: '#9d0006', brightGreen: '#79740e', brightYellow: '#b57614',
-      brightBlue: '#076678', brightMagenta: '#8f3f71', brightCyan: '#427b58', brightWhite: '#3c3836'
+      black: '#282828', red: '#b31c15', green: '#5c620b', yellow: '#885808',
+      blue: '#24686b', magenta: '#8f3f71', cyan: '#3a704c', white: '#5a5149',
+      brightBlack: '#645a50', brightRed: '#9d0006', brightGreen: '#595e0a', brightYellow: '#8c580a',
+      brightBlue: '#076678', brightMagenta: '#873869', brightCyan: '#376b4a', brightWhite: '#282828'
     }
   },
   {
@@ -319,12 +599,12 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: {
-      background: '#fafafa', foreground: '#383a42', cursor: '#4f525d', cursorAccent: '#fafafa',
+      background: '#fafafa', foreground: '#2c2e36', cursor: '#383a42', cursorAccent: '#fafafa',
       selectionBackground: 'rgba(191, 206, 238, 0.6)',
-      black: '#383a42', red: '#e45649', green: '#50a14f', yellow: '#c18401',
-      blue: '#0184bc', magenta: '#a626a4', cyan: '#0997b3', white: '#fafafa',
-      brightBlack: '#4f525d', brightRed: '#df6c75', brightGreen: '#98c379', brightYellow: '#e4c07a',
-      brightBlue: '#61afef', brightMagenta: '#c577dd', brightCyan: '#56b5c1', brightWhite: '#ffffff'
+      black: '#2c2e36', red: '#bf3226', green: '#2d752c', yellow: '#8a5c00',
+      blue: '#016794', magenta: '#8e1f8c', cyan: '#067185', white: '#4f525d',
+      brightBlack: '#595c68', brightRed: '#c8382c', brightGreen: '#2f7a2e', brightYellow: '#916200',
+      brightBlue: '#026b99', brightMagenta: '#992296', brightCyan: '#08758a', brightWhite: '#23252c'
     }
   },
   {
@@ -347,12 +627,12 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     appearance: 'light',
     builtIn: true,
     palette: {
-      background: '#fdf6e3', foreground: '#657b83', cursor: '#586e75', cursorAccent: '#fdf6e3',
+      background: '#fdf6e3', foreground: '#3d5159', cursor: '#3d5159', cursorAccent: '#fdf6e3',
       selectionBackground: 'rgba(238, 232, 213, 0.85)',
-      black: '#073642', red: '#dc322f', green: '#859900', yellow: '#b58900',
-      blue: '#268bd2', magenta: '#d33682', cyan: '#2aa198', white: '#eee8d5',
-      brightBlack: '#002b36', brightRed: '#cb4b16', brightGreen: '#586e75', brightYellow: '#657b83',
-      brightBlue: '#839496', brightMagenta: '#6c71c4', brightCyan: '#93a1a1', brightWhite: '#fdf6e3'
+      black: '#073642', red: '#c22724', green: '#5a6b00', yellow: '#856200',
+      blue: '#1b6ba3', magenta: '#b3246a', cyan: '#17726b', white: '#52656d',
+      brightBlack: '#586b73', brightRed: '#b33d0e', brightGreen: '#4b6067', brightYellow: '#55686f',
+      brightBlue: '#176499', brightMagenta: '#585cb3', brightCyan: '#146e68', brightWhite: '#293d45'
     }
   },
   {
@@ -405,10 +685,10 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     palette: {
       background: '#ffffff', foreground: '#1f2328', cursor: '#0969da', cursorAccent: '#ffffff',
       selectionBackground: 'rgba(9, 105, 218, 0.18)',
-      black: '#24292f', red: '#cf222e', green: '#116329', yellow: '#4d2d00',
-      blue: '#0969da', magenta: '#8250df', cyan: '#1b7c83', white: '#6e7781',
-      brightBlack: '#57606a', brightRed: '#a40e26', brightGreen: '#1a7f37', brightYellow: '#633c01',
-      brightBlue: '#218bff', brightMagenta: '#a475f9', brightCyan: '#3192aa', brightWhite: '#8c959f'
+      black: '#24292f', red: '#cf222e', green: '#116329', yellow: '#7d4e00',
+      blue: '#0969da', magenta: '#7946d6', cyan: '#167077', white: '#57606a',
+      brightBlack: '#59636e', brightRed: '#a40e26', brightGreen: '#1a7834', brightYellow: '#633c01',
+      brightBlue: '#0550ae', brightMagenta: '#6639ba', brightCyan: '#15747d', brightWhite: '#24292f'
     }
   },
   {
@@ -426,6 +706,47 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
     }
   }
 ]
+
+export function defaultSchemeForShell(shellKind?: string): string {
+  switch ((shellKind ?? '').trim().toLowerCase()) {
+    case 'pwsh':
+    case 'powershell':
+      return 'shell-powershell'
+    case 'cmd':
+      return 'shell-cmd'
+    case 'bash':
+    case 'git-bash':
+    case 'sh':
+      return 'shell-gitbash'
+    case 'wsl':
+      return 'shell-wsl'
+    case 'zsh':
+    case 'fish':
+    case 'nu':
+      return 'shell-zsh'
+    default:
+      return 'byndery'
+  }
+}
+
+export function defaultCursorForShell(shellKind?: string): 'bar' | 'block' | 'underline' {
+  switch ((shellKind ?? '').trim().toLowerCase()) {
+    case 'cmd':
+      return 'underline'
+    case 'wsl':
+    case 'bash':
+    case 'git-bash':
+    case 'sh':
+      return 'block'
+    case 'pwsh':
+    case 'powershell':
+    case 'zsh':
+    case 'fish':
+    case 'nu':
+    default:
+      return 'bar'
+  }
+}
 
 export function allSchemes(custom?: Record<string, ColorScheme>): ColorScheme[] {
   const map = new Map<string, ColorScheme>()

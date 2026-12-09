@@ -8,11 +8,17 @@ import { capOutput, outputAllowed, redact, shouldRemember } from '../../shared/h
 import type { PackProgressEvent } from '../../shared/packs'
 
 type CustomMenuRenderer = (items: MenuItem[], anchor?: MenuAnchor) => Promise<string | null>
+type CustomConfirmRenderer = (message: string, detail: string, buttons: string[]) => Promise<number>
 
 let customMenuRenderer: CustomMenuRenderer | null = null
+let customConfirmRenderer: CustomConfirmRenderer | null = null
 
 export function setCustomMenuRenderer(fn: CustomMenuRenderer | null): void {
   customMenuRenderer = fn
+}
+
+export function setCustomConfirmRenderer(fn: CustomConfirmRenderer | null): void {
+  customConfirmRenderer = fn
 }
 
 declare global {
@@ -79,6 +85,9 @@ function createTauriBridge(): Bridge {
       close: () => void invoke('win_close'),
       forceClose: () => void invoke('win_force_close'),
       newWindow: (spec) => invoke('win_new', { spec: spec ?? {} }),
+      openSettings: (page) => invoke('win_open_settings', { page: page ?? null }),
+      onSettingsNavigate: (cb) => listen<string | null>('settings:navigate', cb),
+      openFileInMain: (path) => invoke('win_open_file_in_main', { path }),
       setTitleBarColors: (bg, fg) =>
         void invoke('win_background', { color: bg, fg, translucent: bg === 'transparent' }),
       setTheme: (theme) => void invoke('win_set_theme', { theme }),
@@ -201,7 +210,8 @@ function createTauriBridge(): Bridge {
       cancel: (id) => invoke('packs_cancel', { id }),
       addCustom: (source) => invoke('packs_add_custom', { source }),
       removeCustom: (id) => invoke('packs_remove_custom', { id }),
-      probeMirrors: () => invoke('packs_probe_mirrors')
+      probeMirrors: () => invoke('packs_probe_mirrors'),
+      onChanged: (cb) => listen<void>('packs:changed', () => cb())
     },
     editors: {
       detect: () => invoke('editors_detect'),
@@ -294,6 +304,7 @@ function createTauriBridge(): Bridge {
       return invoke('menu_popup', { items })
     },
     confirm: async (text, detail, buttons) => {
+      if (customConfirmRenderer) return customConfirmRenderer(text, detail, buttons)
       const [first, second = 'Cancel', third] = buttons
       const choice = await message(detail ? `${text}\n\n${detail}` : text, {
         title: 'byndery',
@@ -319,6 +330,11 @@ if (!isTauri) {
   rawApi.menu = (items, anchor) => {
     if (customMenuRenderer) return customMenuRenderer(items, anchor)
     return fallbackMenu(items, anchor)
+  }
+  const fallbackConfirm = rawApi.confirm.bind(rawApi)
+  rawApi.confirm = (text, detail, buttons) => {
+    if (customConfirmRenderer) return customConfirmRenderer(text, detail, buttons)
+    return fallbackConfirm(text, detail, buttons)
   }
 }
 
