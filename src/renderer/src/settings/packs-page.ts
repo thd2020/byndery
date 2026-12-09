@@ -1,5 +1,4 @@
 import {
-  PACK_KIND_LABELS,
   type MirrorProbeResult,
   type PackInstalledItem,
   type PackKind,
@@ -8,35 +7,41 @@ import {
   type PackProgressEvent,
   type PackStatus
 } from '../../../shared/packs'
-import type { Profile, SettingsState } from '../../../shared/settings'
+import { SHELL_PLUGINS, type Profile, type PromptStyle, type SettingsState } from '../../../shared/settings'
 import { api, h } from '../bridge'
 import { svgIcon, type IconName } from '../icons'
 import { showToast } from '../toast'
 
-type PackFilter = 'all' | 'installed' | PackKind
+type ExtensionsView = 'installed' | 'browse'
 
 export interface PacksPageCallbacks {
   getState: () => SettingsState
   setSetting: (path: string[], value: unknown, debounceMs?: number) => void
+  resetSetting?: (path: string[]) => void
   onPacksChanged: () => void
   onNavigate?: (pageId: string, settingPath?: string) => void
   onOpenNewWindow?: (profileId: string) => void
   onPacksLoaded?: (packs: PackStatus[]) => void
 }
 
-interface PackCardHandle {
-  el: HTMLElement
-  status: PackStatus
-  progressWrap: HTMLElement
-  progressFill: HTMLElement
-  progressLabel: HTMLElement
-  cancelBtn: HTMLButtonElement
-  actionsWrap: HTMLElement
-}
-
 interface PackErrorRecord {
   message: string
   isRepair: boolean
+}
+
+interface RowHandle {
+  el: HTMLElement
+  statusEl: HTMLElement
+  status: PackStatus
+}
+
+interface DetailProgressHandle {
+  packId: string
+  wrap: HTMLElement
+  fill: HTMLElement
+  label: HTMLElement
+  cancelBtn: HTMLButtonElement
+  actionsWrap: HTMLElement
 }
 
 const KIND_ICONS: Record<PackKind, IconName> = {
@@ -47,137 +52,226 @@ const KIND_ICONS: Record<PackKind, IconName> = {
   'theme-bundle': 'palette'
 }
 
-const FILTER_DEFS: [PackFilter, string][] = [
-  ['all', 'All'],
-  ['installed', 'Installed'],
-  ['shell-env', 'Shells'],
-  ['prompt', 'Prompts'],
-  ['font', 'Fonts'],
-  ['cli-tools', 'CLI Tools'],
-  ['theme-bundle', 'Themes']
-]
-
 const CATEGORY_ORDER: [PackKind, string][] = [
   ['shell-env', 'Shells'],
   ['prompt', 'Prompts'],
   ['font', 'Fonts'],
-  ['cli-tools', 'CLI Tools'],
+  ['cli-tools', 'Command-Line Tools'],
   ['theme-bundle', 'Themes']
 ]
+
+const KIND_SINGULAR: Record<PackKind, string> = {
+  'shell-env': 'Shell',
+  prompt: 'Prompt',
+  font: 'Font',
+  'cli-tools': 'Command-Line Tools',
+  'theme-bundle': 'Theme'
+}
 
 const ALLOWED_POST_INSTALL_STEPS = new Set(['msys2_configure', 'clink_configure'])
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
 
 /**
- * Optional Packs Store: install, update, repair, inspect, and remove shells,
- * prompts, Nerd Fonts, CLI tools, theme bundles, and custom third-party packs
- * with clear installed inventory, disk location, and one-click usage actions.
+ * Clean Master-Detail Extensions Manager:
+ *   Top Bar: Extensions title + Installed (N) | Browse switch + search + compact Sources drawer
+ *   Left Master List: Scannable rows grouped under non-empty categories
+ *   Right Detail Inspector: Overview, Includes / Installed Items, Install Location, and Extension Configuration
  */
 export class PacksPage {
-  readonly el = h('div', 'st-packs-page')
+  readonly el = h('div', 'st-ext-page')
   private packs: PackStatus[] = []
   private loading = false
   private loaded = false
-  private filter: PackFilter = 'all'
+  private view: ExtensionsView = 'browse'
   private query = ''
+  private selectedId: string | null = null
+  private sourcesOpen = false
   private probing = false
   private probes: MirrorProbeResult[] = []
-  private customOpen = false
   private customPreviewSeq = 0
   private customValidationBlocked = false
   private activeJobs = new Map<string, PackProgressEvent>()
   private cancelling = new Set<string>()
   private packErrors = new Map<string, PackErrorRecord>()
-  private expandedCards = new Map<string, boolean>()
-  private expandedDescriptions = new Set<string>()
-  private justInstalledId: string | null = null
-  private pendingScrollPackId: string | null = null
-  private highlightTimer = 0
-  private cards = new Map<string, PackCardHandle>()
+  private rowHandles = new Map<string, RowHandle>()
+  private detailProgress: DetailProgressHandle | null = null
+  private detailConfigHooks: ((state: SettingsState) => void)[] = []
 
+  // Topbar & Sources drawer elements
+  private installedTabBtn!: HTMLButtonElement
+  private browseTabBtn!: HTMLButtonElement
+  private searchInput!: HTMLInputElement
+  private searchClearBtn!: HTMLButtonElement
+  private sourcesBtn!: HTMLButtonElement
   private refreshBtn!: HTMLButtonElement
-  private overviewEl = h('section', 'st-packs-overview')
+  private sourcesDrawer = h('div', 'st-ext-sources-drawer')
   private mirrorButtons = new Map<PackMirrorPreset, HTMLButtonElement>()
   private customMirrorRow!: HTMLElement
   private customMirrorInput!: HTMLInputElement
   private probeBtn!: HTMLButtonElement
   private probeResultsEl = h('div', 'st-probe-results')
   private addBinsToggle!: HTMLInputElement
-  private filterButtons = new Map<PackFilter, HTMLButtonElement>()
-  private searchInput!: HTMLInputElement
-  private searchClearBtn!: HTMLButtonElement
-  private customDrawer = h('div', 'st-paste-drawer')
+  private openRootBtn!: HTMLButtonElement
   private customSourceInput!: HTMLInputElement
   private customPreviewEl = h('div', 'st-pack-preview')
   private customSubmitBtn!: HTMLButtonElement
-  private gridEl = h('div', 'st-pack-grid')
+
+  // Master-Detail split panes
+  private listEl = h('div', 'st-ext-list')
+  private detailEl = h('div', 'st-ext-detail')
 
   constructor(private cb: PacksPageCallbacks) {
     this.build()
   }
 
-  /** Closes the custom pack drawer if open (used by Settings Studio Escape handling). */
+  /** Returns the currently loaded extensions catalog. */
+  getPacks(): PackStatus[] {
+    return this.packs
+  }
+
+  /** Closes the Sources drawer if open (used by Settings Escape handling). */
   closeOpenDrawer(): boolean {
-    if (!this.customOpen) return false
-    this.customOpen = false
-    this.customDrawer.hidden = true
+    if (!this.sourcesOpen) return false
+    this.setSourcesOpen(false)
     return true
   }
 
-  /** Focuses and highlights a specific pack card by ID. */
+  /** Selects and reveals a specific extension by ID. */
   focusPack(packId: string): void {
-    this.filter = 'all'
+    this.selectedId = packId
     this.query = ''
     this.searchInput.value = ''
     this.searchClearBtn.hidden = true
-    this.syncFilterButtons()
-    this.expandedCards.set(packId, true)
-    this.justInstalledId = packId
-    this.pendingScrollPackId = packId
-    if (this.loaded) {
-      this.renderPacks()
+    const target = this.packs.find((p) => p.manifest.id === packId)
+    if (this.view === 'installed' && target && !target.installed) {
+      this.view = 'browse'
     }
-    this.scheduleHighlightClear(packId)
+    this.syncViewTabs()
+    if (this.loaded) {
+      this.renderMasterDetail()
+      requestAnimationFrame(() => {
+        this.rowHandles.get(packId)?.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
+    }
+  }
+
+  private setSourcesOpen(open: boolean): void {
+    this.sourcesOpen = open
+    this.sourcesDrawer.hidden = !open
+    this.sourcesBtn.classList.toggle('active', open)
+    this.sourcesBtn.setAttribute('aria-expanded', String(open))
   }
 
   private build(): void {
     // Page Header
-    const head = h('div', 'st-page-head')
+    const head = h('div', 'st-page-head st-ext-head')
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
-      h('h2', 'st-page-title', 'Optional Packs'),
-      h('p', 'st-page-sub', 'Install shells, prompts, Nerd Fonts, and CLI tools on demand. Everything stays isolated inside byndery.')
+      h('h2', 'st-page-title', 'Extensions'),
+      h('p', 'st-page-sub', 'Optional shells, prompts, fonts, and command-line tools.')
     )
 
     const headActions = h('div', 'st-head-actions')
-    const addCustomBtn = h('button', 'st-btn')
-    addCustomBtn.type = 'button'
-    addCustomBtn.append(svgIcon('plus', 'st-ic-sm'), h('span', '', 'Add Custom Pack'))
-    addCustomBtn.addEventListener('click', () => {
-      this.customOpen = !this.customOpen
-      this.customDrawer.hidden = !this.customOpen
-      if (this.customOpen) this.customSourceInput.focus()
-    })
+    this.sourcesBtn = h('button', 'st-btn')
+    this.sourcesBtn.type = 'button'
+    this.sourcesBtn.setAttribute('aria-expanded', 'false')
+    this.sourcesBtn.append(svgIcon('sliders', 'st-ic-sm'), h('span', '', 'Sources…'))
+    this.sourcesBtn.addEventListener('click', () => this.setSourcesOpen(!this.sourcesOpen))
 
     this.refreshBtn = h('button', 'st-btn')
     this.refreshBtn.type = 'button'
     this.refreshBtn.append(svgIcon('refresh', 'st-ic-sm'), h('span', '', 'Refresh'))
     this.refreshBtn.addEventListener('click', () => void this.load(true, true))
 
-    headActions.append(addCustomBtn, this.refreshBtn)
+    headActions.append(this.sourcesBtn, this.refreshBtn)
     head.append(headLeft, headActions)
 
-    // Installed Overview Summary Strip
-    this.renderOverview()
+    // Compact Toolbar: Installed (N) | Browse + Search
+    const toolbar = h('div', 'st-ext-toolbar')
+    const viewSeg = h('div', 'st-seg')
+    viewSeg.setAttribute('role', 'tablist')
+    viewSeg.setAttribute('aria-label', 'Extensions view')
 
-    // Mirror & Download Settings Card
-    const mirrorCard = h('section', 'st-card st-mirror-card')
-    const mirrorTop = h('div', 'st-mirror-row')
-    mirrorTop.dataset.settingPath = 'packs.mirror'
-    const mirrorLabel = h('div', 'st-mirror-info')
-    mirrorLabel.append(
+    this.installedTabBtn = h('button', 'st-seg-btn', 'Installed (0)')
+    this.installedTabBtn.type = 'button'
+    this.installedTabBtn.setAttribute('role', 'tab')
+    this.installedTabBtn.addEventListener('click', () => {
+      this.view = 'installed'
+      this.syncViewTabs()
+      this.renderMasterDetail()
+    })
+
+    this.browseTabBtn = h('button', 'st-seg-btn active', 'Browse')
+    this.browseTabBtn.type = 'button'
+    this.browseTabBtn.setAttribute('role', 'tab')
+    this.browseTabBtn.addEventListener('click', () => {
+      this.view = 'browse'
+      this.syncViewTabs()
+      this.renderMasterDetail()
+    })
+    viewSeg.append(this.installedTabBtn, this.browseTabBtn)
+
+    const searchWrap = h('div', 'st-inline-search')
+    searchWrap.append(svgIcon('search', 'st-ic-sm'))
+    this.searchInput = h('input', 'st-inline-search-input')
+    this.searchInput.type = 'text'
+    this.searchInput.placeholder = 'Search extensions…'
+    this.searchInput.spellcheck = false
+    this.searchInput.setAttribute('aria-label', 'Search extensions')
+    this.searchClearBtn = h('button', 'st-rail-search-clear')
+    this.searchClearBtn.type = 'button'
+    this.searchClearBtn.hidden = true
+    this.searchClearBtn.setAttribute('aria-label', 'Clear extension search')
+    this.searchClearBtn.append(svgIcon('close', 'st-ic-xs'))
+    this.searchClearBtn.addEventListener('click', () => {
+      this.searchInput.value = ''
+      this.query = ''
+      this.searchClearBtn.hidden = true
+      this.renderMasterDetail()
+      this.searchInput.focus()
+    })
+    this.searchInput.addEventListener('input', () => {
+      this.query = this.searchInput.value.trim().toLowerCase()
+      this.searchClearBtn.hidden = !this.query
+      this.renderMasterDetail()
+    })
+    searchWrap.append(this.searchInput, this.searchClearBtn)
+
+    toolbar.append(viewSeg, searchWrap)
+
+    // Collapsible Mirrors & Sources Drawer (hidden by default)
+    this.buildSourcesDrawer()
+    this.sourcesDrawer.hidden = true
+
+    // Master-Detail Split Surface
+    const split = h('div', 'st-ext-split')
+    this.listEl.setAttribute('role', 'listbox')
+    this.listEl.setAttribute('aria-label', 'Extensions list')
+    split.append(this.listEl, this.detailEl)
+
+    this.el.append(head, toolbar, this.sourcesDrawer, split)
+    this.syncViewTabs()
+    this.sync(this.cb.getState())
+  }
+
+  private buildSourcesDrawer(): void {
+    const header = h('div', 'st-drawer-head')
+    header.append(h('span', 'st-drawer-title', 'Mirrors & Sources'))
+    const closeBtn = h('button', 'st-icon-mini')
+    closeBtn.type = 'button'
+    closeBtn.title = 'Close Sources'
+    closeBtn.setAttribute('aria-label', 'Close Sources')
+    closeBtn.append(svgIcon('close', 'st-ic-xs'))
+    closeBtn.addEventListener('click', () => this.setSourcesOpen(false))
+    header.append(h('span', 'st-spacer'), closeBtn)
+
+    // Download Mirror row
+    const mirrorRow = h('div', 'st-ext-src-row')
+    mirrorRow.dataset.settingPath = 'packs.mirror'
+    const mirrorInfo = h('div', 'st-row-text')
+    mirrorInfo.append(
       h('div', 'st-row-title', 'Download Mirror'),
-      h('div', 'st-row-hint', 'Choose Global (GitHub) or China mirror, or let Auto pick the fastest.')
+      h('div', 'st-row-hint', 'Select Global (GitHub), China mirror, or Auto.')
     )
 
     const mirrorControls = h('div', 'st-mirror-controls')
@@ -204,48 +298,36 @@ export class PacksPage {
 
     this.probeBtn = h('button', 'st-btn st-btn-sm')
     this.probeBtn.type = 'button'
-    this.probeBtn.append(svgIcon('sync', 'st-ic-xs'), h('span', '', 'Probe Latency'))
+    this.probeBtn.append(svgIcon('sync', 'st-ic-xs'), h('span', '', 'Test Mirrors'))
     this.probeBtn.addEventListener('click', () => void this.runMirrorProbe())
 
     mirrorControls.append(seg, this.probeBtn)
-    mirrorTop.append(mirrorLabel, mirrorControls)
+    mirrorRow.append(mirrorInfo, mirrorControls)
 
     this.customMirrorRow = h('div', 'st-custom-mirror-row')
     this.customMirrorRow.dataset.settingPath = 'packs.customMirrorUrl'
     this.customMirrorRow.hidden = true
-    const customMirrorInputLine = h('div', 'st-custom-mirror-line')
+    const customMirrorLine = h('div', 'st-custom-mirror-line')
     this.customMirrorInput = h('input', 'st-input')
     this.customMirrorInput.type = 'url'
-    this.customMirrorInput.placeholder = 'https://proxy.example.com/{url} or https://mirror.example.com/packs/{filename}'
+    this.customMirrorInput.placeholder = 'https://mirror.example.com/{url}'
     this.customMirrorInput.spellcheck = false
     this.customMirrorInput.addEventListener('change', () => {
       this.cb.setSetting(['packs', 'customMirrorUrl'], this.customMirrorInput.value.trim(), 0)
     })
-    customMirrorInputLine.append(h('span', 'st-field-mini-label', 'Mirror URL'), this.customMirrorInput)
-    const customMirrorHint = h(
-      'div',
-      'st-row-hint',
-      'Use {url} for a full-URL proxy, {filename} for a flat mirror, or an https:// base folder URL.'
+    customMirrorLine.append(h('span', 'st-field-mini-label', 'Mirror URL'), this.customMirrorInput)
+    this.customMirrorRow.append(
+      customMirrorLine,
+      h('div', 'st-row-hint', 'Supports {url}, {filename}, or an https:// base folder URL.')
     )
-    this.customMirrorRow.append(customMirrorInputLine, customMirrorHint)
 
-    const binsRow = h('div', 'st-mirror-bins-row')
+    // Terminal PATH row
+    const binsRow = h('div', 'st-ext-src-row')
     binsRow.dataset.settingPath = 'packs.addBinsToPath'
     const binsText = h('div', 'st-row-text')
-    const binsLbl = h('label', 'st-row-title', 'Add pack binaries to byndery terminal PATH')
+    const binsLbl = h('label', 'st-row-title', 'Add extension binaries to terminal PATH')
     binsLbl.htmlFor = 'st-packs-bins-path'
-    const binsHint = h(
-      'div',
-      'st-row-hint',
-      'Makes installed CLI tools (rg, fd, fzf, bat, jq, starship) available inside new byndery terminals without modifying your system PATH.'
-    )
-    if (api.platform === 'win32' && this.cb.onNavigate) {
-      binsHint.append(document.createTextNode(' '))
-      const winPathLink = h('button', 'st-inline-link-btn', 'Configure Windows User PATH →')
-      winPathLink.type = 'button'
-      winPathLink.addEventListener('click', () => this.cb.onNavigate?.('integrations', 'integrations.toolsOnPath'))
-      binsHint.append(winPathLink)
-    }
+    const binsHint = h('div', 'st-row-hint', 'Makes installed CLI binaries available in new terminal tabs.')
     binsText.append(binsLbl, binsHint)
     this.addBinsToggle = h('input', 'st-switch')
     this.addBinsToggle.type = 'checkbox'
@@ -255,191 +337,24 @@ export class PacksPage {
     })
     binsRow.append(binsText, this.addBinsToggle)
 
-    mirrorCard.append(mirrorTop, this.probeResultsEl, this.customMirrorRow, binsRow)
-
-    // Add Custom Third-Party Pack Drawer
-    this.buildCustomDrawer()
-    this.customDrawer.hidden = true
-
-    // Search + Filter Toolbar
-    const toolbar = h('div', 'st-scheme-toolbar')
-    const searchWrap = h('div', 'st-inline-search')
-    searchWrap.append(svgIcon('search', 'st-ic-sm'))
-    this.searchInput = h('input', 'st-inline-search-input')
-    this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search packs, tools, fonts, or prompts…'
-    this.searchInput.spellcheck = false
-    this.searchClearBtn = h('button', 'st-rail-search-clear')
-    this.searchClearBtn.type = 'button'
-    this.searchClearBtn.hidden = true
-    this.searchClearBtn.setAttribute('aria-label', 'Clear pack search')
-    this.searchClearBtn.append(svgIcon('close', 'st-ic-xs'))
-    this.searchClearBtn.addEventListener('click', () => {
-      this.searchInput.value = ''
-      this.query = ''
-      this.searchClearBtn.hidden = true
-      this.applyFilter()
-      this.searchInput.focus()
+    // Add Custom Manifest section
+    const customWrap = h('div', 'st-ext-src-custom')
+    const customHead = h('div', 'st-ext-src-custom-head')
+    customHead.append(h('span', 'st-field-mini-label', 'Add Custom Manifest'))
+    this.openRootBtn = h('button', 'st-btn st-btn-sm')
+    this.openRootBtn.type = 'button'
+    this.openRootBtn.hidden = true
+    this.openRootBtn.append(svgIcon('folderOpen', 'st-ic-xs'), h('span', '', 'Open Extensions Folder'))
+    this.openRootBtn.addEventListener('click', () => {
+      const root = findPacksRootDir(this.packs.filter((p) => p.installed))
+      if (root) api.fs.reveal(root)
     })
-    this.searchInput.addEventListener('input', () => {
-      this.query = this.searchInput.value.trim().toLowerCase()
-      this.searchClearBtn.hidden = !this.query
-      this.applyFilter()
-    })
-    searchWrap.append(this.searchInput, this.searchClearBtn)
-
-    const pills = h('div', 'st-pill-group')
-    for (const [id, label] of FILTER_DEFS) {
-      const btn = h('button', `st-pill${id === this.filter ? ' active' : ''}`, label)
-      btn.type = 'button'
-      btn.addEventListener('click', () => {
-        this.filter = id
-        this.syncFilterButtons()
-        this.applyFilter()
-      })
-      this.filterButtons.set(id, btn)
-      pills.append(btn)
-    }
-    toolbar.append(searchWrap, pills)
-
-    this.el.append(head, this.overviewEl, mirrorCard, this.customDrawer, toolbar, this.gridEl)
-    this.sync(this.cb.getState())
-  }
-
-  private renderOverview(): void {
-    this.overviewEl.replaceChildren()
-
-    if (!this.loaded) {
-      const row = h('div', 'st-packs-ov-top')
-      row.append(h('div', 'st-packs-ov-stats', 'Checking installed packs…'))
-      this.overviewEl.append(row)
-      return
-    }
-
-    const installed = this.packs.filter((p) => p.installed)
-    const unhealthy = installed.filter((p) => !p.healthy)
-    const updates = installed.filter((p) => p.updateAvailable)
-    const knownDiskBytes = installed.reduce((sum, p) => sum + (p.installedSizeBytes ?? 0), 0)
-    const hasDiskBytes = installed.some((p) => typeof p.installedSizeBytes === 'number' && p.installedSizeBytes > 0)
-    const packsRoot = findPacksRootDir(installed)
-
-    const top = h('div', 'st-packs-ov-top')
-    const left = h('div', 'st-packs-ov-left')
-
-    const headline = h('div', 'st-packs-ov-stats')
-    if (installed.length === 0) {
-      headline.append(
-        h('strong', '', 'No optional packs installed'),
-        h('span', 'st-dot-sep', '·'),
-        h('span', 'st-packs-ov-sub', `${this.packs.filter((p) => p.supported).length} available for this OS`)
-      )
-    } else {
-      headline.append(
-        h('strong', '', `${installed.length} pack${installed.length === 1 ? '' : 's'} installed`)
-      )
-      if (hasDiskBytes) {
-        headline.append(
-          h('span', 'st-dot-sep', '·'),
-          h('span', 'st-packs-ov-sub', `${formatBytes(knownDiskBytes)} on disk`)
-        )
-      }
-      if (unhealthy.length > 0) {
-        const repairChip = h('button', 'st-tag st-tag-warn st-tag-btn', `${unhealthy.length} needs repair`)
-        repairChip.type = 'button'
-        repairChip.addEventListener('click', () => this.setFilter('installed'))
-        headline.append(repairChip)
-      }
-      if (updates.length > 0) {
-        const upChip = h('button', 'st-tag st-tag-accent st-tag-btn', `${updates.length} update${updates.length === 1 ? '' : 's'}`)
-        upChip.type = 'button'
-        upChip.addEventListener('click', () => this.setFilter('installed'))
-        headline.append(upChip)
-      }
-    }
-    left.append(headline)
-
-    const right = h('div', 'st-packs-ov-actions')
-    if (packsRoot) {
-      const openRootBtn = h('button', 'st-btn st-btn-sm')
-      openRootBtn.type = 'button'
-      openRootBtn.title = `Reveal ${toNativePath(packsRoot)}`
-      openRootBtn.append(svgIcon('folderOpen', 'st-ic-xs'), h('span', '', 'Open Packs Folder'))
-      openRootBtn.addEventListener('click', () => api.fs.reveal(packsRoot))
-      right.append(openRootBtn)
-    }
-
-    top.append(left, right)
-
-    // Category breakdown chips
-    const chips = h('div', 'st-packs-ov-chips')
-    for (const [kind, label] of CATEGORY_ORDER) {
-      const totalKind = this.packs.filter((p) => p.manifest.kind === kind).length
-      const instKind = installed.filter((p) => p.manifest.kind === kind).length
-      const chip = h('button', `st-packs-ov-chip${instKind > 0 ? ' active' : ''}${this.filter === kind ? ' selected' : ''}`)
-      chip.type = 'button'
-      chip.title = `${instKind} of ${totalKind} ${label.toLowerCase()} installed`
-      chip.append(
-        svgIcon(KIND_ICONS[kind], 'st-ic-xs'),
-        h('span', '', label),
-        h('span', 'st-packs-ov-count', `${instKind}/${totalKind}`)
-      )
-      chip.addEventListener('click', () => {
-        this.setFilter(this.filter === kind ? 'all' : kind)
-      })
-      chips.append(chip)
-    }
-
-    this.overviewEl.append(top, chips)
-  }
-
-  private setFilter(next: PackFilter): void {
-    this.filter = next
-    this.syncFilterButtons()
-    this.renderOverview()
-    this.applyFilter()
-    if (this.pendingScrollPackId) {
-      const target = this.cards.get(this.pendingScrollPackId)?.el
-      if (target) {
-        this.pendingScrollPackId = null
-        requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'center' }))
-      }
-    }
-  }
-
-  private syncFilterButtons(): void {
-    const counts: Record<PackFilter, number> = {
-      all: this.packs.length,
-      installed: this.packs.filter((p) => p.installed).length,
-      'shell-env': this.packs.filter((p) => p.manifest.kind === 'shell-env').length,
-      prompt: this.packs.filter((p) => p.manifest.kind === 'prompt').length,
-      font: this.packs.filter((p) => p.manifest.kind === 'font').length,
-      'cli-tools': this.packs.filter((p) => p.manifest.kind === 'cli-tools').length,
-      'theme-bundle': this.packs.filter((p) => p.manifest.kind === 'theme-bundle').length
-    }
-    for (const [id, label] of FILTER_DEFS) {
-      const btn = this.filterButtons.get(id)
-      if (!btn) continue
-      btn.classList.toggle('active', id === this.filter)
-      btn.textContent = this.loaded ? `${label} (${counts[id]})` : label
-    }
-  }
-
-  private buildCustomDrawer(): void {
-    const header = h('div', 'st-drawer-head')
-    header.append(
-      h('span', 'st-drawer-title', 'Add Custom Pack Manifest'),
-      h('span', 'st-tag st-tag-warn', 'Third-Party')
-    )
-    const note = h(
-      'div',
-      'st-row-hint',
-      'Step 1: Choose a local .json manifest or enter an https:// URL. Step 2: Review what it will add, OS support, and SHA-256 checksums before adding. Files are not downloaded until you click Install.'
-    )
+    customHead.append(this.openRootBtn)
 
     const inputRow = h('div', 'st-drawer-input-row')
     this.customSourceInput = h('input', 'st-input')
     this.customSourceInput.type = 'text'
-    this.customSourceInput.placeholder = 'https://example.com/my-pack.json or /path/to/pack.json'
+    this.customSourceInput.placeholder = 'https://example.com/extension.json or local .json file'
     this.customSourceInput.spellcheck = false
     this.customSourceInput.addEventListener('change', () => void this.previewCustomSource())
     this.customSourceInput.addEventListener('keydown', (e) => {
@@ -449,224 +364,36 @@ export class PacksPage {
       }
     })
 
-    const browseBtn = h('button', 'st-btn', 'Browse…')
+    const browseBtn = h('button', 'st-btn st-btn-sm', 'Browse…')
     browseBtn.type = 'button'
     browseBtn.addEventListener('click', async () => {
-      const file = await api.workspace.pickFile([{ name: 'Pack Manifest', extensions: ['json'] }])
+      const file = await api.workspace.pickFile([{ name: 'Extension Manifest', extensions: ['json'] }])
       if (!file) return
       this.customSourceInput.value = file
       void this.previewCustomSource()
     })
 
-    const previewBtn = h('button', 'st-btn', 'Inspect')
-    previewBtn.type = 'button'
-    previewBtn.addEventListener('click', () => void this.previewCustomSource())
-
-    inputRow.append(this.customSourceInput, browseBtn, previewBtn)
-
-    this.customPreviewEl.hidden = true
-
-    const footer = h('div', 'st-drawer-actions')
-    const cancel = h('button', 'st-btn', 'Cancel')
-    cancel.type = 'button'
-    cancel.addEventListener('click', () => {
-      this.customOpen = false
-      this.customDrawer.hidden = true
-    })
-
-    this.customSubmitBtn = h('button', 'st-btn st-btn-primary', 'Add to Catalog')
+    this.customSubmitBtn = h('button', 'st-btn st-btn-sm st-btn-primary', 'Add')
     this.customSubmitBtn.type = 'button'
     this.customSubmitBtn.addEventListener('click', () => void this.submitCustomPack())
 
-    footer.append(h('span', 'st-spacer'), cancel, this.customSubmitBtn)
-    this.customDrawer.append(header, note, inputRow, this.customPreviewEl, footer)
+    inputRow.append(this.customSourceInput, browseBtn, this.customSubmitBtn)
+    this.customPreviewEl.hidden = true
+    customWrap.append(customHead, inputRow, this.customPreviewEl)
+
+    this.sourcesDrawer.append(header, mirrorRow, this.probeResultsEl, this.customMirrorRow, binsRow, customWrap)
   }
 
-  private async previewCustomSource(): Promise<void> {
-    const seq = ++this.customPreviewSeq
-    const src = this.customSourceInput.value.trim()
-    this.customValidationBlocked = false
-    this.customSubmitBtn.disabled = false
-    this.customPreviewEl.replaceChildren()
-    if (!src) {
-      this.customPreviewEl.hidden = true
-      return
-    }
-    this.customPreviewEl.hidden = false
+  private syncViewTabs(): void {
+    const installedCount = this.packs.filter((p) => p.installed).length
+    this.installedTabBtn.textContent = `Installed (${installedCount})`
+    this.installedTabBtn.classList.toggle('active', this.view === 'installed')
+    this.installedTabBtn.setAttribute('aria-selected', String(this.view === 'installed'))
+    this.browseTabBtn.classList.toggle('active', this.view === 'browse')
+    this.browseTabBtn.setAttribute('aria-selected', String(this.view === 'browse'))
 
-    // Reject insecure http:// immediately
-    if (/^http:\/\//i.test(src)) {
-      this.customValidationBlocked = true
-      this.customSubmitBtn.disabled = true
-      const box = h('div', 'st-pack-preview-box st-preview-error')
-      box.append(
-        h('div', 'st-pack-preview-head', 'Insecure URL Rejected'),
-        h('div', 'st-row-hint st-warn-text', 'Custom pack manifests must use https:// or a local .json file. Plain http:// URLs are blocked.')
-      )
-      this.customPreviewEl.append(box)
-      return
-    }
-
-    if (/^https:\/\//i.test(src)) {
-      const box = h('div', 'st-pack-preview-box')
-      const head = h('div', 'st-pack-preview-head')
-      head.append(
-        h('strong', '', 'Remote Manifest URL'),
-        h('span', 'st-tag st-tag-ok', 'HTTPS')
-      )
-      box.append(
-        head,
-        h(
-          'div',
-          'st-row-hint',
-          `byndery will download and validate ${src} (JSON schema, HTTPS-only artifact URLs, allowlisted post-install steps, and mandatory SHA-256 digests) before adding it to your catalog. No pack binaries download until you click Install.`
-        )
-      )
-      this.customPreviewEl.append(box)
-      return
-    }
-
-    const res = await api.fs.read(src).catch(() => null)
-    if (seq !== this.customPreviewSeq) return
-    this.customPreviewEl.replaceChildren()
-
-    if (!res || res.text == null) {
-      this.customValidationBlocked = true
-      this.customSubmitBtn.disabled = true
-      this.customPreviewEl.append(
-        h('div', 'st-row-hint st-warn-text', 'Could not read that file path. Check the path or enter an https:// URL.')
-      )
-      return
-    }
-
-    try {
-      const m = JSON.parse(res.text) as Partial<PackManifest>
-      const errors: string[] = []
-      const warnings: string[] = []
-
-      if (!m.id || !PACK_ID_RE.test(m.id)) {
-        errors.push('Invalid pack ID (must be 2-48 lowercase letters, digits, or hyphens).')
-      }
-      if (!m.name?.trim()) errors.push('Missing pack name.')
-      if (!m.version?.trim()) errors.push('Missing pack version.')
-
-      const platformKeys = Object.keys(m.platforms ?? {})
-      const osCompatible = isCompatibleWithCurrentOs(platformKeys)
-      if (!platformKeys.length) {
-        errors.push('Manifest declares no platform artifacts.')
-      } else if (!osCompatible) {
-        warnings.push(`Not compatible with this OS (targets: ${platformKeys.join(', ')}).`)
-      }
-
-      const box = h('div', 'st-pack-preview-box')
-      const top = h('div', 'st-pack-preview-head')
-      top.append(
-        h('strong', '', m.name || m.id || 'Unnamed Pack'),
-        m.id ? h('code', 'st-code-inline', m.id) : h('span', 'st-tag st-tag-warn', 'Missing ID'),
-        h('span', 'st-tag', `v${m.version || '?'}`),
-        m.kind ? h('span', 'st-tag', PACK_KIND_LABELS[m.kind] ?? m.kind) : h('span', 'st-tag', 'Pack'),
-        h('span', `st-tag ${osCompatible ? 'st-tag-ok' : 'st-tag-warn'}`, osCompatible ? 'Compatible with this OS' : 'Other OS')
-      )
-      box.append(top)
-      if (m.summary) box.append(h('div', 'st-row-hint', m.summary))
-
-      // Capabilities preview
-      const capChips = buildProvidesPreviewChips(m.provides)
-      const capWrap = h('div', 'st-custom-cap-list')
-      capWrap.append(h('span', 'st-field-mini-label', 'Will provide:'))
-      if (capChips.length) {
-        for (const c of capChips) capWrap.append(h('span', 'st-chip', c))
-      } else {
-        capWrap.append(h('span', 'st-row-hint', 'Pack files only (no profiles, binaries, or fonts declared)'))
-      }
-      box.append(capWrap)
-
-      // Artifacts & security audit
-      const artifacts = Object.entries(m.platforms ?? {}).flatMap(([plat, def]) => {
-        for (const step of def?.postInstallSteps ?? []) {
-          if (!ALLOWED_POST_INSTALL_STEPS.has(step)) {
-            errors.push(`Disallowed postInstallStep "${step}" on ${plat}.`)
-          }
-        }
-        return (def?.artifacts ?? []).map((a) => ({ plat, a }))
-      })
-
-      if (artifacts.length) {
-        const list = h('div', 'st-artifact-list')
-        for (const { plat, a } of artifacts) {
-          const item = h('div', 'st-artifact-item')
-          const shaOk = typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256.trim())
-          const urls = Object.values(a.urls ?? {})
-          const hasBadUrl = urls.length === 0 || urls.some((u) => !/^https:\/\//i.test(u.trim()))
-          if (!shaOk) errors.push(`Artifact "${a.filename}" is missing a valid 64-char SHA-256 checksum.`)
-          if (hasBadUrl) errors.push(`Artifact "${a.filename}" must use https:// download URLs.`)
-
-          item.append(
-            h('code', 'st-code-inline', `${plat}: ${a.filename}`),
-            h('span', 'st-tag', a.size ? formatBytes(a.size) : a.format),
-            h('span', `st-tag ${shaOk ? 'st-tag-ok' : 'st-tag-warn'}`, shaOk ? 'SHA-256 verified' : 'Missing SHA-256')
-          )
-          if (hasBadUrl) item.append(h('span', 'st-tag st-tag-warn', 'Non-HTTPS URL'))
-          if (urls[0]) item.title = urls[0]
-          list.append(item)
-        }
-        box.append(list)
-      }
-
-      if (errors.length) {
-        this.customValidationBlocked = true
-        this.customSubmitBtn.disabled = true
-        const errBox = h('div', 'st-custom-validation-msg st-warn-text')
-        errBox.textContent = `Cannot add: ${errors[0]}${errors.length > 1 ? ` (+${errors.length - 1} more issue${errors.length > 2 ? 's' : ''})` : ''}`
-        box.append(errBox)
-      } else if (warnings.length) {
-        box.append(h('div', 'st-custom-validation-msg st-warn-text', warnings.join(' ')))
-      }
-
-      this.customPreviewEl.append(box)
-    } catch {
-      this.customValidationBlocked = true
-      this.customSubmitBtn.disabled = true
-      this.customPreviewEl.append(h('div', 'st-row-hint st-warn-text', 'Invalid JSON file.'))
-    }
-  }
-
-  private async submitCustomPack(): Promise<void> {
-    const src = this.customSourceInput.value.trim()
-    if (!src) {
-      this.customSourceInput.focus()
-      return
-    }
-    if (/^http:\/\//i.test(src)) {
-      await this.previewCustomSource()
-      return
-    }
-    if (this.customValidationBlocked) {
-      showToast('Fix the manifest validation issues before adding.', 'warn')
-      return
-    }
-    this.customSubmitBtn.disabled = true
-    this.customSubmitBtn.textContent = 'Adding…'
-    try {
-      const added = await api.packs.addCustom(src)
-      showToast(`Added "${added.manifest.name}" to your pack catalog.`, 'success', {
-        detail: 'Click Install on the card when you are ready to download and verify its files.'
-      })
-      this.customSourceInput.value = ''
-      this.customPreviewEl.hidden = true
-      this.customOpen = false
-      this.customDrawer.hidden = true
-      this.filter = 'all'
-      this.justInstalledId = added.manifest.id
-      await this.load(true)
-      this.cb.onPacksChanged()
-      this.scheduleHighlightClear(added.manifest.id)
-    } catch (err) {
-      showToast('Could not add custom pack.', 'error', { detail: String(err) })
-    } finally {
-      this.customSubmitBtn.disabled = false
-      this.customSubmitBtn.textContent = 'Add to Catalog'
-    }
+    const root = findPacksRootDir(this.packs.filter((p) => p.installed))
+    this.openRootBtn.hidden = !root
   }
 
   sync(state: SettingsState): void {
@@ -675,9 +402,8 @@ export class PacksPage {
     if (document.activeElement !== this.addBinsToggle) {
       this.addBinsToggle.checked = !!p.addBinsToPath
     }
-    // Re-render installed cards cleanly if loaded so live font/PATH/profile badges stay accurate
-    if (this.loaded && !this.activeJobs.size) {
-      this.renderPacks()
+    for (const hook of this.detailConfigHooks) {
+      hook(state)
     }
   }
 
@@ -702,19 +428,19 @@ export class PacksPage {
     this.loading = true
     this.setRefreshLoading(true)
     if (!this.loaded) {
-      this.gridEl.replaceChildren(h('div', 'st-empty-inline', 'Loading optional packs…'))
+      this.listEl.replaceChildren(h('div', 'st-empty-inline', 'Loading extensions…'))
+      this.detailEl.replaceChildren()
     }
     try {
       this.packs = await api.packs.list()
       this.loaded = true
-      this.syncFilterButtons()
-      this.renderOverview()
-      this.renderPacks()
+      this.syncViewTabs()
+      this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
-      if (userInitiated) showToast('Pack catalog refreshed.', 'info')
+      if (userInitiated) showToast('Extension catalog refreshed.', 'info')
     } catch (err) {
-      this.gridEl.replaceChildren(h('div', 'st-empty-inline st-warn-text', `Could not load packs: ${err}`))
-      if (userInitiated) showToast('Could not refresh packs.', 'error', { detail: String(err) })
+      this.listEl.replaceChildren(h('div', 'st-empty-inline st-warn-text', `Could not load extensions: ${err}`))
+      if (userInitiated) showToast('Could not refresh extensions.', 'error', { detail: String(err) })
     } finally {
       this.loading = false
       this.setRefreshLoading(false)
@@ -733,19 +459,18 @@ export class PacksPage {
     this.probing = true
     this.probeBtn.disabled = true
     this.probeBtn.classList.add('is-loading')
-    this.probeResultsEl.replaceChildren(h('span', 'st-row-hint', 'Measuring mirror latency…'))
+    this.probeResultsEl.replaceChildren(h('span', 'st-row-hint', 'Testing mirrors…'))
     try {
       this.probes = await api.packs.probeMirrors()
       this.probeResultsEl.replaceChildren()
       for (const r of this.probes) {
-        const label = r.preset === 'china' ? 'China Mirror' : 'Global (GitHub)'
+        const label = r.preset === 'china' ? 'China' : 'Global'
         const latency = r.latencyMs != null ? `${r.latencyMs} ms` : 'Unreachable'
         const cls = r.recommended ? 'st-tag st-tag-ok' : r.latencyMs == null ? 'st-tag st-tag-warn' : 'st-tag'
-        const pill = h('span', cls, `${label}: ${latency}${r.recommended ? ' · Recommended' : ''}`)
-        this.probeResultsEl.append(pill)
+        this.probeResultsEl.append(h('span', cls, `${label}: ${latency}${r.recommended ? ' · Fastest' : ''}`))
       }
     } catch (err) {
-      this.probeResultsEl.replaceChildren(h('span', 'st-row-hint st-warn-text', `Probe failed: ${err}`))
+      this.probeResultsEl.replaceChildren(h('span', 'st-row-hint st-warn-text', `Mirror test failed: ${err}`))
     } finally {
       this.probing = false
       this.probeBtn.disabled = false
@@ -753,94 +478,221 @@ export class PacksPage {
     }
   }
 
-  private renderPacks(): void {
-    this.gridEl.replaceChildren()
-    this.cards.clear()
-    this.syncFilterButtons()
-    this.renderOverview()
+  private filteredPacks(): PackStatus[] {
+    return this.packs
+      .filter((status) => {
+        if (this.view === 'installed' && !status.installed) return false
+        if (!this.query) return true
+        const m = status.manifest
+        const fontFams = (m.provides.fonts ?? []).map((f) => f.family).join(' ')
+        const itemLabels = (status.installedItems ?? []).map((i) => `${i.label} ${i.detail ?? ''}`).join(' ')
+        const hay = [
+          m.name,
+          m.id,
+          m.summary,
+          m.description,
+          KIND_SINGULAR[m.kind] ?? m.kind,
+          (m.provides.bins ?? []).join(' '),
+          (m.provides.profiles ?? []).join(' '),
+          fontFams,
+          m.provides.prompt ?? '',
+          m.provides.zshPlugins ? 'zsh plugins autosuggestions syntax highlighting completions' : '',
+          itemLabels
+        ]
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(this.query)
+      })
+      .sort((a, b) => {
+        if (a.supported !== b.supported) return a.supported ? -1 : 1
+        if (a.installed !== b.installed) return a.installed ? -1 : 1
+        if (a.manifest.official !== b.manifest.official) return a.manifest.official ? -1 : 1
+        return a.manifest.name.localeCompare(b.manifest.name)
+      })
+  }
 
-    if (!this.packs.length) {
-      this.gridEl.append(h('div', 'st-empty-inline', 'No packs available.'))
+  private renderMasterDetail(): void {
+    this.syncViewTabs()
+    this.listEl.replaceChildren()
+    this.rowHandles.clear()
+
+    const visible = this.filteredPacks()
+
+    if (!visible.length) {
+      this.selectedId = null
+      const msg =
+        this.view === 'installed' && !this.query
+          ? 'No extensions installed.'
+          : 'No matching extensions.'
+      this.listEl.append(h('div', 'st-empty-inline', msg))
+      this.renderEmptyDetail()
       return
     }
 
-    // Sort: supported before unsupported, needs-repair & update first, installed before available, official before custom
-    const sorted = [...this.packs].sort((a, b) => {
-      if (a.supported !== b.supported) return a.supported ? -1 : 1
-      const aRepair = a.installed && !a.healthy
-      const bRepair = b.installed && !b.healthy
-      if (aRepair !== bRepair) return aRepair ? -1 : 1
-      if (a.updateAvailable !== b.updateAvailable) return a.updateAvailable ? -1 : 1
-      if (a.installed !== b.installed) return a.installed ? -1 : 1
-      if (a.manifest.official !== b.manifest.official) return a.manifest.official ? -1 : 1
-      return a.manifest.name.localeCompare(b.manifest.name)
-    })
+    // Keep current selection if still visible; otherwise select first visible item
+    if (!this.selectedId || !visible.some((p) => p.manifest.id === this.selectedId)) {
+      this.selectedId = visible[0].manifest.id
+    }
 
-    for (const status of sorted) {
-      const handle = this.createPackCard(status)
-      this.cards.set(status.manifest.id, handle)
-      this.gridEl.append(handle.el)
-      const job = this.activeJobs.get(status.manifest.id)
-      if (job) this.updateCardProgress(status.manifest.id, job)
-    }
-    this.applyFilter()
-    if (this.pendingScrollPackId) {
-      const target = this.cards.get(this.pendingScrollPackId)?.el
-      if (target) {
-        this.pendingScrollPackId = null
-        requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    // Group visible extensions by category, omitting any empty categories!
+    for (const [kind, catLabel] of CATEGORY_ORDER) {
+      const group = visible.filter((p) => p.manifest.kind === kind)
+      if (!group.length) continue
+
+      const section = h('div', 'st-ext-cat-group')
+      section.append(h('div', 'st-ext-cat-head', catLabel))
+
+      for (const status of group) {
+        const handle = this.createListRow(status)
+        this.rowHandles.set(status.manifest.id, handle)
+        section.append(handle.el)
       }
+      this.listEl.append(section)
     }
+
+    const selected = visible.find((p) => p.manifest.id === this.selectedId) ?? visible[0]
+    this.renderDetail(selected)
   }
 
-  private createPackCard(status: PackStatus): PackCardHandle {
+  private createListRow(status: PackStatus): RowHandle {
     const m = status.manifest
-    const isFresh = this.justInstalledId === m.id
-    const card = h(
-      'article',
-      `st-pack-card${status.installed ? ' installed' : ''}${!status.supported ? ' unsupported' : ''}${isFresh ? ' just-installed' : ''}`
-    )
-    card.dataset.packId = m.id
+    const isSelected = m.id === this.selectedId
+    const row = h('div', `st-ext-row${isSelected ? ' selected' : ''}${!status.supported ? ' unsupported' : ''}`)
+    row.setAttribute('role', 'option')
+    row.setAttribute('aria-selected', String(isSelected))
+    row.tabIndex = 0
+    row.dataset.packId = m.id
 
-    const top = h('div', 'st-pack-top')
-    const iconBox = h('div', 'st-pack-icon')
-    iconBox.append(svgIcon(KIND_ICONS[m.kind] ?? 'package', 'st-ic-md'))
+    const iconWrap = h('span', 'st-ext-row-ic')
+    iconWrap.append(svgIcon(KIND_ICONS[m.kind] ?? 'package', 'st-ic-sm'))
 
-    const titleWrap = h('div', 'st-pack-title-wrap')
-    const nameLine = h('div', 'st-pack-name-line')
-    nameLine.append(h('h3', 'st-pack-name', m.name))
-    nameLine.append(h('span', 'st-tag', `v${m.version}`))
-    if (!m.official) nameLine.append(h('span', 'st-tag st-tag-warn', 'Third-Party'))
+    const text = h('div', 'st-ext-row-text')
+    text.append(h('div', 'st-ext-row-name', m.name), h('div', 'st-ext-row-role', shortRoleText(status)))
+
+    const statusEl = h('div', 'st-ext-row-status')
+    this.populateRowStatus(statusEl, status)
+
+    row.append(iconWrap, text, statusEl)
+
+    const selectRow = () => {
+      if (this.selectedId === m.id) return
+      this.selectedId = m.id
+      for (const [id, handle] of this.rowHandles) {
+        const active = id === m.id
+        handle.el.classList.toggle('selected', active)
+        handle.el.setAttribute('aria-selected', String(active))
+      }
+      this.renderDetail(status)
+    }
+
+    row.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return
+      selectRow()
+    })
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        selectRow()
+      }
+    })
+
+    return { el: row, statusEl, status }
+  }
+
+  private populateRowStatus(wrap: HTMLElement, status: PackStatus): void {
+    wrap.replaceChildren()
+    const m = status.manifest
+    const job = this.activeJobs.get(m.id)
+
+    if (job && job.stage !== 'done' && job.stage !== 'error' && job.stage !== 'cancelled') {
+      const pct = Math.max(0, Math.min(100, Math.round((job.fraction || 0) * 100)))
+      wrap.append(h('span', 'st-ext-status-text accent', `${pct}%`))
+      return
+    }
 
     if (!status.supported) {
-      nameLine.append(h('span', 'st-tag', 'Other OS'))
-    } else if (status.installed && !status.healthy) {
-      nameLine.append(h('span', 'st-tag st-tag-warn', 'Needs Repair'))
-    } else if (status.installed && status.updateAvailable) {
-      nameLine.append(h('span', 'st-tag st-tag-accent', `Update (${status.installedVersion} → ${m.version})`))
-    } else if (status.installed) {
-      nameLine.append(h('span', 'st-tag st-tag-ok', 'Installed'))
+      wrap.append(h('span', 'st-ext-status-text muted', 'Other OS'))
+      return
     }
 
-    // Before-install & general metadata line: Kind · Download Size · SHA-256 · License · Homepage
-    const kindLine = h('div', 'st-pack-meta-line')
-    kindLine.append(h('span', '', PACK_KIND_LABELS[m.kind] ?? m.kind))
+    if (status.installed) {
+      if (!status.healthy) {
+        wrap.append(h('span', 'st-ext-status-text warn', 'Repair'))
+      } else if (status.updateAvailable) {
+        wrap.append(h('span', 'st-ext-status-text accent', 'Update'))
+      } else {
+        wrap.append(h('span', 'st-ext-status-text installed', 'Installed'))
+      }
+      return
+    }
 
+    const instBtn = h('button', 'st-ext-row-install', 'Install')
+    instBtn.type = 'button'
+    instBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      this.selectedId = m.id
+      void this.runInstallOrRepair(m.id, false)
+    })
+    wrap.append(instBtn)
+  }
+
+  private renderEmptyDetail(): void {
+    this.detailConfigHooks = []
+    this.detailProgress = null
+    this.detailEl.replaceChildren()
+
+    const empty = h('div', 'st-ext-empty-detail')
+    if (this.view === 'installed' && !this.query) {
+      empty.append(
+        h('div', 'st-ext-empty-title', 'No extensions installed'),
+        h('div', 'st-row-hint', 'Browse available shells, prompts, fonts, and command-line tools.')
+      )
+      const browseBtn = h('button', 'st-btn st-btn-primary', 'Browse Extensions')
+      browseBtn.type = 'button'
+      browseBtn.addEventListener('click', () => {
+        this.view = 'browse'
+        this.syncViewTabs()
+        this.renderMasterDetail()
+      })
+      empty.append(browseBtn)
+    } else {
+      empty.append(h('div', 'st-ext-empty-title', 'Select an extension to view details.'))
+    }
+    this.detailEl.append(empty)
+  }
+
+  private renderDetail(status: PackStatus): void {
+    this.detailConfigHooks = []
+    this.detailProgress = null
+    this.detailEl.replaceChildren()
+
+    const m = status.manifest
+    const st = this.cb.getState()
+    const busy = this.activeJobs.has(m.id)
+
+    // 1. Detail Header
+    const head = h('div', 'st-ext-detail-head')
+    const headMain = h('div', 'st-ext-detail-id')
+    const iconTile = h('div', 'st-ext-detail-icon')
+    iconTile.append(svgIcon(KIND_ICONS[m.kind] ?? 'package', 'st-ic-md'))
+
+    const titleCol = h('div', 'st-ext-detail-title-col')
+    const titleLine = h('div', 'st-ext-detail-title-line')
+    titleLine.append(h('h3', 'st-ext-detail-title', m.name))
+    if (!m.official) titleLine.append(h('span', 'st-tag st-tag-warn', 'Third-Party'))
+    if (status.installed && !status.healthy) titleLine.append(h('span', 'st-tag st-tag-warn', 'Needs Repair'))
+    else if (status.installed && status.updateAvailable) {
+      titleLine.append(h('span', 'st-tag st-tag-accent', `Update available (${m.version})`))
+    }
+
+    const meta = h('div', 'st-ext-detail-meta')
+    const metaParts: (Node | string)[] = [
+      `v${status.installedVersion || m.version}`,
+      KIND_SINGULAR[m.kind] ?? m.kind
+    ]
     const dlBytes = estimateDownloadSize(status)
-    if (dlBytes > 0) {
-      kindLine.append(h('span', 'st-dot-sep', '·'), h('span', 'st-pack-dl-size', `${formatBytes(dlBytes)} download`))
-    }
-
-    const verified = isShaVerified(m)
-    const shaBadge = h('span', `st-pack-verified ${verified ? 'ok' : 'warn'}`)
-    shaBadge.append(svgIcon(verified ? 'check' : 'warning', 'st-ic-xs'), h('span', '', verified ? 'SHA-256' : 'Unverified'))
-    shaBadge.title = verified
-      ? 'Verified with SHA-256 checksum before extraction'
-      : 'Checksum missing for one or more artifacts'
-    kindLine.append(h('span', 'st-dot-sep', '·'), shaBadge)
-
-    if (m.license) kindLine.append(h('span', 'st-dot-sep', '·'), h('span', '', m.license))
-
+    if (dlBytes > 0) metaParts.push(formatBytes(dlBytes))
+    if (m.license) metaParts.push(m.license)
     if (m.homepage && /^https?:\/\//i.test(m.homepage.trim())) {
       const url = m.homepage.trim()
       const link = h('a', 'st-ext-link')
@@ -851,97 +703,29 @@ export class PacksPage {
         e.preventDefault()
         api.fs.openExternal(url)
       })
-      kindLine.append(h('span', 'st-dot-sep', '·'), link)
+      metaParts.push(link)
     }
 
-    titleWrap.append(nameLine, kindLine)
-    top.append(iconBox, titleWrap)
+    metaParts.forEach((part, idx) => {
+      if (idx > 0) meta.append(h('span', 'st-dot-sep', '·'))
+      meta.append(typeof part === 'string' ? h('span', '', part) : part)
+    })
 
-    const summary = h('p', 'st-pack-summary', m.summary)
+    titleCol.append(titleLine, meta)
+    headMain.append(iconTile, titleCol)
 
-    card.append(top, summary)
+    const actionsWrap = h('div', 'st-ext-detail-actions')
+    this.populateDetailActions(actionsWrap, status, busy)
 
-    // Uninstalled card: clear before-install "What it adds" preview chips + optional details toggle
-    if (!status.installed) {
-      const previewChips = buildProvidesPreviewChips(m.provides)
-      if (previewChips.length) {
-        const providesWrap = h('div', 'st-pack-chips')
-        for (const label of previewChips) {
-          providesWrap.append(h('span', 'st-chip', label))
-        }
-        card.append(providesWrap)
-      }
-      if (m.description && m.description.trim() && m.description.trim() !== m.summary.trim()) {
-        const descOpen = this.expandedDescriptions.has(m.id)
-        const descToggle = h('button', 'st-pack-desc-toggle', descOpen ? 'Hide details' : 'More details')
-        descToggle.type = 'button'
-        const descBody = h('p', 'st-pack-desc-body', m.description)
-        descBody.hidden = !descOpen
-        descToggle.addEventListener('click', () => {
-          const next = !this.expandedDescriptions.has(m.id)
-          if (next) this.expandedDescriptions.add(m.id)
-          else this.expandedDescriptions.delete(m.id)
-          descBody.hidden = !next
-          descToggle.textContent = next ? 'Hide details' : 'More details'
-        })
-        card.append(descToggle, descBody)
-      }
-    } else {
-      // Installed card: dedicated "What Was Added & Where" inventory panel + "Use It Now" actions
-      card.append(this.buildInstalledContentsPanel(status))
-    }
+    head.append(headMain, actionsWrap)
+    this.detailEl.append(head)
 
-    // Extra health / MSYS2 preserved packages alerts
-    const alerts = h('div', 'st-pack-alerts')
-    if (status.installed && !status.healthy && status.missing.length) {
-      alerts.append(
-        h('div', 'st-row-hint st-warn-text', `Missing verified files: ${status.missing.join(', ')}`)
-      )
-    }
-    if (status.extraPackages?.length) {
-      alerts.append(
-        h(
-          'div',
-          'st-row-hint',
-          `Preserved pacman packages on repair: ${status.extraPackages.slice(0, 6).join(', ')}${status.extraPackages.length > 6 ? ` +${status.extraPackages.length - 6} more` : ''}`
-        )
-      )
-    }
-    if (alerts.childElementCount) card.append(alerts)
-
-    // Persistent inline error banner with Retry when install/repair failed
-    const errRec = this.packErrors.get(m.id)
-    if (errRec) {
-      const errBanner = h('div', 'st-pack-error-banner')
-      const errLeft = h('div', 'st-pack-error-left')
-      errLeft.append(
-        svgIcon('warning', 'st-ic-sm'),
-        h('span', 'st-pack-error-msg', errRec.message)
-      )
-      const errRight = h('div', 'st-pack-error-actions')
-      const retryBtn = h('button', 'st-btn st-btn-xs st-btn-primary', 'Retry')
-      retryBtn.type = 'button'
-      retryBtn.addEventListener('click', () => void this.runInstallOrRepair(m.id, errRec.isRepair))
-      const dismissBtn = h('button', 'st-icon-mini')
-      dismissBtn.type = 'button'
-      dismissBtn.title = 'Dismiss error'
-      dismissBtn.setAttribute('aria-label', 'Dismiss error')
-      dismissBtn.append(svgIcon('close', 'st-ic-xs'))
-      dismissBtn.addEventListener('click', () => {
-        this.packErrors.delete(m.id)
-        this.renderPacks()
-      })
-      errRight.append(retryBtn, dismissBtn)
-      errBanner.append(errLeft, errRight)
-      card.append(errBanner)
-    }
-
-    // Progress bar (hidden unless active job)
-    const progressWrap = h('div', 'st-progress-wrap')
+    // 2. Active Progress Bar
+    const progressWrap = h('div', 'st-progress-wrap st-ext-detail-progress')
     progressWrap.hidden = true
     const progressRow = h('div', 'st-progress-top')
     const progressLabel = h('span', 'st-progress-label', 'Preparing…')
-    const cancelBtn = h('button', 'st-btn st-btn-xs', 'Cancel')
+    const cancelBtn = h('button', 'st-btn st-btn-sm', 'Cancel')
     cancelBtn.type = 'button'
     cancelBtn.addEventListener('click', () => {
       this.cancelling.add(m.id)
@@ -954,400 +738,71 @@ export class PacksPage {
     const progressFill = h('div', 'st-progress-fill')
     track.append(progressFill)
     progressWrap.append(progressRow, track)
+    this.detailEl.append(progressWrap)
 
-    // Action Buttons
-    const actionsWrap = h('div', 'st-pack-actions')
-    this.populateCardActions(actionsWrap, status)
-
-    card.append(progressWrap, actionsWrap)
-
-    return { el: card, status, progressWrap, progressFill, progressLabel, cancelBtn, actionsWrap }
-  }
-
-  private buildInstalledContentsPanel(status: PackStatus): HTMLElement {
-    const m = status.manifest
-    const st = this.cb.getState()
-    const items = resolveInstalledItems(status, st)
-    const expanded = this.expandedCards.get(m.id) ?? true
-
-    const panel = h('div', `st-pack-inv${expanded ? ' open' : ''}`)
-
-    const headBtn = h('button', 'st-pack-inv-head')
-    headBtn.type = 'button'
-    headBtn.setAttribute('aria-expanded', String(expanded))
-
-    const headLeft = h('span', 'st-pack-inv-title')
-    const chev = svgIcon('chevronDown', 'st-ic-xs')
-    chev.classList.add('st-inv-chev')
-    headLeft.append(chev, h('span', '', 'Installed Contents'))
-
-    const headRight = h('span', 'st-pack-inv-summary')
-    const summaryParts: string[] = []
-    if (items.length) summaryParts.push(`${items.length} item${items.length === 1 ? '' : 's'}`)
-    if (typeof status.installedSizeBytes === 'number' && status.installedSizeBytes > 0) {
-      summaryParts.push(formatBytes(status.installedSizeBytes))
+    this.detailProgress = {
+      packId: m.id,
+      wrap: progressWrap,
+      fill: progressFill,
+      label: progressLabel,
+      cancelBtn,
+      actionsWrap
     }
-    headRight.textContent = summaryParts.join(' · ')
-    headBtn.append(headLeft, headRight)
+    const job = this.activeJobs.get(m.id)
+    if (job) this.applyProgressToDetail(m.id, job)
 
-    const body = h('div', 'st-pack-inv-body')
-    body.hidden = !expanded
-
-    headBtn.addEventListener('click', () => {
-      const next = !body.hidden ? false : true
-      this.expandedCards.set(m.id, next)
-      body.hidden = !next
-      panel.classList.toggle('open', next)
-      headBtn.setAttribute('aria-expanded', String(next))
-    })
-
-    // 1. Optional fuller description when distinct from summary
-    if (m.description && m.description.trim() && m.description.trim() !== m.summary.trim()) {
-      body.append(h('div', 'st-pack-inv-desc', m.description))
-    }
-
-    // 2. Verified items actually added to byndery
-    if (items.length > 0) {
-      const invList = h('div', 'st-pack-inv-list')
-      this.renderInventoryRows(invList, items, st)
-      body.append(invList)
-    }
-
-    // 3. CLI Tools PATH clarity (Terminal PATH vs Windows User PATH)
-    const hasBins =
-      m.kind === 'cli-tools' ||
-      Boolean(m.provides.bins?.length) ||
-      items.some((i) => i.kind === 'bin')
-    if (hasBins) {
-      body.append(this.buildCliPathStatusBox(st))
-    }
-
-    // 4. Exact Install Location ("Where")
-    if (status.installPath) {
-      const nativePath = toNativePath(status.installPath)
-      const loc = h('div', 'st-pack-loc')
-
-      const locTop = h('div', 'st-pack-loc-row')
-      const locLabel = h('span', 'st-pack-loc-label')
-      locLabel.append(svgIcon('folder', 'st-ic-xs'), h('span', '', 'Location'))
-      const pathCode = h('code', 'st-pack-loc-path', nativePath)
-      pathCode.title = nativePath
-
-      const locBtns = h('div', 'st-pack-loc-btns')
-      const openBtn = h('button', 'st-btn st-btn-xs')
-      openBtn.type = 'button'
-      openBtn.title = `Reveal ${nativePath}`
-      openBtn.append(svgIcon('folderOpen', 'st-ic-xs'), h('span', '', 'Open Folder'))
-      openBtn.addEventListener('click', () => api.fs.reveal(status.installPath!))
-
-      const copyBtn = h('button', 'st-btn st-btn-xs')
-      copyBtn.type = 'button'
-      copyBtn.title = 'Copy install folder path'
-      copyBtn.append(svgIcon('copy', 'st-ic-xs'), h('span', '', 'Copy Path'))
-      copyBtn.addEventListener('click', () => {
-        api.clipboard.write(nativePath)
-        const sp = copyBtn.querySelector('span')
-        if (sp) {
-          sp.textContent = 'Copied'
-          window.setTimeout(() => {
-            sp.textContent = 'Copy Path'
-          }, 1500)
-        }
-        showToast(`Copied path: ${nativePath}`, 'success')
+    // 3. Persistent Inline Error Banner
+    const errRec = this.packErrors.get(m.id)
+    if (errRec) {
+      const errBanner = h('div', 'st-pack-error-banner')
+      const errLeft = h('div', 'st-pack-error-left')
+      errLeft.append(svgIcon('warning', 'st-ic-sm'), h('span', 'st-pack-error-msg', errRec.message))
+      const errRight = h('div', 'st-pack-error-actions')
+      const retryBtn = h('button', 'st-btn st-btn-sm st-btn-primary', 'Retry')
+      retryBtn.type = 'button'
+      retryBtn.addEventListener('click', () => void this.runInstallOrRepair(m.id, errRec.isRepair))
+      const dismissBtn = h('button', 'st-icon-mini')
+      dismissBtn.type = 'button'
+      dismissBtn.title = 'Dismiss'
+      dismissBtn.setAttribute('aria-label', 'Dismiss error')
+      dismissBtn.append(svgIcon('close', 'st-ic-xs'))
+      dismissBtn.addEventListener('click', () => {
+        this.packErrors.delete(m.id)
+        this.renderDetail(status)
       })
-
-      locBtns.append(openBtn, copyBtn)
-      locTop.append(locLabel, pathCode, locBtns)
-      loc.append(locTop)
-
-      const metaBits: string[] = []
-      if (typeof status.installedSizeBytes === 'number' && status.installedSizeBytes > 0) {
-        metaBits.push(`Disk: ${formatBytes(status.installedSizeBytes)}`)
-      }
-      const dateStr = formatInstalledDate(status.installedAt)
-      if (dateStr) metaBits.push(`Installed ${dateStr}`)
-      if (status.installedVersion) metaBits.push(`v${status.installedVersion}`)
-
-      if (metaBits.length) {
-        loc.append(h('div', 'st-pack-loc-meta', metaBits.join(' · ')))
-      }
-      body.append(loc)
+      errRight.append(retryBtn, dismissBtn)
+      errBanner.append(errLeft, errRight)
+      this.detailEl.append(errBanner)
     }
 
-    // 5. Direct "Use It Now" Contextual Actions
-    const useRow = this.buildUseItNowRow(status, st, items)
-    if (useRow) body.append(useRow)
-
-    panel.append(headBtn, body)
-    return panel
-  }
-
-  private renderInventoryRows(container: HTMLElement, items: PackInstalledItem[], st: SettingsState): void {
-    // Group bins and plugins cleanly so multi-tool packs stay crisp & scannable
-    const bins = items.filter((i) => i.kind === 'bin')
-    const plugins = items.filter((i) => i.kind === 'plugin')
-    const others = items.filter((i) => i.kind !== 'bin' && i.kind !== 'plugin')
-
-    for (const item of others) {
-      const row = h('div', 'st-pack-inv-row')
-      const active = item.active !== false
-      const dot = h('span', `st-inv-dot ${active ? 'active' : 'inactive'}`)
-      dot.title = active ? 'Active in byndery' : 'Installed (currently inactive)'
-
-      const kindTag = h('span', 'st-inv-kind', INVENTORY_KIND_LABEL[item.kind] ?? item.kind)
-      const label = h('span', 'st-inv-label', item.label)
-      if (item.path) label.title = toNativePath(item.path)
-
-      row.append(dot, kindTag, label)
-      if (item.detail) row.append(h('span', 'st-inv-detail', item.detail))
-      container.append(row)
+    // 4. Description
+    const descText =
+      m.description && m.description.trim() && m.description.trim() !== m.summary.trim()
+        ? m.description.trim()
+        : m.summary.trim()
+    if (descText) {
+      this.detailEl.append(h('p', 'st-ext-desc', descText))
     }
 
-    if (bins.length > 0) {
-      const row = h('div', 'st-pack-inv-row st-pack-inv-row-wrap')
-      const anyActive = bins.some((b) => b.active !== false) && st.effective.packs.addBinsToPath
-      const dot = h('span', `st-inv-dot ${anyActive ? 'active' : 'inactive'}`)
-      dot.title = anyActive ? 'Available on byndery terminal PATH' : 'Terminal PATH is currently off'
-      const kindTag = h('span', 'st-inv-kind', 'CLI')
-      const chips = h('span', 'st-inv-bin-list')
-      for (const b of bins) {
-        const chip = h('code', `st-inv-bin-chip${b.active === false ? ' inactive' : ''}`, b.label)
-        if (b.path) chip.title = toNativePath(b.path)
-        else if (b.detail) chip.title = b.detail
-        chips.append(chip)
-      }
-      const detail = st.effective.packs.addBinsToPath
-        ? api.platform === 'win32' && st.effective.integrations.toolsOnPath
-          ? 'Active in byndery & Windows User PATH'
-          : 'On byndery terminal PATH (packs/bin)'
-        : 'Terminal PATH off (enable above to use)'
-      row.append(dot, kindTag, chips, h('span', 'st-inv-detail', detail))
-      container.append(row)
-    }
-
-    if (plugins.length > 0) {
-      const row = h('div', 'st-pack-inv-row st-pack-inv-row-wrap')
-      const anyActive = plugins.some((p) => p.active !== false)
-      const dot = h('span', `st-inv-dot ${anyActive ? 'active' : 'inactive'}`)
-      const kindTag = h('span', 'st-inv-kind', 'Plugins')
-      const chips = h('span', 'st-inv-bin-list')
-      for (const p of plugins) {
-        const chip = h('code', `st-inv-bin-chip${p.active === false ? ' inactive' : ''}`, p.label)
-        if (p.path) chip.title = toNativePath(p.path)
-        chips.append(chip)
-      }
-      row.append(dot, kindTag, chips)
-      container.append(row)
+    // 5. Branch on Installed vs Available
+    if (!status.installed) {
+      this.renderAvailableDetail(status)
+    } else {
+      this.renderInstalledDetail(status, st)
     }
   }
 
-  private buildCliPathStatusBox(st: SettingsState): HTMLElement {
-    const box = h('div', 'st-pack-path-info')
-    const termOn = !!st.effective.packs.addBinsToPath
-    const winOn = !!st.effective.integrations.toolsOnPath
-
-    const pills = h('div', 'st-pack-path-pills')
-    pills.append(
-      h(
-        'span',
-        `st-tag ${termOn ? 'st-tag-ok' : 'st-tag-warn'}`,
-        `byndery Terminal PATH: ${termOn ? 'On' : 'Off'}`
-      )
-    )
-    if (api.platform === 'win32') {
-      pills.append(
-        h(
-          'span',
-          `st-tag ${winOn ? 'st-tag-ok' : ''}`,
-          `Windows User PATH: ${winOn ? 'On' : 'Off'}`
-        )
-      )
-    }
-    box.append(pills)
-
-    const explain =
-      api.platform === 'win32'
-        ? 'Terminal PATH makes tools available inside byndery tabs. Windows User PATH (in Integrations) also exposes them to external shells.'
-        : 'Binaries live in packs/bin and are injected into new byndery terminals when Terminal PATH is enabled above.'
-    box.append(h('div', 'st-row-hint', explain))
-    return box
-  }
-
-  private buildUseItNowRow(
-    status: PackStatus,
-    st: SettingsState,
-    items: PackInstalledItem[]
-  ): HTMLElement | null {
-    const m = status.manifest
-    const row = h('div', 'st-pack-use-row')
-
-    if (m.kind === 'shell-env') {
-      const profile = findProfileForPack(status, st.profiles)
-      if (profile) {
-        if (this.cb.onOpenNewWindow) {
-          const openBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
-          openBtn.type = 'button'
-          openBtn.append(h('span', '', `Open ${profile.name} Window`), svgIcon('arrowUpRight', 'st-ic-xs'))
-          openBtn.addEventListener('click', () => {
-            this.cb.onOpenNewWindow?.(profile.id)
-            showToast(`Opened new ${profile.name} window.`, 'info')
-          })
-          row.append(openBtn)
-        }
-        if (this.cb.onNavigate) {
-          const cfgBtn = h('button', 'st-btn st-btn-sm')
-          cfgBtn.type = 'button'
-          cfgBtn.append(svgIcon('sliders', 'st-ic-xs'), h('span', '', 'Configure Profile'))
-          cfgBtn.addEventListener('click', () => this.cb.onNavigate?.(`profile:${profile.id}`))
-          row.append(cfgBtn)
-        }
-      }
-    } else if (m.kind === 'font') {
-      const family = m.provides.fonts?.[0]?.family || items.find((i) => i.kind === 'font')?.label
-      if (family) {
-        const isSymbolOnly = m.id === 'nerd-symbols' || /\bsymbols\b/i.test(family)
-        const currentFont = st.effective.profileDefaults.fontFamily
-        const currentFallbacks = st.effective.profileDefaults.fallbackFonts ?? []
-
-        if (isSymbolOnly) {
-          const inFallback = currentFallbacks.some((f) => f.toLowerCase() === family.toLowerCase())
-          if (inFallback) {
-            row.append(h('span', 'st-tag st-tag-ok', 'Active in Fallback Chain'))
-          } else {
-            const addFbBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
-            addFbBtn.type = 'button'
-            addFbBtn.append(svgIcon('font', 'st-ic-xs'), h('span', '', 'Add to Fallback Chain'))
-            addFbBtn.addEventListener('click', () => {
-              const prev = [...currentFallbacks]
-              const next = [family, ...prev.filter((f) => f.toLowerCase() !== family.toLowerCase())]
-              this.cb.setSetting(['profileDefaults', 'fallbackFonts'], next, 0)
-              showToast(`Added "${family}" to terminal fallback fonts.`, 'success', {
-                action: {
-                  label: 'Undo',
-                  run: () => this.cb.setSetting(['profileDefaults', 'fallbackFonts'], prev, 0)
-                }
-              })
-            })
-            row.append(addFbBtn)
-          }
-        } else {
-          const isActive = currentFont.toLowerCase() === family.toLowerCase()
-          if (isActive) {
-            row.append(h('span', 'st-tag st-tag-ok', 'Active Terminal Font'))
-          } else {
-            const applyBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
-            applyBtn.type = 'button'
-            applyBtn.append(svgIcon('font', 'st-ic-xs'), h('span', '', 'Apply to Terminal'))
-            applyBtn.addEventListener('click', () => {
-              const prev = currentFont
-              this.cb.setSetting(['profileDefaults', 'fontFamily'], family, 0)
-              showToast(`Terminal font set to "${family}".`, 'success', {
-                detail: 'Applied to Profile Defaults and live preview.',
-                action: {
-                  label: 'Undo',
-                  run: () => this.cb.setSetting(['profileDefaults', 'fontFamily'], prev, 0)
-                }
-              })
-            })
-            row.append(applyBtn)
-          }
-        }
-
-        if (this.cb.onNavigate) {
-          const typoBtn = h('button', 'st-btn st-btn-sm')
-          typoBtn.type = 'button'
-          typoBtn.append(svgIcon('sliders', 'st-ic-xs'), h('span', '', 'Font Settings'))
-          typoBtn.addEventListener('click', () => this.cb.onNavigate?.('defaults', 'profileDefaults.fontFamily'))
-          row.append(typoBtn)
-        }
-      }
-    } else if (m.kind === 'prompt') {
-      const promptMode = st.effective.profileDefaults.promptStyle
-      const isStarship = m.provides.prompt === 'starship' || m.id === 'starship'
-      if (promptMode === 'none') {
-        row.append(h('span', 'st-tag st-tag-warn', 'Prompt mode is None'))
-        const enableBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft', isStarship ? 'Use Starship' : 'Enable Auto Prompt')
-        enableBtn.type = 'button'
-        enableBtn.addEventListener('click', () => {
-          const prev = promptMode
-          const next = isStarship ? 'starship' : 'auto'
-          this.cb.setSetting(['profileDefaults', 'promptStyle'], next, 0)
-          showToast(`Prompt mode set to ${isStarship ? 'Starship' : 'Auto'}.`, 'success', {
-            action: { label: 'Undo', run: () => this.cb.setSetting(['profileDefaults', 'promptStyle'], prev, 0) }
-          })
-        })
-        row.append(enableBtn)
-      } else if (isStarship) {
-        const activeText =
-          promptMode === 'starship' || promptMode === 'auto'
-            ? 'Active in new zsh, bash & PowerShell tabs'
-            : `Prompt mode set to ${promptMode}`
-        row.append(h('span', `st-tag ${promptMode === 'starship' || promptMode === 'auto' ? 'st-tag-ok' : ''}`, activeText))
-        if (promptMode !== 'starship') {
-          const useBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft', 'Set Default to Starship')
-          useBtn.type = 'button'
-          useBtn.addEventListener('click', () => {
-            const prev = promptMode
-            this.cb.setSetting(['profileDefaults', 'promptStyle'], 'starship', 0)
-            showToast('Prompt mode set to Starship.', 'success', {
-              action: { label: 'Undo', run: () => this.cb.setSetting(['profileDefaults', 'promptStyle'], prev, 0) }
-            })
-          })
-          row.append(useBtn)
-        }
-      } else {
-        row.append(h('span', 'st-tag st-tag-ok', 'Active in new Zsh tabs'))
-      }
-
-      if (this.cb.onNavigate) {
-        const shellBtn = h('button', 'st-btn st-btn-sm')
-        shellBtn.type = 'button'
-        shellBtn.append(svgIcon('sliders', 'st-ic-xs'), h('span', '', 'Shell Settings'))
-        shellBtn.addEventListener('click', () => this.cb.onNavigate?.('defaults', 'profileDefaults.promptStyle'))
-        row.append(shellBtn)
-      }
-    } else if (m.kind === 'cli-tools') {
-      if (!st.effective.packs.addBinsToPath) {
-        const enBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft', 'Enable Terminal PATH')
-        enBtn.type = 'button'
-        enBtn.addEventListener('click', () => {
-          this.cb.setSetting(['packs', 'addBinsToPath'], true, 0)
-          showToast('Pack binaries enabled in new byndery terminals.', 'success')
-        })
-        row.append(enBtn)
-      }
-      if (api.platform === 'win32' && this.cb.onNavigate) {
-        const intBtn = h('button', 'st-btn st-btn-sm')
-        intBtn.type = 'button'
-        intBtn.append(svgIcon('plug', 'st-ic-xs'), h('span', '', 'Windows User PATH'))
-        intBtn.addEventListener('click', () => this.cb.onNavigate?.('integrations', 'integrations.toolsOnPath'))
-        row.append(intBtn)
-      }
-    } else if (m.kind === 'theme-bundle') {
-      if (this.cb.onNavigate) {
-        const scBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
-        scBtn.type = 'button'
-        scBtn.append(svgIcon('palette', 'st-ic-xs'), h('span', '', 'View Color Schemes'))
-        scBtn.addEventListener('click', () => this.cb.onNavigate?.('schemes'))
-        row.append(scBtn)
-      }
-    }
-
-    return row.childElementCount > 0 ? row : null
-  }
-
-  private populateCardActions(wrap: HTMLElement, status: PackStatus): void {
+  private populateDetailActions(wrap: HTMLElement, status: PackStatus, busy: boolean): void {
     wrap.replaceChildren()
     const m = status.manifest
-    const busy = this.activeJobs.has(m.id)
 
     if (!status.installed) {
       const installBtn = h('button', 'st-btn st-btn-primary')
       installBtn.type = 'button'
       installBtn.disabled = !status.supported || busy
       installBtn.append(
-        svgIcon('download', 'st-ic-xs'),
-        h('span', '', status.supported ? 'Install' : 'Not available on this OS')
+        svgIcon('download', 'st-ic-sm'),
+        h('span', '', status.supported ? 'Install' : 'Unavailable on this OS')
       )
       installBtn.addEventListener('click', () => void this.runInstallOrRepair(m.id, false))
       wrap.append(installBtn)
@@ -1363,7 +818,7 @@ export class PacksPage {
       const repairBtn = h('button', `st-btn${!status.healthy ? ' st-btn-primary' : ''}`, 'Repair')
       repairBtn.type = 'button'
       repairBtn.disabled = busy
-      repairBtn.title = 'Reinstall pack files cleanly while keeping your own packages and config'
+      repairBtn.title = 'Reinstall files while preserving user packages and settings'
       repairBtn.addEventListener('click', () => void this.runInstallOrRepair(m.id, true))
       wrap.append(repairBtn)
 
@@ -1375,16 +830,565 @@ export class PacksPage {
     }
 
     if (!m.official) {
-      const rmBtn = h('button', 'st-btn st-btn-subtle', 'Remove from Catalog')
+      const rmBtn = h('button', 'st-btn st-btn-subtle', 'Remove')
       rmBtn.type = 'button'
       rmBtn.disabled = busy
-      rmBtn.title = status.installed
-        ? 'Removes this custom pack from your catalog and deletes its installed files'
-        : 'Removes this custom manifest from your catalog'
       rmBtn.addEventListener('click', () => void this.removeCustomPack(status))
       wrap.append(rmBtn)
     }
   }
+
+  private renderAvailableDetail(status: PackStatus): void {
+    const m = status.manifest
+    const rows = buildStructuredIncludes(m.provides)
+
+    if (rows.length) {
+      const sec = h('section', 'st-ext-section')
+      sec.append(h('div', 'st-ext-section-title', 'Includes'))
+      const list = h('div', 'st-ext-includes')
+      for (const [kind, detail] of rows) {
+        const row = h('div', 'st-ext-inc-row')
+        row.append(h('span', 'st-ext-inc-kind', kind), h('span', 'st-ext-inc-val', detail))
+        list.append(row)
+      }
+      sec.append(list)
+      this.detailEl.append(sec)
+    }
+
+    const verified = isShaVerified(m)
+    const foot = h('div', `st-ext-verify-note${verified ? '' : ' warn'}`)
+    foot.append(
+      svgIcon(verified ? 'check' : 'warning', 'st-ic-xs'),
+      h(
+        'span',
+        '',
+        verified
+          ? 'Downloads are verified with SHA-256 checksums before extraction.'
+          : 'This third-party manifest is missing one or more SHA-256 checksums.'
+      )
+    )
+    this.detailEl.append(foot)
+  }
+
+  private renderInstalledDetail(status: PackStatus, st: SettingsState): void {
+    const items = resolveInstalledItems(status, st)
+
+    // 1. Direct Quick Actions
+    const quickBar = this.buildQuickActionsRow(status, st, items)
+    if (quickBar) this.detailEl.append(quickBar)
+
+    // 2. Extension Configuration (per-extension settings — #14)
+    const cfgSec = this.buildExtensionConfigSection(status, st)
+    if (cfgSec) this.detailEl.append(cfgSec)
+
+    // 3. Installed Items
+    if (items.length) {
+      const itemsSec = h('section', 'st-ext-section')
+      itemsSec.append(h('div', 'st-ext-section-title', 'Installed Items'))
+      const list = h('div', 'st-ext-includes')
+      this.renderInstalledItemsTable(list, items, st)
+      itemsSec.append(list)
+      this.detailEl.append(itemsSec)
+    }
+
+    // 4. Install Location & Disk Metadata
+    if (status.installPath) {
+      const locSec = h('section', 'st-ext-section')
+      locSec.append(h('div', 'st-ext-section-title', 'Location'))
+
+      const nativePath = toNativePath(status.installPath)
+      const locBox = h('div', 'st-ext-loc-box')
+      const locRow = h('div', 'st-ext-loc-row')
+      const pathEl = h('code', 'st-ext-loc-path', nativePath)
+      pathEl.title = nativePath
+
+      const btns = h('div', 'st-pack-loc-btns')
+      const openBtn = h('button', 'st-btn st-btn-sm')
+      openBtn.type = 'button'
+      openBtn.append(svgIcon('folderOpen', 'st-ic-xs'), h('span', '', 'Open Folder'))
+      openBtn.addEventListener('click', () => api.fs.reveal(status.installPath!))
+
+      const copyBtn = h('button', 'st-btn st-btn-sm')
+      copyBtn.type = 'button'
+      copyBtn.append(svgIcon('copy', 'st-ic-xs'), h('span', '', 'Copy Path'))
+      copyBtn.addEventListener('click', () => {
+        api.clipboard.write(nativePath)
+        const sp = copyBtn.querySelector('span')
+        if (sp) {
+          sp.textContent = 'Copied'
+          window.setTimeout(() => {
+            sp.textContent = 'Copy Path'
+          }, 1500)
+        }
+        showToast('Copied install path.', 'success')
+      })
+
+      btns.append(openBtn, copyBtn)
+      locRow.append(pathEl, btns)
+      locBox.append(locRow)
+
+      const metaBits: string[] = []
+      if (typeof status.installedSizeBytes === 'number' && status.installedSizeBytes > 0) {
+        metaBits.push(`${formatBytes(status.installedSizeBytes)} on disk`)
+      }
+      const dateStr = formatInstalledDate(status.installedAt)
+      if (dateStr) metaBits.push(`Installed ${dateStr}`)
+      if (status.installedVersion) metaBits.push(`v${status.installedVersion}`)
+      if (metaBits.length) {
+        locBox.append(h('div', 'st-pack-loc-meta', metaBits.join(' · ')))
+      }
+      locSec.append(locBox)
+      this.detailEl.append(locSec)
+    }
+
+    // 5. Health & Preserved Packages Alerts
+    if (!status.healthy && status.missing.length) {
+      this.detailEl.append(
+        h('div', 'st-row-hint st-warn-text', `Missing files: ${status.missing.join(', ')}`)
+      )
+    }
+    if (status.extraPackages?.length) {
+      const extra = status.extraPackages
+      this.detailEl.append(
+        h(
+          'div',
+          'st-row-hint',
+          `Preserved pacman packages on repair: ${extra.slice(0, 6).join(', ')}${extra.length > 6 ? ` +${extra.length - 6} more` : ''}`
+        )
+      )
+    }
+  }
+
+  private buildQuickActionsRow(
+    status: PackStatus,
+    st: SettingsState,
+    items: PackInstalledItem[]
+  ): HTMLElement | null {
+    const m = status.manifest
+    const row = h('div', 'st-ext-quick-bar')
+
+    if (m.kind === 'shell-env') {
+      const profile = findProfileForPack(status, st.profiles)
+      if (profile) {
+        if (this.cb.onOpenNewWindow) {
+          const openBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
+          openBtn.type = 'button'
+          openBtn.append(svgIcon('terminal', 'st-ic-xs'), h('span', '', `Open ${profile.name}`))
+          openBtn.addEventListener('click', () => {
+            this.cb.onOpenNewWindow?.(profile.id)
+          })
+          row.append(openBtn)
+        }
+        if (this.cb.onNavigate) {
+          const cfgBtn = h('button', 'st-btn st-btn-sm')
+          cfgBtn.type = 'button'
+          cfgBtn.append(svgIcon('sliders', 'st-ic-xs'), h('span', '', 'Profile Settings'))
+          cfgBtn.addEventListener('click', () => this.cb.onNavigate?.(`profile:${profile.id}`))
+          row.append(cfgBtn)
+        }
+      }
+    } else if (m.kind === 'font') {
+      const family = m.provides.fonts?.[0]?.family || items.find((i) => i.kind === 'font')?.label
+      if (family) {
+        const isSymbolOnly = m.id === 'nerd-symbols' || /\bsymbols\b/i.test(family)
+        const currentFont = st.effective.profileDefaults.fontFamily
+        const currentFallbacks = st.effective.profileDefaults.fallbackFonts ?? []
+
+        if (isSymbolOnly) {
+          const inFallback = currentFallbacks.some((f) => f.toLowerCase() === family.toLowerCase())
+          if (inFallback) {
+            row.append(h('span', 'st-ext-active-note', 'Active in fallback chain'))
+          } else {
+            const addFbBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
+            addFbBtn.type = 'button'
+            addFbBtn.append(svgIcon('font', 'st-ic-xs'), h('span', '', 'Add to Fallback Chain'))
+            addFbBtn.addEventListener('click', () => {
+              const prev = [...currentFallbacks]
+              const next = [family, ...prev.filter((f) => f.toLowerCase() !== family.toLowerCase())]
+              this.cb.setSetting(['profileDefaults', 'fallbackFonts'], next, 0)
+              showToast(`Added "${family}" to fallback fonts.`, 'success', {
+                action: { label: 'Undo', run: () => this.cb.setSetting(['profileDefaults', 'fallbackFonts'], prev, 0) }
+              })
+              this.renderDetail(status)
+            })
+            row.append(addFbBtn)
+          }
+        } else {
+          const isActive = currentFont.toLowerCase() === family.toLowerCase()
+          if (isActive) {
+            row.append(h('span', 'st-ext-active-note', 'Active terminal font'))
+          } else {
+            const applyBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
+            applyBtn.type = 'button'
+            applyBtn.append(svgIcon('font', 'st-ic-xs'), h('span', '', 'Apply Font'))
+            applyBtn.addEventListener('click', () => {
+              const prev = currentFont
+              this.cb.setSetting(['profileDefaults', 'fontFamily'], family, 0)
+              showToast(`Terminal font set to "${family}".`, 'success', {
+                action: { label: 'Undo', run: () => this.cb.setSetting(['profileDefaults', 'fontFamily'], prev, 0) }
+              })
+              this.renderDetail(status)
+            })
+            row.append(applyBtn)
+          }
+        }
+
+        if (this.cb.onNavigate) {
+          const typoBtn = h('button', 'st-btn st-btn-sm')
+          typoBtn.type = 'button'
+          typoBtn.append(svgIcon('sliders', 'st-ic-xs'), h('span', '', 'Font Settings'))
+          typoBtn.addEventListener('click', () => this.cb.onNavigate?.('defaults', 'profileDefaults.fontFamily'))
+          row.append(typoBtn)
+        }
+      }
+    } else if (m.kind === 'theme-bundle' && this.cb.onNavigate) {
+      const scBtn = h('button', 'st-btn st-btn-sm st-btn-accent-soft')
+      scBtn.type = 'button'
+      scBtn.append(svgIcon('palette', 'st-ic-xs'), h('span', '', 'View Color Schemes'))
+      scBtn.addEventListener('click', () => this.cb.onNavigate?.('schemes'))
+      row.append(scBtn)
+    }
+
+    return row.childElementCount > 0 ? row : null
+  }
+
+  /**
+   * Per-extension configuration controls (#14):
+   * Houses third-party prompt, Zsh plugin, shared shell env/aliases, and CLI PATH toggles
+   * directly inside each installed extension instead of cluttering core Profile Defaults.
+   */
+  private buildExtensionConfigSection(status: PackStatus, st: SettingsState): HTMLElement | null {
+    const m = status.manifest
+    const isP10k = m.id === 'zsh-powerlevel10k' || m.provides.prompt === 'p10k' || Boolean(m.provides.zshPlugins)
+    const isStarship = m.id === 'starship' || m.provides.prompt === 'starship'
+    const isMsysZsh = m.id === 'msys2-zsh'
+    const hasBins = m.kind === 'cli-tools' || (m.provides.bins?.length ?? 0) > 0
+
+    if (!isP10k && !isStarship && !isMsysZsh && !hasBins) return null
+
+    const sec = h('section', 'st-ext-section')
+    sec.append(h('div', 'st-ext-section-title', 'Configuration'))
+    const card = h('div', 'st-card st-ext-cfg-card')
+
+    // 1. Powerlevel10k style + 5 Zsh Plugins
+    if (isP10k) {
+      this.appendSegmentedSetting(
+        card,
+        ['profileDefaults', 'promptStyle'],
+        'Powerlevel10k Style',
+        'Applies to new Zsh tabs.',
+        [
+          ['rainbow', 'Rainbow'],
+          ['lean', 'Lean'],
+          ['auto', 'Auto'],
+          ['none', 'Off']
+        ],
+        st
+      )
+
+      for (const [key, rawLabel, rawHint] of SHELL_PLUGINS) {
+        const label = rawLabel.replace(/colours/gi, 'highlighting')
+        const hint = key === 'gitAliases' ? 'Short forms such as gst, gco, and gp in Zsh.' : rawHint
+        this.appendToggleSetting(card, ['shell', 'plugins', key], label, hint, st)
+      }
+    }
+
+    // 2. Starship prompt mode
+    if (isStarship) {
+      this.appendSegmentedSetting(
+        card,
+        ['profileDefaults', 'promptStyle'],
+        'Starship Prompt',
+        'Applies to new terminal tabs across supported shells.',
+        [
+          ['starship', 'Starship'],
+          ['auto', 'Auto'],
+          ['none', 'Off']
+        ],
+        st
+      )
+    }
+
+    // 3. MSYS2 + Zsh shared shell aliases, env vars, and extra PATH folders
+    if (isMsysZsh) {
+      this.appendSubHeader(card, 'Shared Aliases', 'Available in new Zsh and Bash sessions.')
+      this.appendKeyValueSetting(card, ['shell', 'aliases'], {
+        keyPlaceholder: 'Alias (e.g. ll)',
+        valPlaceholder: 'Command (e.g. ls -la)',
+        validateKey: (k) => /^[\w.+-]+$/.test(k),
+        keyError: 'Alias names may contain letters, numbers, and _ . + -'
+      })
+
+      this.appendSubHeader(card, 'Shared Environment Variables', 'Injected into new Zsh and Bash sessions.')
+      this.appendKeyValueSetting(card, ['shell', 'env'], {
+        keyPlaceholder: 'VARIABLE_NAME',
+        valPlaceholder: 'Value',
+        validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
+        keyError: 'Variable names must start with a letter or underscore.'
+      })
+
+      this.appendSubHeader(card, 'Extra PATH Folders', 'Appended to PATH in new sessions, one folder per line.')
+      const areaWrap = h('div', 'st-card-pad-all')
+      const area = h('textarea', 'st-textarea')
+      area.rows = 3
+      area.spellcheck = false
+      area.placeholder = api.platform === 'win32' ? 'C:\\Tools\\bin' : '/usr/local/custom/bin'
+      area.value = (st.effective.shell.path ?? []).join('\n')
+      area.addEventListener('change', () => {
+        const list = area.value
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+        this.cb.setSetting(['shell', 'path'], list, 0)
+      })
+      areaWrap.append(area)
+      card.append(areaWrap)
+      this.detailConfigHooks.push((nextSt) => {
+        if (document.activeElement !== area) {
+          area.value = (nextSt.effective.shell.path ?? []).join('\n')
+        }
+      })
+    }
+
+    // 4. CLI Tools PATH toggles
+    if (hasBins) {
+      this.appendToggleSetting(
+        card,
+        ['packs', 'addBinsToPath'],
+        'Add binaries to terminal PATH',
+        'Exposes installed CLI tools inside new byndery terminals.',
+        st
+      )
+      if (api.platform === 'win32') {
+        this.appendToggleSetting(
+          card,
+          ['integrations', 'toolsOnPath'],
+          'Add binaries to Windows User PATH',
+          'Also exposes installed CLI tools to external terminals.',
+          st
+        )
+      }
+    }
+
+    sec.append(card)
+    return sec
+  }
+
+  private appendSubHeader(card: HTMLElement, title: string, desc: string): void {
+    const head = h('div', 'st-ext-cfg-subhead')
+    head.append(h('div', 'st-row-title', title), h('div', 'st-row-hint', desc))
+    card.append(head)
+  }
+
+  private appendSegmentedSetting(
+    card: HTMLElement,
+    path: string[],
+    label: string,
+    hint: string,
+    options: [PromptStyle, string][],
+    st: SettingsState
+  ): void {
+    const row = h('div', 'st-row')
+    row.dataset.settingPath = path.join('.')
+    const text = h('div', 'st-row-text')
+    text.append(h('div', 'st-row-title', label), h('div', 'st-row-hint', hint))
+
+    const seg = h('div', 'st-seg')
+    seg.setAttribute('role', 'radiogroup')
+    seg.setAttribute('aria-label', label)
+    const btns = new Map<PromptStyle, HTMLButtonElement>()
+    for (const [val, txt] of options) {
+      const b = h('button', 'st-seg-btn', txt)
+      b.type = 'button'
+      b.setAttribute('role', 'radio')
+      b.addEventListener('click', () => {
+        for (const [k, btn] of btns) {
+          btn.classList.toggle('active', k === val)
+          btn.setAttribute('aria-checked', String(k === val))
+        }
+        this.cb.setSetting(path, val, 0)
+      })
+      btns.set(val, b)
+      seg.append(b)
+    }
+
+    const syncFn = (curSt: SettingsState) => {
+      const cur = curSt.effective.profileDefaults.promptStyle
+      for (const [k, btn] of btns) {
+        const active = k === cur
+        btn.classList.toggle('active', active)
+        btn.setAttribute('aria-checked', String(active))
+      }
+    }
+    syncFn(st)
+    this.detailConfigHooks.push(syncFn)
+
+    row.append(text, seg)
+    card.append(row)
+  }
+
+  private appendToggleSetting(
+    card: HTMLElement,
+    path: string[],
+    label: string,
+    hint: string,
+    st: SettingsState
+  ): void {
+    const row = h('div', 'st-row')
+    row.dataset.settingPath = path.join('.')
+    const id = `st-ext-f-${path.join('-').replace(/[^a-zA-Z0-9_-]/g, '_')}`
+    const text = h('div', 'st-row-text')
+    const lbl = h('label', 'st-row-title', label)
+    lbl.htmlFor = id
+    text.append(lbl, h('div', 'st-row-hint', hint))
+
+    const input = h('input', 'st-switch')
+    input.type = 'checkbox'
+    input.id = id
+    input.addEventListener('change', () => this.cb.setSetting(path, input.checked, 0))
+
+    const readVal = (curSt: SettingsState): boolean => {
+      let cur: unknown = curSt.effective
+      for (const k of path) {
+        if (cur && typeof cur === 'object') cur = (cur as Record<string, unknown>)[k]
+        else return false
+      }
+      return Boolean(cur)
+    }
+
+    input.checked = readVal(st)
+    this.detailConfigHooks.push((curSt) => {
+      if (document.activeElement !== input) input.checked = readVal(curSt)
+    })
+
+    row.append(text, input)
+    card.append(row)
+  }
+
+  private appendKeyValueSetting(
+    card: HTMLElement,
+    path: string[],
+    opts: { keyPlaceholder: string; valPlaceholder: string; validateKey: (k: string) => boolean; keyError: string }
+  ): void {
+    const wrap = h('div', 'st-kv-wrap')
+    const rowsEl = h('div', 'st-kv-rows')
+
+    const readMap = (curSt: SettingsState): Record<string, string> => {
+      let cur: unknown = curSt.effective
+      for (const k of path) {
+        if (cur && typeof cur === 'object') cur = (cur as Record<string, unknown>)[k]
+        else return {}
+      }
+      return (cur && typeof cur === 'object' ? (cur as Record<string, string>) : {}) ?? {}
+    }
+
+    const addRow = h('div', 'st-kv-row st-kv-add')
+    const keyIn = h('input', 'st-input st-kv-key')
+    keyIn.type = 'text'
+    keyIn.placeholder = opts.keyPlaceholder
+    keyIn.spellcheck = false
+    const valIn = h('input', 'st-input st-kv-val')
+    valIn.type = 'text'
+    valIn.placeholder = opts.valPlaceholder
+    valIn.spellcheck = false
+    const addBtn = h('button', 'st-btn st-btn-sm', 'Add')
+    addBtn.type = 'button'
+
+    const commitNew = () => {
+      const k = keyIn.value.trim()
+      if (!opts.validateKey(k)) {
+        showToast(opts.keyError, 'warn')
+        keyIn.focus()
+        return
+      }
+      const next = { ...readMap(this.cb.getState()), [k]: valIn.value }
+      keyIn.value = ''
+      valIn.value = ''
+      this.cb.setSetting(path, next, 0)
+    }
+    addBtn.addEventListener('click', commitNew)
+    valIn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') commitNew()
+    })
+    addRow.append(keyIn, valIn, addBtn)
+    wrap.append(rowsEl, addRow)
+    card.append(wrap)
+
+    let lastSig = ''
+    const syncRows = (curSt: SettingsState) => {
+      const entries = Object.entries(readMap(curSt)).sort(([a], [b]) => a.localeCompare(b))
+      const sig = entries.map(([k, v]) => `${k}=${v}`).join('\u0000')
+      if (sig === lastSig) return
+      lastSig = sig
+      rowsEl.replaceChildren()
+      if (!entries.length) {
+        rowsEl.append(h('div', 'st-kv-empty', 'No entries defined.'))
+        return
+      }
+      for (const [k, v] of entries) {
+        const row = h('div', 'st-kv-row')
+        const code = h('code', 'st-kv-name', k)
+        const edit = h('input', 'st-input st-kv-val')
+        edit.type = 'text'
+        edit.value = v
+        edit.spellcheck = false
+        edit.addEventListener('change', () => {
+          const next = { ...readMap(this.cb.getState()), [k]: edit.value }
+          this.cb.setSetting(path, next, 0)
+        })
+        const rm = h('button', 'st-icon-mini')
+        rm.type = 'button'
+        rm.title = `Remove ${k}`
+        rm.append(svgIcon('close', 'st-ic-xs'))
+        rm.addEventListener('click', () => {
+          const next = { ...readMap(this.cb.getState()) }
+          delete next[k]
+          this.cb.setSetting(path, next, 0)
+        })
+        row.append(code, edit, rm)
+        rowsEl.append(row)
+      }
+    }
+    syncRows(this.cb.getState())
+    this.detailConfigHooks.push(syncRows)
+  }
+
+  private renderInstalledItemsTable(container: HTMLElement, items: PackInstalledItem[], st: SettingsState): void {
+    const bins = items.filter((i) => i.kind === 'bin')
+    const plugins = items.filter((i) => i.kind === 'plugin')
+    const others = items.filter((i) => i.kind !== 'bin' && i.kind !== 'plugin')
+
+    for (const item of others) {
+      const row = h('div', 'st-ext-inc-row')
+      row.append(
+        h('span', 'st-ext-inc-kind', INVENTORY_KIND_LABEL[item.kind] ?? item.kind),
+        h('span', 'st-ext-inc-val', item.detail ? `${item.label} — ${item.detail}` : item.label)
+      )
+      if (item.path) row.title = toNativePath(item.path)
+      container.append(row)
+    }
+
+    if (bins.length) {
+      const row = h('div', 'st-ext-inc-row')
+      const pathNote = st.effective.packs.addBinsToPath ? '' : ' (terminal PATH disabled)'
+      row.append(
+        h('span', 'st-ext-inc-kind', 'Commands'),
+        h('span', 'st-ext-inc-val st-mono', `${bins.map((b) => b.label).join(', ')}${pathNote}`)
+      )
+      container.append(row)
+    }
+
+    if (plugins.length) {
+      const row = h('div', 'st-ext-inc-row')
+      row.append(
+        h('span', 'st-ext-inc-kind', 'Plugins'),
+        h('span', 'st-ext-inc-val', plugins.map((p) => p.label).join(', '))
+      )
+      container.append(row)
+    }
+  }
+
+  // ---- Install / Repair / Uninstall / Custom Manifest Flows ----
 
   private async runInstallOrRepair(id: string, isRepair: boolean): Promise<void> {
     if (this.activeJobs.has(id)) return
@@ -1400,12 +1404,12 @@ export class PacksPage {
       message: isRepair ? 'Starting repair…' : isUpdate ? 'Starting update…' : 'Starting download…'
     }
     this.activeJobs.set(id, initial)
-    this.renderPacks()
+    this.renderMasterDetail()
 
     try {
       const onProg = (ev: PackProgressEvent) => {
         this.activeJobs.set(id, ev)
-        this.updateCardProgress(id, ev)
+        this.applyProgress(id, ev)
       }
       const nextStatus = isRepair
         ? await api.packs.repair(id, onProg)
@@ -1417,21 +1421,16 @@ export class PacksPage {
       const idx = this.packs.findIndex((p) => p.manifest.id === id)
       if (idx >= 0) this.packs[idx] = nextStatus
 
-      // Auto-expand installed contents & highlight card
-      this.expandedCards.set(id, true)
-      this.justInstalledId = id
-      this.renderPacks()
-      this.scheduleHighlightClear(id)
+      this.selectedId = id
+      this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
       this.cb.onPacksChanged()
 
       const verb = isRepair ? 'Repaired' : isUpdate ? 'Updated' : 'Installed'
-      const detail = summarizeWhatWasAdded(nextStatus)
-      const toastAction = this.buildPostInstallToastAction(nextStatus)
       showToast(`${verb} "${nextStatus.manifest.name}".`, 'success', {
-        detail,
-        durationMs: 5200,
-        action: toastAction
+        detail: summarizeWhatWasAdded(nextStatus),
+        durationMs: 4500,
+        action: this.buildPostInstallToastAction(nextStatus)
       })
     } catch (err) {
       const last = this.activeJobs.get(id)
@@ -1440,19 +1439,56 @@ export class PacksPage {
       this.cancelling.delete(id)
       if (wasCancelled) {
         this.packErrors.delete(id)
-        this.renderPacks()
-        showToast('Pack installation cancelled.', 'info')
+        this.renderMasterDetail()
+        showToast('Installation cancelled.', 'info')
       } else {
         const msg = cleanErrorMessage(err)
         this.packErrors.set(id, { message: msg, isRepair })
-        this.renderPacks()
+        this.renderMasterDetail()
         showToast(
-          isRepair ? 'Pack repair failed.' : isUpdate ? 'Pack update failed.' : 'Pack installation failed.',
+          isRepair ? 'Extension repair failed.' : isUpdate ? 'Extension update failed.' : 'Extension installation failed.',
           'error',
           { detail: msg }
         )
       }
     }
+  }
+
+  private applyProgress(id: string, ev: PackProgressEvent): void {
+    const rowHandle = this.rowHandles.get(id)
+    if (rowHandle) this.populateRowStatus(rowHandle.statusEl, rowHandle.status)
+    this.applyProgressToDetail(id, ev)
+  }
+
+  private applyProgressToDetail(id: string, ev: PackProgressEvent): void {
+    const handle = this.detailProgress
+    if (!handle || handle.packId !== id) return
+    const active = ev.stage !== 'done' && ev.stage !== 'error' && ev.stage !== 'cancelled'
+    handle.wrap.hidden = !active
+    handle.actionsWrap.hidden = active
+
+    const isCancelling = this.cancelling.has(id)
+    handle.cancelBtn.disabled = isCancelling || ev.stage === 'configuring' || ev.stage === 'verifying'
+    handle.cancelBtn.textContent = isCancelling ? 'Cancelling…' : 'Cancel'
+
+    const pct = Math.max(0, Math.min(100, Math.round((ev.fraction || 0) * 100)))
+    handle.fill.style.width = `${pct}%`
+
+    const stageNames: Record<PackProgressEvent['stage'], string> = {
+      downloading: 'Downloading',
+      verifying: 'Verifying SHA-256',
+      extracting: 'Extracting',
+      configuring: 'Configuring',
+      done: 'Complete',
+      error: 'Error',
+      cancelled: 'Cancelled'
+    }
+    const parts = [`${stageNames[ev.stage]} · ${pct}%`]
+    if (ev.bytesDownloaded != null && ev.bytesTotal) {
+      parts.push(`(${formatBytes(ev.bytesDownloaded)} / ${formatBytes(ev.bytesTotal)})`)
+    }
+    if (ev.message) parts.push(`— ${ev.message}`)
+    handle.label.textContent = parts.join(' ')
   }
 
   private buildPostInstallToastAction(status: PackStatus): { label: string; run: () => void } | undefined {
@@ -1461,7 +1497,7 @@ export class PacksPage {
       const family = m.provides.fonts[0].family
       if (m.id !== 'nerd-symbols' && !/\bsymbols\b/i.test(family)) {
         return {
-          label: 'Apply to Terminal',
+          label: 'Apply Font',
           run: () => {
             const prev = this.cb.getState().effective.profileDefaults.fontFamily
             this.cb.setSetting(['profileDefaults', 'fontFamily'], family, 0)
@@ -1482,54 +1518,11 @@ export class PacksPage {
     return undefined
   }
 
-  private scheduleHighlightClear(id: string): void {
-    if (this.highlightTimer) window.clearTimeout(this.highlightTimer)
-    this.highlightTimer = window.setTimeout(() => {
-      if (this.justInstalledId === id) {
-        this.justInstalledId = null
-        this.cards.get(id)?.el.classList.remove('just-installed')
-      }
-    }, 2600)
-  }
-
-  private updateCardProgress(id: string, ev: PackProgressEvent): void {
-    const handle = this.cards.get(id)
-    if (!handle) return
-    const active = ev.stage !== 'done' && ev.stage !== 'error' && ev.stage !== 'cancelled'
-    handle.progressWrap.hidden = !active
-    handle.actionsWrap.hidden = active
-
-    const isCancelling = this.cancelling.has(id)
-    handle.cancelBtn.disabled = isCancelling || ev.stage === 'configuring' || ev.stage === 'verifying'
-    handle.cancelBtn.textContent = isCancelling ? 'Cancelling…' : 'Cancel'
-
-    const pct = Math.max(0, Math.min(100, Math.round((ev.fraction || 0) * 100)))
-    handle.progressFill.style.width = `${pct}%`
-
-    const stageNames: Record<PackProgressEvent['stage'], string> = {
-      downloading: 'Downloading',
-      verifying: 'Verifying SHA-256',
-      extracting: 'Extracting',
-      configuring: 'Configuring',
-      done: 'Complete',
-      error: 'Error',
-      cancelled: 'Cancelled'
-    }
-    const parts = [`${stageNames[ev.stage]} · ${pct}%`]
-    if (ev.bytesDownloaded != null && ev.bytesTotal) {
-      parts.push(`(${formatBytes(ev.bytesDownloaded)} / ${formatBytes(ev.bytesTotal)})`)
-    }
-    if (ev.message) {
-      parts.push(`— ${ev.message}`)
-    }
-    handle.progressLabel.textContent = parts.join(' ')
-  }
-
   private async uninstallPack(status: PackStatus): Promise<void> {
-    const nativeLoc = status.installPath ? toNativePath(status.installPath) : 'its pack folder'
+    const nativeLoc = status.installPath ? toNativePath(status.installPath) : 'its install folder'
     const res = await api.confirm(
       `Uninstall "${status.manifest.name}"?`,
-      `Deletes all installed files under ${nativeLoc} and unlinks any binaries in packs/bin.`,
+      `Deletes installed files under ${nativeLoc}.`,
       ['Uninstall', 'Cancel']
     )
     if (res !== 0) return
@@ -1538,81 +1531,162 @@ export class PacksPage {
       this.packErrors.delete(status.manifest.id)
       const idx = this.packs.findIndex((p) => p.manifest.id === status.manifest.id)
       if (idx >= 0) this.packs[idx] = updated
-      this.renderPacks()
+      this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
       this.cb.onPacksChanged()
       showToast(`Uninstalled "${status.manifest.name}".`, 'info')
     } catch (err) {
-      showToast('Could not uninstall pack.', 'error', { detail: String(err) })
+      showToast('Could not uninstall extension.', 'error', { detail: String(err) })
     }
   }
 
   private async removeCustomPack(status: PackStatus): Promise<void> {
     const detail = status.installed
-      ? `Removes this custom pack from your catalog and deletes its installed files under ${status.installPath ? toNativePath(status.installPath) : 'its pack folder'}.`
-      : 'Removes this custom pack manifest from your catalog. No files are installed on disk.'
-    const confirmBtn = status.installed ? 'Remove & Delete Files' : 'Remove from Catalog'
-    const res = await api.confirm(`Remove "${status.manifest.name}"?`, detail, [confirmBtn, 'Cancel'])
+      ? `Removes this extension from the catalog and deletes files under ${status.installPath ? toNativePath(status.installPath) : 'its install folder'}.`
+      : 'Removes this custom manifest from the catalog.'
+    const res = await api.confirm(
+      `Remove "${status.manifest.name}"?`,
+      detail,
+      [status.installed ? 'Remove & Delete' : 'Remove', 'Cancel']
+    )
     if (res !== 0) return
     try {
       await api.packs.removeCustom(status.manifest.id)
       this.packErrors.delete(status.manifest.id)
       this.packs = this.packs.filter((p) => p.manifest.id !== status.manifest.id)
-      this.renderPacks()
+      this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
       this.cb.onPacksChanged()
-      showToast(
-        status.installed
-          ? `Removed "${status.manifest.name}" and deleted its installed files.`
-          : `Removed "${status.manifest.name}" from catalog.`,
-        'info'
-      )
+      showToast(`Removed "${status.manifest.name}".`, 'info')
     } catch (err) {
-      showToast('Could not remove custom pack.', 'error', { detail: String(err) })
+      showToast('Could not remove extension.', 'error', { detail: String(err) })
     }
   }
 
-  private applyFilter(): void {
-    let visible = 0
-    for (const { el, status } of this.cards.values()) {
-      const m = status.manifest
-      const matchFilter =
-        this.filter === 'all' ||
-        (this.filter === 'installed' ? status.installed : m.kind === this.filter)
-      const fontFams = (m.provides.fonts ?? []).map((f) => f.family).join(' ')
-      const itemLabels = (status.installedItems ?? []).map((i) => `${i.label} ${i.detail ?? ''}`).join(' ')
-      const haystack = [
-        m.name,
-        m.id,
-        m.summary,
-        m.description,
-        PACK_KIND_LABELS[m.kind] ?? m.kind,
-        (m.provides.bins ?? []).join(' '),
-        (m.provides.profiles ?? []).join(' '),
-        fontFams,
-        m.provides.prompt ?? '',
-        m.provides.zshPlugins ? 'zsh plugins autosuggestions syntax highlighting completions' : '',
-        itemLabels
-      ]
-        .join(' ')
-        .toLowerCase()
-      const matchQuery = !this.query || haystack.includes(this.query)
-      const show = matchFilter && matchQuery
-      el.hidden = !show
-      if (show) visible++
+  private async previewCustomSource(): Promise<void> {
+    const seq = ++this.customPreviewSeq
+    const src = this.customSourceInput.value.trim()
+    this.customValidationBlocked = false
+    this.customSubmitBtn.disabled = false
+    this.customPreviewEl.replaceChildren()
+    if (!src) {
+      this.customPreviewEl.hidden = true
+      return
     }
-    let empty = this.gridEl.querySelector('.st-empty-filter') as HTMLElement | null
-    if (visible === 0 && this.packs.length > 0) {
-      if (!empty) {
-        empty = h('div', 'st-empty-inline st-empty-filter', '')
-        this.gridEl.append(empty)
+    this.customPreviewEl.hidden = false
+
+    if (/^http:\/\//i.test(src)) {
+      this.customValidationBlocked = true
+      this.customSubmitBtn.disabled = true
+      const box = h('div', 'st-pack-preview-box st-preview-error')
+      box.append(
+        h('div', 'st-pack-preview-head', 'Insecure URL rejected'),
+        h('div', 'st-row-hint st-warn-text', 'Manifests must use https:// or a local .json file.')
+      )
+      this.customPreviewEl.append(box)
+      return
+    }
+
+    if (/^https:\/\//i.test(src)) {
+      const box = h('div', 'st-pack-preview-box')
+      box.append(
+        h('div', 'st-pack-preview-head', 'Remote HTTPS manifest'),
+        h('div', 'st-row-hint', `Will validate schema, HTTPS URLs, and SHA-256 digests from ${src} before adding.`)
+      )
+      this.customPreviewEl.append(box)
+      return
+    }
+
+    const res = await api.fs.read(src).catch(() => null)
+    if (seq !== this.customPreviewSeq) return
+    this.customPreviewEl.replaceChildren()
+
+    if (!res || res.text == null) {
+      this.customValidationBlocked = true
+      this.customSubmitBtn.disabled = true
+      this.customPreviewEl.append(
+        h('div', 'st-row-hint st-warn-text', 'Could not read that file path.')
+      )
+      return
+    }
+
+    try {
+      const m = JSON.parse(res.text) as Partial<PackManifest>
+      const errors: string[] = []
+      if (!m.id || !PACK_ID_RE.test(m.id)) {
+        errors.push('Invalid extension ID (2–48 lowercase letters, digits, or hyphens).')
       }
-      empty.textContent =
-        this.filter === 'installed' && !this.query
-          ? 'No optional packs are installed yet. Switch to All to browse available packs.'
-          : 'No optional packs match that filter.'
-    } else {
-      empty?.remove()
+      if (!m.name?.trim()) errors.push('Missing extension name.')
+      if (!m.version?.trim()) errors.push('Missing version.')
+      const platformKeys = Object.keys(m.platforms ?? {})
+      if (!platformKeys.length) errors.push('Manifest declares no platform artifacts.')
+
+      for (const [plat, def] of Object.entries(m.platforms ?? {})) {
+        for (const step of def?.postInstallSteps ?? []) {
+          if (!ALLOWED_POST_INSTALL_STEPS.has(step)) {
+            errors.push(`Disallowed post-install step "${step}" on ${plat}.`)
+          }
+        }
+        for (const a of def?.artifacts ?? []) {
+          const shaOk = typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256.trim())
+          const urls = Object.values(a.urls ?? {})
+          const hasBadUrl = urls.length === 0 || urls.some((u) => !/^https:\/\//i.test(u.trim()))
+          if (!shaOk) errors.push(`Artifact "${a.filename}" is missing a valid SHA-256 digest.`)
+          if (hasBadUrl) errors.push(`Artifact "${a.filename}" must use https:// URLs.`)
+        }
+      }
+
+      const box = h('div', `st-pack-preview-box${errors.length ? ' st-preview-error' : ''}`)
+      const head = h('div', 'st-pack-preview-head')
+      head.append(h('strong', '', m.name || m.id || 'Unnamed Extension'), h('span', 'st-tag', `v${m.version || '?'}`))
+      box.append(head)
+      if (m.summary) box.append(h('div', 'st-row-hint', m.summary))
+      if (errors.length) {
+        this.customValidationBlocked = true
+        this.customSubmitBtn.disabled = true
+        box.append(h('div', 'st-custom-validation-msg st-warn-text', errors[0]))
+      } else if (!isCompatibleWithCurrentOs(platformKeys)) {
+        box.append(h('div', 'st-custom-validation-msg st-warn-text', `Targets other OS: ${platformKeys.join(', ')}.`))
+      }
+      this.customPreviewEl.append(box)
+    } catch {
+      this.customValidationBlocked = true
+      this.customSubmitBtn.disabled = true
+      this.customPreviewEl.append(h('div', 'st-row-hint st-warn-text', 'Invalid JSON file.'))
+    }
+  }
+
+  private async submitCustomPack(): Promise<void> {
+    const src = this.customSourceInput.value.trim()
+    if (!src) {
+      this.customSourceInput.focus()
+      return
+    }
+    if (/^http:\/\//i.test(src)) {
+      await this.previewCustomSource()
+      return
+    }
+    if (this.customValidationBlocked) {
+      showToast('Fix the manifest validation errors before adding.', 'warn')
+      return
+    }
+    this.customSubmitBtn.disabled = true
+    this.customSubmitBtn.textContent = 'Adding…'
+    try {
+      const added = await api.packs.addCustom(src)
+      showToast(`Added "${added.manifest.name}" to Extensions.`, 'success')
+      this.customSourceInput.value = ''
+      this.customPreviewEl.hidden = true
+      this.setSourcesOpen(false)
+      this.view = 'browse'
+      this.selectedId = added.manifest.id
+      await this.load(true)
+      this.cb.onPacksChanged()
+    } catch (err) {
+      showToast('Could not add custom manifest.', 'error', { detail: String(err) })
+    } finally {
+      this.customSubmitBtn.disabled = false
+      this.customSubmitBtn.textContent = 'Add'
     }
   }
 }
@@ -1621,12 +1695,25 @@ export class PacksPage {
 
 const INVENTORY_KIND_LABEL: Record<PackInstalledItem['kind'], string> = {
   profile: 'Profile',
-  bin: 'CLI',
+  bin: 'Command',
   font: 'Font',
   prompt: 'Prompt',
   plugin: 'Plugin',
   theme: 'Theme',
-  file: 'File'
+  file: 'Files'
+}
+
+function shortRoleText(status: PackStatus): string {
+  const m = status.manifest
+  if (m.id === 'msys2-zsh') return 'Unix shell with zsh, git, and pacman'
+  if (m.id === 'clink') return 'Readline editing and completions for cmd'
+  if (m.id === 'zsh-powerlevel10k') return 'Powerlevel10k prompt and Zsh plugins'
+  if (m.id === 'starship') return 'Cross-shell prompt engine'
+  if (m.id === 'nerd-symbols') return 'Fallback Nerd Font icon glyphs'
+  if (m.id === 'jetbrains-mono-nf') return 'Monospace typeface with Nerd icons'
+  if (m.id === 'maple-mono-nf-cn') return 'CJK/Latin 2:1 monospace typeface'
+  if (m.id === 'cli-essentials') return 'ripgrep, fd, fzf, bat, and jq'
+  return m.summary
 }
 
 function toNativePath(p: string): string {
@@ -1677,29 +1764,28 @@ function isShaVerified(manifest: PackManifest): boolean {
   return arts.length > 0 && arts.every((a) => /^[0-9a-f]{64}$/i.test((a.sha256 ?? '').trim()))
 }
 
-function buildProvidesPreviewChips(provides?: PackManifest['provides']): string[] {
+function buildStructuredIncludes(provides?: PackManifest['provides']): [string, string][] {
   if (!provides) return []
-  const out: string[] = []
+  const out: [string, string][] = []
   if (provides.profiles?.length) {
-    for (const p of provides.profiles) out.push(`Profile: ${p}`)
+    out.push(['Shell Profile', provides.profiles.join(', ')])
   }
   if (provides.prompt) {
-    out.push(`Prompt: ${provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'}`)
+    out.push(['Prompt Engine', provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'])
   }
   if (provides.zshPlugins) {
-    out.push('Zsh plugins (5)')
+    out.push(['Zsh Plugins', 'Autosuggestions, syntax highlighting, completions, history search, git aliases'])
   }
   if (provides.bins?.length) {
-    out.push(`CLI: ${provides.bins.join(', ')}`)
+    out.push(['Commands', provides.bins.join(', ')])
   }
   if (provides.fonts?.length) {
     const grouped = new Map<string, number>()
     for (const f of provides.fonts) {
       grouped.set(f.family, (grouped.get(f.family) ?? 0) + 1)
     }
-    for (const [fam, count] of grouped) {
-      out.push(count > 1 ? `Font: ${fam} (${count} styles)` : `Font: ${fam}`)
-    }
+    const labels = [...grouped.entries()].map(([fam, count]) => (count > 1 ? `${fam} (${count} styles)` : fam))
+    out.push(['Font Family', labels.join(', ')])
   }
   return out
 }
@@ -1725,7 +1811,6 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
   if (status.installedItems && status.installedItems.length > 0) {
     return status.installedItems
   }
-  // Sensible fallback constructed from manifest.provides + active settings when backend doesn't populate installedItems
   const m = status.manifest
   const items: PackInstalledItem[] = []
   if (m.provides.profiles?.length) {
@@ -1734,7 +1819,7 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
       items.push({
         kind: 'profile',
         label: matched ? matched.name : p,
-        detail: m.id === 'clink' ? 'Enhances Command Prompt with readline & OSC 133/7' : 'Available as dedicated shell window',
+        detail: m.id === 'clink' ? 'Readline & prompt integration for cmd' : 'Shell profile',
         active: true
       })
     }
@@ -1744,7 +1829,7 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
     items.push({
       kind: 'prompt',
       label: m.provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship',
-      detail: promptMode === 'none' ? 'Prompt style set to None' : 'Active in new terminal tabs',
+      detail: promptMode === 'none' ? 'Disabled' : 'Available in new tabs',
       active: promptMode !== 'none'
     })
   }
@@ -1768,7 +1853,7 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
       items.push({
         kind: 'font',
         label: family,
-        detail: `${count} style${count === 1 ? '' : 's'} loaded in byndery`,
+        detail: `${count} style${count === 1 ? '' : 's'}`,
         active: true
       })
     }
@@ -1776,18 +1861,13 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
   if (m.provides.bins?.length) {
     const binsOn = !!st.effective.packs.addBinsToPath
     for (const bin of m.provides.bins) {
-      items.push({
-        kind: 'bin',
-        label: bin,
-        active: binsOn
-      })
+      items.push({ kind: 'bin', label: bin, active: binsOn })
     }
   }
   if (!items.length && status.installPath) {
     items.push({
       kind: 'file',
       label: m.name,
-      detail: 'Installed in local pack directory',
       path: status.installPath,
       active: status.healthy
     })
@@ -1798,25 +1878,14 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
 function summarizeWhatWasAdded(status: PackStatus): string {
   const m = status.manifest
   const parts: string[] = []
-  if (m.provides.profiles?.length) {
-    parts.push(`Profile: ${m.provides.profiles.join(', ')}`)
-  }
-  if (m.provides.bins?.length) {
-    parts.push(`Added ${m.provides.bins.join(', ')} to packs/bin`)
-  }
+  if (m.provides.profiles?.length) parts.push(`Profile: ${m.provides.profiles.join(', ')}`)
+  if (m.provides.bins?.length) parts.push(`Commands: ${m.provides.bins.join(', ')}`)
   if (m.provides.fonts?.length) {
     const fams = [...new Set(m.provides.fonts.map((f) => f.family))]
-    parts.push(`Loaded font ${fams.join(', ')}`)
+    parts.push(`Font: ${fams.join(', ')}`)
   }
-  if (m.provides.prompt) {
-    parts.push(`Prompt: ${m.provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'}`)
-  }
-  if (m.provides.zshPlugins) {
-    parts.push('Zsh plugins enabled')
-  }
-  if (!parts.length && status.installPath) {
-    return `Installed to ${toNativePath(status.installPath)}`
-  }
+  if (m.provides.prompt) parts.push(`Prompt: ${m.provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'}`)
+  if (!parts.length && status.installPath) return toNativePath(status.installPath)
   return parts.join(' · ')
 }
 

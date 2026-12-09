@@ -8,13 +8,14 @@ export interface IntegrationsPageCallbacks {
   getState: () => SettingsState
   setSetting: (path: string[], value: unknown, debounceMs?: number) => void
   resetSetting: (path: string[]) => void
+  isModified?: (path: string[]) => boolean
   onNavigate?: (pageId: string, settingPath?: string) => void
 }
 
 /**
- * IDE & Agent Integrations Hub: auto-detected external IDEs, Claude Code Native
- * IDE Bridge status, Universal Local MCP Server + live copyable setup snippets,
- * agent notifications, and OS shell/Explorer/PATH integrations.
+ * Integrations page: external editors, Claude Code IDE bridge,
+ * local MCP server with copyable setup snippets, command notifications,
+ * and OS integration hooks.
  */
 export class IntegrationsPage {
   readonly el = h('div', 'st-integrations-page')
@@ -57,6 +58,7 @@ export class IntegrationsPage {
   private toolsPathHint: HTMLElement | null = null
 
   private ideButtons = new Map<string, HTMLButtonElement>()
+  private modSyncFns: (() => void)[] = []
   private lastIdeSig = ''
   private lastSnippetStatusSig = ''
 
@@ -79,28 +81,28 @@ export class IntegrationsPage {
     const head = h('div', 'st-page-head')
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
-      h('h2', 'st-page-title', 'Integrations & Agents'),
-      h('p', 'st-page-sub', 'Connect byndery to your IDE, Claude Code, Codex CLI, Gemini, Cursor, and OS shortcuts.')
+      h('h2', 'st-page-title', 'Integrations'),
+      h('p', 'st-page-sub', 'External editors, local agent bridges, and operating system hooks.')
     )
 
     this.refreshBtn = h('button', 'st-btn')
     this.refreshBtn.type = 'button'
-    this.refreshBtn.append(svgIcon('refresh', 'st-ic-sm'), h('span', '', 'Refresh Status'))
+    this.refreshBtn.append(svgIcon('refresh', 'st-ic-sm'), h('span', '', 'Refresh'))
     this.refreshBtn.addEventListener('click', () => void this.load(true, true))
     head.append(headLeft, this.refreshBtn)
 
-    // 1. External IDE Handoff
+    // 1. External Editor
     const ideCard = h('section', 'st-card')
     ideCard.dataset.settingPath = 'integrations.defaultIde'
     const ideHead = h('div', 'st-card-head')
     ideHead.append(
-      h('div', 'st-card-title', 'External IDE Handoff'),
-      h('div', 'st-card-desc', 'Used for "Open in IDE" actions and Alt+click on terminal file links.')
+      h('div', 'st-card-title', 'External Editor'),
+      h('div', 'st-card-desc', 'Used for "Open in Editor" actions and Alt+click on terminal file links.')
     )
 
     this.customCmdWrap = h('div', 'st-sub-field')
     this.customCmdWrap.dataset.settingPath = 'integrations.customIdeCommand'
-    const cmdLabel = h('label', 'st-field-mini-label', 'Custom IDE command template')
+    const cmdLabel = h('label', 'st-field-mini-label', 'Custom command template')
     cmdLabel.htmlFor = 'st-custom-ide-cmd'
     this.customCmdInput = h('input', 'st-input')
     this.customCmdInput.id = 'st-custom-ide-cmd'
@@ -117,41 +119,41 @@ export class IntegrationsPage {
     )
     ideCard.append(ideHead, this.ideListEl, this.customCmdWrap)
 
-    // 2. Claude Code Native IDE Bridge
+    // 2. Claude Code IDE Bridge
     const claudeCard = h('section', 'st-card')
     const claudeHead = h('div', 'st-card-head st-card-head-row')
     const claudeTitleWrap = h('div')
     claudeTitleWrap.append(
-      h('div', 'st-card-title', 'Claude Code Native IDE Bridge'),
-      h('div', 'st-card-desc', 'Automatic WebSocket bridge for native diffs, selection context, and Ctrl+L mentions.')
+      h('div', 'st-card-title', 'Claude Code IDE Bridge'),
+      h('div', 'st-card-desc', 'WebSocket bridge for diffs, selection context, and Ctrl+L file mentions.')
     )
     claudeHead.append(claudeTitleWrap, this.claudeBadge)
 
     this.claudeToggle = this.makeToggleRow(
       claudeCard,
       'st-int-claude',
-      'Enable Claude Code IDE Bridge',
-      'Advertises this workspace automatically to Claude Code sessions launched in byndery.',
+      'Enable Claude Code IDE bridge',
+      'Exposes workspace context to Claude Code sessions started in byndery.',
       (v) => this.cb.setSetting(['integrations', 'claudeIdeBridge'], v, 0),
-      'integrations.claudeIdeBridge',
+      ['integrations', 'claudeIdeBridge'],
       claudeHead
     ).input
     this.claudeFocusToggle = this.makeToggleRow(
       claudeCard,
       'st-int-claude-focus',
-      'Bring byndery to front on incoming files and diffs',
-      'Focuses byndery when Claude Code opens a file or diff. Turn off to open them quietly without stealing focus.',
+      'Focus window on incoming files and diffs',
+      'Brings byndery to the front when Claude Code opens a file or diff.',
       (v) => this.cb.setSetting(['integrations', 'claudeRespectFocus'], v, 0),
-      'integrations.claudeRespectFocus'
+      ['integrations', 'claudeRespectFocus']
     ).input
 
-    // 3. Universal Local MCP Server & Snippets
+    // 3. Local MCP Server
     const mcpCard = h('section', 'st-card')
     const mcpHead = h('div', 'st-card-head st-card-head-row')
     const mcpTitleWrap = h('div')
     mcpTitleWrap.append(
-      h('div', 'st-card-title', 'Universal Local MCP Server'),
-      h('div', 'st-card-desc', 'Loopback MCP endpoint letting any coding agent open files, stage diffs, and switch layouts.')
+      h('div', 'st-card-title', 'Local MCP Server'),
+      h('div', 'st-card-desc', 'Loopback HTTP endpoint for opening files, reviewing diffs, and switching layouts.')
     )
     mcpHead.append(mcpTitleWrap, this.mcpBadge)
 
@@ -159,52 +161,54 @@ export class IntegrationsPage {
       mcpCard,
       'st-int-mcp',
       'Enable local MCP server',
-      'Binds strictly to 127.0.0.1 with a per-session bearer token.',
+      'Listens on 127.0.0.1 with a per-session bearer token.',
       (v) => this.cb.setSetting(['integrations', 'mcpServer'], v, 0),
-      'integrations.mcpServer',
+      ['integrations', 'mcpServer'],
       mcpHead
     ).input
 
     const snipBox = h('div', 'st-snippet-box')
     const snipHeader = h('div', 'st-snippet-head')
-    snipHeader.append(h('span', 'st-field-mini-label', 'One-click setup snippets'), this.snippetTabsEl)
+    snipHeader.append(h('span', 'st-field-mini-label', 'Setup snippets'), this.snippetTabsEl)
     this.mcpDisabledNotice.hidden = true
     this.mcpDisabledNotice.append(
-      svgIcon('warning', 'st-ic-xs'),
-      h(
-        'span',
-        '',
-        'Local MCP server is off. Enable it above to start listening on 127.0.0.1 and populate a live session port & token.'
-      )
+      svgIcon('info', 'st-ic-xs'),
+      h('span', '', 'Enable the local MCP server above to view HTTP MCP connection snippets.')
     )
     snipBox.append(snipHeader, this.mcpDisabledNotice, this.snippetBodyEl)
     mcpCard.append(snipBox)
 
-    // 4. Agent Notifications & Long Commands
+    // 4. Notifications
     const alertCard = h('section', 'st-card')
     const alertHead = h('div', 'st-card-head')
     alertHead.append(
-      h('div', 'st-card-title', 'Agent Alerts & Long Commands'),
-      h('div', 'st-card-desc', 'Stay informed when background builds or coding agents finish or need input.')
+      h('div', 'st-card-title', 'Command & Agent Notifications'),
+      h('div', 'st-card-desc', 'Notify when background commands or coding agents finish or request input.')
     )
     this.notifyToggle = this.makeToggleRow(
       alertCard,
       'st-int-notify',
       'Show agent and terminal notifications',
-      'Handles OSC 9, OSC 777, OSC 99 (OpenCode/Kitty), and agent attention events.',
+      'Handles OSC 9, OSC 777, OSC 99, and agent attention events.',
       (v) => this.cb.setSetting(['integrations', 'agentNotifications'], v, 0),
-      'integrations.agentNotifications',
+      ['integrations', 'agentNotifications'],
       alertHead
     ).input
 
     this.longRow = h('div', 'st-row')
-    this.longRow.dataset.settingPath = 'integrations.longCommandNotifySeconds'
+    const longPath = ['integrations', 'longCommandNotifySeconds']
+    this.longRow.dataset.settingPath = longPath.join('.')
     const longText = h('div', 'st-row-text')
-    const longLbl = h('label', 'st-row-title', 'Long-running command alert')
+    const longTitleLine = h('div', 'st-row-title-line')
+    const longLbl = h('label', 'st-row-title', 'Long-running command threshold')
     longLbl.htmlFor = 'st-int-longcmd'
-    this.longHint = h('div', 'st-row-hint', 'Notify when an unfocused command completes after this threshold.')
-    longText.append(longLbl, this.longHint)
+    const longModDot = h('span', 'st-mod-dot')
+    longModDot.hidden = true
+    longTitleLine.append(longLbl, longModDot)
+    this.longHint = h('div', 'st-row-hint', 'Notify when an unfocused command finishes after this duration.')
+    longText.append(longTitleLine, this.longHint)
 
+    const longRight = h('div', 'st-row-right')
     const longCtrl = h('div', 'st-slider-wrap')
     this.longCmdSlider = h('input', 'st-slider')
     this.longCmdSlider.type = 'range'
@@ -215,13 +219,34 @@ export class IntegrationsPage {
     this.longCmdSlider.addEventListener('input', () => {
       const val = Number(this.longCmdSlider.value)
       this.updateLongCmdReadout(val)
-      this.cb.setSetting(['integrations', 'longCommandNotifySeconds'], val, 120)
+      this.cb.setSetting(longPath, val, 120)
+    })
+    this.longCmdSlider.addEventListener('change', () => {
+      const val = Number(this.longCmdSlider.value)
+      this.updateLongCmdReadout(val)
+      this.cb.setSetting(longPath, val, 0)
     })
     longCtrl.append(this.longCmdSlider, this.longCmdValue)
-    this.longRow.append(longText, longCtrl)
+
+    const longResetBtn = h('button', 'st-reset-btn')
+    longResetBtn.type = 'button'
+    longResetBtn.title = 'Reset to default (10 s)'
+    longResetBtn.setAttribute('aria-label', 'Reset long-running command threshold')
+    longResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    longResetBtn.addEventListener('click', () => this.cb.resetSetting(longPath))
+
+    this.modSyncFns.push(() => {
+      const mod = this.cb.isModified?.(longPath) ?? false
+      longModDot.hidden = !mod
+      longResetBtn.classList.toggle('visible', mod)
+      longResetBtn.disabled = !mod
+    })
+
+    longRight.append(longCtrl, longResetBtn)
+    this.longRow.append(longText, longRight)
     alertCard.append(this.longRow)
 
-    // 5. OS & Shell Integration (strictly platform-appropriate — no dead toggles!)
+    // 5. Platform OS Integration
     const osCard = this.buildOsIntegrationCard()
 
     this.el.append(head, ideCard, claudeCard, mcpCard, alertCard, osCard)
@@ -235,7 +260,7 @@ export class IntegrationsPage {
       const osHead = h('div', 'st-card-head')
       osHead.append(
         h('div', 'st-card-title', 'Windows Integration'),
-        h('div', 'st-card-desc', 'Connect byndery with File Explorer menus, Open With, Win+R App Paths, Claude Code, and Windows User PATH.')
+        h('div', 'st-card-desc', 'File Explorer context menus, Open With registration, and User PATH.')
       )
       this.osStatusStrip = h('div', 'st-int-status-strip')
       osCard.append(osHead, this.osStatusStrip)
@@ -243,10 +268,10 @@ export class IntegrationsPage {
       const folderRow = this.makeToggleRow(
         osCard,
         'st-int-explorer',
-        '"Open in byndery" for folders & backgrounds',
-        'Adds folder, drive, and folder background right-click entries in File Explorer (under "Show more options" on Windows 11).',
+        '"Open in byndery" for folders',
+        'Adds folder, drive, and background entries in File Explorer.',
         (v) => this.cb.setSetting(['integrations', 'explorerMenu'], v, 0),
-        'integrations.explorerMenu'
+        ['integrations', 'explorerMenu']
       )
       this.explorerToggle = folderRow.input
       this.explorerHint = folderRow.hintEl
@@ -254,10 +279,10 @@ export class IntegrationsPage {
       const fileRow = this.makeToggleRow(
         osCard,
         'st-int-explorer-file',
-        '"Open with byndery" for files & Open With menu',
-        'Registers the file right-click menu, Windows "Open with" list for Markdown/code/text files, App Paths (Win+R), and byndery:// links.',
+        '"Open with byndery" for files',
+        'Registers File Explorer file menus, Open With entries, Win+R App Paths, and byndery:// links.',
         (v) => this.cb.setSetting(['integrations', 'explorerFileMenu'], v, 0),
-        'integrations.explorerFileMenu'
+        ['integrations', 'explorerFileMenu']
       )
       this.explorerFileToggle = fileRow.input
       this.explorerFileHint = fileRow.hintEl
@@ -265,10 +290,10 @@ export class IntegrationsPage {
       const bashRow = this.makeToggleRow(
         osCard,
         'st-int-gitbash',
-        'Provide Git Bash path for Claude Code',
-        'Sets CLAUDE_CODE_GIT_BASH_PATH using your installed MSYS2 pack or Git for Windows.',
+        'Export Git Bash path for Claude Code',
+        'Sets CLAUDE_CODE_GIT_BASH_PATH using MSYS2 or Git for Windows.',
         (v) => this.cb.setSetting(['integrations', 'gitBashForApps'], v, 0),
-        'integrations.gitBashForApps'
+        ['integrations', 'gitBashForApps']
       )
       this.gitBashToggle = bashRow.input
       this.gitBashHint = bashRow.hintEl
@@ -276,58 +301,39 @@ export class IntegrationsPage {
       const pathRow = this.makeToggleRow(
         osCard,
         'st-int-path',
-        'Add pack tools to Windows User PATH (system-wide)',
-        'Appends installed pack binaries (rg, fd, fzf, bat, jq, starship) to your Windows User PATH for external terminals and apps. Appended at the end so system commands still win.',
+        'Add extension binaries to Windows User PATH',
+        'Appends installed extension binaries to your User PATH for external shells.',
         (v) => this.cb.setSetting(['integrations', 'toolsOnPath'], v, 0),
-        'integrations.toolsOnPath'
+        ['integrations', 'toolsOnPath']
       )
       this.toolsPathToggle = pathRow.input
       this.toolsPathHint = pathRow.hintEl
 
-      // Clear comparison callout explaining Terminal PATH vs Windows User PATH
-      const explain = h('div', 'st-int-explain-box')
-      const explainText = h('div', 'st-int-explain-text')
-      explainText.append(
-        h('strong', '', 'Terminal PATH vs Windows User PATH: '),
-        document.createTextNode(
-          'Terminals inside byndery get pack binaries automatically via "Terminal PATH" in Optional Packs. Turn on Windows User PATH above only when you also want those tools in external shells.'
-        )
-      )
-      explain.append(explainText)
-      if (this.cb.onNavigate) {
-        const goPacksBtn = h('button', 'st-btn st-btn-xs', 'Optional Packs')
-        goPacksBtn.type = 'button'
-        goPacksBtn.addEventListener('click', () => this.cb.onNavigate?.('packs', 'packs.addBinsToPath'))
-        explain.append(goPacksBtn)
-      }
-      osCard.append(explain)
       return osCard
     }
 
-    // macOS / Linux: hide Windows-only User PATH toggle completely (never show dead controls!)
     const osHead = h('div', 'st-card-head')
     osHead.append(
       h('div', 'st-card-title', 'CLI & Terminal PATH'),
-      h('div', 'st-card-desc', 'How byndery exposes optional pack binaries and CLI integration on this OS.')
+      h('div', 'st-card-desc', 'Command-line integration status for this operating system.')
     )
     this.osStatusStrip = h('div', 'st-int-status-strip')
     osCard.append(osHead, this.osStatusStrip)
 
-    const explain = h('div', 'st-int-explain-box')
-    const explainText = h('div', 'st-int-explain-text')
-    explainText.append(
-      document.createTextNode(
-        'Installed pack tools (rg, fd, fzf, bat, jq, starship) are injected into new byndery terminals automatically when "Add pack binaries to byndery terminal PATH" is enabled in Optional Packs.'
-      )
+    const row = h('div', 'st-row')
+    const text = h('div', 'st-row-text')
+    text.append(
+      h('div', 'st-row-title', 'Extension binaries on terminal PATH'),
+      h('div', 'st-row-hint', 'Managed under Extensions → Sources.')
     )
-    explain.append(explainText)
+    row.append(text)
     if (this.cb.onNavigate) {
-      const goPacksBtn = h('button', 'st-btn st-btn-xs', 'Configure in Optional Packs')
-      goPacksBtn.type = 'button'
-      goPacksBtn.addEventListener('click', () => this.cb.onNavigate?.('packs', 'packs.addBinsToPath'))
-      explain.append(goPacksBtn)
+      const goExtBtn = h('button', 'st-btn st-btn-sm', 'Open Extensions')
+      goExtBtn.type = 'button'
+      goExtBtn.addEventListener('click', () => this.cb.onNavigate?.('packs'))
+      row.append(goExtBtn)
     }
-    osCard.append(explain)
+    osCard.append(row)
     return osCard
   }
 
@@ -337,22 +343,45 @@ export class IntegrationsPage {
     title: string,
     hint: string,
     onChange: (v: boolean) => void,
-    settingPath: string,
+    settingPath: string[],
     prependHeader?: HTMLElement
   ): { row: HTMLElement; input: HTMLInputElement; hintEl: HTMLElement } {
     if (prependHeader) card.append(prependHeader)
     const row = h('div', 'st-row')
-    row.dataset.settingPath = settingPath
+    row.dataset.settingPath = settingPath.join('.')
     const text = h('div', 'st-row-text')
+    const titleLine = h('div', 'st-row-title-line')
     const lbl = h('label', 'st-row-title', title)
     lbl.htmlFor = id
+    const modDot = h('span', 'st-mod-dot')
+    modDot.title = 'Modified from default'
+    modDot.hidden = true
+    titleLine.append(lbl, modDot)
     const hintEl = h('div', 'st-row-hint', hint)
-    text.append(lbl, hintEl)
+    text.append(titleLine, hintEl)
+
+    const right = h('div', 'st-row-right')
     const input = h('input', 'st-switch')
     input.type = 'checkbox'
     input.id = id
     input.addEventListener('change', () => onChange(input.checked))
-    row.append(text, input)
+
+    const resetBtn = h('button', 'st-reset-btn')
+    resetBtn.type = 'button'
+    resetBtn.title = 'Reset to default'
+    resetBtn.setAttribute('aria-label', `Reset ${title}`)
+    resetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    resetBtn.addEventListener('click', () => this.cb.resetSetting(settingPath))
+
+    this.modSyncFns.push(() => {
+      const mod = this.cb.isModified?.(settingPath) ?? false
+      modDot.hidden = !mod
+      resetBtn.classList.toggle('visible', mod)
+      resetBtn.disabled = !mod
+    })
+
+    right.append(input, resetBtn)
+    row.append(text, right)
     card.append(row)
     return { row, input, hintEl }
   }
@@ -393,7 +422,7 @@ export class IntegrationsPage {
     this.refreshBtn.disabled = busy
     this.refreshBtn.classList.toggle('is-loading', busy)
     const span = this.refreshBtn.querySelector('span')
-    if (span) span.textContent = busy ? 'Refreshing…' : 'Refresh Status'
+    if (span) span.textContent = busy ? 'Refreshing…' : 'Refresh'
   }
 
   private async refreshSnippets(): Promise<void> {
@@ -403,7 +432,7 @@ export class IntegrationsPage {
       if (seq !== this.snippetFetchSeq) return
       this.snippets = fresh
     } catch {
-      // Fall back to locally rendered snippets using updated status values.
+      // Keep fallback snippets derived from status.
     }
     if (seq === this.snippetFetchSeq) this.renderSnippets()
   }
@@ -419,8 +448,8 @@ export class IntegrationsPage {
     this.longRow.classList.toggle('disabled', !notifyOn)
     this.longCmdSlider.disabled = !notifyOn
     this.longHint.textContent = notifyOn
-      ? 'Notify when an unfocused command completes after this threshold.'
-      : 'Enable agent and terminal notifications above to use long-running command alerts.'
+      ? 'Notify when an unfocused command finishes after this duration.'
+      : 'Enable notifications above to use long-running command alerts.'
 
     if (document.activeElement !== this.longCmdSlider) {
       this.longCmdSlider.value = String(it.longCommandNotifySeconds)
@@ -441,6 +470,7 @@ export class IntegrationsPage {
     if (this.toolsPathToggle && document.activeElement !== this.toolsPathToggle) {
       this.toolsPathToggle.checked = !!it.toolsOnPath
     }
+    for (const fn of this.modSyncFns) fn()
     this.customCmdWrap.classList.toggle('highlight', it.defaultIde === 'custom')
     this.renderIdeCards()
     this.syncLiveStatus()
@@ -486,14 +516,14 @@ export class IntegrationsPage {
     }
     this.mcpDisabledNotice.hidden = !!it.mcpServer
 
-    // OS Integration live status badges
+    // OS Integration status strip
     if (this.osStatusStrip) {
       this.osStatusStrip.replaceChildren()
       if (api.platform === 'win32') {
         const scope = st?.explorerScope ?? (st?.explorerMenu || st?.explorerFileMenu ? 'user' : 'none')
         const scopeLabel =
           scope === 'machine'
-            ? 'Explorer: System-wide (Program Files)'
+            ? 'Explorer: System-wide'
             : scope === 'user'
               ? 'Explorer: Current User'
               : 'Explorer: Off'
@@ -502,29 +532,17 @@ export class IntegrationsPage {
 
         if (st?.cliOnPath !== undefined) {
           this.osStatusStrip.append(
-            h(
-              'span',
-              `st-tag ${st.cliOnPath ? 'st-tag-ok' : ''}`,
-              st.cliOnPath ? 'byndery-cli: On PATH' : 'byndery-cli: Not on PATH'
-            )
+            h('span', `st-tag ${st.cliOnPath ? 'st-tag-ok' : ''}`, st.cliOnPath ? 'byndery-cli: On PATH' : 'byndery-cli: Not on PATH')
           )
         }
         if (st?.appPaths !== undefined) {
           this.osStatusStrip.append(
-            h(
-              'span',
-              `st-tag ${st.appPaths ? 'st-tag-ok' : ''}`,
-              st.appPaths ? 'Win+R (byndery): Registered' : 'Win+R: Not registered'
-            )
+            h('span', `st-tag ${st.appPaths ? 'st-tag-ok' : ''}`, st.appPaths ? 'Win+R: Registered' : 'Win+R: Off')
           )
         }
         if (st?.toolsOnPath !== undefined) {
           this.osStatusStrip.append(
-            h(
-              'span',
-              `st-tag ${st.toolsOnPath ? 'st-tag-ok' : ''}`,
-              st.toolsOnPath ? 'User PATH: Pack tools active' : 'User PATH: Pack tools off'
-            )
+            h('span', `st-tag ${st.toolsOnPath ? 'st-tag-ok' : ''}`, st.toolsOnPath ? 'User PATH: Active' : 'User PATH: Off')
           )
         }
       } else {
@@ -534,67 +552,53 @@ export class IntegrationsPage {
         )
         if (st?.cliOnPath !== undefined) {
           this.osStatusStrip.append(
-            h(
-              'span',
-              `st-tag ${st.cliOnPath ? 'st-tag-ok' : ''}`,
-              st.cliOnPath ? 'byndery-cli: On PATH' : 'byndery-cli: Not on PATH'
-            )
+            h('span', `st-tag ${st.cliOnPath ? 'st-tag-ok' : ''}`, st.cliOnPath ? 'byndery-cli: On PATH' : 'byndery-cli: Not on PATH')
           )
         }
       }
     }
 
-    // Dynamic hints for Windows Explorer toggles
     if (this.explorerHint) {
       if (st?.explorerScope === 'machine') {
         this.explorerHint.textContent = it.explorerMenu
-          ? 'Active system-wide (Program Files) and for your user account.'
-          : 'System-wide menu is registered by the Program Files installer; per-user entry is off.'
+          ? 'Active system-wide and for the current user account.'
+          : 'Registered system-wide by the installer; per-user entry is off.'
       } else if (st?.explorerMenu) {
-        this.explorerHint.textContent =
-          'Active for your user account on folders, drives, and folder backgrounds (under "Show more options" on Windows 11).'
+        this.explorerHint.textContent = 'Active for the current user account in File Explorer.'
       } else {
-        this.explorerHint.textContent =
-          'Adds folder, drive, and folder background right-click entries in File Explorer (under "Show more options" on Windows 11).'
+        this.explorerHint.textContent = 'Adds folder, drive, and background entries in File Explorer.'
       }
     }
 
     if (this.explorerFileHint) {
       const fileOn = st?.explorerFileMenu
       if (st?.explorerScope === 'machine' && fileOn) {
-        this.explorerFileHint.textContent =
-          'Active system-wide (Program Files) for file right-click menus, Open With, Win+R App Paths, and byndery:// links.'
+        this.explorerFileHint.textContent = 'Active system-wide for files, Open With, Win+R App Paths, and byndery:// links.'
       } else if (fileOn) {
-        this.explorerFileHint.textContent =
-          'Active for your user account on files, Windows "Open with" list, App Paths (Win+R), and byndery:// links.'
+        this.explorerFileHint.textContent = 'Active for the current user on files, Open With, Win+R App Paths, and byndery:// links.'
       } else {
         this.explorerFileHint.textContent =
-          'Registers the file right-click menu, Windows "Open with" list for Markdown/code/text files, App Paths (Win+R), and byndery:// links.'
+          'Registers File Explorer file menus, Open With entries, Win+R App Paths, and byndery:// links.'
       }
     }
 
-    // Fix gitBashHint: show detected st.bash even when gitBashForApps is off!
     if (this.gitBashHint) {
       const detectedBash = st?.gitBashPath || st?.bash || null
       if (it.gitBashForApps) {
         this.gitBashHint.textContent = detectedBash
           ? `Active — CLAUDE_CODE_GIT_BASH_PATH points to ${detectedBash}`
-          : 'Enabled, but no bash.exe was found yet. Install the MSYS2 + Zsh pack or Git for Windows.'
+          : 'Enabled, but no bash.exe was found. Install MSYS2 + Zsh or Git for Windows.'
       } else {
         this.gitBashHint.textContent = detectedBash
-          ? `Detected bash at ${detectedBash}. Turn on to export CLAUDE_CODE_GIT_BASH_PATH for external apps.`
-          : 'Sets CLAUDE_CODE_GIT_BASH_PATH using your installed MSYS2 pack or Git for Windows.'
+          ? `Detected at ${detectedBash}. Enable to export CLAUDE_CODE_GIT_BASH_PATH.`
+          : 'Sets CLAUDE_CODE_GIT_BASH_PATH using MSYS2 or Git for Windows.'
       }
     }
 
     if (this.toolsPathHint) {
-      if (st?.toolsOnPath) {
-        this.toolsPathHint.textContent =
-          'Active in Windows User PATH — installed pack tools are also available in external terminals and PowerShell/CMD.'
-      } else {
-        this.toolsPathHint.textContent =
-          'Appends installed pack binaries (rg, fd, fzf, bat, jq, starship) to your Windows User PATH for external terminals and apps. Appended at the end so system commands still win.'
-      }
+      this.toolsPathHint.textContent = st?.toolsOnPath
+        ? 'Active in Windows User PATH for external terminals.'
+        : 'Appends installed extension binaries to your User PATH for external shells.'
     }
   }
 
@@ -622,7 +626,7 @@ export class IntegrationsPage {
 
       const firstAvail = this.ides.find((i) => i.available)
       this.ideListEl.append(
-        makeOption('auto', 'Auto-detect', firstAvail ? `Prefers ${firstAvail.name}` : 'Uses first installed IDE', true)
+        makeOption('auto', 'Auto-detect', firstAvail ? `Uses ${firstAvail.name}` : 'First detected editor', true)
       )
 
       for (const ide of this.ides) {
@@ -641,30 +645,72 @@ export class IntegrationsPage {
 
   private buildFullSnippets(): McpSnippet[] {
     const mcpEnabled = !!this.cb.getState().effective.integrations.mcpServer
-    const livePort = mcpEnabled && this.status?.mcpServerPort && this.status.mcpServerPort > 0
-      ? this.status.mcpServerPort
-      : null
-    const token = mcpEnabled && this.status?.mcpToken ? this.status.mcpToken : '<enable-mcp-for-token>'
-    const mcpUrl = livePort ? `http://127.0.0.1:${livePort}/mcp` : 'http://127.0.0.1:<mcp-port>/mcp'
+    const livePort =
+      mcpEnabled && this.status?.mcpServerPort && this.status.mcpServerPort > 0 ? this.status.mcpServerPort : null
+    const liveToken = mcpEnabled && this.status?.mcpToken ? this.status.mcpToken : null
+    const mcpReady = Boolean(livePort && liveToken)
+    const mcpUrl = livePort ? `http://127.0.0.1:${livePort}/mcp` : ''
 
-    // When MCP is off, avoid displaying stale backend snippets containing 127.0.0.1:0 or old port
-    const fromBackend = mcpEnabled
-      ? this.snippets.filter((s) => !/127\.0\.0\.1:0\b/.test(s.snippet))
-      : this.snippets.filter((s) => s.agent.toLowerCase().includes('editor') || s.agent.toLowerCase().includes('codex'))
+    // Never display broken <enable-mcp-for-token> or 127.0.0.1:0 placeholder snippets when MCP is off
+    const fromBackend = mcpReady
+      ? this.snippets.filter((s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet))
+      : this.snippets.filter(
+          (s) =>
+            (s.agent.toLowerCase().includes('editor') || s.agent.toLowerCase().includes('codex')) &&
+            !/127\.0\.0\.1/i.test(s.snippet) &&
+            !/<enable-mcp/i.test(s.snippet)
+        )
 
     const hasAgent = (needle: string) => fromBackend.some((s) => s.agent.toLowerCase().includes(needle))
 
-    if (!hasAgent('claude')) {
-      fromBackend.unshift({
-        agent: 'Claude Code',
-        label: 'Native IDE Bridge (Automatic)',
-        snippet:
-          '# Connected automatically inside byndery terminals via CLAUDE_CODE_SSE_PORT.\n' +
-          (mcpEnabled
-            ? `# Optional MCP registration:\nclaude mcp add --transport http byndery ${mcpUrl} --header "Authorization: Bearer ${token}"`
-            : '# Enable the local MCP server above to generate an HTTP MCP registration command.')
-      })
+    if (mcpReady) {
+      if (!hasAgent('claude')) {
+        fromBackend.unshift({
+          agent: 'Claude Code',
+          label: 'HTTP MCP Registration',
+          snippet: `claude mcp add --transport http byndery ${mcpUrl} --header "Authorization: Bearer ${liveToken}"`
+        })
+      }
+      if (!hasAgent('gemini') && !hasAgent('antigravity')) {
+        fromBackend.push({
+          agent: 'Gemini / Antigravity',
+          label: 'MCP JSON Config',
+          configPath: '~/.gemini/settings.json',
+          snippet: JSON.stringify(
+            {
+              mcpServers: {
+                byndery: {
+                  httpUrl: mcpUrl,
+                  headers: { Authorization: `Bearer ${liveToken}` }
+                }
+              }
+            },
+            null,
+            2
+          )
+        })
+      }
+      if (!hasAgent('cursor')) {
+        fromBackend.push({
+          agent: 'Cursor',
+          label: 'MCP Config',
+          configPath: '.cursor/mcp.json',
+          snippet: JSON.stringify(
+            {
+              mcpServers: {
+                byndery: {
+                  url: mcpUrl,
+                  headers: { Authorization: `Bearer ${liveToken}` }
+                }
+              }
+            },
+            null,
+            2
+          )
+        })
+      }
     }
+
     if (!hasAgent('codex')) {
       fromBackend.push({
         agent: 'Codex CLI',
@@ -673,58 +719,14 @@ export class IntegrationsPage {
         snippet: 'codex mcp add byndery -- byndery-cli mcp'
       })
     }
-    if (!hasAgent('gemini') && !hasAgent('antigravity')) {
-      fromBackend.push({
-        agent: 'Gemini / Antigravity',
-        label: 'MCP JSON Config',
-        configPath: '~/.gemini/settings.json',
-        snippet: mcpEnabled
-          ? JSON.stringify(
-              {
-                mcpServers: {
-                  byndery: {
-                    httpUrl: mcpUrl,
-                    headers: { Authorization: `Bearer ${token}` }
-                  }
-                }
-              },
-              null,
-              2
-            )
-          : '// Enable the local MCP server above to populate the live loopback URL and session bearer token.'
-      })
-    }
-    if (!hasAgent('cursor')) {
-      fromBackend.push({
-        agent: 'Cursor',
-        label: 'MCP Config',
-        configPath: '.cursor/mcp.json',
-        snippet: mcpEnabled
-          ? JSON.stringify(
-              {
-                mcpServers: {
-                  byndery: {
-                    url: mcpUrl,
-                    headers: { Authorization: `Bearer ${token}` }
-                  }
-                }
-              },
-              null,
-              2
-            )
-          : '// Enable the local MCP server above to populate the live loopback URL and session bearer token.'
-      })
-    }
     if (!hasAgent('editor')) {
       fromBackend.push({
         agent: '$EDITOR --wait',
         label: 'Git & Shell Blocking Editor',
-        snippet:
-          'export EDITOR="byndery-cli --wait"\n' +
-          'export VISUAL="byndery-cli --wait"\n' +
-          '# Use in git commits, rebase, and CLI prompts'
+        snippet: 'export EDITOR="byndery-cli --wait"\nexport VISUAL="byndery-cli --wait"'
       })
     }
+
     return fromBackend
   }
 
@@ -764,7 +766,7 @@ export class IntegrationsPage {
           label.textContent = 'Copy'
         }, 1600)
       }
-      showToast(`Copied ${cur.agent} setup snippet.`, 'success')
+      showToast(`Copied ${cur.agent} snippet.`, 'success')
     })
 
     metaRow.append(left, copyBtn)

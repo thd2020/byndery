@@ -1,5 +1,5 @@
 import { allSchemes, contrastRatio, resolveSchemePalette, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
-import type { Profile, Settings, SettingsState, TerminalSettings } from '../../../shared/settings'
+import type { MarkdownViewMode, Profile, Settings, SettingsState, TerminalSettings } from '../../../shared/settings'
 import { api, h } from '../bridge'
 import { shellIconFor, svgIcon, type IconName } from '../icons'
 import { hexWithAlpha, isDark } from '../theme'
@@ -16,6 +16,12 @@ export interface PreviewContext {
 }
 
 const GENERIC_FONTS = new Set(['monospace', 'ui-monospace', 'sans-serif', 'serif', 'system-ui', 'cursive', 'fantasy'])
+
+const MARKDOWN_VIEW_LABELS: Record<MarkdownViewMode, string> = {
+  visual: 'Visual',
+  split: 'Split',
+  source: 'Source'
+}
 
 /** Formats a single font name or comma-separated CSS font stack safely. */
 export function formatFontStackCss(raw: string, fallbacks: string[] = []): string {
@@ -55,8 +61,8 @@ export function profileIconName(icon?: string, shellKind?: string): IconName {
 
 /**
  * Sticky right-hand Live Terminal & Markdown Specimen preview panel.
- * Updates DOM properties and CSS custom properties directly inside a single
- * requestAnimationFrame so dragging sliders and color pickers stays at 60fps.
+ * Updates DOM properties and CSS custom properties inside a single
+ * requestAnimationFrame so dragging sliders and color pickers stays smooth.
  */
 export class SettingsPreview {
   readonly el = h('aside', 'st-preview')
@@ -91,11 +97,16 @@ export class SettingsPreview {
   private termAnsiChips: HTMLElement[] = []
   private termMeta = h('div', 'st-prev-meta')
 
-  // Markdown specimen elements
+  // Markdown specimen elements (Visual, Split, and Source views)
   private mdStage = h('div', 'st-prev-stage')
   private mdCard = h('div', 'st-prev-md-card')
   private mdModeBadge = h('span', 'st-prev-md-badge')
   private mdMeasureBadge = h('span', 'st-prev-md-badge')
+  private mdBody = h('div', 'st-prev-md-body')
+  private mdSourcePane = h('div', 'st-prev-md-source')
+  private mdSourceNums = h('div', 'st-prev-md-linenums')
+  private mdSourceCode = h('div', 'st-prev-md-srctext')
+  private mdVisualPane = h('div', 'st-prev-md-visual')
   private mdArticle = h('div', 'st-prev-md-article')
   private mdLeadPara!: HTMLElement
   private mdCodeBlock = h('pre', 'st-prev-md-code')
@@ -177,29 +188,69 @@ export class SettingsPreview {
     const bar = h('div', 'st-prev-md-bar')
     bar.append(h('span', 'st-prev-md-file', 'README.md'), this.mdModeBadge, this.mdMeasureBadge)
 
+    // Raw Markdown Source pane (used in both 'source' and 'split' views)
+    const srcLines: HTMLElement[] = [
+      this.makeSourceLine([h('span', 'st-md-tok-h', '# Workspace Notes')]),
+      this.makeSourceLine([]),
+      this.makeSourceLine([
+        document.createTextNode('Keep '),
+        h('span', 'st-md-tok-b', '**prompts**'),
+        document.createTextNode(', notes, and '),
+        h('span', 'st-md-tok-c', '`PATH`'),
+        document.createTextNode(' tidy.')
+      ]),
+      this.makeSourceLine([]),
+      this.makeSourceLine([h('span', 'st-md-tok-q', '> [!TIP]')]),
+      this.makeSourceLine([h('span', 'st-md-tok-q', '> Press Ctrl+L to mention lines.')]),
+      this.makeSourceLine([]),
+      this.makeSourceLine([h('span', 'st-md-tok-f', '```ts')]),
+      this.makeSourceLine([document.createTextNode('const fn = (a, b) => a !== b')]),
+      this.makeSourceLine([document.createTextNode('export const ready = true')]),
+      this.makeSourceLine([h('span', 'st-md-tok-f', '```')])
+    ]
+    this.mdSourceNums.textContent = srcLines.map((_, idx) => String(idx + 1)).join('\n')
+    this.mdSourceCode.append(...srcLines)
+    this.mdSourcePane.append(this.mdSourceNums, this.mdSourceCode)
+
+    // Rendered WYSIWYG Visual pane (used in both 'visual' and 'split' views)
     const h1 = h('div', 'st-prev-md-h1', 'Workspace Notes')
     this.mdLeadPara = h('p', 'st-prev-md-p')
     this.mdLeadPara.append(
-      document.createTextNode('One shell per window keeps paths, '),
+      document.createTextNode('Keep '),
       h('strong', '', 'prompts'),
-      document.createTextNode(', and '),
+      document.createTextNode(', notes, and '),
       h('code', 'st-prev-md-inline', 'PATH'),
-      document.createTextNode(' predictable.')
+      document.createTextNode(' tidy.')
     )
 
     const callout = h('div', 'st-prev-md-callout')
     callout.append(
       h('div', 'st-prev-md-callout-title', 'TIP'),
-      h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to send lines to your agent.')
+      h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to mention lines.')
     )
 
-    this.mdCodeNums.textContent = '1\n2\n3'
-    this.mdCodeText.textContent = 'const fn = (a, b) => a !== b\nexport const ready = true\nreturn fn(1, 2)'
+    this.mdCodeNums.textContent = '1\n2'
+    this.mdCodeText.textContent = 'const fn = (a, b) => a !== b\nexport const ready = true'
     this.mdCodeBlock.append(this.mdCodeNums, this.mdCodeText)
 
     this.mdArticle.append(h1, this.mdLeadPara, callout, this.mdCodeBlock)
-    this.mdCard.append(bar, this.mdArticle)
+    this.mdVisualPane.append(this.mdArticle)
+
+    this.mdBody.append(this.mdSourcePane, this.mdVisualPane)
+    this.mdCard.append(bar, this.mdBody)
     this.mdStage.append(this.mdCard, this.mdMeta)
+  }
+
+  private makeSourceLine(nodes: (Node | string)[]): HTMLElement {
+    const line = h('div', 'st-prev-md-srcline')
+    if (nodes.length === 0) {
+      line.textContent = '\u00a0'
+    } else {
+      for (const n of nodes) {
+        line.append(typeof n === 'string' ? document.createTextNode(n) : n)
+      }
+    }
+    return line
   }
 
   setVisible(visible: boolean): void {
@@ -265,8 +316,9 @@ export class SettingsPreview {
     const schemeObj = previewScheme ?? allSchemes(eff.schemes).find((s) => s.id === effectiveSchemeId)
     const schemeLabel = schemeObj?.name || effectiveSchemeId
     const profLabel = profile ? profile.name : 'Profile Defaults'
+    const viewLabel = MARKDOWN_VIEW_LABELS[eff.editor.defaultMarkdownView] ?? eff.editor.defaultMarkdownView
     this.contextPill.textContent =
-      this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${eff.editor.defaultMarkdownView}`
+      this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${viewLabel}`
 
     this.renderTerminal(eff, profile, termCfg, palette)
     this.renderMarkdown(eff, dark)
@@ -285,7 +337,7 @@ export class SettingsPreview {
     this.termTabIconSlot.replaceChildren(svgIcon(profileIconName(profile?.icon, profile?.shellKind ?? 'zsh'), 'st-ic-xs'))
     this.termTabTitle.textContent = profile?.name ?? 'Terminal'
 
-    // Background transparency + material visual hint
+    // Background transparency + material hint (surface only, text stays 100% opaque)
     const bgAlpha = win.material !== 'solid' ? Math.min(win.opacity, 0.84) : win.opacity
     this.termViewport.style.background = translucent ? hexWithAlpha(p.background, bgAlpha) : p.background
     this.termViewport.style.color = p.foreground
@@ -310,8 +362,8 @@ export class SettingsPreview {
 
     // Typography CSS variables
     const fontStack = formatFontStackCss(cfg.fontFamily, cfg.fallbackFonts ?? [])
-    const previewSize = Math.max(10, Math.min(18, cfg.fontSize * 0.92))
-    const pad = Math.max(6, Math.min(20, Math.round(cfg.padding * 0.85)))
+    const previewSize = Math.max(10.5, Math.min(18, cfg.fontSize * 0.94))
+    const pad = Math.max(8, Math.min(20, Math.round(cfg.padding * 0.85)))
     this.termSurface.style.fontFamily = fontStack || 'var(--font-mono)'
     this.termSurface.style.fontSize = `${previewSize.toFixed(1)}px`
     this.termSurface.style.lineHeight = String(cfg.lineHeight)
@@ -321,7 +373,7 @@ export class SettingsPreview {
     this.termSurface.style.fontVariantLigatures = cfg.ligatures ? 'normal' : 'none'
     this.termSurface.style.setProperty('--bold-weight', String(cfg.fontWeightBold))
 
-    // Prompt style sample (distinct visual feedback for all 5 modes)
+    // Prompt line sample
     this.termPrompt.replaceChildren()
     if (cfg.promptStyle === 'rainbow') {
       const seg1 = h('span', 'st-prev-pill', ' ~/byndery ')
@@ -422,8 +474,8 @@ export class SettingsPreview {
     // Unfocused pane dim preview strip
     if (cfg.unfocusedPaneDim > 0.01) {
       this.termSplitDim.hidden = false
-      this.termSplitDim.style.opacity = String(Math.max(0.25, 1 - cfg.unfocusedPaneDim))
-      this.termSplitDim.style.borderTopColor = hexWithAlpha(p.foreground, 0.14)
+      this.termSplitDim.style.opacity = String(Math.max(0.45, 1 - cfg.unfocusedPaneDim))
+      this.termSplitDim.style.borderTopColor = hexWithAlpha(p.foreground, 0.16)
       this.termSplitDim.textContent = `Inactive split (${Math.round(cfg.unfocusedPaneDim * 100)}% dimmed)`
     } else {
       this.termSplitDim.hidden = true
@@ -457,12 +509,30 @@ export class SettingsPreview {
 
   private renderMarkdown(eff: Settings, dark: boolean): void {
     const ed = eff.editor
+    const view: MarkdownViewMode =
+      ed.defaultMarkdownView === 'split' || ed.defaultMarkdownView === 'source' ? ed.defaultMarkdownView : 'visual'
     const accent = eff.general.accentColor || '#2bb68b'
     this.mdCard.style.setProperty('--accent', accent)
     this.mdCard.style.setProperty('--accent-soft', hexWithAlpha(accent, dark ? 0.16 : 0.12))
-    this.mdModeBadge.textContent = ed.defaultMarkdownView.toUpperCase()
+    this.mdModeBadge.textContent = MARKDOWN_VIEW_LABELS[view].toUpperCase()
     this.mdMeasureBadge.textContent = ed.proseMaxWidth > 0 ? `${ed.proseMaxWidth}px` : 'Full'
+    this.mdMeasureBadge.hidden = view === 'source'
 
+    // Switch live preview layout between Visual, Split (2-column), and Source
+    this.mdBody.dataset.view = view
+    this.mdSourcePane.hidden = view === 'visual'
+    this.mdVisualPane.hidden = view === 'source'
+
+    // Source pane typography & editor options
+    const codeStack = formatFontStackCss(ed.fontFamily) || 'var(--font-mono)'
+    const srcScale = view === 'split' ? 0.72 : 0.84
+    const srcSize = Math.max(9.5, Math.min(13.5, ed.fontSize * srcScale))
+    this.mdSourcePane.style.fontFamily = codeStack
+    this.mdSourcePane.style.fontSize = `${srcSize.toFixed(1)}px`
+    this.mdSourceCode.style.whiteSpace = ed.wordWrap ? 'pre-wrap' : 'pre'
+    this.mdSourceNums.hidden = !ed.lineNumbers
+
+    // Visual prose typography & reading options
     let proseFallback = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
     if (ed.proseFont === 'sans') proseFallback = 'var(--font-ui)'
     else if (ed.proseFont === 'mono') proseFallback = 'var(--font-mono)'
@@ -470,24 +540,28 @@ export class SettingsPreview {
       ? `${formatFontStackCss(ed.proseFontFamily)}, ${proseFallback}`
       : proseFallback
 
-    const scaledSize = Math.max(11, Math.min(17, ed.proseFontSize * 0.82))
+    const proseScale = view === 'split' ? 0.68 : 0.84
+    const scaledSize = Math.max(10, Math.min(17, ed.proseFontSize * proseScale))
     this.mdArticle.style.fontFamily = proseStack
     this.mdArticle.style.fontSize = `${scaledSize.toFixed(1)}px`
     this.mdArticle.style.lineHeight = String(ed.proseLineHeight)
 
     const measurePct =
-      ed.proseMaxWidth === 0 ? 100 : Math.max(72, Math.min(100, Math.round((ed.proseMaxWidth / 1040) * 100)))
+      view === 'split' || ed.proseMaxWidth === 0
+        ? 100
+        : Math.max(72, Math.min(100, Math.round((ed.proseMaxWidth / 1040) * 100)))
     this.mdArticle.style.maxWidth = `${measurePct}%`
     this.mdLeadPara.style.opacity = ed.markdownFocus ? '0.45' : '1'
 
     this.mdCodeBlock.classList.toggle('force-dark', ed.markdownAlwaysDarkCode && !dark)
-    this.mdCodeBlock.style.fontFamily = formatFontStackCss(ed.fontFamily) || 'var(--font-mono)'
-    this.mdCodeBlock.style.fontSize = `${Math.max(10, Math.min(14, ed.fontSize * 0.84)).toFixed(1)}px`
+    this.mdCodeBlock.style.fontFamily = codeStack
+    this.mdCodeBlock.style.fontSize = `${Math.max(9.5, Math.min(13.5, ed.fontSize * (view === 'split' ? 0.7 : 0.84))).toFixed(1)}px`
     this.mdCodeText.style.whiteSpace = ed.wordWrap ? 'pre-wrap' : 'pre'
     this.mdCodeNums.hidden = !ed.lineNumbers
 
     this.mdMeta.replaceChildren(
-      h('span', 'st-prev-stat', `Prose ${ed.proseFontSize}px / ${ed.proseLineHeight.toFixed(2)}`),
+      h('span', 'st-prev-stat', `${MARKDOWN_VIEW_LABELS[view]} view`),
+      h('span', 'st-prev-stat', `Prose ${ed.proseFontSize}px`),
       h('span', 'st-prev-stat', `Code ${ed.fontSize}px · Tab ${ed.tabSize}`)
     )
   }

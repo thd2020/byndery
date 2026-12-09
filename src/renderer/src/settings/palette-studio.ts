@@ -67,9 +67,8 @@ const FILTER_DEFS: [AppearanceFilter, string][] = [
 const RGBA_RE = /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i
 
 /**
- * Color Scheme Studio: 25+ scheme visual gallery, appearance filter, live WCAG
- * contrast diagnostics, full 16+5 color editor, custom scheme management, and
- * Windows Terminal / iTerm2 / Ghostty import & export.
+ * Color Schemes: built-in and custom terminal palette gallery, WCAG contrast
+ * checks, 16+5 color editor, and Windows Terminal / iTerm2 / Ghostty import & export.
  */
 export class PaletteStudio {
   readonly el = h('div', 'st-palette-studio')
@@ -98,7 +97,7 @@ export class PaletteStudio {
     this.build()
   }
 
-  /** Closes the paste theme drawer if open (used by Settings Studio Escape handling). */
+  /** Closes the paste theme drawer if open (used by Settings Escape handling). */
   closeOpenDrawer(): boolean {
     if (!this.pasteOpen) return false
     this.pasteOpen = false
@@ -121,7 +120,7 @@ export class PaletteStudio {
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
       h('h2', 'st-page-title', 'Color Schemes'),
-      h('p', 'st-page-sub', 'Browse built-in palettes, check WCAG contrast, or import Windows Terminal, iTerm2, and Ghostty themes.')
+      h('p', 'st-page-sub', 'Built-in and custom terminal palettes with WCAG contrast checks.')
     )
 
     const actions = h('div', 'st-head-actions')
@@ -148,7 +147,7 @@ export class PaletteStudio {
     if (api.platform === 'win32') {
       const wtBtn = h('button', 'st-btn')
       wtBtn.type = 'button'
-      wtBtn.append(svgIcon('terminal', 'st-ic-sm'), h('span', '', 'From Windows Terminal'))
+      wtBtn.append(svgIcon('terminal', 'st-ic-sm'), h('span', '', 'Windows Terminal'))
       wtBtn.addEventListener('click', () => void this.cb.onImportWindowsTerminal())
       actions.append(wtBtn)
     }
@@ -186,7 +185,7 @@ export class PaletteStudio {
     }
 
     const targetWrap = h('label', 'st-target-wrap')
-    targetWrap.append(h('span', 'st-target-label', 'Apply to'))
+    targetWrap.append(h('span', 'st-target-label', 'Target'))
     this.targetSelect = h('select', 'st-select st-select-compact')
     this.targetSelect.addEventListener('change', () => {
       this.targetProfileId = this.targetSelect.value
@@ -581,12 +580,12 @@ export class PaletteStudio {
 
     const actionRow = h('div', 'st-insp-actions')
     const isApplied = this.getAppliedSchemeId() === scheme.id
-    const applyBtn = h('button', `st-btn ${isApplied ? '' : 'st-btn-primary'}`, isApplied ? 'Applied' : 'Use Scheme')
+    const applyBtn = h('button', `st-btn ${isApplied ? '' : 'st-btn-primary'}`, isApplied ? 'Applied' : 'Apply')
     applyBtn.type = 'button'
     applyBtn.disabled = isApplied
     applyBtn.addEventListener('click', () => this.applyScheme(this.inspectorScheme?.id ?? scheme.id))
 
-    const dupBtn = h('button', 'st-btn', scheme.builtIn ? 'Duplicate & Edit' : 'Duplicate')
+    const dupBtn = h('button', 'st-btn', 'Duplicate')
     dupBtn.type = 'button'
     dupBtn.addEventListener('click', () => this.duplicateScheme(this.inspectorScheme ?? scheme))
 
@@ -703,9 +702,11 @@ export class PaletteStudio {
     diag.replaceChildren()
     const fgRatio = contrastRatio(activePalette.foreground, activePalette.background)
     const curRatio = contrastRatio(activePalette.cursor, activePalette.background)
+    const lightBg = isLightHex(activePalette.background)
     const lowAnsi = ANSI_KEYS.filter((k) => {
       const r = contrastRatio(activePalette[k], activePalette.background)
-      return r != null && r < 3.0 && k !== 'black' && k !== 'white'
+      if (r == null || r >= 3.0) return false
+      return lightBg ? true : k !== 'black'
     })
 
     const diagItems = h('div', 'st-wcag-items')
@@ -730,7 +731,7 @@ export class PaletteStudio {
     diag.append(diagItems)
 
     if (scheme.builtIn) {
-      diag.append(h('span', 'st-wcag-note', 'Editing any swatch forks a custom copy automatically.'))
+      diag.append(h('span', 'st-wcag-note', 'Editing a built-in swatch creates a custom copy.'))
     }
   }
 
