@@ -1,108 +1,162 @@
 // Cohesive Lucide-style crisp inline SVG icon library for byndery.
-// All icons draw on a 16x16 grid with 1.4px rounded strokes so chrome, tree,
-// terminal, settings, and Markdown editor stay visually unified.
+// All icons draw on a 24x24 grid with 1.75px rounded strokes and distinct
+// silhouettes so chrome, tree, terminal, settings, and Markdown stay crisp at 16–18px.
 
 export const SVG_ICONS = {
-  // Chrome & layout
-  folder: '<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h2.9l1.3 1.5h5.4A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8Z"/>',
-  folderOpen: '<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h2.9l1.3 1.5h5.1a1.2 1.2 0 0 1 1.1.8l-.9 6.3a1.2 1.2 0 0 1-1.2 1.1H3.2A1.2 1.2 0 0 1 2 11.5Z"/><path d="M2 6.8h12"/>',
-  folderPlus: '<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h2.9l1.3 1.5h5.4A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8Z"/><path d="M8 7v3.6M6.2 8.8h3.6"/>',
-  folderUp: '<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h2.9l1.3 1.5h5.4A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8Z"/><path d="M8 10.8V7m-1.8 1.7L8 7l1.8 1.7"/>',
-  file: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9 2.5v3.5h3.5"/>',
-  filePlus: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9 2.5v3.5h3.5M8 8.2v3.6M6.2 10h3.6"/>',
-  fileCode: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M6.4 8.5 5 10l1.4 1.5m3.2-3L11 10l-1.4 1.5"/>',
-  fileMd: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M5.2 11.2V8.2l1.6 1.8 1.6-1.8v3m2.2-1.2v-1.8m-1 1 1 1 1-1"/>',
-  fileJson: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M6.2 8.2c-.6 0-.8.3-.8.8v.6c0 .4-.4.6-.7.6.3 0 .7.2.7.6v.6c0 .5.2.8.8.8m3.6-4c.6 0 .8.3.8.8v.6c0 .4.4.6.7.6-.3 0-.7.2-.7.6v.6c0 .5-.2.8-.8.8"/>',
-  fileImage: '<rect x="2.5" y="3" width="11" height="10" rx="1.4"/><circle cx="5.8" cy="6.2" r="1"/><path d="m13.5 10.2-3-3-4.8 4.8"/>',
-  fileConfig: '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><circle cx="8" cy="10" r="1.6"/>',
+  // Files & folders
+  folder:
+    '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
+  folderOpen:
+    '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+  folderPlus:
+    '<path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  folderUp:
+    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6m-2.5-3.5L12 10l2.5 2.5"/>',
+  file:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  filePlus:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M9 15h6M12 12v6"/>',
+  fileCode:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 12.5 8 15l2 2.5M14 12.5l2 2.5-2 2.5"/>',
+  fileMd:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M7.5 17.5v-5l2.25 2.5 2.25-2.5v5m4-4.5v4.5m-1.75-1.75L16 17.5l1.75-1.75"/>',
+  fileJson:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1"/>',
+  fileImage:
+    '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+  fileConfig:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><circle cx="12" cy="15" r="2.2"/>',
 
-  // Shells & terminal
-  terminal: '<rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="m5 6.8 2.4 2L5 10.8m3.5 0h2.8"/>',
-  shellZsh: '<rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="m4.8 6.5 2.4 1.8-2.4 1.8m3.5-.3h3"/>',
-  shellPwsh: '<rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="m5.4 6.2 2.6 2-2.6 2m2.8 0h2.4"/>',
-  shellCmd: '<rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="M4.8 6.5v3m0-3h1.6m1.8 3h3"/>',
-  shellWsl: '<circle cx="8" cy="8" r="5.5"/><path d="M2.8 8h10.4M8 2.5c1.8 1.6 2.5 3.6 2.5 5.5S9.8 11.9 8 13.5C6.2 11.9 5.5 9.9 5.5 8S6.2 4.1 8 2.5Z"/>',
-  splitH: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M8 3v10"/>',
-  splitV: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M2 8h12"/>',
-  zoom: '<path d="M3 6V3h3m4 0h3v3m0 4v3h-3m-4 0H3v-3"/>',
-  bell: '<path d="M8 2.2a3.5 3.5 0 0 0-3.5 3.5c0 3-1.2 4.1-1.5 4.5h10c-.3-.4-1.5-1.5-1.5-4.5A3.5 3.5 0 0 0 8 2.2Z"/><path d="M6.7 12.2a1.4 1.4 0 0 0 2.6 0"/>',
+  // Shells & terminal — distinct silhouettes per shell family (zero generic box clones)
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+  shellZsh:
+    '<line x1="10.5" y1="5.5" x2="4.5" y2="18.5"/><circle cx="5.2" cy="7.2" r="1.4"/><circle cx="9.8" cy="16.8" r="1.4"/><line x1="14" y1="18" x2="20.5" y2="18"/>',
+  shellPwsh:
+    '<path d="M6.2 4.5h13.6a1.4 1.4 0 0 1 1.37 1.72l-2.3 11.6a1.4 1.4 0 0 1-1.37 1.18H3.9a1.4 1.4 0 0 1-1.37-1.72l2.3-11.6A1.4 1.4 0 0 1 6.2 4.5Z"/><polyline points="8.2 9.5 11.5 12 7.6 14.5"/><line x1="12.2" y1="15.2" x2="15.8" y2="15.2"/>',
+  shellCmd:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="8.5" x2="21" y2="8.5"/><polyline points="7 12.2 10 14.6 7 17"/><line x1="12" y1="17" x2="17" y2="17"/>',
+  shellWsl:
+    '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 4 9 13.5 13.5 0 0 1-4 9 13.5 13.5 0 0 1-4-9 13.5 13.5 0 0 1 4-9Z"/>',
+  splitH:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><polyline points="15 10 17.5 12 15 14"/>',
+  splitV:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/><polyline points="10 15 12 17.5 14 15"/>',
+  zoom: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
 
   // Actions & UI
-  plus: '<path d="M8 3v10M3 8h10"/>',
-  close: '<path d="m4.2 4.2 7.6 7.6m0-7.6-7.6 7.6"/>',
-  chevronRight: '<path d="m6 4 4 4-4 4"/>',
-  chevronDown: '<path d="m4 6 4 4 4-4"/>',
-  chevronUp: '<path d="m4 10 4-4 4 4"/>',
-  arrowUp: '<path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/>',
-  arrowLeft: '<path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/>',
-  arrowRight: '<path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/>',
-  arrowUpRight: '<path d="M5 11 11 5M6 5h5v5"/>',
-  search: '<circle cx="7" cy="7" r="4.3"/><path d="m10.4 10.4 3.1 3.1"/>',
-  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.6m0 8.8V14M2 8h1.6m8.8 0H14m-10.2-4.2 1.1 1.1m6.2 6.2 1.1 1.1m0-8.4-1.1 1.1m-6.2 6.2-1.1 1.1"/>',
-  sync: '<path d="M12.5 6.5A4.7 4.7 0 0 0 4 5.2M3.5 9.5A4.7 4.7 0 0 0 12 10.8"/><path d="M12.8 3.8v2.9H10M3.2 12.2V9.3H6"/>',
-  pin: '<path d="M9.6 2.6 13.4 6.4l-2 2-1.8-.4-2.4 2.4.6 2-1.2 1.2-2.2-2.2-2.2 2.2 2.2-2.2-2.2-2.2 1.2-1.2 2 .6 2.4-2.4-.4-1.8Z"/>',
-  gitBranch: '<circle cx="5" cy="4" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M5 5.5v5m6.5-3a3 3 0 0 1-3 3H5"/>',
-  diff: '<path d="M5 3.5v4M3 5.5h4M3 11.5h4M10 4.5h3M10 8h3M10 11.5h3"/>',
-  check: '<path d="m3.5 8.3 3 3 6-6.6"/>',
-  undo: '<path d="M4 6.5h5.5a3 3 0 1 1 0 6H7"/><path d="M6.2 4 3.5 6.5 6.2 9"/>',
-  copy: '<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5"/>',
-  trash: '<path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8l.6-8.2"/>',
-  download: '<path d="M8 2.5v7.8m-3-2.8 3 3 3-3M3 13h10"/>',
-  refresh: '<path d="M13 8a5 5 0 1 1-1.4-3.5L13 6m0-3v3h-3"/>',
-  sparkle: '<path d="m8 2 1.4 4.1L13.5 7.5 9.4 8.9 8 13l-1.4-4.1L2.5 7.5l4.1-1.4Z"/>',
-  plug: '<path d="M6 2.5v3m4-3v3M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0V5.5ZM8 11.3V14"/>',
-  package: '<path d="m8 2 5 2.6v6.8L8 14l-5-2.6V4.6L8 2Z"/><path d="M3 4.6 8 7.2l5-2.6M8 7.2V14"/>',
-  palette: '<circle cx="8" cy="8" r="5.6"/><circle cx="6" cy="6.2" r=".7" fill="currentColor"/><circle cx="9.6" cy="5.8" r=".7" fill="currentColor"/><circle cx="5.6" cy="9.4" r=".7" fill="currentColor"/><circle cx="10.2" cy="9.2" r="1.1"/>',
-  keyboard: '<rect x="2" y="4" width="12" height="8" rx="1.4"/><path d="M4.5 7h1m2 0h1m2 0h1M5 9.5h6"/>',
-  clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.4"/>',
-  sliders: '<path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="6" cy="4.5" r="1.3" fill="var(--bg)"/><circle cx="10.5" cy="8" r="1.3" fill="var(--bg)"/><circle cx="5.5" cy="11.5" r="1.3" fill="var(--bg)"/>',
-  font: '<path d="M3.5 12.5 7.6 3.5h.8l4.1 9M5 9.5h6"/>',
-  image: '<rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><circle cx="5.7" cy="6.2" r="1"/><path d="m13.5 10.5-3.2-3.2-4.6 4.7"/>',
-  // Layout mode icons
-  layoutWorkspace: '<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M5.5 3v10M10.5 3v10"/>',
-  layoutTerminal: '<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="m5 6.8 2.2 1.8L5 10.4m3.2 0h2.5"/>',
-  layoutReader: '<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M5.5 3v10M7.6 6.2h4.2M7.6 8.5h4.2M7.6 10.8h2.8"/>',
-  layoutCompanion: '<rect x="4" y="2.2" width="8" height="11.6" rx="1.4"/><path d="M4 6h8M6 8.6h4M6 10.8h3"/>',
-  // Editor / Markdown toolbar
-  eye: '<path d="M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4Z"/><circle cx="8" cy="8" r="1.8"/>',
-  code: '<path d="m5.5 5-3 3 3 3m5-6 3 3-3 3M9 3.5l-2 9"/>',
-  columns: '<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M8 3v10"/>',
-  outline: '<path d="M3 4.5h10M5.5 8h7.5M5.5 11.5h7.5M3 8h.8M3 11.5h.8"/>',
-  bold: '<path d="M4.5 3.5h4a2.2 2.2 0 0 1 0 4.4h-4Zm0 4.4h4.5a2.3 2.3 0 0 1 0 4.6H4.5Z"/>',
-  italic: '<path d="M6.5 3.5h4.5M5 12.5h4.5M8.8 3.5 7.2 12.5"/>',
-  strike: '<path d="M3 8h10M10.5 5.2c0-1.1-1-1.8-2.5-1.8s-2.5.7-2.5 1.8c0 2.5 5.2 1.5 5.2 4.6 0 1.3-1.1 2.2-2.7 2.2-1.7 0-2.8-.8-2.8-2"/>',
-  link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l1.8-1.8a2.6 2.6 0 0 0-3.7-3.7l-1 1"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.7 8.6a2.6 2.6 0 0 0 3.7 3.7l1-1"/>',
-  table: '<rect x="2" y="3" width="12" height="10" rx="1.3"/><path d="M2 6.5h12M2 9.8h12M6.2 3v10M10 3v10"/>',
-  quote: '<path d="M3.5 6.5h3v3.2a2 2 0 0 1-2 2M9.5 6.5h3v3.2a2 2 0 0 1-2 2"/>',
-  list: '<path d="M6 4.5h7M6 8h7M6 11.5h7M3 4.5h.6M3 8h.6M3 11.5h.6"/>',
-  checklist: '<path d="m3 4.8 1 1 2-2M8 4.8h5M3 10.8l1 1 2-2M8 10.8h5"/>',
-  math: '<path d="M12.5 3.5h-8l4 4.5-4 4.5h8"/>',
-  diagram: '<rect x="2.2" y="2.5" width="4.4" height="3.2" rx=".8"/><rect x="9.4" y="10.3" width="4.4" height="3.2" rx=".8"/><path d="M6.6 4.1h2.2a1.5 1.5 0 0 1 1.5 1.5v4.7"/>',
-  callout: '<circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.2h.01"/>',
-  grip: '<circle cx="6" cy="4.5" r=".9" fill="currentColor"/><circle cx="10" cy="4.5" r=".9" fill="currentColor"/><circle cx="6" cy="8" r=".9" fill="currentColor"/><circle cx="10" cy="8" r=".9" fill="currentColor"/><circle cx="6" cy="11.5" r=".9" fill="currentColor"/><circle cx="10" cy="11.5" r=".9" fill="currentColor"/>',
-  external: '<path d="M9.5 3H13v3.5M13 3 7.5 8.5M11.5 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h3"/>',
-  externalLink: '<path d="M9.5 3H13v3.5M13 3 7.5 8.5M11.5 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h3"/>',
-  shield: '<path d="M8 1.8 13.2 4v3.8c0 3.2-2.2 5.3-5.2 6.4-3-1.1-5.2-3.2-5.2-6.4V4L8 1.8Z"/>',
-  edit: '<path d="M11.2 2.8a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-3.2.8.8-3.2 7.6-7Z"/><path d="m9.8 4.2 2 2"/>',
-  info: '<circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.2h.01"/>',
-  scissors: '<circle cx="4.5" cy="4.8" r="1.7"/><circle cx="4.5" cy="11.2" r="1.7"/><path d="M13.5 3.5 6 10M6 6l7.5 6.5"/>',
-  clipboard: '<rect x="3.5" y="3.5" width="9" height="10.5" rx="1.4"/><path d="M6 3.5V2.8A1.2 1.2 0 0 1 7.2 1.6h1.6A1.2 1.2 0 0 1 10 2.8v.7H6Z"/>',
-  rotateCcw: '<path d="M3 8a5 5 0 1 0 1.4-3.5L3 6m0-3v3h3"/>',
-  sidebar: '<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M6 3v10"/>',
-  warning: '<path d="M8 2.5 14 13H2L8 2.5Z"/><path d="M8 6.5v3M8 11.2h.01"/>',
-  more: '<circle cx="4" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12" cy="8" r="1" fill="currentColor"/>',
-  export: '<path d="M8 10.5V2.8m-3 2.8 3-3 3 3M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/>',
-  minimize: '<path d="M3.5 8h9"/>',
-  maximize: '<rect x="3.5" y="3.5" width="9" height="9" rx="1"/>',
-  restore: '<path d="M5.5 5.5v-2h7v7h-2"/><rect x="3.5" y="5.5" width="7" height="7" rx="1"/>',
-  windowNew: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6h12M8 8v3.5M6.2 9.8h3.6"/>'
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+  chevronDown: '<polyline points="6 9 12 15 18 9"/>',
+  chevronUp: '<polyline points="18 15 12 9 6 15"/>',
+  collapseAll: '<polyline points="7 4 12 9 17 4"/><polyline points="7 20 12 15 17 20"/>',
+  arrowUp: '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>',
+  arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+  arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+  arrowUpRight: '<line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/>',
+  search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>',
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"/><circle cx="12" cy="12" r="3"/>',
+  sync:
+    '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  pin:
+    '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>',
+  gitBranch:
+    '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  diff: '<path d="M7 4v6M4 7h6M4 17h6M14 6h6M14 12h6M14 18h6"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  copy:
+    '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  trash:
+    '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  download:
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  refresh:
+    '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/>',
+  sparkle:
+    '<path d="m12 3 1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3Z"/>',
+  plug: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  package:
+    '<path d="m16.5 9.4-9-5.19M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  palette:
+    '<circle cx="13.5" cy="6.5" r=".6" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".6" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".6" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".6" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.56-2.5 5.56-5.55C21.97 6.01 17.46 2 12 2Z"/>',
+  keyboard:
+    '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M7 16h10"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
+  sliders:
+    '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--bg)"/><circle cx="16" cy="12" r="2" fill="var(--bg)"/><circle cx="8" cy="18" r="2" fill="var(--bg)"/>',
+  font: '<path d="M5 19 11.4 5h1.2L19 19M7.2 14.5h9.6"/>',
+  image:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>',
+
+  // 3-Mode layout icons — unmistakably distinct silhouettes
+  layoutWorkspace:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8.5" y1="4" x2="8.5" y2="20"/><line x1="15.5" y1="4" x2="15.5" y2="20"/>',
+  layoutTerminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+  layoutReader:
+    '<path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2Z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7Z"/>',
+
+  // Editor & Markdown toolbar
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/>',
+  columns: '<rect x="3" y="4" width="7.5" height="16" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="16" rx="1.5"/>',
+  outline:
+    '<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><line x1="4" y1="12" x2="5" y2="12"/><line x1="4" y1="18" x2="5" y2="18"/>',
+  bold: '<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6Z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6Z"/>',
+  italic: '<line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>',
+  strike:
+    '<path d="M16 4H9a3 3 0 0 0-2.83 4M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>',
+  link:
+    '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  table:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="3" y1="14.5" x2="21" y2="14.5"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/>',
+  quote:
+    '<path d="M5 10h4.5v5a3 3 0 0 1-3 3M14.5 10H19v5a3 3 0 0 1-3 3"/>',
+  list:
+    '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+  checklist:
+    '<polyline points="3 7 5 9 8.5 5.5"/><line x1="12" y1="7" x2="21" y2="7"/><polyline points="3 16 5 18 8.5 14.5"/><line x1="12" y1="16" x2="21" y2="16"/>',
+  math: '<path d="M18 5H6l6 7-6 7h12"/>',
+  diagram:
+    '<rect x="3" y="3.5" width="7" height="5" rx="1.2"/><rect x="14" y="15.5" width="7" height="5" rx="1.2"/><path d="M10 6h3.5A2.5 2.5 0 0 1 16 8.5v7"/>',
+  callout: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+  grip:
+    '<circle cx="9" cy="6" r="1.2" fill="currentColor"/><circle cx="15" cy="6" r="1.2" fill="currentColor"/><circle cx="9" cy="12" r="1.2" fill="currentColor"/><circle cx="15" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="18" r="1.2" fill="currentColor"/><circle cx="15" cy="18" r="1.2" fill="currentColor"/>',
+  external:
+    '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  externalLink:
+    '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  shield: '<path d="M12 2.5 20 6v6c0 4.8-3.4 8-8 9.5-4.6-1.5-8-4.7-8-9.5V6l8-3.5Z"/>',
+  edit:
+    '<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+  scissors:
+    '<circle cx="6" cy="7" r="2.8"/><circle cx="6" cy="17" r="2.8"/><line x1="20" y1="4.5" x2="8.2" y2="15"/><line x1="8.2" y1="9" x2="20" y2="19.5"/>',
+  clipboard:
+    '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 3v1H9Z"/>',
+  rotateCcw: '<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><polyline points="3 3 3 8 8 8"/>',
+  sidebar:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="5.5" y1="8.5" x2="6.8" y2="8.5"/><line x1="5.5" y1="12" x2="6.8" y2="12"/><line x1="5.5" y1="15.5" x2="6.8" y2="15.5"/>',
+  warning:
+    '<path d="m12 3 9.5 17H2.5L12 3Z"/><line x1="12" y1="9.5" x2="12" y2="14"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  more:
+    '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
+  export:
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  minimize: '<line x1="5" y1="12" x2="19" y2="12"/>',
+  maximize: '<rect x="5" y="5" width="14" height="14" rx="1.5"/>',
+  restore: '<path d="M8 8V5h11v11h-3"/><rect x="5" y="8" width="11" height="11" rx="1.5"/>',
+  windowNew:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="8.5" x2="21" y2="8.5"/><line x1="12" y1="11.5" x2="12" y2="17.5"/><line x1="9" y1="14.5" x2="15" y2="14.5"/>'
 } as const
 
 export type IconName = keyof typeof SVG_ICONS
 
 export function svgIcon(name: IconName, cls = 'ic'): SVGSVGElement {
   const t = document.createElement('template')
-  t.innerHTML = `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SVG_ICONS[name]}</svg>`
+  t.innerHTML = `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SVG_ICONS[name]}</svg>`
   return t.content.firstElementChild as SVGSVGElement
 }
 
@@ -113,7 +167,37 @@ export function fileIconFor(name: string, isDir: boolean, isOpen = false): IconN
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'fileMd'
   if (ext === 'json' || ext === 'jsonc' || ext === 'toml' || ext === 'yaml' || ext === 'yml') return 'fileJson'
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'avif', 'bmp'].includes(ext)) return 'fileImage'
-  if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'rs', 'py', 'go', 'c', 'cpp', 'h', 'hpp', 'java', 'cs', 'rb', 'php', 'sh', 'zsh', 'bash', 'ps1', 'css', 'scss', 'html', 'sql'].includes(ext)) return 'fileCode'
+  if (
+    [
+      'ts',
+      'tsx',
+      'js',
+      'jsx',
+      'mjs',
+      'cjs',
+      'rs',
+      'py',
+      'go',
+      'c',
+      'cpp',
+      'h',
+      'hpp',
+      'java',
+      'cs',
+      'rb',
+      'php',
+      'sh',
+      'zsh',
+      'bash',
+      'ps1',
+      'css',
+      'scss',
+      'html',
+      'sql'
+    ].includes(ext)
+  ) {
+    return 'fileCode'
+  }
   if (['env', 'ini', 'cfg', 'conf', 'lock'].includes(ext) || lower.startsWith('.')) return 'fileConfig'
   return 'file'
 }

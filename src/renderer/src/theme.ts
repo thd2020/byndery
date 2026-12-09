@@ -6,13 +6,17 @@ import {
   type ColorScheme,
   type TerminalPalette
 } from '../../shared/schemes'
-import type { Profile, Settings } from '../../shared/settings'
+import type { Profile, Settings, WindowMaterial } from '../../shared/settings'
+import { api } from './bridge'
 
 const DEFAULT_DARK_ACCENT = '#2bb68b'
 const DEFAULT_LIGHT_ACCENT = '#1d9470'
 const LIGHT_SURFACE_REF = '#eae6df'
 const DARK_SURFACE_REF = '#232329'
 const TARGET_TEXT_CONTRAST = 4.6
+
+const NATIVE_UI_FONT =
+  "'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Noto Sans SC', system-ui, sans-serif"
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 let themeSetting: 'system' | 'light' | 'dark' = 'system'
@@ -109,6 +113,26 @@ export function onThemeChange(cb: () => void): () => void {
 export const cssVar = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
+/**
+ * Resolves the effective window backdrop material for the current OS.
+ * On Windows 10 (build < 22000), Mica and Tabbed are unsupported by DWM and
+ * degrade cleanly to solid so surfaces never turn washed-out or transparent.
+ */
+export function resolveEffectiveMaterial(
+  material: WindowMaterial,
+  windowsBuild: number | undefined = api.sys.windowsBuild
+): WindowMaterial {
+  if (
+    typeof windowsBuild === 'number' &&
+    windowsBuild > 0 &&
+    windowsBuild < 22000 &&
+    (material === 'mica' || material === 'tabbed')
+  ) {
+    return 'solid'
+  }
+  return material
+}
+
 export function applyDocumentTheme(): void {
   const dark = isDark()
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -124,19 +148,22 @@ export function applyAppAppearance(settings: Settings): void {
 
   const root = document.documentElement
 
-  // UI typography choice (default crisp modern system sans, switchable to serif/mono/custom).
+  // UI chrome font defaults to crisp native system sans; Source Serif 4 stays on Markdown prose.
   const uiMode = settings.general.uiFont
-  let uiFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI', Inter, system-ui, sans-serif"
+  let uiFamily = NATIVE_UI_FONT
   if (uiMode === 'serif') uiFamily = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
   else if (uiMode === 'mono') uiFamily = "'MesloLGS NF', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, monospace"
   else if (uiMode === 'custom' && settings.general.uiFontFamily.trim()) uiFamily = settings.general.uiFontFamily.trim()
   root.style.setProperty('--font-ui', uiFamily)
 
-  // Window chrome density & transparency hooks.
+  // Window chrome density & surface-only translucency hooks (text, icons, menus, dialogs stay opacity: 1).
   root.dataset.density = settings.window.tabBarDensity || 'comfortable'
-  const hasTransparency = settings.window.opacity < 0.99 || settings.window.material !== 'solid'
+  const effectiveMaterial = resolveEffectiveMaterial(settings.window.material)
+  const clampedOpacity = Math.max(0.4, Math.min(1, settings.window.opacity))
+  const hasTransparency = effectiveMaterial !== 'solid' || clampedOpacity < 0.99
+  root.dataset.material = effectiveMaterial
   root.dataset.translucent = hasTransparency ? '1' : '0'
-  root.style.setProperty('--win-opacity', String(Math.max(0.4, Math.min(1, settings.window.opacity))))
+  root.style.setProperty('--win-opacity', String(clampedOpacity))
 
   if (prevDark !== isDark()) emit()
 }

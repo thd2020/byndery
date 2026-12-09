@@ -1,0 +1,216 @@
+// Crisp, instant, accessible custom confirmation dialog for byndery.
+// Replaces blocking native Win32 MessageBox dialogs so confirmations paint in 0ms,
+// match the active Light/Dark theme, support full keyboard navigation & focus
+// trapping, and allow selecting/copying detail text.
+
+import { h } from './bridge'
+import { svgIcon } from './icons'
+
+interface PendingConfirm {
+  message: string
+  detail: string
+  buttons: string[]
+  resolve: (index: number) => void
+}
+
+const DESTRUCTIVE_RE =
+  /\b(delete|remove|uninstall|revert|discard|trash|close anyway|overwrite|reset|clear|erase|destroy|don't save)\b/i
+const CANCEL_RE = /^(cancel|close|keep|no|dismiss)$/i
+
+const queue: PendingConfirm[] = []
+let active = false
+
+function isDestructiveLabel(label: string): boolean {
+  const s = label.trim()
+  if (!s || CANCEL_RE.test(s)) return false
+  return DESTRUCTIVE_RE.test(s)
+}
+
+function findCancelIndex(buttons: string[]): number {
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    if (CANCEL_RE.test(buttons[i].trim())) return i
+  }
+  return buttons.length - 1
+}
+
+function pumpQueue(): void {
+  if (active || queue.length === 0) return
+  active = true
+  const req = queue.shift()!
+  mountDialog(req)
+}
+
+function mountDialog(req: PendingConfirm): void {
+  const buttons = req.buttons.length > 0 ? req.buttons : ['OK', 'Cancel']
+  const cancelIdx = findCancelIndex(buttons)
+  const primaryDanger = isDestructiveLabel(buttons[0])
+  const restoreFocusEl = document.activeElement as HTMLElement | null
+
+  const titleId = `byndery-modal-title-${Date.now().toString(36)}`
+  const detailId = `byndery-modal-detail-${Date.now().toString(36)}`
+
+  const backdrop = h('div', 'modal-dialog-backdrop')
+  backdrop.dataset.ownKeys = ''
+
+  const dialog = h('div', 'modal-dialog')
+  dialog.setAttribute('role', 'alertdialog')
+  dialog.setAttribute('aria-modal', 'true')
+  dialog.setAttribute('aria-labelledby', titleId)
+  if (req.detail) dialog.setAttribute('aria-describedby', detailId)
+  dialog.dataset.ownKeys = ''
+  dialog.tabIndex = -1
+
+  const header = h('div', 'modal-dialog-head')
+  const iconWrap = h('span', `modal-dialog-ic-wrap${primaryDanger ? ' danger' : ''}`)
+  iconWrap.append(svgIcon(primaryDanger ? 'warning' : 'info', 'modal-dialog-ic'))
+
+  const textCol = h('div', 'modal-dialog-body')
+  const titleEl = h('h2', 'modal-dialog-title', req.message)
+  titleEl.id = titleId
+  textCol.append(titleEl)
+
+  if (req.detail) {
+    const detailEl = h('p', 'modal-dialog-detail', req.detail)
+    detailEl.id = detailId
+    textCol.append(detailEl)
+  }
+
+  header.append(iconWrap, textCol)
+
+  const footer = h('div', 'modal-dialog-foot')
+  const btnEls: HTMLButtonElement[] = []
+
+  // Render buttons cleanly in visual order: Cancel / secondary on left, primary action on right
+  // (familiar Windows/Linux/macOS desktop confirmation order) while preserving original `buttons` indices.
+  const orderedIndices: number[] = []
+  for (let i = buttons.length - 1; i >= 1; i--) orderedIndices.push(i)
+  orderedIndices.push(0)
+
+  let closed = false
+
+  const close = (choice: number): void => {
+    if (closed) return
+    closed = true
+    window.removeEventListener('keydown', onKeyDown, true)
+    backdrop.remove()
+    if (restoreFocusEl && document.contains(restoreFocusEl)) {
+      restoreFocusEl.focus({ preventScroll: true })
+    }
+    active = false
+    req.resolve(choice)
+    pumpQueue()
+  }
+
+  for (const idx of orderedIndices) {
+    const label = buttons[idx]
+    const isPrimary = idx === 0
+    const isDanger = isDestructiveLabel(label)
+    const cls = ['modal-btn']
+    if (isPrimary && isDanger) cls.push('modal-btn-danger')
+    else if (isPrimary) cls.push('modal-btn-primary')
+    else if (isDanger) cls.push('modal-btn-danger-ghost')
+
+    const btn = h('button', cls.join(' '), label)
+    btn.type = 'button'
+    btn.dataset.choice = String(idx)
+    btn.addEventListener('click', () => close(idx))
+    btnEls.push(btn)
+    footer.append(btn)
+  }
+
+  const primaryBtn = btnEls[btnEls.length - 1] ?? null
+
+  dialog.append(header, footer)
+  backdrop.append(dialog)
+
+  // Clicking the dimmed backdrop cancels without leaking click behind the modal.
+  backdrop.addEventListener('mousedown', (e) => {
+    if (e.target === backdrop) {
+      e.preventDefault()
+      e.stopPropagation()
+      close(cancelIdx)
+    }
+  })
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (closed) return
+
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close(cancelIdx)
+      return
+    }
+
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      const focusedBtn = btnEls.find((b) => b === document.activeElement)
+      if (focusedBtn?.dataset.choice != null) {
+        close(Number(focusedBtn.dataset.choice))
+      } else {
+        close(0)
+      }
+      return
+    }
+
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!btnEls.length) return
+      const curIdx = btnEls.indexOf(document.activeElement as HTMLButtonElement)
+      const nextIdx =
+        curIdx < 0
+          ? e.shiftKey
+            ? btnEls.length - 1
+            : 0
+          : (curIdx + (e.shiftKey ? -1 : 1) + btnEls.length) % btnEls.length
+      btnEls[nextIdx].focus()
+      return
+    }
+
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      if (!btnEls.length) return
+      e.preventDefault()
+      e.stopPropagation()
+      const dir = e.key === 'ArrowRight' ? 1 : -1
+      const curIdx = btnEls.indexOf(document.activeElement as HTMLButtonElement)
+      const nextIdx = curIdx < 0 ? btnEls.length - 1 : (curIdx + dir + btnEls.length) % btnEls.length
+      btnEls[nextIdx].focus()
+      return
+    }
+
+    // Allow Ctrl+C / Cmd+C inside dialog so users can copy selected detail text.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      return
+    }
+
+    // Swallow other single-key shortcuts so nothing fires underneath the modal.
+    e.stopPropagation()
+  }
+
+  document.body.append(backdrop)
+  window.addEventListener('keydown', onKeyDown, true)
+
+  // Instant focus onto primary action so Enter immediately confirms primary.
+  if (primaryBtn) primaryBtn.focus({ preventScroll: true })
+  else dialog.focus({ preventScroll: true })
+
+  // Mark open synchronously on next frame for subtle entrance without delaying first paint.
+  backdrop.classList.add('open')
+}
+
+/**
+ * Displays a crisp, non-blocking custom confirmation modal and resolves to the
+ * clicked button's index in `buttons` (or the Cancel button index on Escape / backdrop click).
+ */
+export function showConfirmDialog(
+  message: string,
+  detail: string,
+  buttons: string[]
+): Promise<number> {
+  return new Promise<number>((resolve) => {
+    queue.push({ message, detail, buttons: [...buttons], resolve })
+    pumpQueue()
+  })
+}
