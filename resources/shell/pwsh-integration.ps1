@@ -54,6 +54,61 @@ function Global:__BynderyEscape([string]$text) {
     $sb.ToString()
 }
 
+$Global:__BynderyBoundEditMode = $null
+$Global:__BynderyClearLineBound = $false
+
+function Global:__BynderyBindKeys {
+    if (-not (Get-Module -Name PSReadLine)) { return }
+    $mode = 'Windows'
+    try {
+        $opt = Get-PSReadLineOption -ErrorAction SilentlyContinue
+        if ($opt -and $opt.EditMode) { $mode = [string]$opt.EditMode }
+    } catch {}
+    if ($Global:__BynderyBoundEditMode -eq $mode) { return }
+    $Global:__BynderyBoundEditMode = $mode
+
+    $clearBlock = {
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($line -and $line.Length -gt 0) {
+            [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, '')
+        }
+        try {
+            $curOpt = Get-PSReadLineOption -ErrorAction SilentlyContinue
+            if ($curOpt -and $curOpt.EditMode -eq 'Vi') {
+                [Microsoft.PowerShell.PSConsoleReadLine]::ViInsertMode()
+            }
+        } catch {}
+    }
+
+    $enterBlock = {
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+        if ($line.Trim()) {
+            $Global:__BynderyRunning = $true
+            $e = $Global:__BynderyEsc
+            $b = $Global:__BynderyBel
+            [Console]::Write("$e]633;E;$(__BynderyEscape $line)$b$e]133;C$b")
+        }
+    }
+
+    try {
+        if ($mode -eq 'Vi') {
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ViMode Insert -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ViMode Command -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
+            Set-PSReadLineKeyHandler -Chord Enter -ViMode Insert -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
+            Set-PSReadLineKeyHandler -Chord Enter -ViMode Command -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
+        } else {
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
+            Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
+        }
+        $Global:__BynderyClearLineBound = $true
+    } catch {}
+}
+
 function Global:prompt {
     $ok = $global:?
     $code = $global:LASTEXITCODE
@@ -73,23 +128,17 @@ function Global:prompt {
     }
     $out += "$e]133;A$b"
     $inner = if ($Global:__BynderyPrompt) { & $Global:__BynderyPrompt } else { "PS $($loc.Path)> " }
+    __BynderyBindKeys
+    if ($Global:__BynderyClearLineBound) {
+        $out += "$e]633;P;ClearLine=1$b"
+    }
     $out += "$inner$e]133;B$b"
     $global:LASTEXITCODE = $code
     $out
 }
 
-# Enter reports the line and the start of its output before PowerShell runs it.
-if (Get-Module -Name PSReadLine) {
-    Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock {
-        $line = $null
-        $cursor = $null
-        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-        [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
-        if ($line.Trim()) {
-            $Global:__BynderyRunning = $true
-            $e = $Global:__BynderyEsc
-            $b = $Global:__BynderyBel
-            [Console]::Write("$e]633;E;$(__BynderyEscape $line)$b$e]133;C$b")
-        }
-    }
+# Bind Enter and Ctrl+Shift+F12 clear-line handler on initial load.
+__BynderyBindKeys
+if ($Global:__BynderyClearLineBound) {
+    [Console]::Write("$Global:__BynderyEsc]633;P;ClearLine=1$Global:__BynderyBel")
 }

@@ -23,8 +23,18 @@ __byndery_status() {
   return code
 }
 
+__byndery_clear_line() {
+  BUFFER=""
+  CURSOR=0
+  [[ $KEYMAP == vicmd ]] && zle vi-insert
+}
+zle -N __byndery_clear_line
+bindkey -M emacs '^[[24;6~' __byndery_clear_line 2>/dev/null || true
+bindkey -M viins '^[[24;6~' __byndery_clear_line 2>/dev/null || true
+bindkey -M vicmd '^[[24;6~' __byndery_clear_line 2>/dev/null || true
+
 __byndery_prompt_start() {
-  print -n "\e]133;A\a"
+  print -n "\e]633;P;ClearLine=1\a\e]133;A\a"
 }
 
 # OSC 633;E carries the command line itself, escaped the way VS Code does:

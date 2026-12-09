@@ -45,6 +45,9 @@ if [ -z "$__byndery_loaded" ]; then
       __byndery_last_status=0
       __byndery_last_duration=
     fi
+    if [ "$__byndery_clear_line_bound" = 1 ]; then
+      printf '\e]633;P;ClearLine=1\a'
+    fi
     # Git Bash reports $PWD as /c/Users/me or, when started in a Windows
     # folder, as C:/Users/me; either way the URL needs a slash before it.
     case "$PWD" in
@@ -103,6 +106,18 @@ if [ -z "$__byndery_loaded" ]; then
   fi
   __byndery_tail=__byndery_wrap_ps1
   [ -n "$__byndery_theme_on" ] && __byndery_tail="__byndery_theme; __byndery_wrap_ps1"
+
+  # Bind Ctrl+Shift+F12 (`\e[24;6~`) across emacs, vi-insert, and vi-command so
+  # file-tree sync and command history insertion clear the prompt line cleanly.
+  __byndery_clear_line_bound=0
+  if [[ $- == *i* ]]; then
+    if bind -m emacs '"\e[24;6~": "\C-e\C-u"' 2>/dev/null; then
+      bind -m vi-insert '"\e[24;6~": "\e0Di"' 2>/dev/null || true
+      bind -m vi-command '"\e[24;6~": "0Di"' 2>/dev/null || true
+      __byndery_clear_line_bound=1
+      printf '\e]633;P;ClearLine=1\a'
+    fi
+  fi
 
   if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
     PROMPT_COMMAND=(__byndery_precmd "${PROMPT_COMMAND[@]}" "$__byndery_tail")
