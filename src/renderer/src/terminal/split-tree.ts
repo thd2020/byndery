@@ -24,13 +24,48 @@ export interface SplitNode {
 
 export type PaneNode = LeafNode | SplitNode
 
+export const MIN_PANE_WIDTH = 220
+export const MIN_PANE_HEIGHT = 120
+
 const MIN_RATIO = 0.12
 const MAX_RATIO = 0.88
+const SASH_SIZE = 1
 let nextSplitSeq = 1
 
 export function clampRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return 0.5
   return Math.max(MIN_RATIO, Math.min(MAX_RATIO, ratio))
+}
+
+/**
+ * Computes the unzoomed layout dimensions of `paneId` within a container of
+ * `containerWidth × containerHeight` by walking split ratios along the tree.
+ */
+export function computePaneSize(
+  root: PaneNode,
+  paneId: string,
+  containerWidth: number,
+  containerHeight: number
+): { width: number; height: number } | null {
+  if (root.kind === 'leaf') {
+    return root.paneId === paneId ? { width: containerWidth, height: containerHeight } : null
+  }
+  if (root.direction === 'horizontal') {
+    const usable = Math.max(0, containerWidth - SASH_SIZE)
+    const wA = usable * root.ratio
+    const wB = usable * (1 - root.ratio)
+    return (
+      computePaneSize(root.a, paneId, wA, containerHeight) ??
+      computePaneSize(root.b, paneId, wB, containerHeight)
+    )
+  }
+  const usable = Math.max(0, containerHeight - SASH_SIZE)
+  const hA = usable * root.ratio
+  const hB = usable * (1 - root.ratio)
+  return (
+    computePaneSize(root.a, paneId, containerWidth, hA) ??
+    computePaneSize(root.b, paneId, containerWidth, hB)
+  )
 }
 
 export function createLeaf(paneId: string): LeafNode {
@@ -272,7 +307,15 @@ export function renderSplitTree(
 
       const onMove = (ev: PointerEvent): void => {
         const pos = horizontal ? ev.clientX - rect.left : ev.clientY - rect.top
-        const ratio = clampRatio(pos / total)
+        const minPx = horizontal ? MIN_PANE_WIDTH : MIN_PANE_HEIGHT
+        let lo = MIN_RATIO
+        let hi = MAX_RATIO
+        if (total >= minPx * 2) {
+          lo = Math.max(MIN_RATIO, minPx / total)
+          hi = Math.min(MAX_RATIO, 1 - minPx / total)
+        }
+        const raw = pos / total
+        const ratio = Number.isFinite(raw) ? Math.max(lo, Math.min(hi, raw)) : 0.5
         node.ratio = ratio
         childA.el.style.flex = `${ratio} 1 0px`
         childB.el.style.flex = `${1 - ratio} 1 0px`

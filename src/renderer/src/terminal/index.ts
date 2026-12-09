@@ -1,15 +1,18 @@
-// TerminalArea: rigorous one-shell-per-window multi-tab + binary-tree split-pane
-// terminal workspace with floating search bar, OSC 9;4 progress ring & taskbar sync,
-// attention indicators, and profile switcher popover (new tab vs new window ↗).
+// TerminalArea: multi-shell multi-tab + binary-tree split-pane terminal workspace
+// with floating search bar, OSC 9;4 progress ring & taskbar sync, attention
+// indicators, minimum split-pane size guards, and a unified shell profile picker.
 
 import type { MenuItem, TermInfo } from '../../../shared/api'
 import type { Profile, SettingsState } from '../../../shared/settings'
 import { normalize, shellQuote, toDialect } from '../../../shared/paths'
 import { api, Emitter, h, isMac } from '../bridge'
-import { shellIconFor, svgIcon } from '../icons'
+import { profileIconFor, svgIcon } from '../icons'
 import { onThemeChange } from '../theme'
 import { showToast } from '../toast'
 import {
+  MIN_PANE_HEIGHT,
+  MIN_PANE_WIDTH,
+  computePaneSize,
   countLeaves,
   createLeaf,
   findNeighborPane,
@@ -36,15 +39,6 @@ import {
 import { TerminalSearchBar } from './search-bar'
 import './terminal.css'
 
-const SHIELD_PATH =
-  '<path d="M8 2.2 13.2 4.3v3.5c0 3.1-2.2 5.2-5.2 6.2-3-1-5.2-3.1-5.2-6.2V4.3L8 2.2Z"/><path d="M8 5.2v5.4M5.8 7.9h4.4"/>'
-
-function shieldIcon(cls = 'ic'): SVGSVGElement {
-  const t = document.createElement('template')
-  t.innerHTML = `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SHIELD_PATH}</svg>`
-  return t.content.firstElementChild as SVGSVGElement
-}
-
 function toOsPath(p: string): string {
   return api.platform === 'win32' ? p.replace(/\//g, '\\') : p
 }
@@ -69,6 +63,7 @@ export class TerminalArea {
   readonly onOpen = new Emitter<{ path: string; line?: number; col?: number }>()
   readonly onOpenInIde = new Emitter<{ path: string; line?: number; col?: number }>()
   readonly onCwd = new Emitter<string>()
+  readonly onProfileChange = new Emitter<string>()
   readonly onActivity = new Emitter<void>()
   readonly onAttention = new Emitter<{
     tabId: string
@@ -84,12 +79,12 @@ export class TerminalArea {
   private activeTab: TerminalTab | null = null
   private byTermId = new Map<number, { tab: TerminalTab; pane: TerminalPane }>()
   private earlyExits = new Map<number, number>()
+  private lastEmittedProfileId = ''
   private windowFocused = true
   private disposed = false
 
   private tabStripEl: HTMLDivElement
   private newBtn: HTMLButtonElement
-  private adminBtn: HTMLButtonElement
   private profileMenuBtn: HTMLButtonElement
   private splitHBtn: HTMLButtonElement
   private splitVBtn: HTMLButtonElement
@@ -97,6 +92,7 @@ export class TerminalArea {
   private zoomBtn: HTMLButtonElement
   private viewsContainerEl: HTMLDivElement
   private emptyEl: HTMLDivElement
+  private containerResizeObserver: ResizeObserver
 
   private searchBar: TerminalSearchBar
   private profilePopover: HTMLDivElement | null = null
@@ -132,8 +128,8 @@ export class TerminalArea {
 
     this.profileMenuBtn = h('button', 'icon-btn term-profile-menu-btn')
     this.profileMenuBtn.type = 'button'
-    this.profileMenuBtn.title = 'Profiles & Admin options'
-    this.profileMenuBtn.setAttribute('aria-label', 'Profiles and admin options')
+    this.profileMenuBtn.title = 'Choose shell profile'
+    this.profileMenuBtn.setAttribute('aria-label', 'Choose shell profile')
     this.profileMenuBtn.setAttribute('aria-haspopup', 'menu')
     this.profileMenuBtn.setAttribute('aria-expanded', 'false')
     this.profileMenuBtn.append(svgIcon('chevronDown'))
@@ -142,15 +138,7 @@ export class TerminalArea {
       this.toggleProfilePopover()
     })
 
-    this.adminBtn = h('button', 'icon-btn term-admin-btn')
-    this.adminBtn.type = 'button'
-    const elevTitle = api.platform === 'win32' ? 'New Admin Tab (Alt+Shift+T)' : 'New Root Tab (Alt+Shift+T)'
-    this.adminBtn.title = elevTitle
-    this.adminBtn.setAttribute('aria-label', elevTitle)
-    this.adminBtn.append(shieldIcon('ic'))
-    this.adminBtn.addEventListener('click', () => void this.openAdmin())
-
-    newGroup.append(this.newBtn, this.profileMenuBtn, this.adminBtn)
+    newGroup.append(this.newBtn, this.profileMenuBtn)
 
     const actions = h('div', 'term-pane-actions')
 
@@ -252,6 +240,11 @@ export class TerminalArea {
       this.searchBar.refreshTheme()
     })
 
+    this.containerResizeObserver = new ResizeObserver(() => {
+      if (!this.disposed) this.syncToolbarControls()
+    })
+    this.containerResizeObserver.observe(this.viewsContainerEl)
+
     this.syncToolbarControls()
     this.syncEmptyState()
   }
@@ -303,13 +296,25 @@ export class TerminalArea {
     }
   }
 
-  // ── Profile helpers (rigorous one-shell-per-window) ────────────────────────
+  // ── Profile helpers (multi-shell tabs & split panes) ───────────────────────
+
+  activeProfileId(): string {
+    return this.activePane()?.profileId || this.resolvedWindowProfileId()
+  }
+
+  private emitProfileIfChanged(): void {
+    const next = this.activeProfileId()
+    if (next && next !== this.lastEmittedProfileId) {
+      this.lastEmittedProfileId = next
+      this.onProfileChange.emit(next)
+    }
+  }
 
   private resolvedWindowProfileId(): string {
-    const locked = this.windowProfileId()?.trim()
+    const preferred = this.windowProfileId()?.trim()
     const s = this.settings()
-    if (locked && s.profiles.some((p) => p.id === locked)) return locked
-    if (locked) return locked
+    if (preferred && s.profiles.some((p) => p.id === preferred)) return preferred
+    if (preferred) return preferred
     const visible = s.profiles.filter((p) => !p.hidden)
     return (
       visible.find((p) => p.id === s.effective.general.defaultProfile)?.id ??
@@ -317,6 +322,12 @@ export class TerminalArea {
       s.profiles[0]?.id ??
       ''
     )
+  }
+
+  private resolveTargetProfileId(explicit?: string): string {
+    const req = explicit?.trim()
+    if (req) return req
+    return this.activeProfileId()
   }
 
   private resolveProfile(id: string): Profile | undefined {
@@ -328,11 +339,11 @@ export class TerminalArea {
     )
   }
 
-  private defaultStartCwd(explicit?: string): string {
+  private defaultStartCwd(explicit?: string, profileId?: string): string {
     if (explicit?.trim()) return normalize(explicit)
     const cur = this.activePane()?.cwd
     if (cur) return cur
-    const p = this.resolveProfile(this.resolvedWindowProfileId())
+    const p = this.resolveProfile(profileId ?? this.activeProfileId())
     const startIn = p?.startIn?.trim() ?? ''
     if (startIn === '~') return normalize(api.sys.home)
     if (startIn) return normalize(startIn)
@@ -344,28 +355,40 @@ export class TerminalArea {
     return this.activeTab.panes.get(this.activeTab.activePaneId) ?? null
   }
 
+  private canSplit(direction: SplitDirection): boolean {
+    const tab = this.activeTab
+    if (!tab) return true
+    const rect = this.viewsContainerEl.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return true
+    const size =
+      computePaneSize(tab.tree, tab.activePaneId, rect.width, rect.height) ?? {
+        width: rect.width,
+        height: rect.height
+      }
+    if (direction === 'horizontal') {
+      return size.width / 2 >= MIN_PANE_WIDTH
+    }
+    return size.height / 2 >= MIN_PANE_HEIGHT
+  }
+
   // ── Public Lifecycle: open, openAdmin, attach, split, splitAdmin, zoom, close ──
 
-  async open(cwd?: string): Promise<void> {
+  async open(cwd?: string, opts?: { profileId?: string; elevated?: boolean }): Promise<void> {
     if (this.disposed) return
-    const profileId = this.resolvedWindowProfileId()
-    const startCwd = this.defaultStartCwd(cwd)
-    const { pane } = this.createTabWithPane(startCwd, profileId)
+    const profileId = this.resolveTargetProfileId(opts?.profileId)
+    const startCwd = this.defaultStartCwd(cwd, profileId)
+    const { pane } = this.createTabWithPane(startCwd, profileId, undefined, !!opts?.elevated)
     await pane.ready
   }
 
-  async openAdmin(cwd?: string): Promise<void> {
-    if (this.disposed) return
-    const profileId = this.resolvedWindowProfileId()
-    const startCwd = this.defaultStartCwd(cwd)
-    const { pane } = this.createTabWithPane(startCwd, profileId, undefined, true)
-    await pane.ready
+  async openAdmin(cwd?: string, profileId?: string): Promise<void> {
+    return this.open(cwd, { profileId, elevated: true })
   }
 
   async attach(id: number): Promise<boolean> {
     if (this.disposed) return false
     const profileId = this.resolvedWindowProfileId()
-    const startCwd = this.defaultStartCwd()
+    const startCwd = this.defaultStartCwd(undefined, profileId)
     const { tab, pane } = this.createTabWithPane(startCwd, profileId, id)
     const info = await pane.ready
     if (!info) {
@@ -375,22 +398,33 @@ export class TerminalArea {
     return true
   }
 
-  async split(direction: SplitDirection): Promise<void> {
-    return this.splitInternal(direction, false)
+  async split(direction: SplitDirection, opts?: { profileId?: string; elevated?: boolean }): Promise<void> {
+    return this.splitInternal(direction, opts)
   }
 
-  async splitAdmin(direction: SplitDirection): Promise<void> {
-    return this.splitInternal(direction, true)
+  async splitAdmin(direction: SplitDirection, profileId?: string): Promise<void> {
+    return this.splitInternal(direction, { profileId, elevated: true })
   }
 
-  private async splitInternal(direction: SplitDirection, elevated: boolean): Promise<void> {
+  private async splitInternal(
+    direction: SplitDirection,
+    opts?: { profileId?: string; elevated?: boolean }
+  ): Promise<void> {
     if (this.disposed) return
     const tab = this.activeTab
-    if (!tab) return elevated ? this.openAdmin() : this.open()
+    if (!tab) return this.open(undefined, opts)
+    if (!this.canSplit(direction)) {
+      const msg =
+        direction === 'horizontal'
+          ? 'Pane is too narrow to split further'
+          : 'Pane is too short to split further'
+      showToast(msg, 'info', { durationMs: 2200 })
+      return
+    }
     const current = tab.panes.get(tab.activePaneId)
-    const startCwd = current?.cwd || this.defaultStartCwd()
-    // Rigorous one-shell-per-window: split panes ALWAYS use this window's locked profile.
-    const profileId = this.resolvedWindowProfileId()
+    const profileId = this.resolveTargetProfileId(opts?.profileId ?? current?.profileId)
+    const startCwd = current?.cwd || this.defaultStartCwd(undefined, profileId)
+    const elevated = !!opts?.elevated
 
     if (tab.zoomed) tab.zoomed = false
 
@@ -408,6 +442,7 @@ export class TerminalArea {
     this.fitTab(tab)
     newPane.focus()
     this.onCwd.emit(newPane.cwd)
+    this.emitProfileIfChanged()
     this.onActivity.emit()
 
     await newPane.ready
@@ -482,6 +517,7 @@ export class TerminalArea {
         this.syncTaskbarProgress()
         this.syncTabBarVisibility()
         this.syncEmptyState()
+        this.emitProfileIfChanged()
         this.onActivity.emit()
       }
     } else {
@@ -537,7 +573,7 @@ export class TerminalArea {
   applySettings(): void {
     if (this.disposed) return
     const s = this.settings()
-    const dim = Math.max(0, Math.min(0.6, s.effective.window.unfocusedDim ?? 0))
+    const dim = Math.max(0, Math.min(0.35, s.effective.window.unfocusedDim ?? 0))
     this.hostEl.style.setProperty('--win-unfocused-dim', String(dim))
 
     for (const tab of this.tabs) {
@@ -547,6 +583,7 @@ export class TerminalArea {
     this.searchBar.refreshTheme()
     this.syncToolbarControls()
     this.syncTabBarVisibility()
+    this.emitProfileIfChanged()
     if (this.profilePopover) this.populateProfilePopover(this.profilePopover)
   }
 
@@ -607,6 +644,13 @@ export class TerminalArea {
     })
   }
 
+  /** Clears the active shell's current input line cleanly using its native clear-line sequence. */
+  clearPromptLine(): void {
+    const pane = this.activePane()
+    if (!pane?.info || pane.status === 'exited' || pane.isInAltScreen) return
+    api.term.write(pane.info.id, pane.clearLineSequence())
+  }
+
   cd(dir: string): void {
     const pane = this.activePane()
     if (
@@ -626,17 +670,19 @@ export class TerminalArea {
         : target === normalize(pane.cwd)
     if (same) return
 
-    const shell = (pane.info.shell.split(/[\\/]/).pop() ?? pane.info.shell).toLowerCase().replace(/\.exe$/, '')
-    const win = target.replace(/\//g, '\\')
+    const clearSeq = pane.clearLineSequence()
+    const rawShell = pane.info.shell || pane.profile()?.shellKind || ''
+    const shell = (rawShell.split(/[\\/]/).pop() ?? rawShell).toLowerCase().replace(/\.exe$/, '')
+    const dialected = toDialect(target, pane.dialect)
     let line: string
     if (shell.includes('pwsh') || shell.includes('powershell')) {
-      line = `\x15 Set-Location -LiteralPath '${win.replace(/'/g, "''")}'`
+      line = `${clearSeq} Set-Location -LiteralPath '${dialected.replace(/'/g, "''")}'`
     } else if (shell === 'cmd') {
-      line = `\x1b cd /d "${win}"`
+      line = `${clearSeq} cd /d "${dialected.replace(/"/g, '')}"`
     } else if (shell === 'nu' || shell === 'nushell') {
-      line = `\x05\x15 cd ${shellQuote(toDialect(target, pane.dialect))}`
+      line = `${clearSeq} cd ${shellQuote(dialected)}`
     } else {
-      line = `\x05\x15 cd -- ${shellQuote(toDialect(target, pane.dialect))}`
+      line = `${clearSeq} cd -- ${shellQuote(dialected)}`
     }
     api.term.write(pane.info.id, line + '\r')
   }
@@ -750,6 +796,7 @@ export class TerminalArea {
     if (this.disposed) return
     this.disposed = true
     this.closeProfilePopover()
+    this.containerResizeObserver.disconnect()
     document.removeEventListener('pointerdown', this.onDocPointerDown, true)
     document.removeEventListener('keydown', this.onDocKeyDown, true)
     this.unsubTheme()
@@ -784,7 +831,7 @@ export class TerminalArea {
     card.append(
       svgIcon('terminal', 'term-empty-ic'),
       h('div', 'term-empty-title', 'No open terminals'),
-      h('div', 'term-empty-sub', 'Launch a shell in your workspace or open an elevated Administrator terminal.')
+      h('div', 'term-empty-sub', 'Open a shell tab in this workspace.')
     )
 
     const actions = h('div', 'term-empty-actions')
@@ -793,11 +840,11 @@ export class TerminalArea {
     newBtn.append(svgIcon('plus', 'term-empty-btn-ic'), h('span', '', 'New Terminal'))
     newBtn.addEventListener('click', () => void this.open())
 
-    const adminBtn = h('button', 'term-empty-btn term-empty-btn-admin')
+    const adminBtn = h('button', 'term-empty-btn')
     adminBtn.type = 'button'
     adminBtn.append(
-      shieldIcon('term-empty-btn-ic'),
-      h('span', '', api.platform === 'win32' ? 'New Admin Terminal' : 'New Root Terminal')
+      svgIcon('shield', 'term-empty-btn-ic'),
+      h('span', '', api.platform === 'win32' ? 'Run as Administrator' : 'Run as Root')
     )
     adminBtn.addEventListener('click', () => void this.openAdmin())
 
@@ -884,6 +931,7 @@ export class TerminalArea {
       isWindowFocused: () => this.windowFocused,
       isTabActive: () => this.activeTab === tab,
       isPaneActive: (paneId) => tab.activePaneId === paneId,
+      canSplit: (dir) => this.canSplit(dir),
       canZoom: () => countLeaves(tab.tree) > 1,
       isZoomed: () => tab.zoomed,
       isSearchOpen: () => this.searchBar.isOpen(),
@@ -965,6 +1013,8 @@ export class TerminalArea {
           this.byTermId.set(info.id, { tab, pane })
           if (this.activeTab === tab && tab.activePaneId === pane.paneId) {
             this.onCwd.emit(pane.cwd)
+            this.syncToolbarControls()
+            this.emitProfileIfChanged()
           }
           const earlyCode = this.earlyExits.get(info.id)
           if (earlyCode !== undefined) {
@@ -1018,6 +1068,7 @@ export class TerminalArea {
       getPaneElement: (paneId) => tab.panes.get(paneId)?.el ?? null,
       onRatioChange: (splitId, ratio) => {
         tab.tree = updateRatio(tab.tree, splitId, ratio)
+        this.syncToolbarControls()
       },
       onResize: () => this.fitTab(tab)
     })
@@ -1057,6 +1108,7 @@ export class TerminalArea {
     if (focusTerminal) pane?.focus()
 
     if (pane) this.onCwd.emit(pane.cwd)
+    this.emitProfileIfChanged()
     this.onActivity.emit()
   }
 
@@ -1066,11 +1118,13 @@ export class TerminalArea {
     syncZoomClasses(tab.viewEl, paneId, tab.zoomed)
     this.syncPaneFocusStates(tab)
     this.renderTabButton(tab)
+    this.syncToolbarControls()
     this.syncTaskbarProgress()
     const pane = tab.panes.get(paneId)!
     if (this.activeTab === tab) {
       this.searchBar.setAddon(pane.searchAddon)
       this.onCwd.emit(pane.cwd)
+      this.emitProfileIfChanged()
     }
     if (focusTerminal) pane.focus()
     this.onActivity.emit()
@@ -1157,6 +1211,7 @@ export class TerminalArea {
       this.searchBar.setAddon(active?.searchAddon ?? null)
       active?.focus()
       if (active) this.onCwd.emit(active.cwd)
+      this.emitProfileIfChanged()
     }
     this.onActivity.emit()
   }
@@ -1266,7 +1321,8 @@ export class TerminalArea {
     const progress = this.tabProgress(tab)
     const paneCount = tab.panes.size
     const elevated = this.isTabElevated(tab)
-    const profileName = pane?.info?.profileName ?? pane?.profile()?.name ?? this.resolveProfile(this.resolvedWindowProfileId())?.name ?? 'Terminal'
+    const paneProfile = pane?.profile() ?? this.resolveProfile(this.resolvedWindowProfileId())
+    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? 'Terminal'
     const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
 
     tab.tabEl.replaceChildren()
@@ -1276,9 +1332,8 @@ export class TerminalArea {
     tab.tabEl.tabIndex = tab === this.activeTab ? 0 : -1
 
     if (pane) {
-      const headLine = elevated ? `${roleLabel} — ${profileName}` : pane.displayTitle()
-      const extraTitle = elevated && pane.displayTitle() !== profileName ? `\n${pane.displayTitle()}` : ''
-      tab.tabEl.title = `${headLine}${extraTitle}\n${toOsPath(pane.cwd)}`
+      const headLine = elevated ? `${roleLabel} — ${profileName}` : `${profileName} — ${pane.displayTitle()}`
+      tab.tabEl.title = `${headLine}\n${toOsPath(pane.cwd)}`
     } else {
       tab.tabEl.title = elevated ? `${roleLabel} — ${profileName}` : 'Terminal'
     }
@@ -1288,22 +1343,18 @@ export class TerminalArea {
       if (status === 'attention') {
         tab.tabEl.append(h('span', 'term-status-dot status-attention term-attention-alongside'))
       }
-    } else {
+    } else if (status !== 'idle') {
       tab.tabEl.append(h('span', `term-status-dot status-${status}`))
     }
 
+    tab.tabEl.append(svgIcon(profileIconFor(paneProfile), 'term-tab-shell-ic'))
+
     if (elevated) {
-      tab.tabEl.append(shieldIcon('term-admin-ic'))
+      tab.tabEl.append(svgIcon('shield', 'term-admin-ic'))
     }
 
     const label = h('span', 'label', pane ? pane.displayTitle() : '…')
     tab.tabEl.append(label)
-
-    if (elevated) {
-      const adminBadge = h('span', 'term-admin-badge', 'ADMIN')
-      adminBadge.title = `${roleLabel} — ${profileName}`
-      tab.tabEl.append(adminBadge)
-    }
 
     if (paneCount > 1) {
       const badge = h('span', 'term-split-badge', tab.zoomed ? `${paneCount}·Z` : String(paneCount))
@@ -1336,16 +1387,16 @@ export class TerminalArea {
     const pane = tab.panes.get(tab.activePaneId) ?? tab.panes.values().next().value
     const elevated = this.isTabElevated(tab)
     const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
+    const canSplitH = this.activeTab === tab ? this.canSplit('horizontal') : true
+    const canSplitV = this.activeTab === tab ? this.canSplit('vertical') : true
 
     const items: MenuItem[] = [
       { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },
       { id: 'new-admin', label: `New ${adminLabel} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
       { id: 'dup', label: 'Duplicate Tab', icon: 'copy' },
       { separator: true },
-      { id: 'split-h', label: 'Split Right', icon: 'splitH' },
-      { id: 'split-v', label: 'Split Down', icon: 'splitV' },
-      { id: 'split-admin-h', label: `Split ${adminLabel} Pane Right`, icon: 'shield' },
-      { id: 'split-admin-v', label: `Split ${adminLabel} Pane Down`, icon: 'shield' },
+      { id: 'split-h', label: 'Split Right', icon: 'splitH', enabled: canSplitH },
+      { id: 'split-v', label: 'Split Down', icon: 'splitV', enabled: canSplitV },
       { separator: true },
       { id: 'copy-cwd', label: 'Copy Working Directory', accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!pane?.cwd },
       { separator: true },
@@ -1357,17 +1408,15 @@ export class TerminalArea {
     if (!id || this.disposed) return
 
     if (id === 'new') {
-      void this.open()
+      void this.open(undefined, { profileId: pane?.profileId })
     } else if (id === 'new-admin') {
-      void this.openAdmin(pane?.cwd)
+      void this.openAdmin(pane?.cwd, pane?.profileId)
     } else if (id === 'dup') {
-      if (elevated) void this.openAdmin(pane?.cwd)
-      else void this.open(pane?.cwd)
-    } else if (id === 'split-h' || id === 'split-v' || id === 'split-admin-h' || id === 'split-admin-v') {
+      void this.open(pane?.cwd, { profileId: pane?.profileId, elevated })
+    } else if (id === 'split-h' || id === 'split-v') {
       if (this.activeTab !== tab) this.activateTab(tab, false)
-      const dir: SplitDirection = id.endsWith('-h') ? 'horizontal' : 'vertical'
-      if (id.includes('admin')) void this.splitAdmin(dir)
-      else void this.split(dir)
+      const dir: SplitDirection = id === 'split-h' ? 'horizontal' : 'vertical'
+      void this.split(dir, { profileId: pane?.profileId })
     } else if (id === 'copy-cwd' && pane?.cwd) {
       const nativePath = toOsPath(pane.cwd)
       api.clipboard.write(nativePath)
@@ -1412,14 +1461,25 @@ export class TerminalArea {
   }
 
   private syncToolbarControls(): void {
-    const profile = this.resolveProfile(this.resolvedWindowProfileId())
+    const profile = this.resolveProfile(this.activeProfileId())
     const profileLabel = profile?.name ?? 'Terminal'
     this.newBtn.title = isMac
       ? `New ${profileLabel} tab (⌘T)`
       : `New ${profileLabel} tab (Ctrl+T)`
     this.newBtn.setAttribute('aria-label', `New ${profileLabel} tab`)
 
-    const canZoom = !!this.activeTab && countLeaves(this.activeTab.tree) > 1
+    const hasSplits = !!this.activeTab && countLeaves(this.activeTab.tree) > 1
+    this.hostEl.classList.toggle('has-active-splits', hasSplits)
+
+    const canSplitH = this.canSplit('horizontal')
+    this.splitHBtn.disabled = !canSplitH
+    this.splitHBtn.title = canSplitH ? 'Split right' : 'Pane is too narrow to split further'
+
+    const canSplitV = this.canSplit('vertical')
+    this.splitVBtn.disabled = !canSplitV
+    this.splitVBtn.title = canSplitV ? 'Split down' : 'Pane is too short to split further'
+
+    const canZoom = hasSplits
     const zoomed = !!this.activeTab?.zoomed && canZoom
     this.zoomBtn.disabled = !canZoom
     this.zoomBtn.setAttribute('aria-pressed', String(zoomed))
@@ -1441,7 +1501,7 @@ export class TerminalArea {
     this.tabsEl.classList.toggle('single-hidden', hideSingle && singleSimple)
   }
 
-  // ── Profile Switcher Popover (New Tab vs Admin vs New Window ↗) ────────────
+  // ── Unified Multi-Shell Profile Popover ────────────────────────────────────
 
   private toggleProfilePopover(): void {
     if (this.profilePopover) {
@@ -1453,15 +1513,34 @@ export class TerminalArea {
     pop.setAttribute('aria-label', 'Shell profiles')
     pop.dataset.ownKeys = '1'
     pop.addEventListener('keydown', (e) => {
-      const items = [...pop.querySelectorAll<HTMLButtonElement>('button.term-profile-item')]
-      if (!items.length) return
-      const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+      const primaries = [...pop.querySelectorAll<HTMLButtonElement>('button.term-profile-primary')]
+      if (!primaries.length) return
+      const active = document.activeElement as HTMLButtonElement | null
+      const activeRow = active?.closest<HTMLElement>('.term-profile-row')
+      const primaryIdx = activeRow
+        ? primaries.indexOf(activeRow.querySelector<HTMLButtonElement>('button.term-profile-primary')!)
+        : primaries.indexOf(active!)
+
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        items[(idx + 1) % items.length].focus()
+        primaries[(primaryIdx + 1 + primaries.length) % primaries.length].focus()
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
-        items[(idx - 1 + items.length) % items.length].focus()
+        primaries[(primaryIdx - 1 + primaries.length) % primaries.length].focus()
+      } else if (e.key === 'ArrowRight' && activeRow) {
+        const rowBtns = [...activeRow.querySelectorAll<HTMLButtonElement>('button')]
+        const i = rowBtns.indexOf(active!)
+        if (i >= 0 && i + 1 < rowBtns.length) {
+          e.preventDefault()
+          rowBtns[i + 1].focus()
+        }
+      } else if (e.key === 'ArrowLeft' && activeRow) {
+        const rowBtns = [...activeRow.querySelectorAll<HTMLButtonElement>('button')]
+        const i = rowBtns.indexOf(active!)
+        if (i > 0) {
+          e.preventDefault()
+          rowBtns[i - 1].focus()
+        }
       }
     })
     this.populateProfilePopover(pop)
@@ -1477,123 +1556,90 @@ export class TerminalArea {
     this.profilePopover = pop
     this.profileMenuBtn.setAttribute('aria-expanded', 'true')
     this.syncTabBarVisibility()
-    pop.querySelector<HTMLButtonElement>('button.term-profile-item')?.focus()
+    pop.querySelector<HTMLButtonElement>('button.term-profile-primary')?.focus()
   }
 
   private populateProfilePopover(pop: HTMLDivElement): void {
     pop.replaceChildren()
     const s = this.settings()
-    const currentId = this.resolvedWindowProfileId()
+    const activeId = this.activeProfileId()
     const visible = s.profiles.filter((p) => !p.hidden)
-    // Look up currentProfile in ALL profiles so a hidden locked profile still displays cleanly.
-    const currentProfile = s.profiles.find((p) => p.id === currentId) ?? visible[0] ?? s.profiles[0]
-    const others = (visible.length ? visible : s.profiles).filter((p) => p.id !== currentProfile?.id)
-    const adminTitle = api.platform === 'win32' ? 'New Admin Tab (Elevated)' : 'New Root Tab (Elevated)'
-    const adminSplitLabel = api.platform === 'win32' ? 'Admin' : 'Root'
+    const list = visible.length ? visible : s.profiles
+    const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
+    const modKey = isMac ? '⌘' : 'Ctrl'
+    const adminShort = api.platform === 'win32' ? 'Admin' : 'Root'
 
-    const addItem = (p: Profile, isCurrent: boolean): void => {
-      const btn = h('button', `term-profile-item${isCurrent ? ' is-current' : ''}`)
-      btn.type = 'button'
-      btn.setAttribute('role', 'menuitem')
+    for (const p of list) {
+      const isActive = p.id === activeId
+      const row = h('div', `term-profile-row${isActive ? ' is-active' : ''}`)
 
-      const swatch = h('span', 'term-profile-swatch')
-      swatch.style.background = p.accent || 'var(--accent)'
+      const mainBtn = h('button', 'term-profile-main term-profile-primary')
+      mainBtn.type = 'button'
+      mainBtn.setAttribute('role', 'menuitem')
+      mainBtn.title = `Open ${p.name} tab (${modKey}+click: ${adminShort}, Shift+click: New window)`
 
-      const ic = svgIcon(shellIconFor(p.shellKind), 'term-profile-ic')
+      const ic = svgIcon(profileIconFor(p), 'term-profile-ic')
       const name = h('span', 'term-profile-name', p.name)
-      btn.append(swatch, ic, name)
+      mainBtn.append(ic, name)
 
-      if (isCurrent) {
-        const cue = h('span', 'term-profile-cue current', 'New tab')
-        btn.append(cue)
-      } else {
-        const cue = h('span', 'term-profile-cue external')
-        cue.title = 'Opens in a dedicated shell window'
-        cue.append(h('span', '', 'New window'), svgIcon('arrowUpRight', 'term-profile-arrow'))
-        btn.append(cue)
+      if (isActive) {
+        const dot = h('span', 'term-profile-active-dot')
+        dot.setAttribute('aria-hidden', 'true')
+        mainBtn.append(dot)
       }
 
-      btn.addEventListener('click', () => {
+      mainBtn.addEventListener('click', (e) => {
         this.closeProfilePopover()
-        if (isCurrent) {
-          void this.open()
-        } else {
+        if (e.ctrlKey || e.metaKey) {
+          void this.open(undefined, { profileId: p.id, elevated: true })
+        } else if (e.shiftKey) {
           this.onOpenNewProfileWindow(p.id, this.activeCwd || this.root())
+        } else {
+          void this.open(undefined, { profileId: p.id })
         }
       })
-      pop.append(btn)
-    }
 
-    const addActionItem = (
-      label: string,
-      iconEl: SVGSVGElement,
-      opts: { cueText?: string; cueClass?: string; extraClass?: string; onClick: () => void }
-    ): void => {
-      const btn = h('button', `term-profile-item${opts.extraClass ? ` ${opts.extraClass}` : ''}`)
-      btn.type = 'button'
-      btn.setAttribute('role', 'menuitem')
-      btn.append(iconEl, h('span', 'term-profile-name', label))
-      if (opts.cueText) {
-        btn.append(h('span', `term-profile-cue ${opts.cueClass ?? ''}`.trim(), opts.cueText))
-      }
-      btn.addEventListener('click', () => {
+      const rowActions = h('div', 'term-profile-row-actions')
+
+      const adminBtn = h('button', 'term-profile-act term-profile-act-admin')
+      adminBtn.type = 'button'
+      adminBtn.title = `Run ${p.name} as ${roleLabel}`
+      adminBtn.setAttribute('aria-label', `Run ${p.name} as ${roleLabel}`)
+      adminBtn.append(svgIcon('shield', 'ic'))
+      adminBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
         this.closeProfilePopover()
-        opts.onClick()
+        void this.open(undefined, { profileId: p.id, elevated: true })
       })
-      pop.append(btn)
-    }
 
-    if (currentProfile) {
-      pop.append(h('div', 'term-profile-section', 'This window'))
-      addItem(currentProfile, true)
-    }
-
-    // Elevated Admin actions
-    addActionItem(adminTitle, shieldIcon('term-profile-ic term-profile-ic-admin'), {
-      cueText: 'ADMIN',
-      cueClass: 'admin',
-      extraClass: 'is-admin-action',
-      onClick: () => void this.openAdmin()
-    })
-    addActionItem(`Split ${adminSplitLabel} Pane Right`, svgIcon('splitH', 'term-profile-ic term-profile-ic-admin'), {
-      onClick: () => void this.splitAdmin('horizontal')
-    })
-    addActionItem(`Split ${adminSplitLabel} Pane Down`, svgIcon('splitV', 'term-profile-ic term-profile-ic-admin'), {
-      onClick: () => void this.splitAdmin('vertical')
-    })
-
-    if (currentProfile) {
-      const newWinBtn = h('button', 'term-profile-item')
-      newWinBtn.type = 'button'
-      newWinBtn.setAttribute('role', 'menuitem')
-      newWinBtn.append(
-        svgIcon('windowNew', 'term-profile-ic'),
-        h('span', 'term-profile-name', `New ${currentProfile.name} Window`),
-        (() => {
-          const cue = h('span', 'term-profile-cue external')
-          cue.append(svgIcon('arrowUpRight', 'term-profile-arrow'))
-          return cue
-        })()
-      )
-      newWinBtn.addEventListener('click', () => {
+      const extBtn = h('button', 'term-profile-act')
+      extBtn.type = 'button'
+      extBtn.title = `Open ${p.name} in new window`
+      extBtn.setAttribute('aria-label', `Open ${p.name} in new window`)
+      extBtn.append(svgIcon('external', 'ic'))
+      extBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
         this.closeProfilePopover()
-        this.onOpenNewProfileWindow(currentProfile.id, this.activeCwd || this.root())
+        this.onOpenNewProfileWindow(p.id, this.activeCwd || this.root())
       })
-      pop.append(newWinBtn)
+
+      rowActions.append(adminBtn, extBtn)
+      row.append(mainBtn, rowActions)
+      pop.append(row)
     }
 
-    if (others.length) {
-      pop.append(h('div', 'term-profile-sep'))
-      pop.append(h('div', 'term-profile-section', 'Other shells (new window)'))
-      for (const p of others) addItem(p, false)
-    }
-
+    pop.append(h('div', 'term-profile-hint', `${modKey}+click: ${adminShort} · Shift+click: New window`))
     pop.append(h('div', 'term-profile-sep'))
-    addActionItem('Manage Profiles…', svgIcon('settings', 'term-profile-ic'), {
-      onClick: () => {
-        window.dispatchEvent(new CustomEvent('byndery:open-settings', { detail: { page: 'profiles' } }))
-      }
+
+    const manageBtn = h('button', 'term-profile-item term-profile-primary')
+    manageBtn.type = 'button'
+    manageBtn.setAttribute('role', 'menuitem')
+    manageBtn.append(svgIcon('settings', 'term-profile-ic'), h('span', 'term-profile-name', 'Manage Profiles…'))
+    manageBtn.addEventListener('click', () => {
+      this.closeProfilePopover()
+      window.dispatchEvent(new CustomEvent('byndery:open-settings', { detail: { page: 'profiles' } }))
     })
+    pop.append(manageBtn)
   }
 
   private closeProfilePopover(): void {

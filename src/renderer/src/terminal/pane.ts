@@ -10,7 +10,8 @@ import {
   type IDecoration,
   type IDisposable,
   type ILink,
-  type IMarker
+  type IMarker,
+  type ITheme
 } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -22,7 +23,14 @@ import { LigaturesAddon } from '@xterm/addon-ligatures'
 import '@xterm/xterm/css/xterm.css'
 
 import type { MenuItem, TermInfo } from '../../../shared/api'
-import type { BackgroundAlign, BackgroundStretch, Profile, SettingsState } from '../../../shared/settings'
+import type {
+  BackgroundAlign,
+  BackgroundStretch,
+  CursorStyle,
+  Profile,
+  SettingsState
+} from '../../../shared/settings'
+import * as Schemes from '../../../shared/schemes'
 import { findPaths } from '../../../shared/links'
 import { unescapeCommandLine } from '../../../shared/history'
 import {
@@ -38,9 +46,17 @@ import {
   type Dialect
 } from '../../../shared/paths'
 import { api, h, isMac } from '../bridge'
-import { svgIcon } from '../icons'
+import { profileIconFor, svgIcon } from '../icons'
 import { hexWithAlpha, resolveProfilePalette, terminalThemeForProfile } from '../theme'
 import { showToast } from '../toast'
+
+const MIN_CONTRAST_RATIO = 4.5
+
+type SchemesExt = typeof Schemes & {
+  defaultSchemeForShell?: (shellKind?: string) => string
+  defaultCursorForShell?: (shellKind?: string) => CursorStyle
+}
+const schemesExt = Schemes as SchemesExt
 
 /** One id per window load; combined with the PTY id it identifies a command history session. */
 const RUN_ID = Math.random().toString(36).slice(2, 8)
@@ -66,6 +82,7 @@ export interface PaneHostCallbacks {
   isWindowFocused: () => boolean
   isTabActive: () => boolean
   isPaneActive: (paneId: string) => boolean
+  canSplit: (dir: 'horizontal' | 'vertical') => boolean
   canZoom: () => boolean
   isZoomed: () => boolean
   isSearchOpen: () => boolean
@@ -337,6 +354,12 @@ export class TerminalPane {
   private disposed = false
   private bgFloorEl: HTMLDivElement
   private bgImgEl: HTMLImageElement
+  private splitHeaderEl: HTMLDivElement
+  private splitHeadIconWrap: HTMLSpanElement
+  private splitHeadShieldWrap: HTMLSpanElement
+  private splitHeadTitleEl: HTMLSpanElement
+  private splitZoomBtn: HTMLButtonElement
+  private splitCloseBtn: HTMLButtonElement
   private xtermWrapEl: HTMLDivElement
   private elevatedBarEl: HTMLDivElement
   private bellFlashEl: HTMLDivElement
@@ -360,6 +383,8 @@ export class TerminalPane {
   private pendingAckBytes = 0
 
   private inAltScreen = false
+  private prefersDomRenderer = false
+  private hasClearLineBinding = false
   private lastReportedFocus: boolean | null = null
   private marks: Mark[] = []
   private jumpLine: number | null = null
@@ -400,18 +425,72 @@ export class TerminalPane {
     this.bgImgEl.draggable = false
     this.bgImgEl.hidden = true
 
+    this.splitHeaderEl = h('div', 'term-pane-header')
+    this.splitHeadIconWrap = h('span', 'term-pane-head-ic-wrap')
+    this.splitHeadShieldWrap = h('span', 'term-pane-head-shield-wrap')
+    this.splitHeadShieldWrap.append(svgIcon('shield', 'term-pane-head-shield'))
+    this.splitHeadShieldWrap.hidden = !this.elevated
+    this.splitHeadTitleEl = h('span', 'term-pane-head-title')
+
+    const splitHeadLeft = h('div', 'term-pane-head-left')
+    splitHeadLeft.append(this.splitHeadIconWrap, this.splitHeadShieldWrap, this.splitHeadTitleEl)
+    splitHeadLeft.addEventListener('dblclick', (e) => {
+      e.stopPropagation()
+      this.host.onFocus(this)
+      this.host.onToggleZoom()
+    })
+
+    const splitHeadActions = h('div', 'term-pane-head-actions')
+    this.splitZoomBtn = h('button', 'term-pane-head-btn')
+    this.splitZoomBtn.type = 'button'
+    this.splitZoomBtn.title = 'Zoom pane'
+    this.splitZoomBtn.setAttribute('aria-label', 'Zoom pane')
+    this.splitZoomBtn.setAttribute('aria-pressed', 'false')
+    this.splitZoomBtn.append(svgIcon('zoom', 'ic'))
+    this.splitZoomBtn.addEventListener('mousedown', (e) => e.stopPropagation())
+    this.splitZoomBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      this.host.onFocus(this)
+      this.host.onToggleZoom()
+    })
+
+    this.splitCloseBtn = h('button', 'term-pane-head-btn term-pane-head-close')
+    this.splitCloseBtn.type = 'button'
+    this.splitCloseBtn.title = 'Close pane'
+    this.splitCloseBtn.setAttribute('aria-label', 'Close pane')
+    this.splitCloseBtn.append(svgIcon('close', 'ic'))
+    this.splitCloseBtn.addEventListener('mousedown', (e) => e.stopPropagation())
+    this.splitCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      this.host.onClosePane(this)
+    })
+
+    splitHeadActions.append(this.splitZoomBtn, this.splitCloseBtn)
+    this.splitHeaderEl.append(splitHeadLeft, splitHeadActions)
+
     this.xtermWrapEl = h('div', 'term-xterm-wrap term-viewport')
     this.elevatedBarEl = h('div', 'term-elevated-bar')
     this.elevatedBarEl.hidden = !this.elevated
     this.bellFlashEl = h('div', 'term-bell-flash')
 
-    this.el.append(this.bgFloorEl, this.bgImgEl, this.xtermWrapEl, this.elevatedBarEl, this.bellFlashEl)
+    this.el.append(
+      this.bgFloorEl,
+      this.bgImgEl,
+      this.elevatedBarEl,
+      this.splitHeaderEl,
+      this.xtermWrapEl,
+      this.bellFlashEl
+    )
 
     const p = this.profile()
     const s = this.host.getSettings()
     const build = api.sys.windowsBuild
     const transparent = this.shouldUseTransparency(s, p)
+    this.prefersDomRenderer = transparent
     const modLabel = isMac ? '⌘' : 'Ctrl'
+    const resolvedCursor = this.resolveCursorStyle(s, p)
+    const initialPalette = this.resolveEffectivePalette(s, p)
+    const initialMinContrast = Schemes.isLightHex(initialPalette.background) ? MIN_CONTRAST_RATIO : 1
 
     this.xterm = new Terminal({
       allowProposedApi: true,
@@ -424,13 +503,14 @@ export class TerminalPane {
       fontWeight: (p?.fontWeight ?? 400) as FontWeight,
       fontWeightBold: (p?.fontWeightBold ?? 700) as FontWeight,
       cursorBlink: p?.cursorBlink ?? true,
-      cursorStyle: p?.cursorStyle ?? 'bar',
+      cursorStyle: resolvedCursor,
+      cursorWidth: 2,
       cursorInactiveStyle: 'outline',
       scrollback: p?.scrollback ?? 10000,
       scrollOnUserInput: p?.scrollOnInput ?? true,
       macOptionIsMeta: true,
       drawBoldTextInBrightColors: false,
-      minimumContrastRatio: 1,
+      minimumContrastRatio: initialMinContrast,
       theme: this.buildTheme(s, p, transparent),
       windowsPty: build ? { backend: 'conpty', buildNumber: build } : undefined,
       linkHandler: {
@@ -500,6 +580,7 @@ export class TerminalPane {
 
     this.xterm.open(this.xtermWrapEl)
     this.syncSurface()
+    this.updateSplitHeader()
 
     // Preload regular, bold, italic, and bold-italic faces before activating
     // ligatures + WebGL texture atlas so glyphs never fall back to system sans.
@@ -511,7 +592,7 @@ export class TerminalPane {
       if (this.disposed) return
       this.fontsLoaded = true
       if (this.profile()?.ligatures) this.enableLigatures()
-      if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
+      if (!this.prefersDomRenderer && (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS)) {
         this.enableWebgl()
       }
     })
@@ -546,12 +627,18 @@ export class TerminalPane {
           return null
         }
         this.info = info
+        const resolvedInfoProfile = info.profile?.trim()
+        if (resolvedInfoProfile && resolvedInfoProfile !== this.profileId) {
+          this.profileId = resolvedInfoProfile
+          this.applySettings()
+        }
         if (typeof info.elevated === 'boolean') {
           this.elevated = info.elevated
           this.el.classList.toggle('is-elevated', this.elevated)
           this.elevatedBarEl.hidden = !this.elevated
         }
         if (info.cwd) this.cwd = normalize(info.cwd)
+        this.updateSplitHeader()
         if (this.pendingAckBytes > 0) {
           api.term.ack(info.id, this.pendingAckBytes)
           this.pendingAckBytes = 0
@@ -613,9 +700,24 @@ export class TerminalPane {
     return {
       msys: i?.msys,
       wsl: i?.wsl,
-      windows: !i?.msys && !i?.wsl && /^(pwsh|powershell|cmd)(\.exe)?$/i.test(shellBase),
+      windows: api.platform === 'win32' && !i?.msys && !i?.wsl && /^(pwsh|powershell|cmd)(\.exe)?$/i.test(shellBase),
       shell
     }
+  }
+
+  /**
+   * Returns the safest input sequence to clear the current prompt line for this pane's shell.
+   * Uses the advertised CSI `Ctrl+Shift+F12` binding when shell integration confirmed it,
+   * falling back to Escape on PowerShell/cmd and Ctrl+E Ctrl+U on POSIX shells.
+   */
+  clearLineSequence(): string {
+    if (this.hasClearLineBinding) return '\x1b[24;6~'
+    const raw = this.info?.shell || this.profile()?.shellKind || ''
+    const shell = (raw.split(/[\\/]/).pop() ?? raw).toLowerCase().replace(/\.exe$/, '')
+    if (shell.includes('pwsh') || shell.includes('powershell') || shell === 'cmd') {
+      return '\x1b'
+    }
+    return '\x05\x15'
   }
 
   profile(): Profile | undefined {
@@ -677,7 +779,7 @@ export class TerminalPane {
   }
 
   private enableWebgl(): void {
-    if (this.webglAddon || this.disposed) return
+    if (this.webglAddon || this.disposed || this.prefersDomRenderer) return
     evictHiddenWebglContexts(MAX_WEBGL_CONTEXTS - 1)
     try {
       const gl = new WebglAddon()
@@ -692,12 +794,12 @@ export class TerminalPane {
           // Ignore disposal error on lost context.
         }
         if (this.webglAddon === gl) this.webglAddon = null
-        if (!this.disposed && this.host.isTabActive() && this.webglRecoveryAttempts < 2) {
+        if (!this.disposed && !this.prefersDomRenderer && this.host.isTabActive() && this.webglRecoveryAttempts < 2) {
           this.webglRecoveryAttempts++
           window.clearTimeout(this.webglRecoveryTimer)
           this.webglRecoveryTimer = window.setTimeout(() => {
             this.webglRecoveryTimer = 0
-            if (!this.disposed && this.host.isTabActive()) this.enableWebgl()
+            if (!this.disposed && !this.prefersDomRenderer && this.host.isTabActive()) this.enableWebgl()
           }, 250)
         }
       })
@@ -726,7 +828,7 @@ export class TerminalPane {
 
   /** Restores WebGL rendering when this pane's tab becomes visible again. */
   ensureWebgl(): void {
-    if (this.disposed || !this.fontsLoaded) return
+    if (this.disposed || !this.fontsLoaded || this.prefersDomRenderer) return
     if (this.webglAddon) {
       touchWebglPool(this)
       return
@@ -737,7 +839,7 @@ export class TerminalPane {
 
   private reactivateWebgl(): void {
     this.suspendWebgl()
-    if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
+    if (!this.prefersDomRenderer && (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS)) {
       this.enableWebgl()
     }
   }
@@ -770,15 +872,24 @@ export class TerminalPane {
     void fontReady(family, weight, boldWeight).then(redraw)
   }
 
+  private effectiveWindowMaterial(s: SettingsState): SettingsState['effective']['window']['material'] {
+    const raw = s.effective.window.material
+    const isWin10 = api.platform === 'win32' && !!api.sys.windowsBuild && api.sys.windowsBuild < 22000
+    if (isWin10 && (raw === 'mica' || raw === 'tabbed')) return 'solid'
+    return raw
+  }
+
   private shouldUseTransparency(s: SettingsState, p: Profile | undefined): boolean {
-    if (s.effective.window.material !== 'solid') return true
+    if (this.effectiveWindowMaterial(s) !== 'solid') return true
     if (s.effective.window.opacity < 0.99) return true
     if (p?.background?.image?.trim()) return true
     return false
   }
 
-  private buildTheme(s: SettingsState, p: Profile | undefined, transparentBackground: boolean) {
-    const fallbackProfile = {
+  private resolveEffectiveColorProfile(s: SettingsState, p: Profile | undefined) {
+    const base = p ?? {
+      id: '',
+      shellKind: 'custom' as const,
       colorScheme: 'byndery',
       lightColorScheme: '',
       darkColorScheme: '',
@@ -786,10 +897,75 @@ export class TerminalPane {
       cursorColor: '',
       background: { image: '', opacity: 0.2, blur: 0, stretch: 'cover' as const, align: 'center' as const }
     }
-    return terminalThemeForProfile(p ?? fallbackProfile, s.effective.schemes, { transparentBackground })
+    const userProfiles = s.user.profiles as Record<string, { colorScheme?: string } | undefined> | undefined
+    const userDefaults = s.user.profileDefaults as { colorScheme?: string } | undefined
+    const userPinnedScheme = Boolean(
+      (base.id && userProfiles?.[base.id]?.colorScheme?.trim()) || userDefaults?.colorScheme?.trim()
+    )
+    const rawScheme = base.colorScheme?.trim() ?? ''
+    let colorScheme = rawScheme || 'byndery'
+
+    if (
+      rawScheme === '' ||
+      rawScheme === 'auto' ||
+      (!userPinnedScheme && rawScheme === 'byndery')
+    ) {
+      const shellDefault = schemesExt.defaultSchemeForShell?.(base.shellKind)
+      if (shellDefault && Schemes.allSchemes(s.effective.schemes).some((sc) => sc.id === shellDefault)) {
+        colorScheme = shellDefault
+      }
+    }
+
+    return {
+      colorScheme,
+      lightColorScheme: base.lightColorScheme,
+      darkColorScheme: base.darkColorScheme,
+      customColors: base.customColors,
+      cursorColor: base.cursorColor,
+      background: base.background
+    }
   }
 
-  /** Updates background color floor, per-profile image, alt-screen opacity, padding, and pane dim. */
+  private resolveEffectivePalette(s: SettingsState, p: Profile | undefined): Schemes.TerminalPalette {
+    const colorProfile = this.resolveEffectiveColorProfile(s, p)
+    return resolveProfilePalette(colorProfile, s.effective.schemes)
+  }
+
+  private resolveCursorStyle(s: SettingsState, p: Profile | undefined): CursorStyle {
+    const userProfiles = s.user.profiles as Record<string, { cursorStyle?: CursorStyle } | undefined> | undefined
+    const userDefaults = s.user.profileDefaults as { cursorStyle?: CursorStyle } | undefined
+    const userPinned = Boolean((p?.id && userProfiles?.[p.id]?.cursorStyle) || userDefaults?.cursorStyle)
+    if (!userPinned) {
+      const shellCursor = schemesExt.defaultCursorForShell?.(p?.shellKind)
+      if (shellCursor) return shellCursor
+    }
+    return p?.cursorStyle ?? 'bar'
+  }
+
+  private buildTheme(s: SettingsState, p: Profile | undefined, transparentBackground: boolean): ITheme {
+    const colorProfile = this.resolveEffectiveColorProfile(s, p)
+    const palette = resolveProfilePalette(colorProfile, s.effective.schemes)
+    const theme = terminalThemeForProfile(colorProfile, s.effective.schemes, { transparentBackground: false })
+
+    // Guarantee a crisp, unmistakable cursor in both Light and Dark themes.
+    const curRatio = theme.cursor ? (Schemes.contrastRatio(theme.cursor, palette.background) ?? 0) : 0
+    if (curRatio < MIN_CONTRAST_RATIO) {
+      theme.cursor = palette.foreground
+    }
+    theme.cursorAccent = palette.background
+
+    // Keep true palette RGB channels on transparent backgrounds so xterm's
+    // minimumContrastRatio & color blending compute contrast against the real
+    // light/dark surface rather than black (0, 0, 0).
+    if (transparentBackground) {
+      theme.background = hexWithAlpha(palette.background, 0)
+    } else {
+      theme.background = palette.background
+    }
+    return theme
+  }
+
+  /** Updates background color floor, per-profile image, alt-screen opacity, padding, contrast, and pane dim. */
   syncSurface(): void {
     if (this.disposed) return
     const s = this.host.getSettings()
@@ -797,21 +973,34 @@ export class TerminalPane {
     const wantsTrans = this.shouldUseTransparency(s, p)
     const opaqueAlt = this.inAltScreen && s.effective.window.opaqueInAltScreen
     const useTransparentBg = wantsTrans && !opaqueAlt
+    const palette = this.resolveEffectivePalette(s, p)
 
-    const palette = p
-      ? resolveProfilePalette(p, s.effective.schemes)
-      : resolveProfilePalette(
-          { colorScheme: 'byndery', lightColorScheme: '', darkColorScheme: '', customColors: {}, cursorColor: '' },
-          s.effective.schemes
-        )
+    // WebGL2 uses premultiplied alpha over transparent canvases, making glyph edges
+    // semi-transparent when allowTransparency is true. Use xterm's DOM renderer while
+    // translucent (100% opaque text glyphs over transparent backgrounds) and restore
+    // WebGL2 immediately when back to a solid surface.
+    this.prefersDomRenderer = wantsTrans
+    if (wantsTrans) {
+      this.suspendWebgl()
+    }
 
-    // WebGL2 fixes its canvas `alpha` attribute at context creation, so only flip
-    // `allowTransparency` (and reactivate WebGL) when the window/profile actually
-    // enters or leaves translucent/background-image mode — never on alt-screen toggles.
     const alphaChanged = Boolean(this.xterm.options.allowTransparency) !== wantsTrans
     if (alphaChanged) {
       this.xterm.options.allowTransparency = wantsTrans
-      if (this.webglAddon) this.reactivateWebgl()
+      if (!wantsTrans && this.webglAddon) this.reactivateWebgl()
+    }
+
+    if (!wantsTrans && this.fontsLoaded && !this.webglAddon) {
+      if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
+        this.enableWebgl()
+      }
+    }
+
+    // Enforce WCAG AA 4.5:1 minimum contrast on light palettes so PSReadLine's pale
+    // gray/yellow/white tokens stay crisp even on user-imported light themes.
+    const nextContrast = Schemes.isLightHex(palette.background) ? MIN_CONTRAST_RATIO : 1
+    if (this.xterm.options.minimumContrastRatio !== nextContrast) {
+      this.xterm.options.minimumContrastRatio = nextContrast
     }
     this.xterm.options.theme = this.buildTheme(s, p, useTransparentBg)
 
@@ -823,11 +1012,12 @@ export class TerminalPane {
     this.el.style.setProperty('--term-pad', `${pad}px`)
     this.el.style.setProperty('--term-pad-left', `${Math.max(14, pad)}px`)
 
-    // Floor color behind background image & xterm canvas.
+    // Floor color behind background image & xterm canvas (alpha applies ONLY to background, never text).
+    const isTranslucentWin = this.effectiveWindowMaterial(s) !== 'solid' || s.effective.window.opacity < 0.99
     if (!useTransparentBg) {
       this.bgFloorEl.style.background = palette.background
-    } else if (s.effective.window.material !== 'solid' || s.effective.window.opacity < 0.99) {
-      const alpha = s.effective.window.opacity < 0.99 ? s.effective.window.opacity : 0.78
+    } else if (isTranslucentWin) {
+      const alpha = s.effective.window.opacity < 0.99 ? Math.max(0.4, Math.min(1, s.effective.window.opacity)) : 0.82
       this.bgFloorEl.style.background = hexWithAlpha(palette.background, alpha)
     } else {
       // Solid window with background image: solid scheme backdrop behind the blended image.
@@ -851,16 +1041,18 @@ export class TerminalPane {
       this.bgImgEl.hidden = true
     }
 
-    // Unfocused pane dim factor applied via viewport opacity in terminal.css.
-    const dim = Math.max(0, Math.min(0.75, p?.unfocusedPaneDim ?? 0.16))
+    // Gentle unfocused split scrim factor (never applied as CSS opacity on text).
+    const dim = Math.max(0, Math.min(0.22, p?.unfocusedPaneDim ?? 0.12))
     this.el.style.setProperty('--unfocused-dim', String(dim))
   }
 
   applySettings(): void {
     if (this.disposed) return
+    const s = this.host.getSettings()
     const p = this.profile()
     if (!p) {
       this.syncSurface()
+      this.updateSplitHeader()
       return
     }
     const o = this.xterm.options
@@ -868,6 +1060,7 @@ export class TerminalPane {
     const size = Math.max(6, p.fontSize + this.host.getZoom())
     const weight = (p.fontWeight || 400) as FontWeight
     const boldWeight = (p.fontWeightBold || 700) as FontWeight
+    const cursorStyle = this.resolveCursorStyle(s, p)
     const fontChanged = o.fontFamily !== family || o.fontWeight !== weight || o.fontWeightBold !== boldWeight
 
     const apply = (): void => {
@@ -878,7 +1071,7 @@ export class TerminalPane {
       if (o.letterSpacing !== p.letterSpacing) o.letterSpacing = p.letterSpacing
       if (o.fontWeight !== weight) o.fontWeight = weight
       if (o.fontWeightBold !== boldWeight) o.fontWeightBold = boldWeight
-      if (o.cursorStyle !== p.cursorStyle) o.cursorStyle = p.cursorStyle
+      if (o.cursorStyle !== cursorStyle) o.cursorStyle = cursorStyle
       if (o.cursorBlink !== p.cursorBlink && this.status !== 'exited') o.cursorBlink = p.cursorBlink
       if (o.scrollback !== p.scrollback) o.scrollback = p.scrollback
       if (o.scrollOnUserInput !== p.scrollOnInput) o.scrollOnUserInput = p.scrollOnInput
@@ -894,6 +1087,7 @@ export class TerminalPane {
       }
 
       this.syncSurface()
+      this.updateSplitHeader()
       this.scheduleFit()
     }
 
@@ -905,10 +1099,40 @@ export class TerminalPane {
     this.syncSurface()
   }
 
+  updateSplitHeader(): void {
+    if (this.disposed) return
+    const p = this.profile()
+    const iconName = profileIconFor(p)
+    this.splitHeadIconWrap.replaceChildren(svgIcon(iconName, 'term-pane-head-ic'))
+    this.splitHeadShieldWrap.hidden = !this.elevated
+
+    const profileName = this.info?.profileName || p?.name || 'Terminal'
+    const dirLabel = basename(this.cwd) || this.cwd
+    const titleText =
+      this.customTitle ||
+      (dirLabel && dirLabel.toLowerCase() !== profileName.toLowerCase()
+        ? `${profileName} · ${dirLabel}`
+        : profileName)
+    this.splitHeadTitleEl.textContent = titleText
+
+    const nativeCwd = api.platform === 'win32' ? this.cwd.replace(/\//g, '\\') : this.cwd
+    const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
+    this.splitHeaderEl.title = this.elevated
+      ? `${roleLabel} — ${profileName}\n${nativeCwd}`
+      : `${profileName}\n${nativeCwd}`
+
+    const zoomed = this.host.isZoomed()
+    this.splitZoomBtn.setAttribute('aria-pressed', String(zoomed))
+    this.splitZoomBtn.title = zoomed ? 'Restore pane size' : 'Zoom pane'
+    this.splitZoomBtn.setAttribute('aria-label', zoomed ? 'Restore pane size' : 'Zoom pane')
+    this.splitZoomBtn.replaceChildren(svgIcon(zoomed ? 'restore' : 'zoom', 'ic'))
+  }
+
   setSplitActiveState(activeInTab: boolean, hasSplits: boolean): void {
     this.el.classList.toggle('active', activeInTab)
     this.el.classList.toggle('focused', activeInTab)
     this.el.classList.toggle('unfocused-split', hasSplits && !activeInTab)
+    this.updateSplitHeader()
     if (activeInTab && this.host.isTabActive() && this.host.isWindowFocused()) {
       if (this.status === 'attention') this.setStatus('busy')
     }
@@ -1045,6 +1269,16 @@ export class TerminalPane {
     this.deadBarEl = bar
   }
 
+  private shouldTrimTrailingNewline(): boolean {
+    const p = this.profile() as (Profile & { trimTrailingNewlineOnPaste?: boolean }) | undefined
+    if (typeof p?.trimTrailingNewlineOnPaste === 'boolean') return p.trimTrailingNewlineOnPaste
+    const defaults = this.host.getSettings().effective.profileDefaults as
+      | (Profile & { trimTrailingNewlineOnPaste?: boolean })
+      | undefined
+    if (typeof defaults?.trimTrailingNewlineOnPaste === 'boolean') return defaults.trimTrailingNewlineOnPaste
+    return true
+  }
+
   getSelectedText(): string {
     if (!this.xterm.hasSelection()) return ''
     const raw = this.xterm.getSelection()
@@ -1055,7 +1289,14 @@ export class TerminalPane {
   }
 
   copySelection(): boolean {
-    const sel = this.getSelectedText()
+    let sel = this.getSelectedText()
+    if (!sel) return false
+    if (this.shouldTrimTrailingNewline()) {
+      const stripped = sel.replace(/(?:\r\n|\r|\n)+$/, '')
+      if (!/[\r\n]/.test(stripped)) {
+        sel = stripped
+      }
+    }
     if (!sel) return false
     api.clipboard.write(sel)
     return true
@@ -1063,7 +1304,14 @@ export class TerminalPane {
 
   async pasteText(raw: string): Promise<void> {
     if (!raw || this.disposed || this.status === 'exited') return
-    const converted = convertPaste(raw, this.dialect)
+    // Strip trailing newline(s) BEFORE path conversion and multiline confirmation so
+    // single copied commands (e.g. `git status\n`) never auto-execute or trigger a false
+    // multiline dialog. Skip trimming in alternate screen so vim/nano/TUIs stay untouched.
+    const prepared = !this.inAltScreen && this.shouldTrimTrailingNewline()
+      ? raw.replace(/(?:\r\n|\r|\n)+$/, '')
+      : raw
+    if (!prepared) return
+    const converted = convertPaste(prepared, this.dialect)
     const p = this.profile()
     if (p?.confirmMultilinePaste && /[\r\n]/.test(converted)) {
       const lines = converted.split(/\r?\n/)
@@ -1198,6 +1446,7 @@ export class TerminalPane {
     const cwd = fromDialect(p, this.dialect)
     if (cwd && cwd !== this.cwd) {
       this.cwd = cwd
+      this.updateSplitHeader()
       this.host.onCwdChange(this)
       this.host.onTitleChange(this)
     }
@@ -1224,6 +1473,7 @@ export class TerminalPane {
         const clean = title.trim()
         if (clean !== this.customTitle) {
           this.customTitle = clean
+          this.updateSplitHeader()
           this.host.onTitleChange(this)
         }
       })
@@ -1414,11 +1664,15 @@ export class TerminalPane {
       })
     )
 
-    // OSC 633;E: VS Code shell integration command line.
+    // OSC 633: VS Code shell integration command line (E;) & properties (P;ClearLine=1).
     this.disposables.push(
       x.parser.registerOscHandler(633, (data) => {
         if (data.startsWith('E;')) {
           this.run = { ...this.run, command: unescapeCommandLine(data.slice(2)) }
+        } else if (data.startsWith('P;')) {
+          const prop = data.slice(2)
+          if (prop === 'ClearLine=1') this.hasClearLineBinding = true
+          else if (prop === 'ClearLine=0') this.hasClearLineBinding = false
         }
         return true
       })
@@ -1968,6 +2222,8 @@ export class TerminalPane {
     const hasSel = this.xterm.hasSelection()
     const isExited = this.status === 'exited'
     const hasMarks = this.marks.filter((m) => !m.marker.isDisposed).length >= 2
+    const canSplitH = this.host.canSplit('horizontal')
+    const canSplitV = this.host.canSplit('vertical')
     const canZoom = this.host.canZoom()
     const zoomed = this.host.isZoomed()
     const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
@@ -1982,10 +2238,8 @@ export class TerminalPane {
       { id: 'select-cmd', label: 'Select Command Output', enabled: hasMarks },
       { id: 'clear', label: 'Clear Terminal', icon: 'trash', enabled: !isExited },
       { separator: true },
-      { id: 'split-h', label: 'Split Right', icon: 'splitH' },
-      { id: 'split-v', label: 'Split Down', icon: 'splitV' },
-      { id: 'split-admin-h', label: `Split ${adminLabel} Pane Right`, icon: 'shield' },
-      { id: 'split-admin-v', label: `Split ${adminLabel} Pane Down`, icon: 'shield' },
+      { id: 'split-h', label: 'Split Right', icon: 'splitH', enabled: canSplitH },
+      { id: 'split-v', label: 'Split Down', icon: 'splitV', enabled: canSplitV },
       { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', icon: 'zoom', enabled: canZoom },
       { separator: true },
       { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },

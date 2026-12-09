@@ -1,17 +1,53 @@
 /* Terminal workspace: tab bar, progress rings, status dots, binary-tree split
-   panes, draggable sashes, per-profile backgrounds, dimming, and Find pill. */
+   panes with compact headers, draggable sashes, per-profile backgrounds,
+   opaque text rendering, floating Find pill, and unified shell picker. */
 
 /* ── Tab Bar & Actions ────────────────────────────────────────────────────── */
 
 #terminals {
   position: relative;
+  --admin-accent: #9a6518;
+}
+
+:root[data-theme='dark'] #terminals {
+  --admin-accent: #d8a64e;
 }
 
 .term-tabbar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+  height: 38px;
+  flex: 0 0 38px;
+  padding: 0 8px;
   min-width: 0;
+}
+
+:root[data-density='compact'] .term-tabbar {
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 0 6px;
+}
+
+.term-tabbar .icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+
+.term-tabbar .icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+:root[data-density='compact'] .term-tabbar .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+:root[data-density='compact'] .term-tabbar .icon-btn svg {
+  width: 15px;
+  height: 15px;
 }
 
 /* Never hide terminal controls completely: collapse single-tab bar into a compact floating hover strip. */
@@ -20,16 +56,14 @@
   top: 6px;
   right: 10px;
   z-index: 18;
-  height: 26px;
+  height: 34px;
   flex: 0 0 auto;
-  padding: 0 4px;
+  padding: 0 5px;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bg-raised) 90%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  border-radius: 8px;
+  background: var(--bg-raised);
   box-shadow: var(--shadow-sm);
-  opacity: 0.24;
+  opacity: 0.28;
   transition: opacity 150ms var(--ease);
 }
 
@@ -49,7 +83,7 @@
 .term-tabs-strip {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
@@ -74,38 +108,21 @@
   border-bottom-right-radius: 3px;
 }
 
-.term-profile-menu-btn {
-  width: 18px;
+.term-tabbar .term-profile-menu-btn {
+  width: 22px;
   border-top-left-radius: 3px;
   border-bottom-left-radius: 3px;
 }
 
-.term-profile-menu-btn svg {
-  width: 12px;
-  height: 12px;
-}
-
-.term-admin-btn {
-  margin-left: 2px;
-  color: var(--text-3);
-}
-
-.term-admin-btn:hover,
-.term-admin-btn:focus-visible {
-  color: #c27803;
-  background: rgba(217, 155, 22, 0.14);
-}
-
-:root[data-theme='dark'] .term-admin-btn:hover,
-:root[data-theme='dark'] .term-admin-btn:focus-visible {
-  color: #f3c14b;
-  background: rgba(243, 193, 75, 0.15);
+.term-tabbar .term-profile-menu-btn svg {
+  width: 13px;
+  height: 13px;
 }
 
 .term-pane-actions {
   display: flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   flex: 0 0 auto;
   margin-left: 4px;
   padding-left: 6px;
@@ -113,8 +130,14 @@
 }
 
 .term-pane-actions .icon-btn:disabled {
-  opacity: 0.35;
-  pointer-events: none;
+  opacity: 0.34;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.term-pane-actions .icon-btn:disabled:hover {
+  background: transparent;
+  color: var(--text-3);
 }
 
 /* ── Individual Terminal Tabs ─────────────────────────────────────────────── */
@@ -122,20 +145,46 @@
 .term-tab {
   position: relative;
   overflow: hidden;
-  padding: 0 4px 0 8px;
-  gap: 6px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  gap: 7px;
+  max-width: 240px;
+  font-size: 13.5px;
 }
 
 :root[data-density='compact'] .term-tab {
+  height: 24px;
+  font-size: 12.5px;
+  padding: 0 4px 0 8px;
+  gap: 5px;
+}
+
+.term-tab-shell-ic {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+
+.term-tab.active .term-tab-shell-ic,
+.term-tab:hover .term-tab-shell-ic {
+  color: var(--text-2);
+}
+
+.term-tab .close {
+  width: 22px;
   height: 22px;
-  font-size: 12px;
-  padding: 0 4px 0 7px;
+}
+
+.term-tab .close svg {
+  width: 13px;
+  height: 13px;
 }
 
 .term-tab .term-split-badge {
   flex: 0 0 auto;
-  font: 600 10px/1 var(--font-mono);
-  padding: 2px 4px;
+  font: 600 10.5px/1 var(--font-mono);
+  padding: 2px 5px;
   border-radius: 4px;
   background: var(--bg-hover);
   color: var(--text-3);
@@ -147,42 +196,17 @@
   color: var(--accent-text, var(--accent));
 }
 
-/* ── Elevated (Administrator / Root) Tab Distinction ─────────────────────── */
-
-.term-tab.is-elevated {
-  --admin-amber: #b86e00;
-  --admin-amber-bg: rgba(217, 148, 18, 0.14);
-  --admin-amber-border: rgba(217, 148, 18, 0.36);
-  box-shadow: inset 0 1.5px 0 0 var(--admin-amber-border);
-}
-
-:root[data-theme='dark'] .term-tab.is-elevated {
-  --admin-amber: #f2be4c;
-  --admin-amber-bg: rgba(242, 190, 76, 0.15);
-  --admin-amber-border: rgba(242, 190, 76, 0.42);
-}
+/* ── Restrained Elevated (Administrator / Root) Tab Distinction ───────────── */
 
 .term-tab.is-elevated.active {
-  background: color-mix(in srgb, var(--admin-amber-bg) 55%, var(--bg-active));
-  box-shadow: inset 0 2px 0 0 var(--admin-amber);
+  box-shadow: inset 0 2px 0 0 var(--admin-accent);
 }
 
 .term-admin-ic {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
-  color: var(--admin-amber, #c27803);
-}
-
-.term-admin-badge {
-  flex: 0 0 auto;
-  font: 700 9px/1 var(--font-ui);
-  letter-spacing: 0.05em;
-  padding: 2px 4.5px;
-  border-radius: 4px;
-  background: var(--admin-amber-bg, rgba(217, 148, 18, 0.15));
-  border: 1px solid var(--admin-amber-border, rgba(217, 148, 18, 0.34));
-  color: var(--admin-amber, #b86e00);
+  color: var(--admin-accent);
 }
 
 .term-tab.has-attention {
@@ -347,11 +371,17 @@
 .term-views {
   position: absolute;
   inset: 0;
-  transition: opacity 150ms var(--ease);
 }
 
-.term-host-root.window-unfocused .term-views {
-  opacity: calc(1 - var(--win-unfocused-dim, 0));
+/* Optional unfocused-window dim applied as a non-transparent scrim on solid windows only,
+   never via CSS opacity on terminal text or translucent DWM surfaces. */
+:root:not([data-translucent='1']) .term-host-root.window-unfocused::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--bg-pane) calc(var(--win-unfocused-dim, 0) * 100%), transparent);
 }
 
 .term-tab-view {
@@ -442,10 +472,12 @@
   background: var(--accent);
 }
 
-/* ── Single Terminal Pane & Visual Layers ─────────────────────────────────── */
+/* ── Single Terminal Pane, Split Header & Visual Layers ───────────────────── */
 
 .term-pane {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -457,9 +489,128 @@
   content: '';
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, transparent);
   pointer-events: none;
   z-index: 8;
+}
+
+/* Compact 28px split-pane header bar shown whenever a tab has > 1 split pane. */
+.term-pane-header {
+  display: none;
+  position: relative;
+  z-index: 4;
+  height: 28px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  background: color-mix(in srgb, var(--bg-chrome) 92%, transparent);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.term-tab-view.has-splits .term-pane-header {
+  display: flex;
+}
+
+.term-pane.focused .term-pane-header {
+  background: color-mix(in srgb, var(--bg-chrome) 98%, transparent);
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.term-pane.is-elevated.focused .term-pane-header {
+  box-shadow: inset 0 2px 0 0 var(--admin-accent, #9a6518);
+}
+
+.term-pane-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.term-pane-head-ic-wrap,
+.term-pane-head-shield-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.term-pane-head-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+}
+
+.term-pane.focused .term-pane-head-ic {
+  color: var(--text-2);
+}
+
+.term-pane-head-shield {
+  width: 13px;
+  height: 13px;
+  color: var(--admin-accent, #9a6518);
+}
+
+.term-pane-head-title {
+  font: 500 12.5px/1.2 var(--font-ui);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.term-pane.focused .term-pane-head-title {
+  color: var(--text);
+}
+
+.term-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  opacity: 0.54;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.term-pane.active .term-pane-head-actions,
+.term-pane-header:hover .term-pane-head-actions,
+.term-pane-header:focus-within .term-pane-head-actions {
+  opacity: 1;
+}
+
+.term-pane-head-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--text-2);
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.term-pane-head-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.term-pane-head-btn:hover,
+.term-pane-head-btn:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.term-pane-head-btn[aria-pressed='true'] {
+  background: var(--accent-soft, var(--accent-weak));
+  color: var(--accent-text, var(--accent));
+}
+
+.term-pane-head-close:hover,
+.term-pane-head-close:focus-visible {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
 }
 
 .term-bg-floor {
@@ -481,10 +632,11 @@
 }
 
 .term-xterm-wrap {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
   z-index: 2;
-  transition: opacity 140ms var(--ease);
 }
 
 /* Padding belongs on .xterm (not its wrapper) so FitAddon subtracts it cleanly. */
@@ -504,7 +656,7 @@
   background-color: var(--term-solid-bg, var(--bg-pane)) !important;
 }
 
-/* Unmistakable subtle amber top indicator bar on elevated panes. */
+/* Subtle restrained top accent hairline on single-pane elevated terminals. */
 .term-elevated-bar {
   position: absolute;
   top: 0;
@@ -513,19 +665,27 @@
   height: 2px;
   z-index: 9;
   pointer-events: none;
-  background: linear-gradient(90deg, #d98c0a, #f0b83a 55%, #d98c0a);
-  opacity: 0.78;
+  background: var(--admin-accent, #9a6518);
+  opacity: 0.45;
   transition: opacity 140ms var(--ease);
 }
 
 .term-pane.is-elevated.focused .term-elevated-bar {
-  opacity: 1;
+  opacity: 0.9;
 }
 
-/* Clean opacity dimming for unfocused split panes (crisp in both Light and Dark themes). */
-.term-tab-view.has-splits:not(.zoomed) .term-pane:not(.active) .term-viewport,
-.term-pane.unfocused-split .term-viewport {
-  opacity: calc(1 - var(--unfocused-dim, 0.16));
+.term-tab-view.has-splits .term-elevated-bar {
+  display: none;
+}
+
+/* Gentle unfocused split pane cue without ever applying CSS opacity to terminal text. */
+:root:not([data-translucent='1']) .term-pane.unfocused-split .term-xterm-wrap::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--term-solid-bg, var(--bg-pane)) calc(var(--unfocused-dim, 0.12) * 100%), transparent);
 }
 
 /* Pointer cursor on terminal links ONLY when Ctrl/Cmd modifier is held. */
@@ -559,9 +719,8 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   gap: 10px;
   padding: 8px 12px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--bg-raised) 95%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--bg-raised);
+  isolation: isolate;
   border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line-strong));
   box-shadow: var(--shadow-sm);
 }
@@ -579,6 +738,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   gap: 1px;
   min-width: 0;
   flex: 1 1 auto;
+  user-select: text;
 }
 
 .term-dead-msg {
@@ -649,6 +809,10 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   background: var(--bg-pane);
 }
 
+:root[data-translucent='1'] .term-empty {
+  background: transparent;
+}
+
 .term-empty-card {
   display: flex;
   flex-direction: column;
@@ -656,6 +820,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   text-align: center;
   gap: 10px;
   max-width: 340px;
+  user-select: text;
 }
 
 .term-empty-ic {
@@ -665,12 +830,12 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-empty-title {
-  font: 600 14px/1.3 var(--font-ui);
+  font: 600 15px/1.3 var(--font-ui);
   color: var(--text);
 }
 
 .term-empty-sub {
-  font: 12.5px/1.5 var(--font-ui);
+  font: 13px/1.5 var(--font-ui);
   color: var(--text-2);
 }
 
@@ -680,16 +845,17 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   justify-content: center;
   gap: 8px;
   margin-top: 4px;
+  user-select: none;
 }
 
 .term-empty-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: var(--radius);
-  font: 500 12.5px/1 var(--font-ui);
+  font: 500 13.5px/1 var(--font-ui);
   color: var(--text);
   background: var(--bg-raised);
   border: 1px solid var(--line-strong);
@@ -714,31 +880,9 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   filter: brightness(1.07);
 }
 
-.term-empty-btn-admin {
-  color: #b86e00;
-  border-color: rgba(217, 148, 18, 0.42);
-  background: rgba(217, 148, 18, 0.08);
-}
-
-.term-empty-btn-admin:hover {
-  background: rgba(217, 148, 18, 0.16);
-  border-color: #c98108;
-}
-
-:root[data-theme='dark'] .term-empty-btn-admin {
-  color: #f2be4c;
-  border-color: rgba(242, 190, 76, 0.38);
-  background: rgba(242, 190, 76, 0.1);
-}
-
-:root[data-theme='dark'] .term-empty-btn-admin:hover {
-  background: rgba(242, 190, 76, 0.18);
-  border-color: rgba(242, 190, 76, 0.6);
-}
-
 .term-empty-btn-ic {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 
 /* Visual bell overlay. */
@@ -822,20 +966,23 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   right: 10px;
   z-index: 24;
   width: fit-content;
-  max-width: min(312px, calc(100% - 20px));
+  max-width: min(340px, calc(100% - 20px));
   min-width: 0;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 5px 3px 8px;
+  gap: 5px;
+  padding: 4px 6px 4px 10px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bg-raised) 96%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--bg-raised);
+  isolation: isolate;
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-sm);
   animation: term-search-in 120ms var(--ease);
+}
+
+.term-host-root.has-active-splits .term-search-bar {
+  top: 36px;
 }
 
 @keyframes term-search-in {
@@ -848,27 +995,27 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 .term-search-field {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
 }
 
 .term-search-ic {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   color: var(--text-3);
   flex: 0 0 auto;
 }
 
 .term-search-input {
   flex: 1 1 auto;
-  min-width: 36px;
-  width: 122px;
-  height: 22px;
+  min-width: 40px;
+  width: 136px;
+  height: 24px;
   border: 0;
   background: transparent;
   color: var(--text);
-  font: 12px/1 var(--font-ui);
+  font: 13px/1 var(--font-ui);
   outline: none;
   user-select: text;
 }
@@ -883,7 +1030,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 
 .term-search-count {
   flex: 0 0 auto;
-  font: 11px/1 var(--font-mono);
+  font: 11.5px/1 var(--font-mono);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   padding: 0 4px;
@@ -898,16 +1045,16 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding-left: 4px;
+  padding-left: 5px;
   border-left: 1px solid var(--line);
 }
 
 .term-search-toggle {
-  min-width: 24px;
-  height: 22px;
+  min-width: 26px;
+  height: 24px;
   padding: 0 5px;
   border-radius: 5px;
-  font: 600 11px/1 var(--font-mono);
+  font: 600 11.5px/1 var(--font-mono);
   color: var(--text-3);
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
@@ -923,8 +1070,8 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-search-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   border-radius: 5px;
@@ -933,8 +1080,8 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-search-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 
 .term-search-btn:hover {
@@ -946,21 +1093,23 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   transform: rotate(180deg);
 }
 
-/* ── Profile Switcher Popover (One-Shell-Per-Window) ──────────────────────── */
+/* ── Unified Multi-Shell Profile Popover ──────────────────────────────────── */
 
 .term-profile-popover {
   position: fixed;
   z-index: 80;
-  min-width: 248px;
-  max-width: 320px;
+  min-width: 276px;
+  max-width: 344px;
   max-height: 70vh;
   overflow-y: auto;
-  padding: 5px;
-  border-radius: 9px;
+  padding: 6px;
+  border-radius: 10px;
   background: var(--bg-raised);
+  isolation: isolate;
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow);
   animation: term-popover-in 110ms var(--ease);
+  user-select: none;
 }
 
 @keyframes term-popover-in {
@@ -970,55 +1119,65 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   }
 }
 
-.term-profile-section {
-  padding: 4px 8px 3px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-3);
-  letter-spacing: 0.01em;
-}
-
 .term-profile-sep {
   height: 1px;
-  margin: 4px 4px;
+  margin: 5px 4px;
   background: var(--line);
 }
 
-.term-profile-item {
-  width: 100%;
+.term-profile-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 6px;
-  color: var(--text);
-  text-align: left;
+  border-radius: 7px;
   transition: background var(--quick) var(--ease);
 }
 
-.term-profile-item:hover,
-.term-profile-item:focus-visible {
+.term-profile-row:hover,
+.term-profile-row:focus-within {
   background: var(--bg-hover);
+}
+
+.term-profile-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.term-profile-main:focus-visible {
   outline: none;
 }
 
-.term-profile-item.is-current {
+.term-profile-row.is-active .term-profile-main {
   font-weight: 500;
 }
 
-.term-profile-swatch {
-  width: 7px;
-  height: 7px;
+.term-profile-active-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
+  background: var(--accent);
   flex: 0 0 auto;
 }
 
 .term-profile-ic {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   color: var(--text-2);
   flex: 0 0 auto;
+}
+
+.term-profile-row:hover .term-profile-ic,
+.term-profile-row.is-active .term-profile-ic {
+  color: var(--text);
 }
 
 .term-profile-name {
@@ -1028,54 +1187,79 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   white-space: nowrap;
 }
 
-.term-profile-cue {
+.term-profile-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  padding-right: 4px;
   flex: 0 0 auto;
-  font-size: 11px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.term-profile-row:hover .term-profile-row-actions,
+.term-profile-row:focus-within .term-profile-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.term-profile-act {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-2);
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.term-profile-act svg {
+  width: 15px;
+  height: 15px;
+}
+
+.term-profile-act:hover,
+.term-profile-act:focus-visible {
+  background: var(--bg-active);
+  color: var(--text);
+  outline: none;
+}
+
+.term-profile-act-admin:hover,
+.term-profile-act-admin:focus-visible {
+  color: #9a6518;
+}
+
+:root[data-theme='dark'] .term-profile-act-admin:hover,
+:root[data-theme='dark'] .term-profile-act-admin:focus-visible {
+  color: #d8a64e;
+}
+
+.term-profile-hint {
+  padding: 7px 10px 3px;
+  font-size: 11.5px;
   color: var(--text-3);
+  line-height: 1.3;
 }
 
-.term-profile-cue.current {
-  padding: 2px 6px;
-  border-radius: 99px;
-  background: var(--accent-soft, var(--accent-weak));
-  color: var(--accent-text, var(--accent));
-  font-weight: 500;
+.term-profile-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  text-align: left;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
 
-.term-profile-ic-admin {
-  color: #b86e00;
-}
-
-:root[data-theme='dark'] .term-profile-ic-admin {
-  color: #f2be4c;
-}
-
-.term-profile-item.is-admin-action:hover,
-.term-profile-item.is-admin-action:focus-visible {
-  background: rgba(217, 148, 18, 0.13);
-}
-
-.term-profile-cue.admin {
-  padding: 2px 5.5px;
-  border-radius: 99px;
-  background: rgba(217, 148, 18, 0.15);
-  border: 1px solid rgba(217, 148, 18, 0.35);
-  color: #b86e00;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-:root[data-theme='dark'] .term-profile-cue.admin {
-  background: rgba(242, 190, 76, 0.16);
-  border-color: rgba(242, 190, 76, 0.38);
-  color: #f2be4c;
-}
-
-.term-profile-arrow {
-  width: 12px;
-  height: 12px;
+.term-profile-item:hover,
+.term-profile-item:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+  outline: none;
 }
