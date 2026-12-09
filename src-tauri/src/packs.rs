@@ -290,8 +290,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "MSYS2 + Zsh + Git".into(),
             version: "2026.09.27".into(),
             kind: PackKind::ShellEnv,
-            summary: "Optional MSYS2 UCRT64 shell environment with zsh, git, and pacman on Windows.".into(),
-            description: "Installs an isolated MSYS2 UCRT64 tree with zsh, git, zstd, and pacman in byndery's local data folder. Uses your selected pacman mirror (TUNA/USTC/official) and preserves user-installed pacman packages on repair.".into(),
+            summary: "MSYS2 UCRT64 shell environment with zsh, git, and pacman on Windows.".into(),
+            description: "Installs an isolated MSYS2 UCRT64 tree with zsh, git, zstd, and pacman in byndery's local data folder. Uses your configured pacman mirror and preserves user-installed pacman packages on repair.".into(),
             license: "GPL-3.0-or-later / MIT / BSD".into(),
             homepage: "https://www.msys2.org/".into(),
             official: true,
@@ -331,8 +331,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "Powerlevel10k + Zsh Plugins".into(),
             version: "1.0.0".into(),
             kind: PackKind::Prompt,
-            summary: "Powerlevel10k prompt, gitstatusd, autosuggestions, syntax highlighting, completions, and git aliases.".into(),
-            description: "Complete Zsh UX bundle: Powerlevel10k theme with gitstatusd, zsh-autosuggestions, zsh-syntax-highlighting, zsh-completions, zsh-history-substring-search, and Oh My Zsh git aliases.".into(),
+            summary: "Powerlevel10k prompt theme, gitstatusd, and Zsh plugins.".into(),
+            description: "Installs Powerlevel10k with gitstatusd, zsh-autosuggestions, zsh-syntax-highlighting, zsh-completions, zsh-history-substring-search, and git aliases.".into(),
             license: "MIT / BSD-3-Clause".into(),
             homepage: "https://github.com/romkatv/powerlevel10k".into(),
             official: true,
@@ -369,8 +369,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "Clink for Command Prompt".into(),
             version: "1.9.37".into(),
             kind: PackKind::ShellEnv,
-            summary: "GNU Readline editing, history search, completions, and OSC 133/7 integration for Windows cmd.exe.".into(),
-            description: "Enhances Windows Command Prompt with bash-style readline editing, persistent history, tab completion, and byndery OSC 133/7 prompt markers for command history and folder sync.".into(),
+            summary: "GNU Readline editing, history search, completions, and OSC 133/7 hooks for cmd.exe.".into(),
+            description: "Adds Readline line editing, persistent history, tab completion, and OSC 133/7 prompt markers to Windows Command Prompt for command history and folder sync.".into(),
             license: "GPL-3.0-only".into(),
             homepage: "https://chrisant996.github.io/clink/".into(),
             official: true,
@@ -402,8 +402,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "Starship Prompt".into(),
             version: "1.27.0".into(),
             kind: PackKind::Prompt,
-            summary: "Minimal, blazing-fast Rust prompt for PowerShell, zsh, bash, fish, and cmd+Clink.".into(),
-            description: "Cross-shell Rust prompt displaying git status, language toolchains, execution time, and exit codes with millisecond startup latency.".into(),
+            summary: "Cross-shell prompt written in Rust for PowerShell, zsh, bash, fish, and cmd with Clink.".into(),
+            description: "Displays git status, active toolchains, command duration, and exit codes across shells.".into(),
             license: "ISC".into(),
             homepage: "https://starship.rs/".into(),
             official: true,
@@ -518,8 +518,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "Symbols Nerd Font Mono".into(),
             version: "3.5.1".into(),
             kind: PackKind::Font,
-            summary: "Lightweight ~3 MB icon fallback font adding Nerd Font glyphs to any terminal font.".into(),
-            description: "Provides Symbols Nerd Font Mono so Powerlevel10k, Starship, and CLI file icons render crisply alongside any system monospace font without switching your main typeface.".into(),
+            summary: "Symbol fallback font (~3 MB) adding Nerd Font glyphs to any monospace font.".into(),
+            description: "Provides Symbols Nerd Font Mono so prompt icons and file glyphs display alongside your existing terminal font without changing your primary typeface.".into(),
             license: "MIT".into(),
             homepage: "https://www.nerdfonts.com/".into(),
             official: true,
@@ -556,8 +556,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "JetBrains Mono Nerd Font".into(),
             version: "3.5.1".into(),
             kind: PackKind::Font,
-            summary: "Developer typeface with tall x-height, code ligatures, and patched Nerd Font icons.".into(),
-            description: "Installs JetBrains Mono Nerd Font Mono (Regular, Bold, Italic, Bold Italic) directly into byndery's local font packs folder—ready immediately without admin privileges.".into(),
+            summary: "Monospace font with code ligatures and Nerd Font symbols.".into(),
+            description: "Installs JetBrains Mono Nerd Font Mono (Regular, Bold, Italic, Bold Italic) into byndery's local packs folder.".into(),
             license: "OFL-1.1".into(),
             homepage: "https://www.jetbrains.com/lp/mono/".into(),
             official: true,
@@ -614,8 +614,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "Maple Mono NF CN".into(),
             version: "7.9.0".into(),
             kind: PackKind::Font,
-            summary: "Rounded monospace font with exact 2:1 CJK/Latin width alignment, ligatures, and Nerd icons.".into(),
-            description: "Maple Mono NF CN aligns Chinese/Japanese/Korean glyphs cleanly on a 2:1 grid with Latin characters, keeping terminal tables, Markdown lists, and TUI borders straight.".into(),
+            summary: "Monospace font with 2:1 CJK/Latin width alignment, ligatures, and Nerd Font symbols.".into(),
+            description: "Aligns Chinese, Japanese, and Korean glyphs on a 2:1 grid with Latin characters to keep tables, lists, and box borders aligned.".into(),
             license: "OFL-1.1".into(),
             homepage: "https://font.subf.dev/".into(),
             official: true,
@@ -672,8 +672,8 @@ pub fn official_catalog() -> Vec<PackManifest> {
             name: "CLI Essentials (rg, fd, fzf, bat, jq)".into(),
             version: "2026.12.0".into(),
             kind: PackKind::CliTools,
-            summary: "Fast modern CLI toolkit (ripgrep, fd, fzf, bat, jq) installed into byndery's packs/bin.".into(),
-            description: "Downloads verified standalone binaries for ripgrep (rg), fd, fzf, bat, and jq and exposes them in <local>/packs/bin for all terminal profiles.".into(),
+            summary: "Standalone command-line tools (rg, fd, fzf, bat, jq) installed into packs/bin.".into(),
+            description: "Installs verified binaries for ripgrep (rg), fd, fzf, bat, and jq into <local>/packs/bin for terminal sessions.".into(),
             license: "MIT / Apache-2.0".into(),
             homepage: "https://github.com/thd2020/byndery".into(),
             official: true,
@@ -1816,6 +1816,20 @@ fn atomic_write_file(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn dir_size_bytes(root: &Path) -> u64 {
+    type DirSizeEntry = (Option<i64>, Instant, u64);
+    static SIZE_CACHE: OnceLock<Mutex<HashMap<PathBuf, DirSizeEntry>>> = OnceLock::new();
+    let cache = SIZE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = root.to_path_buf();
+    let stamp = receipt_mtime_ms(root);
+    {
+        let guard = cache.lock().unwrap();
+        if let Some((cached_stamp, at, bytes)) = guard.get(&key) {
+            if *cached_stamp == stamp && at.elapsed() < Duration::from_secs(60) {
+                return *bytes;
+            }
+        }
+    }
+
     fn walk(dir: &Path, total: &mut u64, remaining_entries: &mut usize) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for entry in rd.flatten() {
@@ -1839,6 +1853,11 @@ fn dir_size_bytes(root: &Path) -> u64 {
     let mut total = 0u64;
     let mut budget = 100_000usize;
     walk(root, &mut total, &mut budget);
+
+    cache
+        .lock()
+        .unwrap()
+        .insert(key, (stamp, Instant::now(), total));
     total
 }
 
@@ -3465,6 +3484,28 @@ if byndery_style ~= "none" and byndery_style ~= "keep" and byndery_style ~= "off
   end
 end
 
+local byndery_clear_bound = false
+
+function byndery_clear_line(rl_buffer)
+  if rl_buffer and rl_buffer.remove and rl_buffer.getlength then
+    rl_buffer:remove(1, rl_buffer:getlength() + 1)
+  end
+end
+
+function byndery_clear_line_vicmd(rl_buffer)
+  byndery_clear_line(rl_buffer)
+  if rl and rl.invokecommand then
+    pcall(rl.invokecommand, "vi-insertion-mode")
+  end
+end
+
+if rl and rl.setbinding then
+  local ok_emacs, res_emacs = pcall(rl.setbinding, [["\e[24;6~"]], [["luafunc:byndery_clear_line"]], "emacs")
+  pcall(rl.setbinding, [["\e[24;6~"]], [["luafunc:byndery_clear_line"]], "vi-insert")
+  pcall(rl.setbinding, [["\e[24;6~"]], [["luafunc:byndery_clear_line_vicmd"]], "vi-command")
+  byndery_clear_bound = ok_emacs and (res_emacs ~= false)
+end
+
 local byndery_first = true
 
 local function encode_osc7_path(dir)
@@ -3480,13 +3521,14 @@ local pf = clink.promptfilter(999)
 function pf:filter(prompt)
   local cwd = os.getcwd() or ""
   local osc7 = "\x1b]7;" .. encode_osc7_path(cwd) .. "\x07"
+  local osc_clear = byndery_clear_bound and "\x1b]633;P;ClearLine=1\x07" or ""
   local osc133d = ""
   if not byndery_first then
     local code = os.geterrorlevel and os.geterrorlevel() or 0
     osc133d = "\x1b]133;D;" .. tostring(code) .. "\x07"
   end
   byndery_first = false
-  return osc133d .. osc7 .. "\x1b]133;A\x07" .. prompt .. "\x1b]133;B\x07"
+  return osc133d .. osc7 .. osc_clear .. "\x1b]133;A\x07" .. prompt .. "\x1b]133;B\x07"
 end
 
 clink.onendedit(function(line)
@@ -3510,22 +3552,87 @@ fn base_msys_packages(pack_dir: &Path) -> HashSet<String> {
 }
 
 /// Lists pacman packages the user explicitly added on top of the `msys2-zsh` base pack.
+/// Bounded with a 1500ms timeout and 60s TTL cache so `packs_list` can never stall on pacman.
 pub fn msys2_added_packages(pack_dir: &Path) -> Vec<String> {
     let pacman = pack_dir.join("usr").join("bin").join("pacman.exe");
     if !pacman.is_file() {
         return Vec::new();
     }
+    type PacmanEntry = (Instant, Vec<String>);
+    static PACMAN_CACHE: OnceLock<Mutex<HashMap<PathBuf, PacmanEntry>>> = OnceLock::new();
+    let cache = PACMAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = pack_dir.to_path_buf();
+    {
+        let guard = cache.lock().unwrap();
+        if let Some((at, list)) = guard.get(&key) {
+            if at.elapsed() < Duration::from_secs(60) {
+                return list.clone();
+            }
+        }
+    }
+
     let mut cmd = std::process::Command::new(pacman);
     cmd.arg("-Qqe");
-    let Ok(out) = crate::shell::quiet(&mut cmd).output() else {
+    let Ok(mut child) = crate::shell::quiet(&mut cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Vec::new();
+    };
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let bytes = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let buf = reader.join().unwrap_or_default();
+                if status.success() {
+                    break Some(buf);
+                }
+                break None;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                break None;
+            }
+        }
+    };
+    let Some(stdout_bytes) = bytes else {
         return Vec::new();
     };
     let base = base_msys_packages(pack_dir);
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
+    let text = String::from_utf8_lossy(&stdout_bytes);
+    let out: Vec<String> = text
+        .lines()
         .map(|l| l.trim().to_string())
         .filter(|p| !p.is_empty() && !base.contains(p))
-        .collect()
+        .collect();
+    cache
+        .lock()
+        .unwrap()
+        .insert(key, (Instant::now(), out.clone()));
+    out
 }
 
 // ---------------------------------------------------------------------------

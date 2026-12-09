@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -174,6 +176,31 @@ const IDE_SPECS: &[IdeSpec] = &[
         jb_app_prefixes: &[],
     },
 ];
+
+type IdeCacheSlot = Mutex<Option<(Instant, Vec<DetectedIde>)>>;
+
+const IDE_CACHE_TTL: Duration = Duration::from_secs(30);
+static IDE_CACHE: OnceLock<IdeCacheSlot> = OnceLock::new();
+
+fn ide_cache() -> &'static IdeCacheSlot {
+    IDE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Auto-detects installed IDEs with a 30-second in-memory TTL cache so repeated
+/// `integrations_status` calls never block on filesystem/PATH scans.
+pub fn detect_ides_cached() -> Vec<DetectedIde> {
+    {
+        let guard = ide_cache().lock().unwrap();
+        if let Some((at, ref list)) = *guard {
+            if at.elapsed() < IDE_CACHE_TTL {
+                return list.clone();
+            }
+        }
+    }
+    let fresh = detect_ides();
+    *ide_cache().lock().unwrap() = Some((Instant::now(), fresh.clone()));
+    fresh
+}
 
 /// Auto-detects installed IDEs on Windows, macOS, and Linux.
 ///

@@ -6,7 +6,7 @@
 //! 7 universal agent tools alongside `/notify`.
 
 use crate::ctl_ipc::{
-    is_valid_layout, AgentDiffRequest, AgentNotifyEvent, AgentOpenFileRequest, IntegrationHub,
+    normalize_layout, AgentDiffRequest, AgentNotifyEvent, AgentOpenFileRequest, IntegrationHub,
     McpSnippet, UiAction,
 };
 use serde::{Deserialize, Serialize};
@@ -823,16 +823,16 @@ async fn dispatch_universal_tool(name: &str, args: &Value, hub: &Arc<Integration
             mcp_json(&json!({ "ok": true, "title": title, "level": level }))
         }
         "byndery_set_layout" => {
-            let layout = args
+            let raw_layout = args
                 .get("layout")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim();
-            if !is_valid_layout(layout) {
+            let Some(layout) = normalize_layout(raw_layout) else {
                 return mcp_error(&format!(
-                    "Invalid layout '{layout}'; expected workspace, terminal, reader, or companion."
+                    "Invalid layout '{raw_layout}'; expected workspace, terminal, or reader."
                 ));
-            }
+            };
             hub.emit(UiAction::SetLayout {
                 layout: layout.to_string(),
             });
@@ -913,7 +913,7 @@ fn universal_tools_schema() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "layout": { "type": "string", "enum": ["workspace", "terminal", "reader", "companion"] }
+                    "layout": { "type": "string", "enum": ["workspace", "terminal", "reader"] }
                 },
                 "required": ["layout"]
             }
@@ -1589,7 +1589,7 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 9,
             "method": "tools/call",
-            "params": { "name": "byndery_set_layout", "arguments": { "layout": "companion" } }
+            "params": { "name": "byndery_set_layout", "arguments": { "layout": "reader" } }
         })
         .to_string();
         let chunked = format!(
@@ -1602,7 +1602,7 @@ mod tests {
         assert_eq!(
             ui_rx.recv().await.unwrap(),
             UiAction::SetLayout {
-                layout: "companion".into()
+                layout: "reader".into()
             }
         );
 

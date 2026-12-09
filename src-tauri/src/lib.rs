@@ -1,4 +1,4 @@
-//! byndery's backend: multi-window single-shell terminals, binary PTY channels,
+//! byndery's backend: multi-window multi-shell terminals, binary PTY channels,
 //! lossless file I/O & baselines, git, FTS5 command memory, optional packs,
 //! system fonts, Claude Code IDE bridge, universal MCP server, and local CLI IPC.
 
@@ -26,7 +26,7 @@ use paths::{normalize, Dirs};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::{Channel, Response};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
 #[cfg(any(windows, target_os = "macos"))]
@@ -79,6 +79,7 @@ struct App {
     window_diffs: Mutex<HashMap<String, Vec<String>>>,
     window_profiles: Mutex<HashMap<String, String>>,
     window_workspaces: Mutex<HashMap<String, String>>,
+    cached_state: Mutex<Value>,
     state_saver: WindowStateSave,
     launched_for_handoff: bool,
     initial_folder: Option<String>,
@@ -142,6 +143,11 @@ fn save_state_now(dirs: &Dirs, patch: Value) {
 fn schedule_state_save(app: &AppHandle, patch: Value) {
     let st: State<App> = app.state();
     {
+        if let (Some(cs), Some(p)) = (st.cached_state.lock().unwrap().as_object_mut(), patch.as_object()) {
+            for (k, v) in p {
+                cs.insert(k.clone(), v.clone());
+            }
+        }
         let mut pending = st.state_saver.pending.lock().unwrap();
         if let (Some(o), Some(p)) = (pending.as_object_mut(), patch.as_object()) {
             for (k, v) in p {
@@ -169,16 +175,55 @@ fn schedule_state_save(app: &AppHandle, patch: Value) {
 }
 
 fn windows_build() -> Option<u32> {
+    static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+                .ok()?;
+            let b: String = key.get_value("CurrentBuildNumber").ok()?;
+            b.parse().ok()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    })
+}
+
+fn os_prefers_dark() -> bool {
     #[cfg(windows)]
     {
-        let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
-            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
-            .ok()?;
-        let b: String = key.get_value("CurrentBuildNumber").ok()?;
-        b.parse().ok()
+        if let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        {
+            if let Ok(light) = key.get_value::<u32, _>("AppsUseLightTheme") {
+                return light == 0;
+            }
+        }
     }
-    #[cfg(not(windows))]
-    None
+    true
+}
+
+fn is_dark_theme(s: &Value) -> bool {
+    match s["general"]["theme"].as_str() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => os_prefers_dark(),
+    }
+}
+
+fn theme_solid_bg_for_dark(dark: bool) -> tauri::window::Color {
+    if dark {
+        tauri::window::Color(20, 19, 18, 255)
+    } else {
+        tauri::window::Color(250, 248, 245, 255)
+    }
+}
+
+fn theme_solid_bg(s: &Value) -> tauri::window::Color {
+    theme_solid_bg_for_dark(is_dark_theme(s))
 }
 
 fn platform() -> &'static str {
@@ -191,25 +236,35 @@ fn platform() -> &'static str {
     }
 }
 
-fn resolve_profile_id(st: &App, requested: Option<&str>) -> String {
-    let s = st.settings.get();
-    let profiles = shell::resolve_profiles(&st.dirs, &s);
+fn resolve_profile_id_from_cached(
+    cached: &[shell::Detected],
+    s: &Value,
+    requested: Option<&str>,
+) -> String {
     if let Some(req) = requested.filter(|r| !r.is_empty()) {
-        if let Some(found) = profiles.iter().find(|p| p["id"].as_str() == Some(req)) {
-            return found["id"].as_str().unwrap_or(req).to_string();
-        }
+        return req.to_string();
     }
     let default_id = s["general"]["defaultProfile"].as_str().unwrap_or("");
-    let visible = |p: &&Value| p["hidden"] != json!(true);
-    profiles
+    let profiles_map = s["profiles"].as_object();
+    let is_hidden = |id: &str| {
+        profiles_map
+            .and_then(|m| m.get(id))
+            .and_then(|p| p.get("hidden"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    };
+    if !default_id.is_empty()
+        && !is_hidden(default_id)
+        && cached.iter().any(|d| d.id == default_id)
+    {
+        return default_id.to_string();
+    }
+    cached
         .iter()
-        .filter(visible)
-        .find(|p| p["id"].as_str() == Some(default_id))
-        .or_else(|| profiles.iter().find(visible))
-        .or_else(|| profiles.first())
-        .and_then(|p| p["id"].as_str())
-        .unwrap_or("shell")
-        .to_string()
+        .find(|d| !is_hidden(&d.id))
+        .or_else(|| cached.first())
+        .map(|d| d.id.clone())
+        .unwrap_or_default()
 }
 
 fn position_visible_on_monitors(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) -> bool {
@@ -227,10 +282,50 @@ fn position_visible_on_monitors(app: &AppHandle, x: f64, y: f64, w: f64, h: f64)
     })
 }
 
-fn is_window_translucent(s: &Value) -> bool {
+/// Resolves the actual OS-supported window material for the current platform/build.
+/// On Windows 10 (`build < 22000`), Mica and Tabbed are unsupported by DWM and fall back to `"solid"`.
+fn effective_material_for_build(material: &str, win_build: Option<u32>) -> &'static str {
+    #[cfg(windows)]
+    {
+        let build = win_build.unwrap_or(0);
+        if build >= 22000 {
+            match material {
+                "mica" => "mica",
+                "tabbed" => "tabbed",
+                "acrylic" => "acrylic",
+                _ => "solid",
+            }
+        } else {
+            match material {
+                "acrylic" if build == 0 || build >= 17134 => "acrylic",
+                _ => "solid",
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = win_build;
+        match material {
+            "vibrancy" | "mica" | "tabbed" | "acrylic" => "vibrancy",
+            _ => "solid",
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (material, win_build);
+        "solid"
+    }
+}
+
+fn is_window_translucent_for_build(s: &Value, win_build: Option<u32>) -> bool {
     let material = s["window"]["material"].as_str().unwrap_or("solid");
+    let eff = effective_material_for_build(material, win_build);
     let opacity = s["window"]["opacity"].as_f64().unwrap_or(1.0);
-    material != "solid" || opacity < 0.99
+    eff != "solid" || opacity < 0.99
+}
+
+fn is_window_translucent(s: &Value) -> bool {
+    is_window_translucent_for_build(s, windows_build())
 }
 
 fn sync_hub_workspaces(st: &App, primary: Option<&str>) {
@@ -329,11 +424,23 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         }
     };
 
-    let saved = load_state(&st.dirs);
+    let saved = st.cached_state.lock().unwrap().clone();
     let settings_val = st.settings.get();
-    let profile_id = resolve_profile_id(&st, spec.profile_id.as_deref());
+    // Never block window creation on synchronous shell probing (`wsl.exe` / PATH walks).
+    // Use explicit spec profile, cached detected profile, or user's configured defaultProfile;
+    // async `settings_get` hydrates the full detected profile list off the main thread.
+    let profile_id = if let Some(req) = spec.profile_id.as_deref().filter(|r| !r.is_empty()) {
+        req.to_string()
+    } else if let Some(cached) = shell::detect_cached() {
+        resolve_profile_id_from_cached(&cached, &settings_val, None)
+    } else {
+        settings_val["general"]["defaultProfile"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
     let is_handoff = spec.handoff.unwrap_or(st.launched_for_handoff && label == "main");
-    let layout = spec.layout.clone().unwrap_or_else(|| {
+    let raw_layout = spec.layout.clone().unwrap_or_else(|| {
         if is_handoff {
             "terminal".to_string()
         } else {
@@ -343,6 +450,9 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
                 .to_string()
         }
     });
+    let layout = ctl_ipc::normalize_layout(&raw_layout)
+        .unwrap_or("workspace")
+        .to_string();
 
     let mut inserted_ws: Option<String> = None;
     if let Some(ref dir) = spec.cwd {
@@ -355,10 +465,12 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
             inserted_ws = Some(norm);
         }
     }
-    st.window_profiles
-        .lock()
-        .unwrap()
-        .insert(label.clone(), profile_id.clone());
+    if !profile_id.is_empty() {
+        st.window_profiles
+            .lock()
+            .unwrap()
+            .insert(label.clone(), profile_id.clone());
+    }
 
     if let Some(hid) = spec.handoff_id {
         let _ready_guard = st.handoff_windows.lock().unwrap();
@@ -376,7 +488,8 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         "home": paths::home(),
         "handoff": is_handoff,
         "isElevated": elevated_pty::is_process_elevated(),
-        "profileId": profile_id,
+        "view": "workspace",
+        "profileId": if profile_id.is_empty() { Value::Null } else { json!(profile_id) },
         "layout": layout,
         "openFile": spec.open_file,
         "line": spec.line,
@@ -426,14 +539,13 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        b = b.transparent(true);
-    }
-
+    // Restrict `.transparent(true)` to macOS ONLY: on Windows, tao's `.transparent(true)`
+    // enables legacy `DwmEnableBlurBehindWindow`, which conflicts with Win11
+    // `DWMWA_SYSTEMBACKDROP_TYPE` and causes backdrop bleed / bright top Acrylic strip.
     #[cfg(target_os = "macos")]
     {
         b = b
+            .transparent(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(12.0, 18.0));
@@ -461,9 +573,12 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
             return Err(e.to_string());
         }
     };
-    if is_window_translucent(&settings_val) {
-        let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    }
+    let dark = is_dark_theme(&settings_val);
+    let material = settings_val["window"]["material"].as_str().unwrap_or("solid");
+    let opacity = settings_val["window"]["opacity"].as_f64().unwrap_or(1.0);
+    // Apply solid theme-matched background or DWM material immediately so there is zero white/blank flash.
+    apply_theme_to_window(&w, &settings_val);
+    apply_window_effects(&w, material, dark, opacity);
     if settings_val["window"]["alwaysOnTop"] == json!(true) {
         let _ = w.set_always_on_top(true);
     }
@@ -471,17 +586,31 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         sync_hub_workspaces(&st, Some(ws));
     }
 
-    // Fallback reveal if the renderer fails to signal ready.
+    // Short safety fallback reveal (800ms max) if the renderer fails to signal `win_ready`.
     let late = w.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         if !late.is_visible().unwrap_or(true) {
             let _ = late.show();
         }
     });
 
-    apply_theme_to_window(&w, &settings_val);
     Ok(w)
+}
+
+#[cfg(windows)]
+fn set_windows_immersive_dark(window: &WebviewWindow, dark: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let Ok(hwnd) = window.hwnd() else { return };
+    let val: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &val as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 }
 
 fn apply_theme_to_window(w: &WebviewWindow, s: &Value) {
@@ -491,6 +620,11 @@ fn apply_theme_to_window(w: &WebviewWindow, s: &Value) {
         _ => None,
     };
     let _ = w.set_theme(theme);
+    #[cfg(windows)]
+    set_windows_immersive_dark(w, is_dark_theme(s));
+    if w.label() == "settings" {
+        let _ = w.set_background_color(Some(theme_solid_bg(s)));
+    }
 }
 
 fn apply_theme(app: &AppHandle, s: &Value) {
@@ -499,33 +633,140 @@ fn apply_theme(app: &AppHandle, s: &Value) {
     }
 }
 
-fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool) {
-    let effect = match material {
-        #[cfg(windows)]
-        "mica" => Some(Effect::Mica),
-        #[cfg(windows)]
-        "tabbed" => Some(Effect::Tabbed),
-        #[cfg(windows)]
-        "acrylic" => Some(Effect::Acrylic),
-        #[cfg(target_os = "macos")]
-        "vibrancy" | "mica" | "tabbed" | "acrylic" => {
-            Some(if dark { Effect::HudWindow } else { Effect::Popover })
-        }
-        _ => None,
-    };
-    let _ = dark;
-    match effect {
-        Some(eff) => {
+/// Applies platform window backdrop material and opacity cleanly without ever using
+/// `SetLayeredWindowAttributes` window-wide alpha (which would make text/menus transparent).
+///
+/// Windows behavior:
+/// - Always synchronizes `DWMWA_USE_IMMERSIVE_DARK_MODE`.
+/// - **Windows 11 (`build >= 22523`)**: extends DWM frame (`MARGINS{-1,-1,-1,-1}`) and sets
+///   `DWMWA_SYSTEMBACKDROP_TYPE` directly (`mica=2`, `acrylic=3`, `tabbed=4`) with a
+///   transparent WebView2 background; when `material == "solid"` and `opacity >= 0.99`,
+///   resets `DWMWA_SYSTEMBACKDROP_TYPE = 1`, clears effects, resets `MARGINS{0,0,0,0}`, and
+///   restores an opaque theme-matched background color.
+/// - **Windows 11 21H2 (`22000..22523`)**: applies `Effect::Mica` / theme-tinted `Effect::Acrylic`
+///   with `MARGINS{-1,-1,-1,-1}`.
+/// - **Windows 10 (`build < 22000`)**: `mica` and `tabbed` are unsupported by DWM and fall
+///   back cleanly to `solid`; `acrylic` uses theme-matched `Effect::Acrylic` with
+///   `MARGINS{-1,-1,-1,-1}` (preventing the bright 1px top caption border bleed on undecorated
+///   windows); `solid` + opaque clears effects, resets margins, and restores opaque background.
+fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
+    let eff_mat = effective_material_for_build(material, windows_build());
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+        };
+        use windows_sys::Win32::UI::Controls::MARGINS;
+
+        set_windows_immersive_dark(window, dark);
+        let hwnd = window
+            .hwnd()
+            .ok()
+            .map(|h| h.0 as windows_sys::Win32::Foundation::HWND);
+        let build = windows_build().unwrap_or(0);
+
+        let extend_margins = |h: windows_sys::Win32::Foundation::HWND, all: i32| {
+            let margins = MARGINS {
+                cxLeftWidth: all,
+                cxRightWidth: all,
+                cyTopHeight: all,
+                cyBottomHeight: all,
+            };
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(h, &margins);
+            }
+        };
+        let set_backdrop = |h: windows_sys::Win32::Foundation::HWND, val: i32| {
+            if build >= 22523 {
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        h,
+                        DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                        &val as *const i32 as *const _,
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                }
+            }
+        };
+
+        if eff_mat != "solid" {
+            if let Some(h) = hwnd {
+                extend_margins(h, -1);
+            }
             let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            if build >= 22523 {
+                let _ = window.set_effects(None);
+                let backdrop = match eff_mat {
+                    "mica" => 2,    // DWMSBT_MAINWINDOW
+                    "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
+                    "tabbed" => 4,  // DWMSBT_TABBEDWINDOW
+                    _ => 1,         // DWMSBT_NONE
+                };
+                if let Some(h) = hwnd {
+                    set_backdrop(h, backdrop);
+                }
+            } else {
+                let eff = match eff_mat {
+                    "mica" | "tabbed" => Effect::Mica,
+                    _ => Effect::Acrylic,
+                };
+                let tint = if dark {
+                    tauri::window::Color(20, 19, 18, 185)
+                } else {
+                    tauri::window::Color(250, 248, 245, 210)
+                };
+                let mut builder = EffectsBuilder::new()
+                    .effect(eff)
+                    .state(EffectState::FollowsWindowActiveState);
+                if matches!(eff, Effect::Acrylic) {
+                    builder = builder.color(tint);
+                }
+                let _ = window.set_effects(builder.build());
+            }
+        } else {
+            let _ = window.set_effects(None);
+            if let Some(h) = hwnd {
+                set_backdrop(h, 1); // DWMSBT_NONE
+                if opacity >= 0.99 {
+                    extend_margins(h, 0);
+                } else {
+                    extend_margins(h, -1);
+                }
+            }
+            if opacity >= 0.99 {
+                let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
+            } else {
+                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if eff_mat == "vibrancy" {
+            let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            let eff = if dark { Effect::HudWindow } else { Effect::Popover };
             let cfg = EffectsBuilder::new()
                 .effect(eff)
                 .state(EffectState::FollowsWindowActiveState)
                 .build();
             let _ = window.set_effects(cfg);
-        }
-        None => {
+        } else {
             let _ = window.set_effects(None);
+            if opacity >= 0.99 {
+                let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
+            } else {
+                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            }
         }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (eff_mat, opacity);
+        let _ = window.set_effects(None);
+        let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
     }
 }
 
@@ -566,6 +807,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             }
         }
         WindowEvent::CloseRequested { api, .. } => {
+            if label == "settings" {
+                return;
+            }
             let forced = st.force_close_windows.lock().unwrap().remove(&label);
             if !forced {
                 let confirm = st.settings.get()["general"]["confirmClose"]
@@ -610,8 +854,18 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
 }
 
+fn has_workspace_windows(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|w| w.label() != "settings")
+}
+
 fn focused_or_any_window(app: &AppHandle) -> Option<WebviewWindow> {
-    let windows: Vec<WebviewWindow> = app.webview_windows().into_values().collect();
+    let windows: Vec<WebviewWindow> = app
+        .webview_windows()
+        .into_values()
+        .filter(|w| w.label() != "settings")
+        .collect();
     windows
         .iter()
         .find(|w| w.is_focused().unwrap_or(false))
@@ -624,7 +878,7 @@ fn focused_or_any_ready_window(app: &AppHandle, ready: &HashSet<String>) -> Opti
     let windows: Vec<WebviewWindow> = app
         .webview_windows()
         .into_values()
-        .filter(|w| ready.contains(w.label()))
+        .filter(|w| w.label() != "settings" && ready.contains(w.label()))
         .collect();
     windows
         .iter()
@@ -634,25 +888,30 @@ fn focused_or_any_ready_window(app: &AppHandle, ready: &HashSet<String>) -> Opti
         .cloned()
 }
 
-fn build_integration_status(st: &App) -> ctl_ipc::IntegrationStatus {
-    let (claude_port, claude_clients, mcp_port, mcp_token, ctl_socket) = {
-        let srv = st.servers.lock().unwrap();
-        (
-            srv.claude.as_ref().map(|c| c.port()),
-            srv.claude.as_ref().map(|c| c.client_count()).unwrap_or(0),
-            srv.mcp.as_ref().map(|m| m.port()),
-            srv.mcp.as_ref().map(|m| m.token().to_string()),
-            srv.ctl.as_ref().map(|c| c.endpoint().to_string()),
-        )
-    };
-    let integ = integrate::status(&st.dirs);
+fn server_snapshot(st: &App) -> (Option<u16>, usize, Option<u16>, Option<String>, Option<String>) {
+    let srv = st.servers.lock().unwrap();
+    (
+        srv.claude.as_ref().map(|c| c.port()),
+        srv.claude.as_ref().map(|c| c.client_count()).unwrap_or(0),
+        srv.mcp.as_ref().map(|m| m.port()),
+        srv.mcp.as_ref().map(|m| m.token().to_string()),
+        srv.ctl.as_ref().map(|c| c.endpoint().to_string()),
+    )
+}
+
+fn build_integration_status_blocking(
+    dirs: &Dirs,
+    snap: (Option<u16>, usize, Option<u16>, Option<String>, Option<String>),
+) -> ctl_ipc::IntegrationStatus {
+    let (claude_port, claude_clients, mcp_port, mcp_token, ctl_socket) = snap;
+    let integ = integrate::status(dirs);
     ctl_ipc::IntegrationStatus {
         claude_bridge_port: claude_port,
         claude_clients,
         mcp_server_port: mcp_port,
         mcp_token,
         ctl_socket,
-        detected_ides: editors::detect_ides(),
+        detected_ides: editors::detect_ides_cached(),
         explorer_menu: integ["explorerMenu"].as_bool().unwrap_or(false),
         explorer_file_menu: integ["explorerFileMenu"].as_bool().unwrap_or(false),
         explorer_scope: integ["explorerScope"]
@@ -669,8 +928,20 @@ fn build_integration_status(st: &App) -> ctl_ipc::IntegrationStatus {
 }
 
 fn emit_integration_status(app: &AppHandle) {
-    let st: State<App> = app.state();
-    let _ = app.emit("integration:status", build_integration_status(&st));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (dirs, snap) = {
+            let st: State<App> = app.state();
+            (st.dirs.clone(), server_snapshot(&st))
+        };
+        if let Ok(status) = tauri::async_runtime::spawn_blocking(move || {
+            build_integration_status_blocking(&dirs, snap)
+        })
+        .await
+        {
+            let _ = app.emit("integration:status", status);
+        }
+    });
 }
 
 fn sync_integration_servers(app: &AppHandle) {
@@ -708,8 +979,7 @@ fn sync_integration_servers(app: &AppHandle) {
             if let Ok(mut c) = claude_ide::ClaudeIdeServer::start(st.hub.clone()).await {
                 let app_ev = app.clone();
                 c.set_on_client_change(Arc::new(move |_| {
-                    let st: State<App> = app_ev.state();
-                    let _ = app_ev.emit("integration:status", build_integration_status(&st));
+                    emit_integration_status(&app_ev);
                 }));
                 let mut srv = st.servers.lock().unwrap();
                 if srv.claude.is_none() {
@@ -734,7 +1004,7 @@ fn sync_integration_servers(app: &AppHandle) {
         }
 
         if changed {
-            let _ = app.emit("integration:status", build_integration_status(&st));
+            emit_integration_status(&app);
         }
     });
 }
@@ -748,7 +1018,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 let mut queued = st.queued_actions.lock().unwrap();
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     (Some(w), None)
-                } else if !app.webview_windows().is_empty() {
+                } else if has_workspace_windows(app) {
                     if queued.len() < 128 {
                         queued.push(UiAction::OpenFile(req));
                         return;
@@ -801,7 +1071,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     (Some(w), false, false)
                 } else {
-                    let empty = app.webview_windows().is_empty();
+                    let empty = !has_workspace_windows(app);
                     if queued.len() < 128 {
                         queued.push(UiAction::OpenDiff(req.clone()));
                         (None, empty, false)
@@ -847,7 +1117,9 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 st.window_diffs.lock().unwrap().clear();
             }
             for w in app.webview_windows().values() {
-                let _ = app.emit_to(w.label(), "integration:close-diff", &tab_name);
+                if w.label() != "settings" {
+                    let _ = app.emit_to(w.label(), "integration:close-diff", &tab_name);
+                }
             }
         }
         UiAction::SetLayout { layout } => {
@@ -857,7 +1129,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     Some(w)
                 } else {
-                    if !app.webview_windows().is_empty() && queued.len() < 128 {
+                    if has_workspace_windows(app) && queued.len() < 128 {
                         queued.push(UiAction::SetLayout { layout });
                     }
                     return;
@@ -874,7 +1146,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     Some(w)
                 } else {
-                    if !app.webview_windows().is_empty() && queued.len() < 128 {
+                    if has_workspace_windows(app) && queued.len() < 128 {
                         queued.push(UiAction::Notify(ev));
                     }
                     return;
@@ -1012,16 +1284,105 @@ async fn win_new(app: AppHandle, spec: WindowLaunchSpec) -> R<()> {
 }
 
 #[tauri::command]
-fn win_ready(window: WebviewWindow, app: AppHandle, st: State<App>) {
+async fn win_open_settings(app: AppHandle, st: State<'_, App>, page: Option<String>) -> R<()> {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = app.emit_to("settings", "settings:navigate", page);
+        return Ok(());
+    }
+
+    let settings_val = st.settings.get();
+    let boot_sys = json!({
+        "windowsBuild": windows_build(),
+        "home": paths::home(),
+        "handoff": false,
+        "isElevated": elevated_pty::is_process_elevated(),
+        "view": "settings",
+        "settingsPage": page,
+    });
+    let init = format!(
+        "window.__BYNDERY__ = {};",
+        json!({ "platform": platform(), "sys": boot_sys })
+    );
+
+    let nav_app = app.clone();
+    let w = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?view=settings".into()))
+        .title("byndery Settings")
+        .inner_size(1100.0, 760.0)
+        .min_inner_size(820.0, 560.0)
+        .center()
+        .decorations(true)
+        .visible(false)
+        .initialization_script(&init)
+        .on_navigation(move |url| {
+            if url.scheme() == "byndery-file" || url.host_str() == Some("byndery-file.localhost") {
+                return false;
+            }
+            let internal = url.scheme() == "tauri"
+                || matches!(
+                    url.host_str(),
+                    Some("tauri.localhost") | Some("localhost") | Some("127.0.0.1")
+                );
+            if !internal && (url.scheme() == "http" || url.scheme() == "https") {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = nav_app.opener().open_url(url.as_str(), None::<&str>);
+            }
+            internal
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let _ = w.set_background_color(Some(theme_solid_bg(&settings_val)));
+    apply_theme_to_window(&w, &settings_val);
+
+    let late = w.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        if !late.is_visible().unwrap_or(true) {
+            let _ = late.show();
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn win_open_file_in_main(app: AppHandle, path: String) -> R<()> {
+    let norm = normalize(&path);
+    if norm.trim().is_empty() {
+        return Ok(());
+    }
+    dispatch_ui_action(
+        &app,
+        UiAction::OpenFile(ctl_ipc::AgentOpenFileRequest {
+            file_path: norm,
+            line: None,
+            col: None,
+            preview: Some(false),
+            view: None,
+            focus: Some(true),
+            wait_id: None,
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn win_ready(window: WebviewWindow, app: AppHandle, st: State<'_, App>) -> R<()> {
     let label = window.label().to_string();
     if label == "main" {
-        let saved = load_state(&st.dirs);
-        if saved["maximized"] == json!(true) {
+        let should_max = st.cached_state.lock().unwrap()["maximized"] == json!(true);
+        if should_max {
             let _ = window.maximize();
         }
     }
     let _ = window.show();
     let _ = window.set_focus();
+
+    if label == "settings" {
+        return Ok(());
+    }
 
     let pending: Vec<UiAction> = {
         let mut ready = st.ready_windows.lock().unwrap();
@@ -1032,6 +1393,7 @@ fn win_ready(window: WebviewWindow, app: AppHandle, st: State<App>) {
     for action in pending {
         dispatch_ui_action(&app, action);
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1042,9 +1404,15 @@ fn win_background(
     _fg: Option<String>,
     translucent: Option<bool>,
 ) {
-    let is_translucent = translucent.unwrap_or_else(|| is_window_translucent(&st.settings.get()));
-    if is_translucent || color.trim().eq_ignore_ascii_case("transparent") {
+    let settings_val = st.settings.get();
+    let allowed_translucent = is_window_translucent(&settings_val);
+    let want_translucent = translucent.unwrap_or(allowed_translucent) && allowed_translucent;
+    if want_translucent {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        return;
+    }
+    if color.trim().eq_ignore_ascii_case("transparent") {
+        let _ = window.set_background_color(Some(theme_solid_bg(&settings_val)));
         return;
     }
     let hex = color.trim().trim_start_matches('#');
@@ -1068,11 +1436,21 @@ fn win_set_theme(window: WebviewWindow, theme: String) {
         _ => None,
     };
     let _ = window.set_theme(t);
+    #[cfg(windows)]
+    {
+        let dark = match theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => os_prefers_dark(),
+        };
+        set_windows_immersive_dark(&window, dark);
+    }
 }
 
 #[tauri::command]
-async fn win_set_effects(window: WebviewWindow, material: String, dark: bool) -> R<()> {
-    apply_window_effects(&window, &material, dark);
+async fn win_set_effects(window: WebviewWindow, st: State<'_, App>, material: String, dark: bool) -> R<()> {
+    let opacity = st.settings.get()["window"]["opacity"].as_f64().unwrap_or(1.0);
+    apply_window_effects(&window, &material, dark, opacity);
     Ok(())
 }
 
@@ -1124,22 +1502,19 @@ fn win_devtools(window: WebviewWindow) {
 
 #[tauri::command]
 async fn ws_initial(window: WebviewWindow, st: State<'_, App>) -> R<String> {
-    if let Some(dir) = st.window_workspaces.lock().unwrap().get(window.label()).cloned() {
-        if paths::native(&dir).is_dir() {
-            return Ok(dir);
-        }
-    }
-    let dirs = st.dirs.clone();
+    let win_ws = st.window_workspaces.lock().unwrap().get(window.label()).cloned();
+    let cached_ws = st.cached_state.lock().unwrap()["workspace"].as_str().map(String::from);
     let initial_folder = st.initial_folder.clone();
     let restore_session = st.settings.get()["general"]["restoreSession"]
         .as_bool()
         .unwrap_or(true);
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let saved_ws = if restore_session {
-            load_state(&dirs)["workspace"].as_str().map(String::from)
-        } else {
-            None
-        };
+        if let Some(dir) = win_ws {
+            if paths::native(&dir).is_dir() {
+                return dir;
+            }
+        }
+        let saved_ws = if restore_session { cached_ws } else { None };
         for c in [initial_folder, saved_ws].into_iter().flatten() {
             if paths::native(&c).is_dir() {
                 return normalize(&c);
@@ -1169,7 +1544,7 @@ async fn ws_save(window: WebviewWindow, app: AppHandle, st: State<'_, App>, dir:
     Ok(())
 }
 
-// ---------- Terminal Commands (Strict One-Shell-Per-Window + Binary Channel) ----------
+// ---------- Terminal Commands (Multi-Shell Tabs Per Window + Binary Channel) ----------
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1190,18 +1565,23 @@ async fn term_create(
     on_data: Channel<Response>,
 ) -> R<Value> {
     let label = window.label().to_string();
-    // Rigorously enforce one shell profile per window: once a window has a locked
-    // profile, all tabs and splits in that window use that exact profile.
-    let locked_profile = {
+    // Allow any valid requested shell profile inside any window; fall back to this
+    // window's initial/tracked profile when no explicit profile is specified.
+    let fallback_profile = {
         let map = st.window_profiles.lock().unwrap();
         map.get(&label).cloned()
     };
-    let want = locked_profile.or(args.profile.clone());
+    let want = args
+        .profile
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .or(fallback_profile);
     let want_elevated = args.elevated.unwrap_or(false);
     let effective_elevated = want_elevated || elevated_pty::is_process_elevated();
 
     let dirs = st.dirs.clone();
     let s = st.settings.get();
+    let user_layer = st.settings.user();
     let sessions = st.sessions.clone();
     let cwd = args.cwd.clone();
     let cols = args.cols.max(2);
@@ -1213,7 +1593,7 @@ async fn term_create(
     };
 
     let (info, resolved_id) = tauri::async_runtime::spawn_blocking(move || -> R<(Value, String)> {
-        let profiles = shell::resolve_profiles(&dirs, &s);
+        let profiles = shell::resolve_profiles_with_user(&dirs, &s, &user_layer);
         let default = s["general"]["defaultProfile"].as_str().unwrap_or("").to_string();
         let visible = |p: &&Value| p["hidden"] != json!(true);
         let p = profiles
@@ -1271,7 +1651,8 @@ async fn term_create(
     st.window_profiles
         .lock()
         .unwrap()
-        .insert(window.label().to_string(), resolved_id);
+        .entry(window.label().to_string())
+        .or_insert(resolved_id);
     Ok(info)
 }
 
@@ -1354,7 +1735,8 @@ fn term_handoffs(window: WebviewWindow, st: State<'_, App>) -> Vec<u32> {
 fn receive_console(app: &AppHandle, id: u32, header: handoff::Header) {
     let st: State<App> = app.state();
     let s = st.settings.get();
-    let profiles = shell::resolve_profiles(&st.dirs, &s);
+    let user = st.settings.user();
+    let profiles = shell::resolve_profiles_with_user(&st.dirs, &s, &user);
     let classified = shell::classify_handoff_profile(&header.program, &header.title, &profiles);
     let policy = s["general"]["handoffWindowing"].as_str().unwrap_or("newWindow");
 
@@ -1685,6 +2067,7 @@ async fn packs_install(
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s2)).await;
     emit_settings_changed(&app).await;
     emit_integration_status(&app);
+    let _ = app.emit("packs:changed", ());
     Ok(status)
 }
 
@@ -1711,6 +2094,7 @@ async fn packs_repair(
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s2)).await;
     emit_settings_changed(&app).await;
     emit_integration_status(&app);
+    let _ = app.emit("packs:changed", ());
     Ok(status)
 }
 
@@ -1725,6 +2109,7 @@ async fn packs_uninstall(app: AppHandle, st: State<'_, App>, id: String) -> R<pa
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s)).await;
     emit_settings_changed(&app).await;
     emit_integration_status(&app);
+    let _ = app.emit("packs:changed", ());
     Ok(status)
 }
 
@@ -1737,6 +2122,7 @@ fn packs_cancel(st: State<'_, App>, id: String) {
 async fn packs_add_custom(app: AppHandle, st: State<'_, App>, source: String) -> R<packs::PackStatus> {
     let status = st.packs.add_custom(&st.dirs, &source).await?;
     emit_integration_status(&app);
+    let _ = app.emit("packs:changed", ());
     Ok(status)
 }
 
@@ -1753,6 +2139,7 @@ async fn packs_remove_custom(app: AppHandle, st: State<'_, App>, id: String) -> 
     let _ = tauri::async_runtime::spawn_blocking(move || integrate::apply(&d2, &s)).await;
     emit_settings_changed(&app).await;
     emit_integration_status(&app);
+    let _ = app.emit("packs:changed", ());
     Ok(())
 }
 
@@ -1765,7 +2152,7 @@ async fn packs_probe_mirrors(st: State<'_, App>) -> R<Vec<packs::MirrorProbeResu
 
 #[tauri::command]
 async fn editors_detect() -> Vec<editors::DetectedIde> {
-    tauri::async_runtime::spawn_blocking(editors::detect_ides)
+    tauri::async_runtime::spawn_blocking(editors::detect_ides_cached)
         .await
         .unwrap_or_default()
 }
@@ -1792,7 +2179,11 @@ async fn editors_open_in(
 
 #[tauri::command]
 async fn integrations_status(st: State<'_, App>) -> R<ctl_ipc::IntegrationStatus> {
-    Ok(build_integration_status(&st))
+    let dirs = st.dirs.clone();
+    let snap = server_snapshot(&st);
+    tauri::async_runtime::spawn_blocking(move || build_integration_status_blocking(&dirs, snap))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1939,10 +2330,11 @@ async fn history_clear(st: State<'_, App>) -> R<()> {
 
 fn compute_settings_state(dirs: &Dirs, store: &settings::Store) -> Value {
     let s = store.get();
+    let user = store.user();
     json!({
         "effective": s,
-        "user": store.user(),
-        "profiles": shell::resolve_profiles(dirs, &s),
+        "user": user,
+        "profiles": shell::resolve_profiles_with_user(dirs, &s, &user),
         "file": paths::normalize_path(&store.file()),
         "error": store.error()
     })
@@ -2291,16 +2683,14 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
                 i += 1;
             }
             "--layout" if i + 1 < args.len() => {
-                let l = &args[i + 1];
-                if ctl_ipc::is_valid_layout(l) {
-                    layout = Some(l.clone());
+                if let Some(norm) = ctl_ipc::normalize_layout(&args[i + 1]) {
+                    layout = Some(norm.to_string());
                 }
                 i += 2;
             }
             s if s.starts_with("--layout=") => {
-                let l = &s["--layout=".len()..];
-                if ctl_ipc::is_valid_layout(l) {
-                    layout = Some(l.to_string());
+                if let Some(norm) = ctl_ipc::normalize_layout(&s["--layout=".len()..]) {
+                    layout = Some(norm.to_string());
                 }
                 i += 1;
             }
@@ -2696,16 +3086,14 @@ pub fn run() {
                 i += 1;
             }
             "--layout" if i + 1 < args.len() => {
-                let l = &args[i + 1];
-                if ctl_ipc::is_valid_layout(l) {
-                    boot_spec.layout = Some(l.clone());
+                if let Some(norm) = ctl_ipc::normalize_layout(&args[i + 1]) {
+                    boot_spec.layout = Some(norm.to_string());
                 }
                 i += 2;
             }
             s if s.starts_with("--layout=") => {
-                let l = &s["--layout=".len()..];
-                if ctl_ipc::is_valid_layout(l) {
-                    boot_spec.layout = Some(l.to_string());
+                if let Some(norm) = ctl_ipc::normalize_layout(&s["--layout=".len()..]) {
+                    boot_spec.layout = Some(norm.to_string());
                 }
                 i += 1;
             }
@@ -2917,7 +3305,14 @@ pub fn run() {
             let handle = app.handle().clone();
             let dirs = Dirs::new(&handle);
             let store = Arc::new(settings::Store::new(dirs.clone()));
-            store.read();
+            store.read_only();
+            let initial_state = load_state(&dirs);
+            // Warm shell detection & write derived managed shell files off the main thread.
+            shell::warm_cache(dirs.clone());
+            {
+                let store_bg = store.clone();
+                tauri::async_runtime::spawn_blocking(move || store_bg.write_shell_files());
+            }
             let sessions = pty::Sessions::new(handle.clone());
             let history = Arc::new(history::History::new(dirs.data.join("history.db")));
             let (hub, ui_rx) = IntegrationHub::with_workspace(initial_folder.clone());
@@ -3001,6 +3396,7 @@ pub fn run() {
                 window_diffs: Mutex::new(HashMap::new()),
                 window_profiles: Mutex::new(HashMap::new()),
                 window_workspaces: Mutex::new(HashMap::new()),
+                cached_state: Mutex::new(initial_state),
                 state_saver: WindowStateSave::default(),
                 launched_for_handoff,
                 initial_folder: initial_folder.clone(),
@@ -3020,7 +3416,7 @@ pub fn run() {
                     if let Ok(ctl) = ctl_ipc::CtlServer::start(hub_ctl, sock_path).await {
                         let st: State<App> = h_ctl.state();
                         st.servers.lock().unwrap().ctl = Some(ctl);
-                        let _ = h_ctl.emit("integration:status", build_integration_status(&st));
+                        emit_integration_status(&h_ctl);
                     }
                 });
             }
@@ -3067,6 +3463,8 @@ pub fn run() {
             win_close,
             win_force_close,
             win_new,
+            win_open_settings,
+            win_open_file_in_main,
             win_ready,
             win_background,
             win_set_theme,
@@ -3556,8 +3954,36 @@ mod tests {
             403
         );
 
-        assert!(!is_window_translucent(&json!({ "window": { "material": "solid", "opacity": 1.0 } })));
-        assert!(is_window_translucent(&json!({ "window": { "material": "mica", "opacity": 1.0 } })));
-        assert!(is_window_translucent(&json!({ "window": { "material": "solid", "opacity": 0.9 } })));
+        assert!(!is_window_translucent_for_build(
+            &json!({ "window": { "material": "solid", "opacity": 1.0 } }),
+            Some(22631)
+        ));
+        assert!(is_window_translucent_for_build(
+            &json!({ "window": { "material": "mica", "opacity": 1.0 } }),
+            Some(22631)
+        ));
+        assert!(is_window_translucent_for_build(
+            &json!({ "window": { "material": "solid", "opacity": 0.9 } }),
+            Some(22631)
+        ));
+        // On Windows 10 (build < 22000), Mica and Tabbed fall back cleanly to solid.
+        #[cfg(windows)]
+        {
+            assert_eq!(effective_material_for_build("mica", Some(19045)), "solid");
+            assert_eq!(effective_material_for_build("tabbed", Some(19045)), "solid");
+            assert_eq!(effective_material_for_build("acrylic", Some(19045)), "acrylic");
+            assert!(!is_window_translucent_for_build(
+                &json!({ "window": { "material": "mica", "opacity": 1.0 } }),
+                Some(19045)
+            ));
+            assert!(!is_window_translucent_for_build(
+                &json!({ "window": { "material": "tabbed", "opacity": 1.0 } }),
+                Some(19045)
+            ));
+            assert!(is_window_translucent_for_build(
+                &json!({ "window": { "material": "acrylic", "opacity": 1.0 } }),
+                Some(19045)
+            ));
+        }
     }
 }

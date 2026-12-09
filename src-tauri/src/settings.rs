@@ -77,11 +77,174 @@ pub fn delete_path(obj: &mut Value, path: &[String]) {
     }
 }
 
+/// Numeric-aware JSON equality (`json!(1)` equals `json!(1.0)`).
+pub fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            if let (Some(xi), Some(yi)) = (x.as_i64(), y.as_i64()) {
+                return xi == yi;
+            }
+            if let (Some(xu), Some(yu)) = (x.as_u64(), y.as_u64()) {
+                return xu == yu;
+            }
+            match (x.as_f64(), y.as_f64()) {
+                (Some(xf), Some(yf)) => (xf - yf).abs() < 1e-12,
+                _ => false,
+            }
+        }
+        (Value::Array(aa), Value::Array(bb)) => {
+            aa.len() == bb.len() && aa.iter().zip(bb.iter()).all(|(x, y)| json_eq(x, y))
+        }
+        (Value::Object(oa), Value::Object(ob)) => {
+            oa.len() == ob.len()
+                && oa
+                    .iter()
+                    .all(|(k, v)| ob.get(k).map(|bv| json_eq(v, bv)).unwrap_or(false))
+        }
+        _ => a == b,
+    }
+}
+
+fn prune_object_against(user_obj: &mut Map<String, Value>, default_obj: &Map<String, Value>, skip: &[&str]) {
+    let keys: Vec<String> = user_obj.keys().cloned().collect();
+    for key in keys {
+        if skip.contains(&key.as_str()) {
+            continue;
+        }
+        let Some(d_val) = default_obj.get(&key) else {
+            continue;
+        };
+        let remove = match (user_obj.get_mut(&key), d_val) {
+            (Some(Value::Object(u_map)), Value::Object(d_map)) => {
+                if d_map.is_empty() {
+                    u_map.is_empty()
+                } else {
+                    prune_object_against(u_map, d_map, &[]);
+                    u_map.is_empty()
+                }
+            }
+            (Some(u_val), d_val) => json_eq(u_val, d_val),
+            _ => false,
+        };
+        if remove {
+            user_obj.remove(&key);
+        }
+    }
+}
+
+/// Removes entries from `user` whose values equal their effective default
+/// (`DEFAULT_SETTINGS` for global keys, inherited `profileDefaults` + per-shell
+/// defaults for `profiles.<id>.*`), pruning any empty parent objects left behind.
+pub fn prune_defaults(user: &mut Value) {
+    let Some(root) = user.as_object_mut() else {
+        return;
+    };
+    let defs = defaults();
+    if let Some(defs_obj) = defs.as_object() {
+        prune_object_against(root, defs_obj, &["profiles", "schemes", "keys"]);
+    }
+
+    let user_pd = root
+        .get("profileDefaults")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let eff_pd = merge(&defs["profileDefaults"], &user_pd);
+    let user_set_pd_scheme = user_pd
+        .as_object()
+        .and_then(|o| o.get("colorScheme"))
+        .is_some();
+    let user_set_pd_cursor = user_pd
+        .as_object()
+        .and_then(|o| o.get("cursorStyle"))
+        .is_some();
+
+    if let Some(Value::Object(profiles_map)) = root.get_mut("profiles") {
+        let pids: Vec<String> = profiles_map.keys().cloned().collect();
+        for pid in pids {
+            let remove_profile = if let Some(Value::Object(entry)) = profiles_map.get_mut(&pid) {
+                let fields: Vec<String> = entry.keys().cloned().collect();
+                for field in fields {
+                    let remove_field = if field == "colorScheme" {
+                        let inherited = if !user_set_pd_scheme {
+                            crate::shell::default_scheme_for_profile_id(&pid)
+                                .map(|s| json!(s))
+                                .unwrap_or_else(|| eff_pd["colorScheme"].clone())
+                        } else {
+                            eff_pd["colorScheme"].clone()
+                        };
+                        entry.get(&field).map(|v| json_eq(v, &inherited)).unwrap_or(false)
+                    } else if field == "cursorStyle" {
+                        let inherited = if !user_set_pd_cursor {
+                            crate::shell::default_cursor_for_profile_id(&pid)
+                                .map(|s| json!(s))
+                                .unwrap_or_else(|| eff_pd["cursorStyle"].clone())
+                        } else {
+                            eff_pd["cursorStyle"].clone()
+                        };
+                        entry.get(&field).map(|v| json_eq(v, &inherited)).unwrap_or(false)
+                    } else if let Some(d_val) = eff_pd.as_object().and_then(|o| o.get(&field)) {
+                        match (entry.get_mut(&field), d_val) {
+                            (Some(Value::Object(u_map)), Value::Object(d_map)) => {
+                                if d_map.is_empty() {
+                                    u_map.is_empty()
+                                } else {
+                                    prune_object_against(u_map, d_map, &[]);
+                                    u_map.is_empty()
+                                }
+                            }
+                            (Some(u_val), d_val) => json_eq(u_val, d_val),
+                            _ => false,
+                        }
+                    } else {
+                        match (field.as_str(), entry.get(&field)) {
+                            ("hidden", Some(Value::Bool(false))) => true,
+                            ("command", Some(Value::String(s))) if s.is_empty() => true,
+                            ("startIn", Some(Value::String(s))) if s.is_empty() => true,
+                            ("args", Some(Value::Array(a))) if a.is_empty() => true,
+                            ("env", Some(Value::Object(m))) if m.is_empty() => true,
+                            _ => false,
+                        }
+                    };
+                    if remove_field {
+                        entry.remove(&field);
+                    }
+                }
+                entry.is_empty()
+            } else {
+                false
+            };
+            if remove_profile {
+                profiles_map.remove(&pid);
+            }
+        }
+        if profiles_map.is_empty() {
+            root.remove("profiles");
+        }
+    }
+
+    for dyn_key in ["schemes", "keys"] {
+        if root
+            .get(dyn_key)
+            .and_then(|v| v.as_object())
+            .map(|m| m.is_empty())
+            .unwrap_or(false)
+        {
+            root.remove(dyn_key);
+        }
+    }
+}
+
 /// Migrates legacy settings files (drops removed shell-blending `commands`, maps old keys).
 pub fn migrate(mut raw: Value) -> Value {
     if let Some(map) = raw.as_object_mut() {
         // Drop removed shell blending router section.
         map.remove("commands");
+
+        if let Some(Value::Object(gen)) = map.get_mut("general") {
+            if gen.get("defaultLayout").and_then(|v| v.as_str()) == Some("companion") {
+                gen.insert("defaultLayout".into(), Value::String("workspace".into()));
+            }
+        }
 
         if let Some(Value::Bool(m)) = map.remove("memory") {
             let mut h = map
@@ -272,7 +435,7 @@ pub fn managed_shell(shell: &Value, zsh: bool) -> String {
 }
 
 /// Writes `content` atomically to `target` via a temporary file in the same directory.
-fn atomic_write(target: &Path, content: &str) -> std::io::Result<()> {
+fn atomic_write(target: &Path, content: &str, sync_to_disk: bool) -> std::io::Result<()> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -280,7 +443,9 @@ fn atomic_write(target: &Path, content: &str) -> std::io::Result<()> {
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(content.as_bytes())?;
-        f.sync_all()?;
+        if sync_to_disk {
+            f.sync_all()?;
+        }
         Ok(())
     })();
     if let Err(e) = write_res {
@@ -361,8 +526,9 @@ impl Store {
         self.inner.lock().unwrap().error.clone()
     }
 
-    /// Reads settings.json; returns true when it changed.
-    pub fn read(&self) -> bool {
+    /// Reads settings.json without writing managed shell files synchronously.
+    /// Returns true when the content changed.
+    pub fn read_only(&self) -> bool {
         let text = std::fs::read_to_string(self.file()).unwrap_or_default();
         let mut g = self.inner.lock().unwrap();
         if text == g.last_text && !g.last_text.is_empty() {
@@ -375,7 +541,9 @@ impl Store {
         } else {
             match serde_json::from_str::<Value>(&strip_comments(&text)) {
                 Ok(v) if v.is_object() => {
-                    g.user = migrate(v);
+                    let mut migrated = migrate(v);
+                    prune_defaults(&mut migrated);
+                    g.user = migrated;
                     g.error = None;
                 }
                 Ok(_) => {
@@ -388,7 +556,14 @@ impl Store {
         }
         let user = g.user.clone();
         g.effective = effective_of(&user);
-        drop(g);
+        true
+    }
+
+    /// Reads settings.json and refreshes managed shell files; returns true when changed.
+    pub fn read(&self) -> bool {
+        if !self.read_only() {
+            return false;
+        }
         self.write_shell_files();
         true
     }
@@ -396,12 +571,14 @@ impl Store {
     pub fn set(&self, path: &[String], value: Value) {
         let mut g = self.inner.lock().unwrap();
         set_path(&mut g.user, path, value);
+        prune_defaults(&mut g.user);
         self.save(g);
     }
 
     pub fn reset(&self, path: &[String]) {
         let mut g = self.inner.lock().unwrap();
         delete_path(&mut g.user, path);
+        prune_defaults(&mut g.user);
         self.save(g);
     }
 
@@ -412,15 +589,15 @@ impl Store {
         g.last_text = serde_json::to_string_pretty(&user).unwrap_or_default() + "\n";
         let text = g.last_text.clone();
         drop(g);
-        let _ = atomic_write(&self.file(), &text);
+        let _ = atomic_write(&self.file(), &text, true);
         self.write_shell_files();
     }
 
     /// Writes managed zsh/sh shell configuration files (no shell-blending routing file).
-    fn write_shell_files(&self) {
+    pub fn write_shell_files(&self) {
         let s = self.get();
-        let _ = atomic_write(&self.dirs.managed_shell_file(true), &managed_shell(&s["shell"], true));
-        let _ = atomic_write(&self.dirs.managed_shell_file(false), &managed_shell(&s["shell"], false));
+        let _ = atomic_write(&self.dirs.managed_shell_file(true), &managed_shell(&s["shell"], true), false);
+        let _ = atomic_write(&self.dirs.managed_shell_file(false), &managed_shell(&s["shell"], false), false);
     }
 }
 
@@ -794,5 +971,77 @@ mod tests {
         assert_eq!(schemes[0]["palette"]["brightMagenta"], json!("#cc88ff"));
         assert_eq!(schemes[1]["id"], json!("paper-day"));
         assert_eq!(schemes[1]["appearance"], json!("light"));
+    }
+
+    #[test]
+    fn default_value_pruning_keeps_user_clean_on_toggle_and_load() {
+        assert!(json_eq(&json!(1), &json!(1.0)));
+        assert!(json_eq(&json!(0), &json!(0.0)));
+        assert!(!json_eq(&json!(0.95), &json!(1)));
+
+        let tmp = std::env::temp_dir().join(format!("byndery-prune-{}", uuid::Uuid::new_v4()));
+        let dirs = Dirs {
+            data: tmp.join("data"),
+            local: tmp.join("local"),
+            integration: tmp.join("shell"),
+            vendor: tmp.join("vendor"),
+            helpers: tmp.join("helpers"),
+        };
+        let store = Store::new(dirs.clone());
+
+        // Toggle alwaysOnTop ON -> OFF leaves user completely empty.
+        store.set(&["window".into(), "alwaysOnTop".into()], json!(true));
+        assert_eq!(store.user(), json!({ "window": { "alwaysOnTop": true } }));
+        store.set(&["window".into(), "alwaysOnTop".into()], json!(false));
+        assert_eq!(store.user(), json!({}));
+
+        // Float 1.0 matches integer default 1 for window.opacity.
+        store.set(&["window".into(), "opacity".into()], json!(0.85));
+        assert_eq!(store.user(), json!({ "window": { "opacity": 0.85 } }));
+        store.set(&["window".into(), "opacity".into()], json!(1.0));
+        assert_eq!(store.user(), json!({}));
+
+        // Integrations defaultIde -> custom -> "auto" prunes cleanly.
+        store.set(&["integrations".into(), "defaultIde".into()], json!("vscode"));
+        assert_eq!(store.user(), json!({ "integrations": { "defaultIde": "vscode" } }));
+        store.set(&["integrations".into(), "defaultIde".into()], json!("auto"));
+        assert_eq!(store.user(), json!({}));
+
+        // Profile overrides prune against inherited profileDefaults and per-shell defaults.
+        store.set(&["profiles".into(), "pwsh".into(), "fontSize".into()], json!(15));
+        assert_eq!(store.user(), json!({ "profiles": { "pwsh": { "fontSize": 15 } } }));
+        store.set(&["profiles".into(), "pwsh".into(), "fontSize".into()], json!(13));
+        assert_eq!(store.user(), json!({}));
+
+        // Explicit profileDefaults override makes equal per-profile value redundant.
+        store.set(&["profiles".into(), "pwsh".into(), "fontSize".into()], json!(15));
+        store.set(&["profileDefaults".into(), "fontSize".into()], json!(15));
+        assert_eq!(store.user(), json!({ "profileDefaults": { "fontSize": 15 } }));
+        store.set(&["profileDefaults".into(), "fontSize".into()], json!(13));
+        assert_eq!(store.user(), json!({}));
+
+        // Per-shell default colorScheme prunes when set back to shell default, but preserves explicit "byndery".
+        store.set(&["profiles".into(), "pwsh".into(), "colorScheme".into()], json!("byndery"));
+        assert_eq!(store.user(), json!({ "profiles": { "pwsh": { "colorScheme": "byndery" } } }));
+        store.set(&["profiles".into(), "pwsh".into(), "colorScheme".into()], json!("shell-powershell"));
+        assert_eq!(store.user(), json!({}));
+
+        // Loading a legacy file with default-equal values and "companion" layout self-heals on read().
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        std::fs::write(
+            store.file(),
+            r#"{
+              "general": { "defaultLayout": "companion", "theme": "dark" },
+              "window": { "opacity": 1.0, "alwaysOnTop": false },
+              "integrations": { "defaultIde": "auto" }
+            }"#,
+        )
+        .unwrap();
+        let reloaded = Store::new(dirs);
+        assert!(reloaded.read());
+        assert_eq!(reloaded.user(), json!({ "general": { "theme": "dark" } }));
+        assert_eq!(reloaded.get()["general"]["defaultLayout"], json!("workspace"));
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }

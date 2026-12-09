@@ -1,8 +1,8 @@
 //! The shells byndery can start: detected on this machine (or provided by
 //! optional installed packs), plus user-defined profiles from settings.
 //!
-//! Each window runs rigorously one shell profile — there is zero shell blending
-//! or cross-shell command routing.
+//! Each terminal tab or split pane runs its own native shell profile cleanly
+//! without shell blending or cross-shell command routing.
 
 use crate::paths::{is_windows_path, normalize, normalize_path, to_msys, Dirs};
 use serde::Serialize;
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MsysMounts {
@@ -106,16 +106,56 @@ fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> 
     }
 }
 
-/// The first match of `exe` on PATH.
+/// The first match of `exe` on PATH, scanned in-process without spawning a child shell.
 pub fn on_path(exe: &str) -> Option<String> {
-    let tool = if cfg!(windows) { "where.exe" } else { "which" };
-    let mut cmd = Command::new(tool);
-    cmd.arg(exe);
-    let out = output_with_timeout(&mut cmd, PROBE_TIMEOUT)?;
-    String::from_utf8_lossy(&out)
-        .lines()
-        .map(|l| l.trim().to_string())
-        .find(|l| !l.is_empty())
+    let trimmed = exe.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let has_ext = Path::new(trimmed).extension().is_some();
+    #[cfg(windows)]
+    let exts: Vec<String> = if has_ext {
+        vec![String::new()]
+    } else {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect()
+    };
+
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            for ext in &exts {
+                let candidate = if ext.is_empty() {
+                    dir.join(trimmed)
+                } else {
+                    dir.join(format!("{trimmed}{ext}"))
+                };
+                if candidate.is_file() {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = has_ext;
+            let candidate = dir.join(trimmed);
+            if let Ok(meta) = std::fs::metadata(&candidate) {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Git for Windows' bash.exe launcher.
@@ -255,6 +295,59 @@ fn default_accent_for_kind(kind: &str, id: &str) -> &'static str {
         "fish" => "#d9822b",
         "nu" => "#4e9a06",
         _ => "#2bb68b",
+    }
+}
+
+/// Curated adaptive (Light + Dark) built-in color scheme ID for each shell family.
+pub fn default_scheme_for_shell(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "pwsh" | "powershell" => "shell-powershell",
+        "cmd" => "shell-cmd",
+        "bash" | "git-bash" | "sh" => "shell-gitbash",
+        "wsl" => "shell-wsl",
+        "zsh" | "fish" | "nu" => "shell-zsh",
+        _ => "byndery",
+    }
+}
+
+/// Default cursor style per shell family (matches `defaultCursorForShell` in `schemes.ts`).
+pub fn default_cursor_for_shell(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "cmd" => "underline",
+        "wsl" | "bash" | "git-bash" | "sh" => "block",
+        _ => "bar",
+    }
+}
+
+/// Infers the shell family from a built-in detected profile ID for default-value pruning.
+pub fn default_scheme_for_profile_id(id: &str) -> Option<&'static str> {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower == "pwsh" || lower == "powershell" {
+        Some("shell-powershell")
+    } else if lower == "cmd" {
+        Some("shell-cmd")
+    } else if lower == "git-bash" || lower == "bash" || lower == "sh" {
+        Some("shell-gitbash")
+    } else if lower == "wsl" || lower.starts_with("wsl-") {
+        Some("shell-wsl")
+    } else if lower == "zsh" || lower == "fish" || lower == "nu" {
+        Some("shell-zsh")
+    } else {
+        None
+    }
+}
+
+/// Infers the default cursor style from a built-in detected profile ID for default-value pruning.
+pub fn default_cursor_for_profile_id(id: &str) -> Option<&'static str> {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower == "pwsh" || lower == "powershell" || lower == "zsh" || lower == "fish" || lower == "nu" {
+        Some("bar")
+    } else if lower == "cmd" {
+        Some("underline")
+    } else if lower == "git-bash" || lower == "bash" || lower == "sh" || lower == "wsl" || lower.starts_with("wsl-") {
+        Some("block")
+    } else {
+        None
     }
 }
 
@@ -447,6 +540,9 @@ fn cmd_spec(dirs: &Dirs, file: &str) -> ShellSpec {
 
 /// WSL distributions, from `wsl.exe -l -q` (which prints UTF-16) with a bounded timeout.
 fn wsl_distros() -> Vec<String> {
+    if on_path("wsl.exe").is_none() {
+        return vec![];
+    }
     let mut cmd = Command::new("wsl.exe");
     cmd.args(["-l", "-q"]);
     let Some(stdout) = output_with_timeout(&mut cmd, PROBE_TIMEOUT) else {
@@ -485,6 +581,21 @@ pub fn forget_detected() {
     let mut guard = cache_cell().lock().unwrap();
     guard.0 = guard.0.wrapping_add(1);
     guard.1 = None;
+}
+
+/// Returns cached detected shells without running any OS probes.
+pub fn detect_cached() -> Option<Vec<Detected>> {
+    cache_cell().lock().unwrap().1.clone()
+}
+
+/// Pre-warms shell detection on a detached background thread so initial window creation never blocks.
+pub fn warm_cache(dirs: Dirs) {
+    if detect_cached().is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = detect(&dirs);
+    });
 }
 
 /// Shells on this computer, best first. Never holds the global cache lock during subprocess probes.
@@ -690,19 +801,44 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
     out
 }
 
-/// Detected shells and user-defined profiles, with `profileDefaults` deep-merged
-/// into each profile's overrides so partial `background`/`customColors`/`env`
-/// overrides cleanly inherit remaining keys.
+/// Detected shells and user-defined profiles, merged in strict priority order:
+/// `defaults.profileDefaults` < per-shell default style (`colorScheme`, `cursorStyle`)
+/// < `user["profileDefaults"]` < `base_meta` (identity) < `user["profiles"][id]`.
+#[allow(dead_code)]
 pub fn resolve_profiles(dirs: &Dirs, s: &Value) -> Vec<Value> {
-    resolve_profiles_from(&detect(dirs), s)
+    resolve_profiles_from(&detect(dirs), s, None)
 }
 
-fn resolve_profiles_from(detected: &[Detected], s: &Value) -> Vec<Value> {
+/// Same as `resolve_profiles`, taking the explicit user override layer so
+/// `user["profileDefaults"]` overrides per-shell defaults with zero ambiguity.
+pub fn resolve_profiles_with_user(dirs: &Dirs, s: &Value, user: &Value) -> Vec<Value> {
+    resolve_profiles_from(&detect(dirs), s, Some(user))
+}
+
+fn infer_user_profile_defaults(effective_pd: &Value) -> Value {
+    let base_pd = crate::settings::defaults()["profileDefaults"].clone();
+    let (Some(eff), Some(base)) = (effective_pd.as_object(), base_pd.as_object()) else {
+        return json!({});
+    };
+    let mut diff = Map::new();
+    for (k, v) in eff {
+        match base.get(k) {
+            Some(bv) if crate::settings::json_eq(v, bv) => {}
+            _ => {
+                diff.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(diff)
+}
+
+fn resolve_profiles_from(detected: &[Detected], s: &Value, user: Option<&Value>) -> Vec<Value> {
     let entries = s["profiles"].as_object().cloned().unwrap_or_default();
-    let defaults_val = if s["profileDefaults"].is_object() {
-        s["profileDefaults"].clone()
-    } else {
-        json!({})
+    let base_defaults_pd = crate::settings::defaults()["profileDefaults"].clone();
+    let user_pd = match user {
+        Some(u) if u["profileDefaults"].is_object() => u["profileDefaults"].clone(),
+        Some(_) => json!({}),
+        None => infer_user_profile_defaults(&s["profileDefaults"]),
     };
 
     let make = |id: &str,
@@ -714,6 +850,10 @@ fn resolve_profiles_from(detected: &[Detected], s: &Value) -> Vec<Value> {
                 pack_id: Option<&str>,
                 fallback_program: &str|
      -> Value {
+        let mut shell_style = Map::new();
+        shell_style.insert("colorScheme".into(), json!(default_scheme_for_shell(shell_kind)));
+        shell_style.insert("cursorStyle".into(), json!(default_cursor_for_shell(shell_kind)));
+
         let mut base_meta = Map::new();
         base_meta.insert("name".into(), json!(name));
         base_meta.insert("icon".into(), json!(icon));
@@ -730,7 +870,11 @@ fn resolve_profiles_from(detected: &[Detected], s: &Value) -> Vec<Value> {
             base_meta.insert("packId".into(), json!(pid));
         }
 
-        let mut merged = crate::settings::merge(&defaults_val, &Value::Object(base_meta));
+        // Strict merge precedence:
+        // defaults.profileDefaults < per-shell style < user["profileDefaults"] < base_meta < user["profiles"][id]
+        let mut merged = crate::settings::merge(&base_defaults_pd, &Value::Object(shell_style));
+        merged = crate::settings::merge(&merged, &user_pd);
+        merged = crate::settings::merge(&merged, &Value::Object(base_meta));
         if let Some(user_entry) = entries.get(id) {
             if user_entry.is_object() {
                 merged = crate::settings::merge(&merged, user_entry);
@@ -772,6 +916,34 @@ fn resolve_profiles_from(detected: &[Detected], s: &Value) -> Vec<Value> {
                     .unwrap_or(false);
                 if !user_set_accent {
                     obj.insert("accent".into(), json!(default_accent_for_kind(inferred, id)));
+                }
+                let user_set_scheme = entries
+                    .get(id)
+                    .and_then(|e| e.get("colorScheme"))
+                    .and_then(|v| v.as_str())
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+                    || user_pd
+                        .get("colorScheme")
+                        .and_then(|v| v.as_str())
+                        .map(|v| !v.is_empty())
+                        .unwrap_or(false);
+                if !user_set_scheme {
+                    obj.insert("colorScheme".into(), json!(default_scheme_for_shell(inferred)));
+                }
+                let user_set_cursor = entries
+                    .get(id)
+                    .and_then(|e| e.get("cursorStyle"))
+                    .and_then(|v| v.as_str())
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+                    || user_pd
+                        .get("cursorStyle")
+                        .and_then(|v| v.as_str())
+                        .map(|v| !v.is_empty())
+                        .unwrap_or(false);
+                if !user_set_cursor {
+                    obj.insert("cursorStyle".into(), json!(default_cursor_for_shell(inferred)));
                 }
             }
             // Never expose legacy shell-blending field.
@@ -835,6 +1007,34 @@ fn prepend_path(existing: &str, dir: &Path) -> String {
     } else {
         format!("{dir_str}{sep}{existing}")
     }
+}
+
+fn append_path(existing: &str, dir: &str) -> String {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return existing.to_string();
+    }
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let already = existing.split(sep).any(|seg| {
+        if cfg!(windows) {
+            seg.trim().eq_ignore_ascii_case(trimmed)
+        } else {
+            seg.trim() == trimmed
+        }
+    });
+    if already {
+        existing.to_string()
+    } else if existing.is_empty() {
+        trimmed.to_string()
+    } else {
+        format!("{existing}{sep}{trimmed}")
+    }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// How to start a profile. A detected profile keeps byndery's integration unless its command changed.
@@ -935,7 +1135,52 @@ pub fn spec_for(dirs: &Dirs, settings: &Value, p: &Value) -> ShellSpec {
         spec.env.insert("PATH".into(), prepend_path(&current_path, &bins_dir));
     }
 
-    // Per-profile environment overrides.
+    // Shared `shell.env` and `shell.path` from Settings apply across all profiles
+    // (PowerShell, Command Prompt, Git Bash, Zsh, etc.) before per-profile overrides.
+    if let Some(shared_env) = settings["shell"]["env"].as_object() {
+        for (k, v) in shared_env {
+            if let (true, Some(v)) = (valid_env_name(k), v.as_str()) {
+                let val = if spec.msys.is_some()
+                    && !k.eq_ignore_ascii_case("PATH")
+                    && is_windows_path(v)
+                {
+                    to_msys(v)
+                } else {
+                    v.to_string()
+                };
+                spec.env.insert(k.clone(), val);
+            }
+        }
+    }
+    if let Some(shared_paths) = settings["shell"]["path"].as_array() {
+        let entries: Vec<String> = shared_paths
+            .iter()
+            .filter_map(|p| p.as_str())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                if cfg!(windows) {
+                    crate::paths::native(p).to_string_lossy().into_owned()
+                } else {
+                    p.to_string()
+                }
+            })
+            .collect();
+        if !entries.is_empty() {
+            let mut current_path = spec
+                .env
+                .get("PATH")
+                .cloned()
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default();
+            for entry in entries {
+                current_path = append_path(&current_path, &entry);
+            }
+            spec.env.insert("PATH".into(), current_path);
+        }
+    }
+
+    // Per-profile environment overrides (highest precedence).
     if let Some(env) = p["env"].as_object() {
         for (k, v) in env {
             if let Some(v) = v.as_str() {
@@ -1104,7 +1349,7 @@ mod tests {
                 "command": "/usr/bin/fish"
             }
         });
-        let profiles = resolve_profiles_from(&detected, &settings);
+        let profiles = resolve_profiles_from(&detected, &settings, None);
         assert_eq!(profiles.len(), 2);
 
         let pwsh = &profiles[0];
@@ -1112,6 +1357,8 @@ mod tests {
         assert_eq!(pwsh["icon"], json!("pwsh"));
         assert_eq!(pwsh["accent"], json!("#4e9af1"));
         assert_eq!(pwsh["shellKind"], json!("pwsh"));
+        assert_eq!(pwsh["colorScheme"], json!("shell-powershell"));
+        assert_eq!(pwsh["cursorStyle"], json!("bar"));
         assert_eq!(pwsh["detected"], json!(true));
         assert!(pwsh.get("routes").is_none());
         assert!(pwsh.get("packId").is_none());
@@ -1127,9 +1374,44 @@ mod tests {
         let fish = &profiles[1];
         assert_eq!(fish["id"], json!("custom-fish"));
         assert_eq!(fish["shellKind"], json!("fish"));
+        assert_eq!(fish["colorScheme"], json!("shell-zsh"));
         assert_eq!(fish["icon"], json!("fish"));
         assert_eq!(fish["program"], json!("/usr/bin/fish"));
         assert_eq!(fish["detected"], json!(false));
+
+        // Explicit user profileDefaults.colorScheme overrides per-shell defaults,
+        // while per-profile colorScheme still wins over profileDefaults.
+        let user = json!({
+            "profileDefaults": { "colorScheme": "tokyo-night" },
+            "profiles": {
+                "pwsh": { "colorScheme": "dracula" }
+            }
+        });
+        let eff = crate::settings::merge(&crate::settings::defaults(), &user);
+        let with_user = resolve_profiles_from(&detected, &eff, Some(&user));
+        assert_eq!(with_user[0]["colorScheme"], json!("dracula"));
+        let detected_cmd = vec![Detected {
+            id: "cmd".into(),
+            name: "Command Prompt".into(),
+            icon: "cmd".into(),
+            accent: "#8b929e".into(),
+            shell_kind: "cmd".into(),
+            spec: ShellSpec {
+                name: "cmd".into(),
+                file: "cmd.exe".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                integrated: false,
+                msys: None,
+                wsl: None,
+            },
+            pack_id: None,
+        }];
+        let cmd_default = resolve_profiles_from(&detected_cmd, &crate::settings::defaults(), Some(&json!({})));
+        assert_eq!(cmd_default[0]["colorScheme"], json!("shell-cmd"));
+        assert_eq!(cmd_default[0]["cursorStyle"], json!("underline"));
+        let cmd_overridden = resolve_profiles_from(&detected_cmd, &eff, Some(&user));
+        assert_eq!(cmd_overridden[0]["colorScheme"], json!("tokyo-night"));
     }
 
     #[test]
@@ -1202,13 +1484,24 @@ mod tests {
         assert!(cmd.args[1].contains("inject --quiet"));
         assert!(cmd.env.contains_key("CLINK_PROFILE"));
 
-        // packs/bin prepended to PATH when addBinsToPath is true.
+        // packs/bin prepended to PATH when addBinsToPath is true, and shared shell.env / shell.path propagate.
         std::fs::create_dir_all(dirs.packs_bin_dir()).unwrap();
-        let settings = crate::settings::defaults();
-        let profile = json!({ "id": "custom-sh", "command": "/bin/sh", "promptStyle": "starship" });
+        let mut settings = crate::settings::defaults();
+        settings["shell"]["env"] = json!({ "SHARED_VAR": "from-shell", "OVERRIDE_ME": "shared" });
+        settings["shell"]["path"] = json!(["/opt/shared-tools/bin"]);
+        let profile = json!({
+            "id": "custom-sh",
+            "command": "/bin/sh",
+            "promptStyle": "starship",
+            "env": { "OVERRIDE_ME": "profile" }
+        });
         let spec = spec_for(&dirs, &settings, &profile);
         assert_eq!(spec.env.get("BYNDERY_PROMPT_STYLE").map(|s| s.as_str()), Some("starship"));
-        assert!(spec.env.get("PATH").unwrap().contains("packs"));
+        assert_eq!(spec.env.get("SHARED_VAR").map(|s| s.as_str()), Some("from-shell"));
+        assert_eq!(spec.env.get("OVERRIDE_ME").map(|s| s.as_str()), Some("profile"));
+        let path_val = spec.env.get("PATH").unwrap();
+        assert!(path_val.contains("packs"));
+        assert!(path_val.contains("shared-tools"));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

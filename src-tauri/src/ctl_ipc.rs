@@ -476,8 +476,19 @@ pub fn file_path_to_uri(path: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn is_valid_layout(layout: &str) -> bool {
-    matches!(layout, "workspace" | "terminal" | "reader" | "companion")
+    matches!(layout, "workspace" | "terminal" | "reader")
+}
+
+/// Normalizes a layout mode, gracefully migrating legacy `"companion"` to `"workspace"`.
+pub fn normalize_layout(layout: &str) -> Option<&'static str> {
+    match layout {
+        "workspace" | "companion" => Some("workspace"),
+        "terminal" => Some("terminal"),
+        "reader" => Some("reader"),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -663,14 +674,14 @@ pub fn parse_deep_link(raw: &str) -> Result<CtlRequest, String> {
                 None => None,
             };
             let layout = match params.get("layout").filter(|s| !s.is_empty()) {
-                Some(v) => {
-                    if !is_valid_layout(v) {
+                Some(v) => match normalize_layout(v) {
+                    Some(norm) => Some(norm.to_string()),
+                    None => {
                         return Err(format!(
-                            "Invalid layout '{v}'; expected workspace, terminal, reader, or companion."
+                            "Invalid layout '{v}'; expected workspace, terminal, or reader."
                         ));
                     }
-                    Some(v.clone())
-                }
+                },
                 None => None,
             };
             let profile = params
@@ -1235,16 +1246,22 @@ async fn dispatch_request<R, W>(
             wait,
             cwd,
         } => {
-            if let Some(ref l) = layout {
-                if !is_valid_layout(l) {
-                    let _ = write_json_line(
-                        writer,
-                        &CtlResponse::err(format!("Invalid layout '{l}'.")),
-                    )
-                    .await;
-                    return;
-                }
-            }
+            let layout = match layout {
+                Some(l) => match normalize_layout(&l) {
+                    Some(norm) => Some(norm.to_string()),
+                    None => {
+                        let _ = write_json_line(
+                            writer,
+                            &CtlResponse::err(format!(
+                                "Invalid layout '{l}'; expected workspace, terminal, or reader."
+                            )),
+                        )
+                        .await;
+                        return;
+                    }
+                },
+                None => None,
+            };
             if wait && path.is_empty() && !new_window && profile.is_none() {
                 let _ = write_json_line(
                     writer,

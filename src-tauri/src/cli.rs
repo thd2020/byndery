@@ -142,7 +142,7 @@ OPTIONS:
   --diff <left> <right>        Open a side-by-side diff view
   --title <title>              Optional tab title for --diff
   -w, --wait                   Wait until the opened tab closes (for $EDITOR / git)
-  --layout <mode>              Switch layout: workspace | terminal | reader | companion
+  --layout <mode>              Switch layout: workspace | terminal | reader
   --profile <id>               Open with a specific shell profile
   -n, --new-window             Open in a new byndery window
   --url <byndery://...>        Forward a byndery:// deep link
@@ -219,8 +219,7 @@ fn parse_args(args: &[String], cwd: &Path) -> Result<CliAction, String> {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "--layout requires a mode.".to_string())?;
-                validate_layout(val)?;
-                layout = Some(val.clone());
+                layout = Some(validate_layout(val)?.to_string());
                 i += 1;
             }
             "--profile" => {
@@ -251,8 +250,7 @@ fn parse_args(args: &[String], cwd: &Path) -> Result<CliAction, String> {
             }
             s if s.starts_with("--layout=") => {
                 let val = &s["--layout=".len()..];
-                validate_layout(val)?;
-                layout = Some(val.to_string());
+                layout = Some(validate_layout(val)?.to_string());
             }
             s if s.starts_with("--profile=") => {
                 profile = Some(s["--profile=".len()..].to_string());
@@ -327,7 +325,7 @@ fn parse_args(args: &[String], cwd: &Path) -> Result<CliAction, String> {
         return Err("--wait requires a file path or --diff <left> <right> target.".to_string());
     }
 
-    // Flags without an explicit file target (e.g. `--layout companion`, `--new-window --profile pwsh`).
+    // Flags without an explicit file target (e.g. `--layout reader`, `--new-window --profile pwsh`).
     Ok(CliAction::Control {
         request: CtlRequest::Open {
             path: String::new(),
@@ -343,11 +341,13 @@ fn parse_args(args: &[String], cwd: &Path) -> Result<CliAction, String> {
     })
 }
 
-fn validate_layout(layout: &str) -> Result<(), String> {
+fn validate_layout(layout: &str) -> Result<&'static str, String> {
     match layout {
-        "workspace" | "terminal" | "reader" | "companion" => Ok(()),
+        "workspace" | "companion" => Ok("workspace"),
+        "terminal" => Ok("terminal"),
+        "reader" => Ok("reader"),
         other => Err(format!(
-            "Invalid layout '{other}'; expected workspace, terminal, reader, or companion."
+            "Invalid layout '{other}'; expected workspace, terminal, or reader."
         )),
     }
 }
@@ -999,7 +999,7 @@ mod tests {
         let layout = parse_args(
             &[
                 "--layout".into(),
-                "companion".into(),
+                "reader".into(),
                 "--profile".into(),
                 "pwsh".into(),
                 "-n".into(),
@@ -1014,9 +1014,28 @@ mod tests {
                     path: String::new(),
                     line: None,
                     col: None,
-                    layout: Some("companion".into()),
+                    layout: Some("reader".into()),
                     profile: Some("pwsh".into()),
                     new_window: true,
+                    wait: false,
+                    cwd: Some("/repo".into()),
+                },
+                wait: false,
+            }
+        );
+
+        // Legacy `--layout companion` migrates gracefully to `workspace`.
+        let legacy_layout = parse_args(&["--layout".into(), "companion".into()], cwd).unwrap();
+        assert_eq!(
+            legacy_layout,
+            CliAction::Control {
+                request: CtlRequest::Open {
+                    path: String::new(),
+                    line: None,
+                    col: None,
+                    layout: Some("workspace".into()),
+                    profile: None,
+                    new_window: false,
                     wait: false,
                     cwd: Some("/repo".into()),
                 },
