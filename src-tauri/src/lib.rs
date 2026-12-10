@@ -74,6 +74,8 @@ struct App {
     main_handoff_claimed: Mutex<bool>,
     ready_windows: Mutex<HashSet<String>>,
     force_close_windows: Mutex<HashSet<String>>,
+    #[cfg(windows)]
+    window_shadow_disabled: Mutex<HashSet<String>>,
     queued_actions: Mutex<Vec<UiAction>>,
     window_waits: Mutex<HashMap<String, Vec<String>>>,
     window_diffs: Mutex<HashMap<String, Vec<String>>>,
@@ -556,6 +558,16 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     {
         b = b.decorations(false);
     }
+    #[cfg(windows)]
+    let boot_disable_shadow = {
+        let boot_mat = settings_val["window"]["material"].as_str().unwrap_or("solid");
+        if uses_win10_swca_acrylic(boot_mat) {
+            b = b.shadow(false);
+            true
+        } else {
+            false
+        }
+    };
 
     let w = match b.build() {
         Ok(w) => w,
@@ -575,6 +587,10 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
             return Err(e.to_string());
         }
     };
+    #[cfg(windows)]
+    if boot_disable_shadow {
+        st.window_shadow_disabled.lock().unwrap().insert(label.clone());
+    }
     let dark = is_dark_theme(&settings_val);
     let material = settings_val["window"]["material"].as_str().unwrap_or("solid");
     let opacity = settings_val["window"]["opacity"].as_f64().unwrap_or(1.0);
@@ -635,6 +651,167 @@ fn apply_theme(app: &AppHandle, s: &Value) {
     }
 }
 
+/// On Windows 10 / 11 21H2 (`build < 22523`), Acrylic uses `SetWindowCompositionAttribute`
+/// (`ACCENT_ENABLE_ACRYLICBLURBEHIND`), which paints over the full `WindowRect` including
+/// tao's invisible `WS_THICKFRAME` shadow/resize insets (`+14px` width, `+7px` height).
+/// Disabling `MARKER_UNDECORATED_SHADOW` (`shadow(false)`) collapses `WindowRect == ClientRect`
+/// while preserving tao's full 8-edge `WM_NCHITTEST` resizing.
+#[cfg(windows)]
+fn uses_win10_swca_acrylic(material: &str) -> bool {
+    let build = windows_build().unwrap_or(0);
+    build < 22523 && effective_material_for_build(material, Some(build)) == "acrylic"
+}
+
+#[cfg(windows)]
+fn apply_windows_backdrop_inner(
+    window: &WebviewWindow,
+    eff_mat: &str,
+    dark: bool,
+    eff_opacity: f64,
+    set_shadow_to: Option<bool>,
+) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+
+    set_windows_immersive_dark(window, dark);
+    let hwnd = window
+        .hwnd()
+        .ok()
+        .map(|h| h.0 as windows_sys::Win32::Foundation::HWND);
+    let build = windows_build().unwrap_or(0);
+
+    // Toggle undecorated shadow while keeping the visible client screen rect identical
+    // (0px shift, 0px width/height jump) on unmaximized windows.
+    if let Some(want_shadow) = set_shadow_to {
+        let maximized = window.is_maximized().unwrap_or(false);
+        let before = if !maximized {
+            window.inner_position().ok().zip(window.inner_size().ok())
+        } else {
+            None
+        };
+        let _ = window.set_shadow(want_shadow);
+        if let (Some(h), Some((cli_pos, cli_size))) = (hwnd, before) {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let mut cr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            unsafe {
+                if GetWindowRect(h, &mut wr) != 0 && GetClientRect(h, &mut cr) != 0 {
+                    let dx = (wr.right - wr.left) - (cr.right - cr.left);
+                    let dy = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+                    let (left_inset, top_inset) =
+                        match (window.inner_position().ok(), window.outer_position().ok()) {
+                            (Some(ip), Some(op)) => (ip.x - op.x, ip.y - op.y),
+                            _ => (dx / 2, 0),
+                        };
+                    let target_x = cli_pos.x - left_inset;
+                    let target_y = cli_pos.y - top_inset;
+                    let target_w = (cli_size.width as i32) + dx;
+                    let target_h = (cli_size.height as i32) + dy;
+                    let _ = SetWindowPos(
+                        h,
+                        std::ptr::null_mut(),
+                        target_x,
+                        target_y,
+                        target_w,
+                        target_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
+    }
+
+    let extend_margins = |h: windows_sys::Win32::Foundation::HWND, all: i32| {
+        let margins = MARGINS {
+            cxLeftWidth: all,
+            cxRightWidth: all,
+            cyTopHeight: all,
+            cyBottomHeight: all,
+        };
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(h, &margins);
+        }
+    };
+    let set_backdrop = |h: windows_sys::Win32::Foundation::HWND, val: i32| {
+        if build >= 22523 {
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                    &val as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    };
+
+    if eff_mat != "solid" {
+        if let Some(h) = hwnd {
+            extend_margins(h, -1);
+        }
+        let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        if build >= 22523 {
+            let _ = window.set_effects(None);
+            let backdrop = match eff_mat {
+                "mica" => 2,    // DWMSBT_MAINWINDOW
+                "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
+                "tabbed" => 4,  // DWMSBT_TABBEDWINDOW
+                _ => 1,         // DWMSBT_NONE
+            };
+            if let Some(h) = hwnd {
+                set_backdrop(h, backdrop);
+            }
+        } else {
+            let eff = match eff_mat {
+                "mica" | "tabbed" => Effect::Mica,
+                _ => Effect::Acrylic,
+            };
+            let tint = if dark {
+                tauri::window::Color(20, 19, 18, 185)
+            } else {
+                tauri::window::Color(250, 248, 245, 210)
+            };
+            let mut builder = EffectsBuilder::new()
+                .effect(eff)
+                .state(EffectState::FollowsWindowActiveState);
+            if matches!(eff, Effect::Acrylic) {
+                builder = builder.color(tint);
+            }
+            let _ = window.set_effects(builder.build());
+        }
+    } else {
+        let _ = window.set_effects(None);
+        if let Some(h) = hwnd {
+            set_backdrop(h, 1); // DWMSBT_NONE
+            if eff_opacity >= 0.99 {
+                extend_margins(h, 0);
+            } else {
+                extend_margins(h, -1);
+            }
+        }
+        if eff_opacity >= 0.99 {
+            let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
+        } else {
+            let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        }
+    }
+}
+
 /// Applies platform window backdrop material and opacity cleanly without ever using
 /// `SetLayeredWindowAttributes` window-wide alpha (which would make text/menus transparent).
 ///
@@ -648,9 +825,9 @@ fn apply_theme(app: &AppHandle, s: &Value) {
 /// - **Windows 11 21H2 (`22000..22523`)**: applies `Effect::Mica` / theme-tinted `Effect::Acrylic`
 ///   with `MARGINS{-1,-1,-1,-1}`.
 /// - **Windows 10 (`build < 22000`)**: `mica` and `tabbed` are unsupported by DWM and fall
-///   back cleanly to `solid`; `acrylic` uses theme-matched `Effect::Acrylic` with
-///   `MARGINS{-1,-1,-1,-1}` (preventing the bright 1px top caption border bleed on undecorated
-///   windows); `solid` + opaque clears effects, resets margins, and restores opaque background.
+///   back cleanly to `solid`; `acrylic` disables `MARKER_UNDECORATED_SHADOW` (preserving exact
+///   client screen bounds) and applies theme-matched `Effect::Acrylic` with `MARGINS{-1,-1,-1,-1}`
+///   so neither a 7px frosted border halo nor a 1px bright top bar appears.
 fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
     // Keep the native decorated Settings OS window solid & opaque so its OS frame never glitches.
     let is_settings = window.label() == "settings";
@@ -663,91 +840,33 @@ fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opac
 
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Graphics::Dwm::{
-            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
-        };
-        use windows_sys::Win32::UI::Controls::MARGINS;
-
-        set_windows_immersive_dark(window, dark);
-        let hwnd = window
-            .hwnd()
-            .ok()
-            .map(|h| h.0 as windows_sys::Win32::Foundation::HWND);
-        let build = windows_build().unwrap_or(0);
-
-        let extend_margins = |h: windows_sys::Win32::Foundation::HWND, all: i32| {
-            let margins = MARGINS {
-                cxLeftWidth: all,
-                cxRightWidth: all,
-                cyTopHeight: all,
-                cyBottomHeight: all,
-            };
-            unsafe {
-                let _ = DwmExtendFrameIntoClientArea(h, &margins);
-            }
-        };
-        let set_backdrop = |h: windows_sys::Win32::Foundation::HWND, val: i32| {
-            if build >= 22523 {
-                unsafe {
-                    let _ = DwmSetWindowAttribute(
-                        h,
-                        DWMWA_SYSTEMBACKDROP_TYPE as u32,
-                        &val as *const i32 as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    );
-                }
-            }
-        };
-
-        if eff_mat != "solid" {
-            if let Some(h) = hwnd {
-                extend_margins(h, -1);
-            }
-            let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-            if build >= 22523 {
-                let _ = window.set_effects(None);
-                let backdrop = match eff_mat {
-                    "mica" => 2,    // DWMSBT_MAINWINDOW
-                    "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
-                    "tabbed" => 4,  // DWMSBT_TABBEDWINDOW
-                    _ => 1,         // DWMSBT_NONE
-                };
-                if let Some(h) = hwnd {
-                    set_backdrop(h, backdrop);
-                }
-            } else {
-                let eff = match eff_mat {
-                    "mica" | "tabbed" => Effect::Mica,
-                    _ => Effect::Acrylic,
-                };
-                let tint = if dark {
-                    tauri::window::Color(20, 19, 18, 185)
+        let want_shadow = is_settings || !uses_win10_swca_acrylic(eff_mat);
+        let set_shadow_to = if !is_settings {
+            let st: State<App> = window.state();
+            let mut disabled = st.window_shadow_disabled.lock().unwrap();
+            let currently_shadow = !disabled.contains(window.label());
+            if currently_shadow != want_shadow {
+                if want_shadow {
+                    disabled.remove(window.label());
                 } else {
-                    tauri::window::Color(250, 248, 245, 210)
-                };
-                let mut builder = EffectsBuilder::new()
-                    .effect(eff)
-                    .state(EffectState::FollowsWindowActiveState);
-                if matches!(eff, Effect::Acrylic) {
-                    builder = builder.color(tint);
+                    disabled.insert(window.label().to_string());
                 }
-                let _ = window.set_effects(builder.build());
+                Some(want_shadow)
+            } else {
+                None
             }
         } else {
-            let _ = window.set_effects(None);
-            if let Some(h) = hwnd {
-                set_backdrop(h, 1); // DWMSBT_NONE
-                if eff_opacity >= 0.99 {
-                    extend_margins(h, 0);
-                } else {
-                    extend_margins(h, -1);
-                }
-            }
-            if eff_opacity >= 0.99 {
-                let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
-            } else {
-                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-            }
+            None
+        };
+
+        if set_shadow_to.is_some() {
+            let win = window.clone();
+            let mat = eff_mat.to_string();
+            let _ = window.run_on_main_thread(move || {
+                apply_windows_backdrop_inner(&win, &mat, dark, eff_opacity, set_shadow_to);
+            });
+        } else {
+            apply_windows_backdrop_inner(window, eff_mat, dark, eff_opacity, None);
         }
     }
 
@@ -836,6 +955,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             st.watchers.unwatch_all(&label);
             st.ready_windows.lock().unwrap().remove(&label);
             st.force_close_windows.lock().unwrap().remove(&label);
+            #[cfg(windows)]
+            st.window_shadow_disabled.lock().unwrap().remove(&label);
             let orphaned_handoffs = {
                 let mut ready = st.handoff_windows.lock().unwrap();
                 let mut waiting = st.waiting_handoffs.lock().unwrap();
@@ -3434,6 +3555,8 @@ pub fn run() {
                 main_handoff_claimed: Mutex::new(false),
                 ready_windows: Mutex::new(HashSet::new()),
                 force_close_windows: Mutex::new(HashSet::new()),
+                #[cfg(windows)]
+                window_shadow_disabled: Mutex::new(HashSet::new()),
                 queued_actions: Mutex::new(extra_cold_actions),
                 window_waits: Mutex::new(HashMap::new()),
                 window_diffs: Mutex::new(HashMap::new()),

@@ -384,7 +384,6 @@ export class TerminalPane {
   private pendingAckBytes = 0
 
   private inAltScreen = false
-  private prefersDomRenderer = false
   private hasClearLineBinding = false
   private lastReportedFocus: boolean | null = null
   private marks: Mark[] = []
@@ -487,7 +486,6 @@ export class TerminalPane {
     const s = this.host.getSettings()
     const build = api.sys.windowsBuild
     const transparent = this.shouldUseTransparency(s, p)
-    this.prefersDomRenderer = transparent
     const modLabel = isMac ? '⌘' : 'Ctrl'
     const resolvedCursor = this.resolveCursorStyle(s, p)
     const initialPalette = this.resolveEffectivePalette(s, p)
@@ -593,7 +591,7 @@ export class TerminalPane {
       if (this.disposed) return
       this.fontsLoaded = true
       if (this.profile()?.ligatures) this.enableLigatures()
-      if (!this.prefersDomRenderer && (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS)) {
+      if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
         this.enableWebgl()
       }
     })
@@ -779,8 +777,20 @@ export class TerminalPane {
     this.ligaturesActive = false
   }
 
+  private configureWebglBlend(): void {
+    const canvas = this.xtermWrapEl.querySelector<HTMLCanvasElement>('.xterm-screen canvas')
+    const gl = canvas?.getContext('webgl2')
+    if (gl) {
+      // xterm WebglAddon defaults to blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA), which squares
+      // alpha on transparent canvases (a*a) and makes glyphs look ghostly on Acrylic/translucent
+      // windows. Using ONE for source alpha produces exact premultiplied compositing so glyphs
+      // stay 100% opaque without falling back to the wider DOM renderer.
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    }
+  }
+
   private enableWebgl(): void {
-    if (this.webglAddon || this.disposed || this.prefersDomRenderer) return
+    if (this.webglAddon || this.disposed) return
     evictHiddenWebglContexts(MAX_WEBGL_CONTEXTS - 1)
     try {
       const gl = new WebglAddon()
@@ -795,17 +805,18 @@ export class TerminalPane {
           // Ignore disposal error on lost context.
         }
         if (this.webglAddon === gl) this.webglAddon = null
-        if (!this.disposed && !this.prefersDomRenderer && this.host.isTabActive() && this.webglRecoveryAttempts < 2) {
+        if (!this.disposed && this.host.isTabActive() && this.webglRecoveryAttempts < 2) {
           this.webglRecoveryAttempts++
           window.clearTimeout(this.webglRecoveryTimer)
           this.webglRecoveryTimer = window.setTimeout(() => {
             this.webglRecoveryTimer = 0
-            if (!this.disposed && !this.prefersDomRenderer && this.host.isTabActive()) this.enableWebgl()
+            if (!this.disposed && this.host.isTabActive()) this.enableWebgl()
           }, 250)
         }
       })
       this.xterm.loadAddon(gl)
       this.webglAddon = gl
+      this.configureWebglBlend()
       touchWebglPool(this)
     } catch {
       // DOM renderer remains active.
@@ -829,8 +840,9 @@ export class TerminalPane {
 
   /** Restores WebGL rendering when this pane's tab becomes visible again. */
   ensureWebgl(): void {
-    if (this.disposed || !this.fontsLoaded || this.prefersDomRenderer) return
+    if (this.disposed || !this.fontsLoaded) return
     if (this.webglAddon) {
+      this.configureWebglBlend()
       touchWebglPool(this)
       return
     }
@@ -840,7 +852,7 @@ export class TerminalPane {
 
   private reactivateWebgl(): void {
     this.suspendWebgl()
-    if (!this.prefersDomRenderer && (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS)) {
+    if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
       this.enableWebgl()
     }
   }
@@ -968,25 +980,21 @@ export class TerminalPane {
     const useTransparentBg = wantsTrans && !opaqueAlt
     const palette = this.resolveEffectivePalette(s, p)
 
-    // WebGL2 uses premultiplied alpha over transparent canvases, making glyph edges
-    // semi-transparent when allowTransparency is true. Use xterm's DOM renderer while
-    // translucent (100% opaque text glyphs over transparent backgrounds) and restore
-    // WebGL2 immediately when back to a solid surface.
-    this.prefersDomRenderer = wantsTrans
-    if (wantsTrans) {
-      this.suspendWebgl()
-    }
-
+    // Keep WebGL2 active on translucent/Acrylic surfaces with corrected premultiplied
+    // alpha blending (configureWebglBlend) so switching Solid <-> Acrylic never swaps to
+    // the wider DOM renderer or shifts terminal font/cell sizing.
     const alphaChanged = Boolean(this.xterm.options.allowTransparency) !== wantsTrans
     if (alphaChanged) {
       this.xterm.options.allowTransparency = wantsTrans
-      if (!wantsTrans && this.webglAddon) this.reactivateWebgl()
+      if (this.webglAddon) this.reactivateWebgl()
     }
 
-    if (!wantsTrans && this.fontsLoaded && !this.webglAddon) {
+    if (this.fontsLoaded && !this.webglAddon) {
       if (this.host.isTabActive() || activeWebglPanes.length < MAX_WEBGL_CONTEXTS) {
         this.enableWebgl()
       }
+    } else if (this.webglAddon) {
+      this.configureWebglBlend()
     }
 
     // Enforce WCAG AA 4.5:1 minimum contrast on light palettes so PSReadLine's pale

@@ -203,7 +203,11 @@
   background: transparent;
 }
 
-/* Windows 10 Acrylic top edge treatment — prevents bright 1px DWM top bleed line */
+/* Windows 10 Acrylic frame treatment — crisp 1px perimeter without DWM bleed or border growth */
+:root[data-material='acrylic'] body:not(.maximized) {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
 :root[data-material='acrylic'] #titlebar {
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-chrome) 92%, var(--line-strong));
   border-top: 1px solid color-mix(in srgb, var(--bg-chrome) 88%, var(--line));
