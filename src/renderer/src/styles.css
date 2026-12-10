@@ -299,7 +299,6 @@ body.settings-standalone-fallback .st-close-btn {
 
 /* Unfocused state dims text subtly without lowering container opacity (prevents DWM alpha punch-through) */
 body.unfocused #titlebar .tb-item,
-body.unfocused #titlebar .tb-pill,
 body.unfocused #titlebar .tb-action,
 body.unfocused #titlebar .cap-btn {
   color: var(--text-3);
@@ -456,65 +455,6 @@ body.mac #titlebar {
   flex: 0 0 auto;
 }
 
-/* Calm, restrained titlebar metadata controls (zero loud badge pills) */
-.tb-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-2);
-  background: transparent;
-  border: 1px solid transparent;
-  max-width: 190px;
-  min-width: 0;
-  white-space: nowrap;
-  flex: 0 1 auto;
-  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease), color var(--quick) var(--ease);
-}
-
-.tb-pill:hover {
-  background: var(--bg-hover);
-  border-color: var(--line);
-  color: var(--text);
-}
-
-.tb-pill .pill-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tb-pill .pill-ic {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 auto;
-  color: var(--text-3);
-}
-
-.tb-pill:hover .pill-ic {
-  color: var(--text-2);
-}
-
-.tb-pill .pill-chev {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 auto;
-  color: var(--text-3);
-}
-
-.tb-branch {
-  font-variant-numeric: tabular-nums;
-}
-
-.tb-branch .branch-sync {
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 /* Centered Quick Open trigger */
 .tb-search {
   width: clamp(190px, 28vw, 380px);
@@ -662,9 +602,6 @@ body.mac #titlebar {
 /* Responsive Titlebar Compression (zero overflow/clipping at all widths;
    layout labels stay crisp down to 700px, collapsing to distinct icons below 700px) */
 @media (max-width: 1120px) {
-  .tb-branch {
-    display: none;
-  }
   .tb-search {
     width: clamp(140px, 20vw, 240px);
   }
@@ -682,16 +619,6 @@ body.mac #titlebar {
   .tb-search-label,
   .tb-search kbd {
     display: none;
-  }
-}
-
-@media (max-width: 800px) {
-  .tb-profile .pill-label,
-  .tb-profile .pill-chev {
-    display: none;
-  }
-  .tb-profile {
-    padding: 0 6px;
   }
 }
 
@@ -736,9 +663,6 @@ body.mac #titlebar {
   }
   .tb-item {
     padding: 0 5px;
-  }
-  .tb-profile {
-    display: none;
   }
 }
 
@@ -1698,7 +1622,6 @@ body.tree-dragging * {
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
 
-.sb-profile,
 .sb-branch {
   flex: 0 1 auto;
   min-width: 0;

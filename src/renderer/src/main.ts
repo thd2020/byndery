@@ -9,13 +9,7 @@ import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
 import { api, h, isMac, setCustomConfirmRenderer, setCustomMenuRenderer } from './bridge'
-import {
-  anchorFromElement,
-  lastMenuClickModifiers,
-  popupMenu,
-  showContextMenu,
-  type RichMenuItem
-} from './context-menu'
+import { anchorFromElement, popupMenu, showContextMenu, type RichMenuItem } from './context-menu'
 import { EditorArea, type OpenDiffRequest, type OpenOptions } from './editor/host'
 import { HistoryPanel } from './history-panel'
 import { profileIconFor, svgIcon, type IconName } from './icons'
@@ -504,13 +498,11 @@ function bootWorkspaceWindow(): void {
   const keymap = new Keymap()
 
   const statusBar = new StatusBar($('#statusbar'), {
-    onOpenProfileMenu: (anchorEl) => void openProfileMenu(anchorEl, true),
     onOpenAdminMenu: (anchorEl) => void openAdminMenu(anchorEl, true),
     onOpenChanges: () => openSidebarChanges(),
     onOpenBridgeMenu: (anchorEl) => void openBridgeMenu(anchorEl),
     onOpenPacksMenu: (anchorEl) => void openPacksMenu(anchorEl),
-    onOpenSettings: (page) => void openSettings(page),
-    onChooseLayout: (anchorEl) => void openLayoutMenu(anchorEl)
+    onOpenSettings: (page) => void openSettings(page)
   })
 
   const sidebar = new Sidebar($('#sidebar'), {
@@ -626,7 +618,6 @@ function bootWorkspaceWindow(): void {
     if (layoutMode === 'reader') setLayout('workspace', { autoOpenTerminal: false })
     return terms.open(cwd ?? currentCwd(), opts).finally(() => {
       syncAdminStatus()
-      renderProfilePill()
       syncWindowTitle()
     })
   }
@@ -637,7 +628,6 @@ function bootWorkspaceWindow(): void {
     }
     void terms.openAdmin(dir ?? currentCwd(), profileId).finally(() => {
       syncAdminStatus()
-      renderProfilePill()
       syncWindowTitle()
     })
   }
@@ -783,83 +773,6 @@ function bootWorkspaceWindow(): void {
       })
   })
 
-  function renderProfilePill(): void {
-    const pill = $('#profile-pill')
-    const profile = currentProfile()
-    statusBar.setProfile(profile)
-    if (!profile) {
-      pill.hidden = true
-      return
-    }
-    pill.hidden = false
-    pill.replaceChildren(
-      svgIcon(profileIconFor(profile), 'pill-ic'),
-      h('span', 'pill-label', profile.name),
-      svgIcon('chevronDown', 'pill-chev')
-    )
-    pill.title = `Active shell: ${profile.name}`
-  }
-
-  async function openProfileMenu(anchorEl?: HTMLElement, preferAbove = false): Promise<void> {
-    const visible = state.profiles.filter((p) => !p.hidden)
-    const activeId = effectiveActiveProfileId()
-    const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
-    const adminAccel = keymap.keysOf('term.newAdmin')[0]
-    const items: RichMenuItem[] = [
-      ...(visible.length
-        ? [
-            { header: true, label: 'Shells' },
-            ...visible.map<RichMenuItem>((p) => ({
-              id: `profile:${p.id}`,
-              label: p.name,
-              icon: profileIconFor(p),
-              checked: p.id === activeId
-            })),
-            { separator: true }
-          ]
-        : []),
-      { id: 'new-admin', label: 'New Admin Tab', icon: 'shield', accel: adminAccel },
-      ...(visible.length
-        ? [
-            {
-              id: 'new-window-menu',
-              label: 'New Window',
-              icon: 'windowNew',
-              submenu: visible.map<RichMenuItem>((p) => ({
-                id: `newwin:${p.id}`,
-                label: p.name,
-                icon: profileIconFor(p)
-              }))
-            }
-          ]
-        : []),
-      { separator: true },
-      { id: 'packs', label: 'Manage Extensions…', icon: 'package' },
-      { id: 'manage', label: 'Manage Profiles…', icon: 'settings' }
-    ]
-    const picked = await popupMenu(items, anchor)
-    if (!picked) return
-    const mods = lastMenuClickModifiers()
-    if (picked === 'manage') {
-      void openSettings('profiles')
-    } else if (picked === 'packs') {
-      void openSettings('packs')
-    } else if (picked === 'new-admin') {
-      openAdminTerminal(currentCwd(), activeId || undefined)
-    } else if (picked.startsWith('newwin:')) {
-      void api.win.newWindow({ profileId: picked.slice(7), cwd: currentCwd() })
-    } else if (picked.startsWith('profile:')) {
-      const id = picked.slice(8)
-      if (mods.shift) {
-        void api.win.newWindow({ profileId: id, cwd: currentCwd() })
-      } else if (mods.ctrl || mods.meta) {
-        openAdminTerminal(currentCwd(), id)
-      } else {
-        void openTerminalTab(currentCwd(), { profileId: id })
-      }
-    }
-  }
-
   async function openAdminMenu(anchorEl?: HTMLElement, preferAbove = true): Promise<void> {
     const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
     const items: RichMenuItem[] = [
@@ -957,25 +870,6 @@ function bootWorkspaceWindow(): void {
     else void openSettings('packs')
   }
 
-  async function openLayoutMenu(anchorEl?: HTMLElement): Promise<void> {
-    const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove: true, align: 'right' }) : undefined
-    const modes: ActiveLayoutMode[] = ['workspace', 'terminal', 'reader']
-    const picked = await popupMenu(
-      [
-        { header: true, label: 'Layout Mode' },
-        ...modes.map<RichMenuItem>((m) => ({
-          id: m,
-          label: LAYOUT_BUTTON_META[m].label,
-          icon: LAYOUT_BUTTON_META[m].icon,
-          checked: m === layoutMode,
-          accel: keymap.keysOf(LAYOUT_BUTTON_META[m].actionId)[0]
-        }))
-      ],
-      anchor
-    )
-    if (picked) setLayout(picked as ActiveLayoutMode)
-  }
-
   function syncShortcutLabels(): void {
     const quickOpenKey = keymap.keysOf('palette.files')[0]
     const kbd = $('#search-kbd')
@@ -1050,7 +944,6 @@ function bootWorkspaceWindow(): void {
       btn.setAttribute('aria-pressed', String(m === layoutMode))
     }
 
-    statusBar.setLayout(layoutMode)
     syncEditorStatusVisibility()
   }
 
@@ -1196,7 +1089,6 @@ function bootWorkspaceWindow(): void {
     syncWindowTitle()
     syncShortcutLabels()
     syncUpButton()
-    renderBranchPill(null)
     statusBar.setGit(null, 0)
     await sidebar.setRoot(root)
     if (!/^([A-Z]:)?\/$/.test(root)) void api.fs.watch(root)
@@ -1276,13 +1168,11 @@ function bootWorkspaceWindow(): void {
       if (!samePath(targetRoot, root)) return
       lastGit = s
       sidebar.setGit(s)
-      renderBranchPill(s)
       statusBar.setGit(s, sidebar.changeCount)
     } catch {
       if (!samePath(targetRoot, root)) return
       lastGit = null
       sidebar.setGit(null)
-      renderBranchPill(null)
       statusBar.setGit(null, sidebar.changeCount)
     } finally {
       gitRunning = false
@@ -1291,19 +1181,6 @@ function bootWorkspaceWindow(): void {
         void refreshGit()
       }
     }
-  }
-
-  function renderBranchPill(s: GitState | null): void {
-    const b = $('#branch')
-    if (!s?.branch) {
-      b.hidden = true
-      return
-    }
-    b.hidden = false
-    const sync = [s.ahead ? `↑${s.ahead}` : '', s.behind ? `↓${s.behind}` : ''].filter(Boolean).join(' ')
-    b.replaceChildren(svgIcon('gitBranch', 'pill-ic'), h('span', 'pill-label', s.branch))
-    if (sync) b.append(h('span', 'branch-sync', sync))
-    b.title = `Git branch: ${s.branch}${sync ? ` (${sync})` : ''}`
   }
 
   let gitTimer = 0
@@ -1432,7 +1309,6 @@ function bootWorkspaceWindow(): void {
 
   terms.onProfileChange.on((profileId) => {
     activeProfileIdOverride = profileId?.trim() ?? ''
-    renderProfilePill()
     syncWindowTitle()
     syncAdminStatus()
   })
@@ -1446,7 +1322,6 @@ function bootWorkspaceWindow(): void {
 
   terms.onCwd.on((cwd) => {
     syncAdminStatus()
-    renderProfilePill()
     syncWindowTitle()
     if (!cwd) return
     if (follow && relative(root, cwd) == null) {
@@ -1458,7 +1333,6 @@ function bootWorkspaceWindow(): void {
 
   terms.onActivity.on(() => {
     syncAdminStatus()
-    renderProfilePill()
     syncWindowTitle()
     if (terms.count > 0) hadTerminal = true
     else if (hadTerminal && api.sys.handoff) {
@@ -1824,7 +1698,6 @@ function bootWorkspaceWindow(): void {
 
     keymap.setOverrides(next.effective.keys)
     tree.setShowHidden(next.effective.files.showHidden)
-    renderProfilePill()
     syncWindowTitle()
     syncShortcutLabels()
     applyZoom()
@@ -1976,12 +1849,12 @@ function bootWorkspaceWindow(): void {
     'term.next': () => {
       terms.next()
       syncAdminStatus()
-      renderProfilePill()
+      syncWindowTitle()
     },
     'term.prev': () => {
       terms.prev()
       syncAdminStatus()
-      renderProfilePill()
+      syncWindowTitle()
     },
     'focus.toggle': toggleFocus,
     'tree.focus': focusFileTree,
@@ -2038,7 +1911,7 @@ function bootWorkspaceWindow(): void {
       const target = num === 9 && terms.count > 9 ? terms.count - 1 : idx
       terms.select(target)
       syncAdminStatus()
-      renderProfilePill()
+      syncWindowTitle()
     }
   }
 
@@ -2239,8 +2112,6 @@ function bootWorkspaceWindow(): void {
   // ---- Titlebar & Sidebar Event Listeners ----
 
   $('#ws-button').addEventListener('click', () => void openFolder())
-  $('#profile-pill').addEventListener('click', () => void openProfileMenu($('#profile-pill'), false))
-  $('#branch').addEventListener('click', () => openSidebarChanges())
   $('#search-button').addEventListener('click', () => openPalette(''))
   $('#pin-button').addEventListener('click', () => setPinned(!alwaysOnTop, true))
   $('#sidebar-toggle').addEventListener('click', () => toggleSidebar())
@@ -2328,7 +2199,6 @@ function bootWorkspaceWindow(): void {
       }
 
       syncAdminStatus()
-      renderProfilePill()
       syncWindowTitle()
 
       // Background metadata hydration (non-blocking for fast first paint).

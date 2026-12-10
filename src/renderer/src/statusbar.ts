@@ -1,47 +1,29 @@
 import type { GitState, IntegrationStatus } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
-import type { LayoutMode, Profile } from '../../shared/settings'
 import { h } from './bridge'
-import { profileIconFor, svgIcon, type IconName } from './icons'
+import { svgIcon } from './icons'
 
 export interface StatusBarActions {
-  onOpenProfileMenu: (anchorEl: HTMLElement) => void
   onOpenAdminMenu?: (anchorEl: HTMLElement) => void
   onOpenChanges: () => void
   onOpenBridgeMenu?: (anchorEl: HTMLElement) => void
   onOpenPacksMenu?: (anchorEl: HTMLElement) => void
   onOpenSettings: (page?: string) => void
-  onChooseLayout: (anchorEl: HTMLElement) => void
-}
-
-type ActiveLayoutMode = 'workspace' | 'terminal' | 'reader'
-
-const LAYOUT_LABELS: Record<ActiveLayoutMode, { label: string; icon: IconName }> = {
-  workspace: { label: 'Workspace', icon: 'layoutWorkspace' },
-  terminal: { label: 'Terminal', icon: 'layoutTerminal' },
-  reader: { label: 'Reader', icon: 'layoutReader' }
-}
-
-function normalizeLayoutMode(mode: LayoutMode | string): ActiveLayoutMode {
-  if (mode === 'terminal' || mode === 'reader') return mode
-  return 'workspace'
 }
 
 /**
- * Clean 28px bottom status bar displaying the active shell profile, restrained
- * Administrator indicator (only when elevated), Git branch & change count,
- * agent bridge state, installed packs summary, active editor slot, and layout mode.
+ * Clean 28px bottom status bar displaying restrained Administrator status (only
+ * when elevated), Git branch & change count, agent bridge state, active editor
+ * slot, and installed packs summary.
  */
 export class StatusBar {
   /** Populated directly by the active Editor Mode (cursor, EOL, word count, etc.). */
   readonly editorSlot: HTMLDivElement
 
-  private profileBtn: HTMLButtonElement
   private adminBtn: HTMLButtonElement
   private branchBtn: HTMLButtonElement
   private bridgeBtn: HTMLButtonElement
   private packsBtn: HTMLButtonElement
-  private layoutBtn: HTMLButtonElement
 
   constructor(
     el: HTMLElement,
@@ -49,10 +31,6 @@ export class StatusBar {
   ) {
     const left = h('div', 'sb-group sb-left')
     const right = h('div', 'sb-group sb-right')
-
-    this.profileBtn = h('button', 'sb-item sb-profile')
-    this.profileBtn.type = 'button'
-    this.profileBtn.addEventListener('click', () => this.actions.onOpenProfileMenu(this.profileBtn))
 
     this.adminBtn = h('button', 'sb-item sb-admin')
     this.adminBtn.type = 'button'
@@ -76,7 +54,7 @@ export class StatusBar {
       else this.actions.onOpenSettings('integrations')
     })
 
-    left.append(this.profileBtn, this.adminBtn, this.branchBtn, this.bridgeBtn)
+    left.append(this.adminBtn, this.branchBtn, this.bridgeBtn)
 
     this.editorSlot = h('div', 'sb-editor-slot')
     this.editorSlot.id = 'sb-editor-slot'
@@ -88,26 +66,10 @@ export class StatusBar {
       else this.actions.onOpenSettings('packs')
     })
 
-    this.layoutBtn = h('button', 'sb-item sb-layout')
-    this.layoutBtn.type = 'button'
-    this.layoutBtn.addEventListener('click', () => this.actions.onChooseLayout(this.layoutBtn))
-
-    right.append(this.editorSlot, this.packsBtn, this.layoutBtn)
+    right.append(this.editorSlot, this.packsBtn)
     el.replaceChildren(left, right)
 
     this.setPacks([])
-    this.setLayout('workspace')
-  }
-
-  setProfile(profile: Profile | null): void {
-    this.profileBtn.replaceChildren()
-    if (!profile) {
-      this.profileBtn.hidden = true
-      return
-    }
-    this.profileBtn.hidden = false
-    this.profileBtn.append(svgIcon(profileIconFor(profile), 'sb-ic'), h('span', 'sb-label', profile.name))
-    this.profileBtn.title = `Active shell: ${profile.name}`
   }
 
   setElevated(activePaneElevated: boolean, processElevated = false): void {
@@ -215,13 +177,6 @@ export class StatusBar {
     if (unhealthy > 0) tooltipLines.push(`${unhealthy} pack${unhealthy === 1 ? '' : 's'} need repair`)
     if (updates > 0) tooltipLines.push(`${updates} update${updates === 1 ? '' : 's'} available`)
     this.packsBtn.title = tooltipLines.join('\n')
-  }
-
-  setLayout(mode: LayoutMode): void {
-    const normalized = normalizeLayoutMode(mode)
-    const meta = LAYOUT_LABELS[normalized]
-    this.layoutBtn.replaceChildren(svgIcon(meta.icon, 'sb-ic'), h('span', '', meta.label))
-    this.layoutBtn.title = `Layout: ${meta.label}`
   }
 
   setEditorVisible(visible: boolean): void {
