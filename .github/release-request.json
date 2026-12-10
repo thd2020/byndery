@@ -1,4 +1,4 @@
 {
-  "tag": "v0.0.1",
-  "reason": "The first v0.0.1 run never built: its attestation pin was wrong. Build every installer from main, with the default-terminal handoff, and publish the draft."
+  "tag": "v0.1.2",
+  "reason": "Remove duplicate titlebar and status bar controls and fix Windows 10 Acrylic font-size jump and window border growth."
 }
