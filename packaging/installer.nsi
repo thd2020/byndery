@@ -261,7 +261,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 1. Welcome Page
 !define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCTNAME}"
 !define MUI_WELCOMEPAGE_TITLE_3LINES
-!define MUI_WELCOMEPAGE_TEXT "A fast native terminal, file tree, and Markdown workspace for Windows.$\r$\n$\r$\nSetup will install ${PRODUCTNAME} ${VERSION} for all users on this computer. Any previous installation will be upgraded cleanly while preserving your settings, history, and optional packs.$\r$\n$\r$\nClick Next to choose your install location and Windows integrations."
+!define MUI_WELCOMEPAGE_TEXT "A fast native terminal, file tree, and Markdown workspace for Windows.$\r$\n$\r$\nSetup will install ${PRODUCTNAME} ${VERSION} for all users on this computer. Any previous installation will be upgraded cleanly while preserving your settings, history, and optional extensions.$\r$\n$\r$\nClick Next to choose your install location and Windows integrations."
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate
 !insertmacro MUI_PAGE_WELCOME
 
@@ -303,7 +303,7 @@ Page custom PageInstallOptions PageLeaveInstallOptions
 !define MUI_FINISHPAGE_NOAUTOCLOSE
 !define MUI_FINISHPAGE_TITLE "${PRODUCTNAME} is ready"
 !define MUI_FINISHPAGE_TITLE_3LINES
-!define MUI_FINISHPAGE_TEXT "${PRODUCTNAME} ${VERSION} has been installed on your computer.$\r$\n$\r$\nOptional shell packs (MSYS2 + zsh, Starship, Nerd Fonts, and CLI tools) can be installed anytime from Settings > Packs."
+!define MUI_FINISHPAGE_TEXT "${PRODUCTNAME} ${VERSION} has been installed on your computer.$\r$\n$\r$\nOptional shell extensions (MSYS2 + zsh, Starship, Nerd Fonts, and CLI tools) can be installed anytime from Settings > Extensions."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${PRODUCTNAME}"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary

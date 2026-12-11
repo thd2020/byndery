@@ -1,6 +1,6 @@
 # What already exists (2026-11-02)
 
-This memo records a market scan made before byndery had any code. Where a fact could not be confirmed it says so. Re-check the products before relying on any row; most of them ship weekly.
+This memo records a market scan made before Byndery had any code. Where a fact could not be confirmed it says so. Re-check the products before relying on any row; most of them ship weekly.
 
 ## The agent apps themselves
 
@@ -24,7 +24,7 @@ What is still missing is rendered Markdown, a real editor, terminal output linke
 | Happy Coder | iOS, Android, web | No, chat only | No | Chat only | MIT |
 | VibeTunnel | macOS host, browser, iOS | Yes, in the browser | No | No | MIT or AGPL (sources conflict) |
 
-Paseo is the nearest in reach: it already runs everywhere byndery wants to run. Nimbalyst is the nearest in spirit, with agent edits shown inside a Markdown editor. Warp's CEO has said Warp does not want to be an editor.
+Paseo is the nearest in reach: it already runs everywhere Byndery wants to run. Nimbalyst is the nearest in spirit, with agent edits shown inside a Markdown editor. Warp's CEO has said Warp does not want to be an editor.
 
 Not checked in this pass: Cursor 2.x, Kiro, Termius, a-Shell and code-server on phones.
 

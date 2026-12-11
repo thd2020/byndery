@@ -52,6 +52,9 @@ if (existsSync(cliRelease)) {
 }
 
 const targets = { win32: ['nsis'], darwin: ['dmg'], linux: ['appimage', 'deb', 'rpm'] }[process.platform]
+// Clear stale bundles (e.g. restored from CI caches under a previous productName or version)
+// so collect-packages.mjs always finds exactly one newly built installer per target.
+rmSync(join(root, 'src-tauri', 'target', 'release', 'bundle'), { recursive: true, force: true })
 mkdirSync(join(root, 'build'), { recursive: true })
 writeFileSync(join(root, 'build', 'tauri.bundle.json'), JSON.stringify({ bundle: { targets, resources } }, null, 2) + '\n')
 console.log(`[bundle-config] ${Object.keys(resources).length} resources, targets ${targets.join(', ')}`)

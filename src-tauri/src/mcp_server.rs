@@ -159,8 +159,8 @@ pub fn config_snippets(port: u16, token: &str, cli_path: &str) -> Vec<McpSnippet
             command: Some(format!("claude mcp add byndery -- {quoted_cli} mcp")),
             config_path: Some("~/.claude.json".to_string()),
             snippet: format!(
-                "# Native IDE bridge connects automatically inside byndery terminals.\n\
-                 # Add byndery's universal MCP tools (stdio proxy survives restarts):\n\
+                "# Native IDE bridge connects automatically inside Byndery terminals.\n\
+                 # Add Byndery's universal MCP tools (stdio proxy survives restarts):\n\
                  claude mcp add byndery -- {quoted_cli} mcp\n\n\
                  # Or connect directly over Streamable HTTP (current session):\n\
                  claude mcp add --transport http byndery {http_url} --header \"Authorization: Bearer {token}\"\n\n\
@@ -450,7 +450,7 @@ async fn handle_notify_post(stream: &mut TcpStream, body: &[u8], hub: &Arc<Integ
         .get("title")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("byndery")
+        .unwrap_or("Byndery")
         .to_string();
     let msg_body = parsed
         .get("body")
@@ -805,7 +805,7 @@ async fn dispatch_universal_tool(name: &str, args: &Value, hub: &Arc<Integration
             let title = args
                 .get("title")
                 .and_then(|v| v.as_str())
-                .unwrap_or("byndery")
+                .unwrap_or("Byndery")
                 .to_string();
             let body = args
                 .get("body")
@@ -846,7 +846,7 @@ fn universal_tools_schema() -> Value {
     json!([
         {
             "name": "byndery_open_file",
-            "description": "Open a file in byndery at an optional line, column, and view mode.",
+            "description": "Open a file in Byndery at an optional line, column, and view mode.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -861,7 +861,7 @@ fn universal_tools_schema() -> Value {
         },
         {
             "name": "byndery_open_diff",
-            "description": "Open a diff view in byndery for reviewing proposed changes to a file.",
+            "description": "Open a diff view in Byndery for reviewing proposed changes to a file.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -880,12 +880,12 @@ fn universal_tools_schema() -> Value {
         },
         {
             "name": "byndery_get_open_tabs",
-            "description": "List all currently open editor tabs in byndery.",
+            "description": "List all currently open editor tabs in Byndery.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "byndery_get_terminal_context",
-            "description": "Read recent redacted terminal commands and output tail from byndery.",
+            "description": "Read recent redacted terminal commands and output tail from Byndery.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -896,7 +896,7 @@ fn universal_tools_schema() -> Value {
         },
         {
             "name": "byndery_notify",
-            "description": "Show an attention badge or notification in byndery.",
+            "description": "Show an attention badge or notification in Byndery.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -909,7 +909,7 @@ fn universal_tools_schema() -> Value {
         },
         {
             "name": "byndery_set_layout",
-            "description": "Switch byndery's window layout mode.",
+            "description": "Switch Byndery's window layout mode.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,8 +1,8 @@
-# Third-party software in byndery
+# Third-party software in Byndery
 
-2026-12-04: MSYS2, Powerlevel10k, gitstatusd, and zsh plugins are no longer bundled inside core installers. They are now optional packs installed on demand from Settings → Optional Packs; each pack displays its licence and homepage before install.
+2026-12-04: MSYS2, Powerlevel10k, gitstatusd, and zsh plugins are no longer bundled inside core installers. They are now optional extensions installed on demand from Settings → Extensions; each extension displays its licence and homepage before install.
 
-byndery's own code is under the [MIT License](LICENSE). Core builds ship only the permissive libraries and bundled fonts listed below.
+Byndery's own code is under the [MIT License](LICENSE). Core builds ship only the permissive libraries and bundled fonts listed below.
 
 ## Core libraries and fonts
 

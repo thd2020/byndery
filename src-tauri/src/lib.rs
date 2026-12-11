@@ -573,7 +573,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
 
     let nav_app = app.clone();
     let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title("byndery")
+        .title("Byndery")
         .inner_size(width, height)
         .min_inner_size(320.0, 360.0)
         .visible(false)
@@ -1509,7 +1509,7 @@ async fn win_open_settings(app: AppHandle, st: State<'_, App>, page: Option<Stri
 
     let nav_app = app.clone();
     let w = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?view=settings".into()))
-        .title("byndery Settings")
+        .title("Byndery Settings")
         .inner_size(1240.0, 780.0)
         .min_inner_size(860.0, 560.0)
         .center()
@@ -3788,7 +3788,7 @@ pub fn run() {
             menu_popup
         ])
         .build(tauri::generate_context!())
-        .expect("byndery could not start")
+        .expect("Byndery could not start")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let st: State<App> = app.state();

@@ -420,7 +420,7 @@ async function buildCatalog() {
       version,
       kind: 'shell-env',
       summary: 'Complete MSYS2 UCRT64 shell environment with zsh, git, and pacman on Windows.',
-      description: 'Installs an isolated MSYS2 UCRT64 tree with zsh, git, zstd, and pacman inside byndery local app data. Repair restores base files while preserving packages you installed with pacman.',
+      description: 'Installs an isolated MSYS2 UCRT64 tree with zsh, git, zstd, and pacman inside Byndery local app data. Repair restores base files while preserving packages you installed with pacman.',
       license: 'GPL-3.0-or-later / MIT / BSD',
       homepage: 'https://www.msys2.org/',
       official: true,

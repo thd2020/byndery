@@ -283,7 +283,7 @@ function isSettingsWindowView(): boolean {
 
 async function bootSettingsWindow(): Promise<void> {
   document.body.classList.add('settings-window')
-  document.title = 'byndery Settings'
+  document.title = 'Byndery Settings'
 
   // Clear workspace chrome markup so Settings owns the entire native window cleanly.
   for (const sel of ['#titlebar', '#layout', '#statusbar', '#palette-backdrop', '#palette']) {
@@ -487,10 +487,10 @@ function bootWorkspaceWindow(): void {
   function syncWindowTitle(): void {
     const ws = basename(root) || root
     const prof = currentProfile()?.name
-    if (ws && prof) document.title = `${ws} — ${prof} · byndery`
-    else if (prof) document.title = `${prof} · byndery`
-    else if (ws) document.title = `${ws} · byndery`
-    else document.title = 'byndery'
+    if (ws && prof) document.title = `${ws} — ${prof} · Byndery`
+    else if (prof) document.title = `${prof} · Byndery`
+    else if (ws) document.title = `${ws} · Byndery`
+    else document.title = 'Byndery'
   }
 
   // ---- Core Components ----

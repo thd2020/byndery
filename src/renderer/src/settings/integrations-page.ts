@@ -133,7 +133,7 @@ export class IntegrationsPage {
       claudeCard,
       'st-int-claude',
       'Enable Claude Code IDE bridge',
-      'Exposes workspace context to Claude Code sessions started in byndery.',
+      'Exposes workspace context to Claude Code sessions started in Byndery.',
       (v) => this.cb.setSetting(['integrations', 'claudeIdeBridge'], v, 0),
       ['integrations', 'claudeIdeBridge'],
       claudeHead
@@ -142,7 +142,7 @@ export class IntegrationsPage {
       claudeCard,
       'st-int-claude-focus',
       'Focus window on incoming files and diffs',
-      'Brings byndery to the front when Claude Code opens a file or diff.',
+      'Brings Byndery to the front when Claude Code opens a file or diff.',
       (v) => this.cb.setSetting(['integrations', 'claudeRespectFocus'], v, 0),
       ['integrations', 'claudeRespectFocus']
     ).input
@@ -268,7 +268,7 @@ export class IntegrationsPage {
       const folderRow = this.makeToggleRow(
         osCard,
         'st-int-explorer',
-        '"Open in byndery" for folders',
+        '"Open in Byndery" for folders',
         'Adds folder, drive, and background entries in File Explorer.',
         (v) => this.cb.setSetting(['integrations', 'explorerMenu'], v, 0),
         ['integrations', 'explorerMenu']
@@ -279,7 +279,7 @@ export class IntegrationsPage {
       const fileRow = this.makeToggleRow(
         osCard,
         'st-int-explorer-file',
-        '"Open with byndery" for files',
+        '"Open with Byndery" for files',
         'Registers File Explorer file menus, Open With entries, Win+R App Paths, and byndery:// links.',
         (v) => this.cb.setSetting(['integrations', 'explorerFileMenu'], v, 0),
         ['integrations', 'explorerFileMenu']

@@ -261,7 +261,7 @@ mod win {
                     continue;
                 }
                 let Ok((k, _)) = hkcu().create_subkey(key) else { continue };
-                let _ = k.set_value("", &"Open in byndery");
+                let _ = k.set_value("", &"Open in Byndery");
                 let _ = k.set_value("Icon", &format!("\"{}\"", exe.display()));
                 if let Ok((c, _)) = k.create_subkey("command") {
                     // `%V` works across directories, backgrounds, and drive roots. On `Drive\shell`,
@@ -284,7 +284,7 @@ mod win {
         if on {
             if !hklm_command_matches(FILE_MENU_KEY, exe) {
                 if let Ok((k, _)) = hkcu().create_subkey(FILE_MENU_KEY) {
-                    let _ = k.set_value("", &"Open with byndery");
+                    let _ = k.set_value("", &"Open with Byndery");
                     let _ = k.set_value("Icon", &format!("\"{}\"", exe.display()));
                     if let Ok((c, _)) = k.create_subkey("command") {
                         let _ = c.set_value("", &format!("\"{}\" \"%1\"", exe.display()));
@@ -294,7 +294,7 @@ mod win {
             // Register Applications\byndery.exe + SupportedTypes for Windows "Open with" list.
             if !key_exists_read(&hklm(), APP_CLASS_KEY) {
                 if let Ok((app_k, _)) = hkcu().create_subkey(APP_CLASS_KEY) {
-                    let _ = app_k.set_value("FriendlyAppName", &"byndery");
+                    let _ = app_k.set_value("FriendlyAppName", &"Byndery");
                     if let Ok((icon_k, _)) = app_k.create_subkey("DefaultIcon") {
                         let _ = icon_k.set_value("", &format!("\"{}\",0", exe.display()));
                     }
@@ -332,7 +332,7 @@ mod win {
             }
             if !key_exists_read(&hklm(), PROTOCOL_KEY) {
                 if let Ok((k, _)) = hkcu().create_subkey(PROTOCOL_KEY) {
-                    let _ = k.set_value("", &"URL:byndery Protocol");
+                    let _ = k.set_value("", &"URL:Byndery Protocol");
                     let _ = k.set_value("URL Protocol", &"");
                     if let Ok((icon_k, _)) = k.create_subkey("DefaultIcon") {
                         let _ = icon_k.set_value("", &format!("\"{}\",0", exe.display()));

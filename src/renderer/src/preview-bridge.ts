@@ -165,7 +165,7 @@ export function createBrowserPreviewBridge(): Bridge {
       manifest: {
         id: 'starship', name: 'Starship Prompt', version: '1.22.1', kind: 'prompt',
         summary: 'Cross-shell prompt written in Rust for zsh, bash, PowerShell, and cmd.',
-        description: 'Installs the Starship prompt binary inside byndery packs without modifying global PATH unless enabled.',
+        description: 'Installs the Starship prompt binary inside Byndery packs without modifying global PATH unless enabled.',
         license: 'ISC', homepage: 'https://starship.rs', official: true,
         platforms: { any: { artifacts: [] } }, provides: { prompt: 'starship', bins: ['starship'] }
       },

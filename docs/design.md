@@ -1,4 +1,6 @@
-# byndery design route
+# Byndery design route
+
+2026-12-11: Brand name capitalized to **Byndery** across the desktop app, window titles, macOS `.app` bundle, Linux desktop metadata, Windows installer and Explorer menus, color schemes, and documentation (technical identifiers, CLI binary names, config directories, and release asset filenames remain lowercase for compatibility).
 
 2026-12-11: `v0.1.2` silent folder jump, launch-stall hardening, work-area bounds clamping, and full multi-shell privilege parity:
 1. **Hover `cd` button + silent in-place `cd` + one-way Follow Terminal Folder.** Directory click in the file tree now strictly expands/collapses; moving the terminal uses a hover/selected `>_` directory button or context menu (*Go to Folder in Terminal*). Integrated shells (PowerShell 5.1/7, Zsh, Bash) bind `Ctrl+Shift+F11` (`\x1b[23;6~`) to read a private per-session path file (`BYNDERY_CD_FILE`), change directories silently, preserve any half-typed prompt input, redraw the prompt in place, and leave zero command-history traces. The sidebar link button (`Follow Terminal Folder`) is strictly one-way from Terminal → Sidebar.
@@ -14,25 +16,25 @@
 5. **Focused 3-mode layout and crisp desktop chrome.** Removes `Companion` layout (`Workspace`, `Terminal`, `Reader` via `Ctrl+Shift+1..3`; `--layout companion` maps to `workspace`), replaces native blocking confirms with a custom instant confirm modal, and steps up desktop typography and `24×24` icons.
 
 2026-12-08: `v0.1.1` follow-up polish across Windows installation, system integration, elevated terminals, and workspace UX:
-1. **Per-machine Windows NSIS setup & elevated updates.** Setup now installs into `C:\Program Files\byndery` with a custom `nsDialogs` Install Location & Options page (using a plain Win32 Edit control without `SHAutoComplete` to eliminate the `Filesl` path-editing bug), branded sidebar/header artwork, legacy per-user migration (0.0.1 Electron + 0.0.2/0.1.0 per-user Tauri), and an elevated `ShellExecuteW("runas")` auto-updater.
+1. **Per-machine Windows NSIS setup & elevated updates.** Setup now installs into `C:\Program Files\byndery` (capitalized to `C:\Program Files\Byndery` on 2026-12-11) with a custom `nsDialogs` Install Location & Options page (using a plain Win32 Edit control without `SHAutoComplete` to eliminate the `Filesl` path-editing bug), branded sidebar/header artwork, legacy per-user migration (0.0.1 Electron + 0.0.2/0.1.0 per-user Tauri), and an elevated `ShellExecuteW("runas")` auto-updater.
 2. **Complete Windows Explorer & shell integration.** Registers machine-wide "Open in byndery" (folders, folder backgrounds, drives), "Open with byndery" (files), Windows "Open with" `Applications\byndery.exe` supported types, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol handler, and optional Machine `PATH` for `byndery-cli`.
 3. **In-place Administrator terminal tabs.** Keeps normal windows unprivileged (`asInvoker`) while letting users open individual elevated tabs (`Alt+Shift+T`, tab bar shield button, profile popover, right-click menu) via an authenticated Windows UAC ConPTY broker (or `sudo` on Unix), clearly marked with an amber Admin badge and top accent bar.
 4. **Modern themed custom context menus & ubiquitous path copying.** Replaces native Win32 popup menus with custom themed menus (icons, shortcut badges, full keyboard navigation) and binds `Ctrl+Shift+C` across the File Tree, Editor, Terminal, and Path Bar.
 5. **Pack inventory & workspace refinements.** Added verified installed items, install location (`Open Folder` / `Copy Path`), disk size, and direct "Use it now" actions (later redesigned into the Master-Detail Extensions view in `0.1.2`), paired with Terminal, Diff, and Markdown WYSIWYG fixes.
 
-2026-12-04: 0.1.0 overhauls byndery around six decisions:
+2026-12-04: 0.1.0 overhauls Byndery around six decisions:
 1. **Native unblended shells (no shell blending).** Prompt-level zsh/PowerShell/cmd command routing (`windows.zsh` and Settings → Commands) is removed so each shell runs natively with its own path dialect, appearance, and state. (0.1.0 initially locked each window to one profile; 0.1.2 lifted that to allow multi-shell tabs inside one window.)
-2. **Native terminal performance on Tauri v2 + xterm.js 6.** Rather than rewriting a cross-platform GPU glyph renderer from scratch (since `libghostty-vt` is parser-only), byndery stays on Tauri v2 + xterm.js 6 and replaces JSON PTY events with binary `tauri::ipc::Channel<Response>` streams, makes every backend I/O command async, restores native OS file drag-and-drop, and adds split panes, terminal search, ligatures, OSC 0/2/7/8/9;4/9;9/52/99/133/633/777, DECSET 1004, and native Mica/Tabbed/Acrylic/Vibrancy window effects.
+2. **Native terminal performance on Tauri v2 + xterm.js 6.** Rather than rewriting a cross-platform GPU glyph renderer from scratch (since `libghostty-vt` is parser-only), Byndery stays on Tauri v2 + xterm.js 6 and replaces JSON PTY events with binary `tauri::ipc::Channel<Response>` streams, makes every backend I/O command async, restores native OS file drag-and-drop, and adds split panes, terminal search, ligatures, OSC 0/2/7/8/9;4/9;9/52/99/133/633/777, DECSET 1004, and native Mica/Tabbed/Acrylic/Vibrancy window effects.
 3. **3-zone Settings Studio.** Instant fuzzy search, `@modified` filter, sticky 60 fps live Terminal/Markdown preview, Rust `fontdb` system font discovery, per-profile backgrounds/blur/9-point alignment, and a Color Scheme Studio (expanded to 30 built-in schemes in 0.1.2) with live WCAG contrast and Windows Terminal / iTerm2 / Ghostty import and export. Moved to a standalone native OS window in 0.1.2.
 4. **Universal IDE & agent integration.** Layout presets (`Workspace`, `Terminal`, `Reader` with Always-on-Top; `Companion` was dropped in 0.1.2), `Files | Changes` review panel backed by `@codemirror/merge` + Git HEAD / Session Baselines, auto-detected IDE call-out (`VS Code`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains`, `Neovim`), native Claude Code WebSocket IDE bridge (`~/.claude/ide/`), authenticated local HTTP MCP server + `byndery-cli mcp` stdio proxy, and `byndery-cli --open / --diff / --wait`.
 5. **Declarative optional extensions.** MSYS2 + zsh, Powerlevel10k + plugins, Clink, Starship, Nerd Fonts, and CLI tools (`rg`, `fd`, `fzf`, `bat`, `jq`) move out of core installers into an extensible SHA-256-verified Pack Manager (`Settings → Extensions` in 0.1.2) with Global and China mirror support.
 6. **Lossless WYSIWYG Markdown as the first Editor Mode.** Built on a pluggable `EditorModeRegistry` (`markdown`, `diff`, `code`) using CodeMirror 6 live preview + interactive DOM widgets (instead of ProseMirror/Milkdown) so edits stay byte-exact in git alongside coding agents while delivering interactive tables, `/` slash menu, floating selection toolbar, drag-reorder handles, GitHub Alerts, rich code blocks, lazy KaTeX math, lazy Mermaid diagrams, clipboard/drag-drop images, YAML/TOML frontmatter cards, Document Outline, Split Preview, and HTML/PDF export.
 
-2026-11-13: byndery moved from Electron to Tauri: the backend is Rust (`src-tauri`) and the page is drawn by the system's web view. Release installers cover Windows x64 and ARM64, macOS Intel and Apple Silicon, and Linux x64 and ARM64, and on Windows 11 22H2 and later byndery can be the default terminal (see [`RELEASE.md`](RELEASE.md)).
+2026-11-13: Byndery moved from Electron to Tauri: the backend is Rust (`src-tauri`) and the page is drawn by the system's own web view. Release installers cover Windows x64 and ARM64, macOS Intel and Apple Silicon, and Linux x64 and ARM64, and on Windows 11 22H2 and later Byndery can be the default terminal (see [`RELEASE.md`](RELEASE.md)).
 
 Written 2026-11-09, when the first build of the terminal, the file tree and the editor landed. [`landscape.md`](landscape.md) has the market scan this builds on; older sections below describe the original 0.0.1–0.0.2 design where still relevant.
 
-![Screenshot of byndery in light mode with the file tree on the left, a zsh terminal with the rainbow prompt in the middle and a TypeScript file in the editor on the right](design.assets/overview-light.png)
+![Screenshot of Byndery in light mode with the file tree on the left, a zsh terminal with the rainbow prompt in the middle and a TypeScript file in the editor on the right](design.assets/overview-light.png)
 
 *One window: the tree on the left, synced here with the terminal, the terminal in the middle, and the editor on the right only when a file is open.*
 
@@ -44,7 +46,7 @@ The terminal is the centre of gravity, because that is where Claude Code and Cod
 
 The research pass looked at Warp, Wave, Zed, Ghostty, cmux, Conductor, Nimbalyst, Paseo, Paradev, Cursor 3, VS Code, Kitty, WezTerm, yazi, broot and Obsidian. These are the ideas that made it into the first build.
 
-| Idea | Taken from | Where it lives in byndery |
+| Idea | Taken from | Where it lives in Byndery |
 |---|---|---|
 | Shell integration through OSC 133 and OSC 7 | VS Code, Ghostty, WezTerm | `resources/shell/` scripts; marks beside each prompt |
 | Ctrl+Up and Ctrl+Down select a command and its output | VS Code, iTerm2 | terminal |
@@ -61,7 +63,7 @@ The research pass looked at Warp, Wave, Zed, Ghostty, cmux, Conductor, Nimbalyst
 
 ## What users complained about, and the rule we took from it
 
-| Complaint | Product | Rule in byndery |
+| Complaint | Product | Rule in Byndery |
 |---|---|---|
 | Forced sign-in, telemetry, AI pushed into the terminal | Warp | No account, no telemetry, no built-in AI. The agents are whatever you run in the terminal. |
 | The prompt and line editor replaced by the app's own | Warp | Raw pty bytes in both directions. Integration only adds escape sequences. |
@@ -69,19 +71,19 @@ The research pass looked at Warp, Wave, Zed, Ghostty, cmux, Conductor, Nimbalyst
 | Markdown shown raw; relative images resolved against the wrong folder | Claude Code desktop, Codex app | Rendered when you want it; images resolve against the file's own folder. |
 | Electron terminals that feel slow and heavy | Hyper, Wave | Tauri with the system's web view, a Rust backend, WebGL renderer, batched and flow-controlled pty output, a virtualised tree, no UI framework. |
 | Output repeated after a resize on Windows | VS Code, Zed | ConPTY build number passed to xterm.js; resizes debounced. |
-| Git Bash not found | Claude Code, Cursor | byndery brings its own shell environment, and finds Git Bash the way VS Code does as a fallback. |
+| Git Bash not found | Claude Code, Cursor | Byndery brings its own shell environment, and finds Git Bash the way VS Code does as a fallback. |
 | Background events stealing focus | VS Code with agents | Nothing but your own action moves focus. |
-| Notes locked into one app's folder format | Obsidian | Any folder opens as it is; app state lives in byndery's own data folder. |
+| Notes locked into one app's folder format | Obsidian | Any folder opens as it is; app state lives in Byndery's own data folder. |
 
 ## Native feel and speed
 
-On macOS the window keeps the system's traffic lights over byndery's title bar. On Windows and Linux byndery draws its own caption buttons at the right of the title bar, which moves the window and maximises on double-click. Context menus are custom themed menus with icons, shortcut labels, and keyboard navigation. The interface follows the system's light or dark setting.
+On macOS the window keeps the system's traffic lights over Byndery's title bar. On Windows and Linux Byndery draws its own caption buttons at the right of the title bar, which moves the window and maximises on double-click. Context menus are custom themed menus with icons, shortcut labels, and keyboard navigation. The interface follows the system's light or dark setting.
 
 The renderer is plain TypeScript with no UI framework. The terminal draws with WebGL. Pty output crosses IPC in batches every five milliseconds, and the pty pauses while the renderer has more than 512 KB unparsed, which is the watermark scheme from the xterm.js flow-control guide. Only the visible rows of the tree exist in the DOM. Editor languages load on first use. The prompt runs without forking except for git, because each fork costs tens of milliseconds under MSYS2.
 
 ## Type and colour
 
-![Screenshot of byndery in dark mode with the same three panes](design.assets/overview-dark.png)
+![Screenshot of Byndery in dark mode with the same three panes](design.assets/overview-dark.png)
 
 *Dark mode follows the system setting, and the caption buttons follow it.*
 
@@ -112,27 +114,27 @@ Ctrl+C copies when terminal text is selected and leaves the selection in place, 
 
 The tree's root is a path bar. A part of the path goes to that folder, a click on the empty part takes a typed path in either form (`C:\x` or `/c/x`, `~` or relative), Alt+Up goes to the parent and Alt+Left and Alt+Right go back and forward, the way a file manager works. At a drive's root, Up offers the other drives. Double-click goes into a folder.
 
-The sync button ties the tree and the active terminal together. It copies Dolphin's terminal panel, which has done this for years: a folder clicked in the tree is sent to the shell, and the shell's `cd` moves the tree, revealing the folder or re-rooting the tree when the shell leaves it. Like Dolphin, byndery sends the `cd` only when the shell is at an idle prompt, clears what is typed first, and starts the line with a space so zsh and bash keep it out of history; a running program is never sent keystrokes. Sync starts off.
+The sync button ties the tree and the active terminal together. It copies Dolphin's terminal panel, which has done this for years: a folder clicked in the tree is sent to the shell, and the shell's `cd` moves the tree, revealing the folder or re-rooting the tree when the shell leaves it. Like Dolphin, Byndery sends the `cd` only when the shell is at an idle prompt, clears what is typed first, and starts the line with a space so zsh and bash keep it out of history; a running program is never sent keystrokes. Sync starts off.
 
 ## The shell on Windows
 
-On Windows x64, byndery's default shell is zsh with Powerlevel10k in its full rainbow style, running on the MSYS2 bundle. Windows ARM64 uses native PowerShell and Command Prompt profiles, plus Git Bash when installed. macOS and Linux use the system shell; zsh gets the bundled Powerlevel10k prompt when it is available. On Windows x64, if the bundle is missing, byndery uses a system MSYS2 with zsh, then Git Bash, then PowerShell.
+On Windows x64, Byndery's default shell is zsh with Powerlevel10k in its full rainbow style, running on the MSYS2 bundle. Windows ARM64 uses native PowerShell and Command Prompt profiles, plus Git Bash when installed. macOS and Linux use the system shell; zsh gets the bundled Powerlevel10k prompt when it is available. On Windows x64, if the bundle is missing, Byndery uses a system MSYS2 with zsh, then Git Bash, then PowerShell.
 
-![Screenshot of the rainbow Powerlevel10k prompt in byndery: Windows icon, folder and git segments with solid arrow heads, and a frame joining the two prompt lines](design.assets/prompt.png)
+![Screenshot of the rainbow Powerlevel10k prompt in Byndery: Windows icon, folder and git segments with solid arrow heads, and a frame joining the two prompt lines](design.assets/prompt.png)
 
 *Rainbow layout: OS icon, folder and git status in coloured segments, failures, slow commands and the time on the right, and a frame around the two lines.*
 
-The prompt is Powerlevel10k's own rainbow template, as its configuration wizard writes it for two lines, a full frame, sharp heads and many icons, with the OS icon on. byndery changes three things on top: the template's eight theme colours become fixed 256-colour ones, because a light theme darkens those colours for text and black on a darkened yellow is unreadable; the git segment stays empty until gitstatus answers, instead of showing "loading"; and the icons use the Nerd Fonts v3 code points of MesloLGS NF, the font Powerlevel10k recommends, which `npm install` fetches with pinned hashes. The lean layout stays available as a profile setting, and a `~/.p10k.zsh` of your own replaces both.
+The prompt is Powerlevel10k's own rainbow template, as its configuration wizard writes it for two lines, a full frame, sharp heads and many icons, with the OS icon on. Byndery changes three things on top: the template's eight theme colours become fixed 256-colour ones, because a light theme darkens those colours for text and black on a darkened yellow is unreadable; the git segment stays empty until gitstatus answers, instead of showing "loading"; and the icons use the Nerd Fonts v3 code points of MesloLGS NF, the font Powerlevel10k recommends, which `npm install` fetches with pinned hashes. The lean layout stays available as a profile setting, and a `~/.p10k.zsh` of your own replaces both.
 
-The Windows x64 MSYS2 bundle starts in its UCRT64 environment, inherits the Windows PATH so `node`, `claude` and `codex` work, mounts `/tmp` on your Windows temp folder, and uses your Windows profile folder as `~`, so `~/.ssh`, `~/.gitconfig` and `~/.zshrc` are the ones every other tool uses. Your own `.zshrc` runs first; byndery adds its hooks afterwards and applies its prompt only if you have not chosen one.
+The Windows x64 MSYS2 bundle starts in its UCRT64 environment, inherits the Windows PATH so `node`, `claude` and `codex` work, mounts `/tmp` on your Windows temp folder, and uses your Windows profile folder as `~`, so `~/.ssh`, `~/.gitconfig` and `~/.zshrc` are the ones every other tool uses. Your own `.zshrc` runs first; Byndery adds its hooks afterwards and applies its prompt only if you have not chosen one.
 
 The plugins most people add by hand come with it: zsh-autosuggestions (grey suggestions from history), zsh-syntax-highlighting, zsh-completions, zsh-history-substring-search on the arrow keys, and Oh My Zsh's git aliases. Each is skipped when your own config already loads it. Under MSYS2 every new process costs tens of milliseconds, so suggestions run synchronously and from history only; with all plugins loaded a typed character reaches the screen in 1.3 ms on the build machine, against 25 ms with the plugins' default settings.
 
-`scripts/vendor-shell.mjs` builds the bundle: it downloads a pinned MSYS2 archive and checks its SHA-256, unpacks it, installs zsh and git with pacman, adds Powerlevel10k, gitstatusd and the plugins, and writes the list of packages with their licences, so nothing is downloaded when byndery runs.
+`scripts/vendor-shell.mjs` builds the bundle: it downloads a pinned MSYS2 archive and checks its SHA-256, unpacks it, installs zsh and git with pacman, adds Powerlevel10k, gitstatusd and the plugins, and writes the list of packages with their licences, so nothing is downloaded when Byndery runs.
 
 ### One prompt for Linux, PowerShell and cmd
 
-You type at one zsh prompt, and each line goes to the system that understands it. Windows programs run from zsh as they are. The rules work the way a shell already resolves a name. PowerShell tries alias, function, cmdlet, then program, and lets a module-qualified name or `&` reach a shadowed one; zsh tries alias, keyword, function, builtin, then PATH, with `command` and `builtin` to force a choice; Nushell sends `^name` to the program on PATH. All of them have the same four parts, and byndery uses the same four: a fixed lookup order, a prefix that forces one choice for a line, a way to pin a name, and a command that explains the decision, as `type -a` and `Get-Command -All` do.
+You type at one zsh prompt, and each line goes to the system that understands it. Windows programs run from zsh as they are. The rules work the way a shell already resolves a name. PowerShell tries alias, function, cmdlet, then program, and lets a module-qualified name or `&` reach a shadowed one; zsh tries alias, keyword, function, builtin, then PATH, with `command` and `builtin` to force a choice; Nushell sends `^name` to the program on PATH. All of them have the same four parts, and Byndery uses the same four: a fixed lookup order, a prefix that forces one choice for a line, a way to pin a name, and a command that explains the decision, as `type -a` and `Get-Command -All` do.
 
 ![Screenshot of the Commands page in Settings: three systems in priority order with switches and prefixes, the PowerShell syntax switch, names pinned to a system, and a line tested against the router](design.assets/settings.png)
 
@@ -172,9 +174,9 @@ Powerlevel10k's git segment does not appear inside worktrees whose `.git` file r
 
 ## Settings
 
-Settings work the way Windows Terminal and Konsole work, because people who live in terminals already know those two. `settings.json` holds only what you changed; the defaults live in the code, as in VS Code and Windows Terminal, so a new version can improve a default you never touched. The file may have comments and trailing commas. Open settings.json in Settings opens it in byndery's editor, and a saved edit applies at once; a file that cannot be read is reported at the top of Settings while the last good settings stay in force.
+Settings work the way Windows Terminal and Konsole work, because people who live in terminals already know those two. `settings.json` holds only what you changed; the defaults live in the code, as in VS Code and Windows Terminal, so a new version can improve a default you never touched. The file may have comments and trailing commas. Open settings.json in Settings opens it in Byndery's editor, and a saved edit applies at once; a file that cannot be read is reported at the top of Settings while the last good settings stay in force.
 
-Terminal settings live in profiles. byndery makes one for each shell it finds (the bundled zsh, Git Bash, PowerShell, Windows PowerShell, Command Prompt and each WSL distribution on Windows; the shells in `/etc/shells` elsewhere), and you can add your own or duplicate one. Every profile inherits font, size, line height, weight, colour scheme, cursor, scrollback, copy on select, right-click paste and the zsh prompt style from Profile defaults, and can override any of them. A reset arrow appears beside every value the page overrides, as in Windows Terminal's settings. Changes apply to terminals that are already open. The menu beside + starts any profile.
+Terminal settings live in profiles. Byndery makes one for each shell it finds (the bundled zsh, Git Bash, PowerShell, Windows PowerShell, Command Prompt and each WSL distribution on Windows; the shells in `/etc/shells` elsewhere), and you can add your own or duplicate one. Every profile inherits font, size, line height, weight, colour scheme, cursor, scrollback, copy on select, right-click paste and the zsh prompt style from Profile defaults, and can override any of them. A reset arrow appears beside every value the page overrides, as in Windows Terminal's settings. Changes apply to terminals that are already open. The menu beside + starts any profile.
 
 ![Screenshot of the zsh profile page in Settings: name, command, arguments and start folder, then text, cursor and behaviour settings](design.assets/settings-profile.png)
 
@@ -184,15 +186,15 @@ The other pages hold the theme and default profile, the Commands rules above, fo
 
 ## Command memory
 
-byndery remembers every command with its output, folder, exit code, duration and time, and Ctrl+K searches all of it. Shell history keeps only the command; byndery has the output too, because shell integration already marks where each command's output starts and ends on screen.
+Byndery remembers every command with its output, folder, exit code, duration and time, and Ctrl+K searches all of it. Shell history keeps only the command; Byndery has the output too, because shell integration already marks where each command's output starts and ends on screen.
 
 ![Screenshot of the command history panel: a search for a Chinese word lists the PowerShell command whose output contained it, with that output on the right](design.assets/history.png)
 
 *Searching 十一月 finds the `Get-Date` command by its output. Ctrl+K again cycles the scope; Enter runs the command again and Tab puts it on the prompt to edit.*
 
-The model is Atuin, which keeps shell history in SQLite and added output capture of its own in 2026. byndery follows its choices where they apply:
+The model is Atuin, which keeps shell history in SQLite and added output capture of its own in 2026. Byndery follows its choices where they apply:
 
-- Ctrl+K opens the search and, pressed again, cycles its scope: everything, this workspace, this folder, this terminal. Enter runs the selected command and Tab puts it on the prompt, as in Atuin's shipped config. Atuin itself takes Ctrl+R; byndery leaves that key to the shell.
+- Ctrl+K opens the search and, pressed again, cycles its scope: everything, this workspace, this folder, this terminal. Enter runs the selected command and Tab puts it on the prompt, as in Atuin's shipped config. Atuin itself takes Ctrl+R; Byndery leaves that key to the shell.
 - Search matches any part of a command or its output, three characters or longer, in any script. It is SQLite's FTS5 index with the trigram tokenizer, built into the SQLite the Rust backend carries.
 - A command typed with a leading space is not kept. Credentials in commands and output (provider tokens, private keys, JWTs, `password=` values) are replaced with ‹redacted› before anything is written. The output of commands that exist to print secrets, such as `printenv`, `gh auth token` and `cat .env`, is never kept.
 - Each output keeps its first and last half megabyte, and the oldest outputs are dropped once all of them pass 512 MB; the commands stay.
@@ -203,7 +205,7 @@ Every row carries a UUID, so a later sync can merge the histories of several mac
 
 ## Licences of the bundled parts
 
-MesloLGS NF is under the Apache License 2.0. MSYS2's packages, zsh, Powerlevel10k and gitstatusd run as separate programs that byndery starts, so their licences do not extend to byndery's own MIT code. Shipping them requires keeping their notices and making the source of the GPL parts available; [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) does both.
+MesloLGS NF is under the Apache License 2.0. MSYS2's packages, zsh, Powerlevel10k and gitstatusd run as separate programs that Byndery starts, so their licences do not extend to Byndery's own MIT code. Shipping them requires keeping their notices and making the source of the GPL parts available; [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) does both.
 
 ## Next
 

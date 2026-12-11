@@ -3226,9 +3226,9 @@ export class SettingsSheet {
       const dtCard = this.card('Windows Default Terminal')
       const row = h('div', 'st-row')
       const text = h('div', 'st-row-text')
-      const lbl = h('label', 'st-row-title', 'Open Console Programs in byndery')
+      const lbl = h('label', 'st-row-title', 'Open Console Programs in Byndery')
       lbl.htmlFor = 'st-default-terminal'
-      let hint = 'Routes console programs launched from Start or Run into byndery.'
+      let hint = 'Routes console programs launched from Start or Run into Byndery.'
       if (!dt.supported) hint = 'Requires Windows 11 22H2 or later.'
       else if (!dt.terminalProxy) hint += ' Requires Windows Terminal to be installed for OS handoff.'
       text.append(lbl, h('div', 'st-row-hint', hint))
@@ -3306,7 +3306,7 @@ export class SettingsSheet {
         upHost.append(autoRow)
       }
 
-      let statusText = `byndery v${u.currentVersion} is up to date.`
+      let statusText = `Byndery v${u.currentVersion} is up to date.`
       if (u.status === 'checking') statusText = 'Checking for updates…'
       else if (u.status === 'downloading') statusText = `Downloading v${u.availableVersion ?? ''} (${Math.round(u.progress * 100)}%)…`
       else if (u.status === 'ready') statusText = `Version ${u.availableVersion} is ready to install.`
@@ -4069,8 +4069,8 @@ function buildSearchIndex(): SearchEntry[] {
   if (isWin) {
     entries.push(
       { pageId: 'appearance', pageLabel: 'Appearance', section: 'Default Shell', label: 'Console Handoff Behavior', path: ['general', 'handoffWindowing'], synonyms: ['default terminal', 'windowing', 'reuse'] },
-      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open in byndery" for folders', path: ['integrations', 'explorerMenu'], synonyms: ['windows', 'right click', 'explorer', 'folder'] },
-      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open with byndery" for files', path: ['integrations', 'explorerFileMenu'], synonyms: ['windows', 'right click', 'explorer', 'open with', 'file'] },
+      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open in Byndery" for folders', path: ['integrations', 'explorerMenu'], synonyms: ['windows', 'right click', 'explorer', 'folder'] },
+      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open with Byndery" for files', path: ['integrations', 'explorerFileMenu'], synonyms: ['windows', 'right click', 'explorer', 'open with', 'file'] },
       { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: 'Export Git Bash path for Claude Code', path: ['integrations', 'gitBashForApps'], synonyms: ['bash', 'msys2'] },
       { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: 'Add Extension Binaries to Windows User PATH', path: ['integrations', 'toolsOnPath'], synonyms: ['system path', 'user path', 'cli', 'windows'] }
     )

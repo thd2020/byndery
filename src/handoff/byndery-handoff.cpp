@@ -212,13 +212,13 @@ static bool terminalProxyInstalled() {
 static bool registerClass() {
   std::wstring key = classKey();
   std::wstring server = L"\"" + selfPath() + L"\"";
-  return writeString(HKEY_CURRENT_USER, key.c_str(), nullptr, L"byndery console handoff") &&
+  return writeString(HKEY_CURRENT_USER, key.c_str(), nullptr, L"Byndery console handoff") &&
          writeString(HKEY_CURRENT_USER, (key + L"\\LocalServer32").c_str(), nullptr, server);
 }
 
 static int enable() {
   if (!supported()) {
-    writeStdout("byndery can be the default terminal on Windows 11 22H2 and later.\n");
+    writeStdout("Byndery can be the default terminal on Windows 11 22H2 and later.\n");
     return 2;
   }
   std::wstring console, terminal;

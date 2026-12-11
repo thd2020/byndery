@@ -337,7 +337,7 @@ const SHELL_ZSH_LIGHT: TerminalPalette = {
 export const BUILTIN_SCHEMES: ColorScheme[] = [
   {
     id: 'byndery',
-    name: 'byndery (Adaptive)',
+    name: 'Byndery (Adaptive)',
     appearance: 'adaptive',
     builtIn: true,
     palette: BYNDERY_DARK,
@@ -345,14 +345,14 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'byndery-dark',
-    name: 'byndery Dark',
+    name: 'Byndery Dark',
     appearance: 'dark',
     builtIn: true,
     palette: BYNDERY_DARK
   },
   {
     id: 'byndery-light',
-    name: 'byndery Light',
+    name: 'Byndery Light',
     appearance: 'light',
     builtIn: true,
     palette: BYNDERY_LIGHT

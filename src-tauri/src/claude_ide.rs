@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::Message;
 
 const DIFF_TIMEOUT_SECS: u64 = 30 * 60;
-const IDE_NAME: &str = "byndery";
+const IDE_NAME: &str = "Byndery";
 const MAX_START_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -765,7 +765,7 @@ fn handle_sync_tool(name: &str, args: &Value, hub: &Arc<IntegrationHub>) -> Valu
                 "diagnostics": []
             }]))
         }
-        "executeCode" => mcp_error("executeCode is not supported in byndery."),
+        "executeCode" => mcp_error("executeCode is not supported in Byndery."),
         other => mcp_error(&format!("Unknown tool: {other}")),
     }
 }
@@ -945,7 +945,7 @@ fn claude_tools_schema() -> Value {
         },
         {
             "name": "executeCode",
-            "description": "Not supported in byndery.",
+            "description": "Not supported in Byndery.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1066,7 +1066,7 @@ fn reap_stale_lockfiles(dir: &Path) {
         let Ok(parsed) = serde_json::from_str::<LockfilePayload>(&raw) else {
             continue;
         };
-        if parsed.ide_name != IDE_NAME || parsed.pid == my_pid {
+        if !parsed.ide_name.eq_ignore_ascii_case(IDE_NAME) || parsed.pid == my_pid {
             continue;
         }
         if !is_pid_alive(parsed.pid) {
@@ -1125,7 +1125,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&lock_dir).unwrap();
 
-        // Seed a stale byndery lockfile (dead PID) and a foreign IDE lockfile.
+        // Seed a stale legacy lowercase lockfile (dead PID) and a foreign IDE lockfile.
         let stale_path = lock_dir.join("9999.lock");
         let foreign_path = lock_dir.join("9998.lock");
         std::fs::write(
@@ -1160,7 +1160,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Stale byndery lockfile was reaped; foreign lockfile preserved.
+        // Stale legacy lockfile was reaped; foreign lockfile preserved.
         assert!(!stale_path.exists());
         assert!(foreign_path.exists());
 
@@ -1175,7 +1175,7 @@ mod tests {
         }
         let lock_json: Value =
             serde_json::from_str(&std::fs::read_to_string(&own_lock).unwrap()).unwrap();
-        assert_eq!(lock_json["ideName"], "byndery");
+        assert_eq!(lock_json["ideName"], "Byndery");
         assert_eq!(lock_json["transport"], "ws");
         assert_eq!(lock_json["authToken"], server.auth_token());
 
@@ -1229,7 +1229,7 @@ mod tests {
         let init_val: Value = serde_json::from_str(init_msg.to_text().unwrap()).unwrap();
         assert_eq!(init_val["id"], 1);
         assert_eq!(init_val["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(init_val["result"]["serverInfo"]["name"], "byndery");
+        assert_eq!(init_val["result"]["serverInfo"]["name"], "Byndery");
 
         // 4. `getWorkspaceFolders`.
         ws.send(Message::text(

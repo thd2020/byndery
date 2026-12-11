@@ -323,7 +323,7 @@ function createTauriBridge(): Bridge {
       if (customConfirmRenderer) return customConfirmRenderer(text, detail, buttons)
       const [first, second = 'Cancel', third] = buttons
       const choice = await message(detail ? `${text}\n\n${detail}` : text, {
-        title: 'byndery',
+        title: 'Byndery',
         kind: 'warning',
         buttons: third ? { yes: first, no: second, cancel: third } : { ok: first, cancel: second }
       })

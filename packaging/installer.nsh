@@ -1,7 +1,7 @@
-; byndery's NSIS hooks (bundle.windows.nsis.installerHooks).
+; Byndery's NSIS hooks (bundle.windows.nsis.installerHooks).
 ;
 ; Works together with packaging/installer.nsi (perMachine, RequestExecutionLevel admin,
-; default C:\Program Files\byndery):
+; default C:\Program Files\Byndery):
 ; - Pre-install: migrates legacy Electron 0.0.1 (%LOCALAPPDATA%\Programs\byndery) and
 ;   legacy per-user Tauri 0.0.2/0.1.0 (%LOCALAPPDATA%\byndery) while preserving
 ;   %APPDATA%\byndery settings, history, and optional packs.
@@ -165,7 +165,7 @@
   ; 1. Legacy Electron 0.0.1 (%LOCALAPPDATA%\Programs\byndery)
   StrCpy $R0 "$LOCALAPPDATA\Programs\byndery"
   ${If} ${FileExists} "$R0\Uninstall byndery.exe"
-    DetailPrint "Removing legacy byndery 0.0.1 installation..."
+    DetailPrint "Removing legacy Byndery 0.0.1 installation..."
     ExecWait '"$R0\Uninstall byndery.exe" /S --updated _?=$R0'
     Delete "$R0\Uninstall byndery.exe"
     RMDir /r "$R0"
@@ -211,7 +211,7 @@
   ${If} $R1 != ""
   ${AndIf} $R1 != $INSTDIR
   ${AndIf} ${FileExists} "$R1\uninstall.exe"
-    DetailPrint "Migrating previous per-user byndery installation..."
+    DetailPrint "Migrating previous per-user Byndery installation..."
     !insertmacro CheckIfAppIsRunning "$R1\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
     ; /S /UPDATE removes old binaries & HKCU uninstall key while preserving %APPDATA%\byndery.
     ExecWait '"$R1\uninstall.exe" /S /UPDATE _?=$R1'
@@ -254,6 +254,17 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; 0. Ensure existing lowercase shortcuts from pre-Byndery installs update their NTFS filename casing.
+  ${If} $OptShortcuts = 1
+  ${AndIf} $NoShortcutMode <> 1
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      System::Call 'kernel32::MoveFileExW(w "$DESKTOP\byndery.lnk", w "$DESKTOP\${PRODUCTNAME}.lnk", i 1)'
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      System::Call 'kernel32::MoveFileExW(w "$SMPROGRAMS\byndery.lnk", w "$SMPROGRAMS\${PRODUCTNAME}.lnk", i 1)'
+    ${EndIf}
+  ${EndIf}
+
   ; 1. Always register HKLM App Paths (enables Win+R "byndery" and shell lookup).
   WriteRegStr HKLM "${BYNDERY_APP_PATHS}" "" "$INSTDIR\${MAINBINARYNAME}.exe"
   WriteRegStr HKLM "${BYNDERY_APP_PATHS}" "Path" "$INSTDIR"
@@ -264,7 +275,7 @@
   WriteRegStr HKLM "${BYNDERY_PROTO_KEY}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKLM "${BYNDERY_PROTO_KEY}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
 
-  ; 3. Explorer folder & background context menus ("Open in byndery").
+  ; 3. Explorer folder & background context menus ("Open in Byndery").
   ${If} $OptExplorerFolder = 1
     WriteRegStr HKLM "${BYNDERY_SHELL_DIR}" "" "Open in ${PRODUCTNAME}"
     WriteRegStr HKLM "${BYNDERY_SHELL_DIR}" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
@@ -284,7 +295,7 @@
     DeleteRegKey HKLM "${BYNDERY_SHELL_DRIVE}"
   ${EndIf}
 
-  ; 4. Explorer file context menu ("Open with byndery") & Windows "Open with" list.
+  ; 4. Explorer file context menu ("Open with Byndery") & Windows "Open with" list.
   ${If} $OptExplorerFile = 1
     WriteRegStr HKLM "${BYNDERY_SHELL_FILE}" "" "Open with ${PRODUCTNAME}"
     WriteRegStr HKLM "${BYNDERY_SHELL_FILE}" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
@@ -318,7 +329,7 @@
   ;    the real interactive desktop user even under Over-the-Shoulder UAC.
   ${If} ${FileExists} "$INSTDIR\handoff\byndery-handoff.exe"
     ${If} $OptDefaultTerm = 1
-      DetailPrint "Setting byndery as the default Windows terminal..."
+      DetailPrint "Setting Byndery as the default Windows terminal..."
       nsis_tauri_utils::RunAsUser "$INSTDIR\handoff\byndery-handoff.exe" "--enable"
     ${ElseIf} $DefaultTermWasEnabled = 1
     ${AndIf} $UpdateMode <> 1
@@ -374,7 +385,7 @@
     DeleteRegKey HKLM "${BYNDERY_PROTO_KEY}"
 
     ; Remove $INSTDIR from Machine PATH (and current-user PATH if previously added).
-    DetailPrint "Removing byndery from system PATH..."
+    DetailPrint "Removing Byndery from system PATH..."
     !insertmacro BynderyModifyPath "LocalMachine" "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "remove" "$INSTDIR"
     !insertmacro BynderyModifyPath "CurrentUser" "Environment" "remove" "$INSTDIR"
 

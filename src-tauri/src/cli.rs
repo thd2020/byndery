@@ -129,7 +129,7 @@ fn build_runtime() -> tokio::runtime::Runtime {
 fn print_usage() {
     println!(
         "\
-byndery-cli {} — control a running byndery workspace or proxy MCP over stdio
+byndery-cli {} — control a running Byndery workspace or proxy MCP over stdio
 
 USAGE:
   byndery-cli [OPTIONS] [path[:line[:col]]]
@@ -144,13 +144,13 @@ OPTIONS:
   -w, --wait                   Wait until the opened tab closes (for $EDITOR / git)
   --layout <mode>              Switch layout: workspace | terminal | reader
   --profile <id>               Open with a specific shell profile
-  -n, --new-window             Open in a new byndery window
+  -n, --new-window             Open in a new Byndery window
   --url <byndery://...>        Forward a byndery:// deep link
   -h, --help                   Show this help message
   -V, --version                Print version
 
 SUBCOMMANDS:
-  mcp                          Headless stdio MCP proxy forwarding to local byndery",
+  mcp                          Headless stdio MCP proxy forwarding to local Byndery",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -557,7 +557,7 @@ async fn run_control_request(request: CtlRequest, wait: bool) -> Result<(), Stri
                     }
                     if Instant::now() >= deadline {
                         return Err(format!(
-                            "Timed out waiting for byndery control socket '{}'.",
+                            "Timed out waiting for Byndery control socket '{}'.",
                             sock.display()
                         ));
                     }
@@ -578,7 +578,7 @@ async fn run_control_request(request: CtlRequest, wait: bool) -> Result<(), Stri
             Err(first_err) => {
                 if first_err.raw_os_error() == Some(ERROR_ACCESS_DENIED) {
                     return Err(format!(
-                        "Access denied connecting to byndery control pipe '{pipe}' (is byndery running under another account?)."
+                        "Access denied connecting to Byndery control pipe '{pipe}' (is Byndery running under another account?)."
                     ));
                 }
                 // ERROR_PIPE_BUSY (231) means GUI is already running; otherwise spawn it.
@@ -592,14 +592,14 @@ async fn run_control_request(request: CtlRequest, wait: bool) -> Result<(), Stri
                         Ok(s) => break s,
                         Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
                             return Err(format!(
-                                "Access denied connecting to byndery control pipe '{pipe}'."
+                                "Access denied connecting to Byndery control pipe '{pipe}'."
                             ));
                         }
                         Err(_) => {}
                     }
                     if Instant::now() >= deadline {
                         return Err(format!(
-                            "Timed out waiting for byndery control pipe '{pipe}'."
+                            "Timed out waiting for Byndery control pipe '{pipe}'."
                         ));
                     }
                 }
@@ -630,16 +630,16 @@ where
     let n = reader
         .read_line(&mut ack_line)
         .await
-        .map_err(|e| format!("Failed to read response from byndery: {e}"))?;
+        .map_err(|e| format!("Failed to read response from Byndery: {e}"))?;
     if n == 0 {
-        return Err("byndery closed the control connection before acknowledging.".to_string());
+        return Err("Byndery closed the control connection before acknowledging.".to_string());
     }
     let ack: CtlResponse = serde_json::from_str(ack_line.trim())
-        .map_err(|e| format!("Invalid control response from byndery: {e}"))?;
+        .map_err(|e| format!("Invalid control response from Byndery: {e}"))?;
     if !ack.ok {
         return Err(ack
             .error
-            .unwrap_or_else(|| "byndery rejected the request.".to_string()));
+            .unwrap_or_else(|| "Byndery rejected the request.".to_string()));
     }
 
     if wait && ack.closed != Some(true) {
@@ -697,7 +697,7 @@ async fn load_or_launch_mcp_discovery(path: &Path) -> Result<McpDiscovery, Strin
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "Could not reach byndery MCP server (expected '{}'). Ensure byndery is running and MCP server is enabled in Settings > Integrations.",
+                "Could not reach Byndery MCP server (expected '{}'). Ensure Byndery is running and MCP server is enabled in Settings > Integrations.",
                 path.display()
             ));
         }
@@ -769,7 +769,7 @@ where
 
         let first = post_mcp_http(discovery.port, &discovery.token, trimmed.as_bytes()).await;
         let final_res = if should_retry_mcp(&first) {
-            // Re-read discovery once in case byndery restarted with a new port or Bearer token.
+            // Re-read discovery once in case Byndery restarted with a new port or Bearer token.
             if let Some(refreshed) = read_mcp_discovery(disc_path) {
                 *discovery = refreshed;
             }
@@ -819,9 +819,9 @@ where
                 } else {
                     let detail = String::from_utf8_lossy(&resp.body).trim().to_string();
                     let msg = if detail.is_empty() {
-                        format!("byndery MCP HTTP error {}", resp.status)
+                        format!("Byndery MCP HTTP error {}", resp.status)
                     } else {
-                        format!("byndery MCP HTTP {}: {detail}", resp.status)
+                        format!("Byndery MCP HTTP {}: {detail}", resp.status)
                     };
                     emit_jsonrpc_error(output, trimmed, -32000, msg)?;
                 }
@@ -831,7 +831,7 @@ where
                     output,
                     trimmed,
                     -32000,
-                    format!("byndery MCP unreachable: {e}"),
+                    format!("Byndery MCP unreachable: {e}"),
                 )?;
             }
         }
@@ -904,7 +904,7 @@ async fn post_mcp_http(port: u16, token: &str, body: &[u8]) -> Result<SimpleHttp
         let split_pos = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
-            .ok_or_else(|| "Malformed HTTP response from byndery MCP server".to_string())?;
+            .ok_or_else(|| "Malformed HTTP response from Byndery MCP server".to_string())?;
         let head_str = std::str::from_utf8(&raw[..split_pos])
             .map_err(|_| "Invalid UTF-8 in HTTP response headers".to_string())?;
         let status: u16 = head_str

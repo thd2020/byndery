@@ -598,7 +598,7 @@ export class PaletteStudio {
         const cur = this.inspectorScheme ?? scheme
         const res = await api.confirm(
           `Delete color scheme "${cur.name}"?`,
-          'Profiles using this scheme will reset to byndery.',
+          'Profiles using this scheme will reset to Byndery.',
           ['Delete', 'Cancel']
         )
         if (res !== 0) return
@@ -1039,7 +1039,7 @@ function toHexForInput(color: string): string {
 function exportGhosttyScheme(scheme: ColorScheme): string {
   const p = scheme.palette
   const lines = [
-    `# ${scheme.name} — exported from byndery`,
+    `# ${scheme.name} — exported from Byndery`,
     `background = ${p.background}`,
     `foreground = ${p.foreground}`,
     `cursor-color = ${p.cursor}`,

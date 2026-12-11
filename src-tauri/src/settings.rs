@@ -377,7 +377,7 @@ fn valid_alias(n: &str) -> bool {
 /// Settings -> Shell as zsh (`zsh = true`) or bash: plugins, aliases, environment and PATH.
 pub fn managed_shell(shell: &Value, zsh: bool) -> String {
     let mut out = vec![
-        "# Written by byndery from Settings > Shell. Edit there; this file is replaced.".to_string(),
+        "# Written by Byndery from Settings > Extensions. Edit there; this file is replaced.".to_string(),
     ];
     if zsh {
         let names = [

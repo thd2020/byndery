@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "byndery",
+  "productName": "Byndery",
   "version": "../package.json",
   "identifier": "com.holarky.byndery",
   "build": {

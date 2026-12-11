@@ -1171,7 +1171,7 @@ export class PacksPage {
         card,
         ['packs', 'addBinsToPath'],
         'Add binaries to terminal PATH',
-        'Exposes installed CLI tools inside new byndery terminals.',
+        'Exposes installed CLI tools inside new Byndery terminals.',
         st
       )
       if (api.platform === 'win32') {

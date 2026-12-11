@@ -20,7 +20,7 @@ command_not_found_handler() {
   (( $+commands[pacman] )) || return 127
   local pkg
   pkg=$(__byndery_pkg_for $cmd) || return 127
-  print -nu2 -- $'\e[2m'"byndery: $cmd is in the package $pkg."$'\e[0m'" Install it now? [y/N] "
+  print -nu2 -- $'\e[2m'"Byndery: $cmd is in the package $pkg."$'\e[0m'" Install it now? [y/N] "
   local answer
   read -k1 answer
   print -u2
