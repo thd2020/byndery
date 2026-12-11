@@ -1,109 +1,234 @@
-# byndery
+<div align="center">
 
-<img src="README.assets/byndery-icon.png" width="96" alt="The byndery icon: a forward-leaning lowercase b with a plum stem and a hollow mint bowl that stops short of the stem, the Holarky family letter">
+<img src="README.assets/byndery-icon.png" width="96" alt="Byndery icon">
 
-byndery is a fast native terminal, file tree and WYSIWYG Markdown workspace built to replace your default terminal and sit beside coding agents and IDEs. Run tabs and split panes across PowerShell, zsh, Git Bash, Command Prompt, and WSL in the same window—with binary PTY streaming, terminal search, per-profile appearance settings, on-demand extensions (MSYS2, Starship, Clink, Nerd Fonts, and CLI tools), Claude Code / MCP / IDE integration, and a lossless WYSIWYG Markdown editor.
+<h1>Byndery</h1>
 
-The name comes from a bindery, the workshop where loose sheets are sewn into one book.
+<p>
+  <strong>A fast native terminal, file explorer, and lossless WYSIWYG Markdown workspace.</strong><br>
+  Built to replace your default terminal and work beside coding agents and IDEs.
+</p>
 
-![Screenshot of byndery with the file tree and its path bar, a terminal, and an editor](docs/design.assets/overview-light.png)
+<p>
+  <a href="https://github.com/thd2020/byndery/releases/latest">
+    <img src="https://img.shields.io/github/v/release/thd2020/byndery?style=flat-square&label=release&color=1d9470" alt="Latest release">
+  </a>
+  <a href="https://github.com/thd2020/byndery/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/thd2020/byndery/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-5b3593?style=flat-square" alt="MIT License">
+  </a>
+</p>
 
-## Recent changes
+<p>
+  <a href="#overview">Overview</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#installation">Installation</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#cli-and-coding-agents">CLI &amp; Agents</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#keyboard-shortcuts">Shortcuts</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#building-from-source">Build from Source</a>
+  &nbsp;&middot;&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-- **2026-12-11 (v0.1.2 refresh).** Silent folder jump, launch-stall fixes, slimmer work-area-safe chrome, and full multi-shell privilege parity:
-  - **Hover `cd` button, silent `cd`, and one-way Follow Terminal Folder.** Clicking a folder in the file tree now only expands or collapses it. To jump the active terminal into a folder, click the hover/selected `>_` button on the directory row (or right-click → *Go to Folder in Terminal*). In PowerShell 5.1/7, Zsh, and Bash, the directory change runs silently via a private temp file + keybinding—preserving any half-typed command, keeping command history clean, and never printing `Set-Location` or `cd`. The sidebar link button (`Follow Terminal Folder`) is now strictly one-way from Terminal → File Tree.
-  - **Starts in `~` and eliminates first-launch terminal stalls.** New windows now start in your home folder (`~`) by default (`general.restoreSession: false`), and startup fixes eliminate ConPTY CPR races, ConPTY resize/write deadlocks, duplicate `wsl.exe` detection probes, UNC `%PATH%` stalls, and `AppData` file-watcher storms.
-  - **Slimmer 34 px title bar & monitor work-area bounds clamping.** Tightened the title bar (`34 px`), pane headers (`34 px`), and status bar (`24 px`), and clamped saved/restored window bounds to the monitor's usable work area so borderless windows never overlap third-party desktop top bars (such as Seelen UI).
-  - **Full multi-shell privilege parity & standard tabs inside Admin windows.** Running byndery as Administrator no longer traps every new tab in elevated mode: clicking `+` or any profile in `+ ▾` spawns a genuine standard-privilege (Medium Integrity) tab via an authenticated unelevated broker, while `Ctrl+click`, the shield icon, `Alt+Shift+T`, or the status-bar *Shell Privileges* menu opens any shell elevated. WSL elevated tabs now inject `-u root` so the Linux shell starts as `uid=0(root)`, Unix `sudo` uses `sudo -- /usr/bin/env` (safe under `env_reset` sudoers), and detected PowerShell profiles are labeled unmistakably as **PowerShell 7** (`pwsh.exe`) and **Windows PowerShell 5.1** (`powershell.exe`).
-- **2026-12-09 (v0.1.2).** Standalone Settings window, multi-shell tabs, Master-Detail Extensions, and desktop polish:
-  - **Standalone native Settings window.** `Ctrl+,` now opens Settings in its own native OS window instead of covering your terminal and editor, syncing changes live across open windows. Settings text is selectable with custom context menus, and reverting an item under `@modified` keeps the row visible with an inline `Undo` while pruning default values out of `settings.json`.
-  - **Multi-shell tabs & single unified shell launcher.** Open tabs from any shell profile inside the same window from the terminal tab bar's `+ ▾` picker (`Ctrl+click` or the shield icon opens a shell as Administrator; `Shift+click` or the window icon opens it in a separate window). Removed duplicate shell, Git branch, and layout controls between the title bar and status bar so each bar has one clear job. PowerShell, Command Prompt, Git Bash, WSL, and Zsh each ship with an adaptive high-contrast Light/Dark palette.
-  - **Master-Detail Extensions manager.** Settings → Extensions replaces the old Optional Packs card grid with an `Installed | Browse` list and detail inspector. Add-on settings (zsh plugins, prompt style, Clink, and PATH integration) now live inside each extension's detail view.
-  - **Three layout modes.** Layouts are now `Workspace`, `Terminal`, and `Reader` (`Ctrl+Shift+1..3`). The `Companion` mode has been removed; use `Workspace` or `Terminal` with Always-on-Top (`Alt+Shift+P`) instead.
-  - **Terminal & UI fixes.** Tree-to-terminal folder sync now uses a CSI clear-line binding across PowerShell, Bash, Zsh, and Clink; Acrylic keeps WebGL2 active with corrected premultiplied alpha blending and collapses Windows 10 SWCA resize borders so switching to Acrylic keeps identical font sizing and exact window bounds; split panes enforce a `220×120` minimum size and add compact Close/Zoom pane headers; pasting trims trailing newlines by default; native confirm popups are replaced by an instant custom modal; and desktop typography and `24×24` icons are sharper and more readable.
-- **2026-12-08 (v0.1.1).** Windows installer, system integration, in-place admin tabs, and UX polish:
-  - **Per-machine Windows installer & elevated updater.** Windows Setup now installs per-machine to `C:\Program Files\byndery` with Administrator permissions, a redesigned Install Location & Options wizard (replacing the legacy `SHAutoComplete` directory edit box that caused partial-edit / `Filesl` path corruption), custom branded artwork, clean migration from legacy per-user installs (`%LOCALAPPDATA%\Programs\byndery` and `%LOCALAPPDATA%\byndery`) while preserving user settings and packs, and elevated `ShellExecuteW` auto-updates.
-  - **Windows Explorer & system shortcuts.** Registers "Open in byndery" for folders, folder backgrounds, and drives, "Open with byndery" for files, Windows "Open with" app support, `App Paths` (`Win+R` → `byndery`), `byndery://` protocol links, and optional Machine `PATH` for `byndery-cli`.
-  - **In-place Administrator terminal tabs.** Open elevated tabs directly inside your normal window via `Alt+Shift+T`, the tab bar shield button, the profile popover, or right-click menus—powered by a Windows UAC ConPTY broker (and `sudo` on macOS/Linux) with an amber Admin badge and accent bar.
-  - **Modern context menus & everywhere path copy.** Replaced native Win32 popup menus with modern themed custom context menus (with icons, shortcut labels, and keyboard navigation) and added window-wide `Ctrl+Shift+C` path copying across the File Tree, Editor, Terminal, and Path Bar.
-  - **Pack inventory & workspace refinements.** Added verified installed-item inspection, install folder links (`Open Folder` / `Copy Path`), disk size reporting, and direct "Use it now" actions for installed packs, alongside Terminal, Diff, and Markdown WYSIWYG fixes.
-- **2026-12-04 (v0.1.0).** Overhauled byndery across six areas:
-  - **Native unblended shells.** Removed prompt-level shell blending and the Commands router so every shell profile runs directly with its own path dialect, theme, and state.
-  - **Native terminal replacement.** PTY output streams over binary Tauri channels instead of JSON events, all backend I/O runs asynchronously off the UI thread, and terminals gain binary-tree split panes, floating regex search (`Ctrl+F`), ligatures, OSC 0/2/7/8/9;4/9;9/52/99/133/633/777 support, DECSET 1004 focus reporting, native OS drag-and-drop paths, and native Mica/Tabbed/Acrylic/Vibrancy window materials.
-  - **Settings & Color Scheme Studio.** Instant search, `@modified` filter, live 60 fps Terminal and Markdown preview panel, system font enumeration (`fontdb`), per-profile background images/blur/opacity/9-point alignment, and a Color Scheme Studio (now 30 built-in schemes) with live WCAG contrast ratings and Windows Terminal / iTerm2 / Ghostty import and export.
-  - **IDE and agent integration.** Layout presets with Always-on-Top pinning, a `Files | Changes` review panel with inline and side-by-side `@codemirror/merge` diffs, auto-detected IDE call-out (`VS Code`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains`, `Neovim`), a native Claude Code IDE WebSocket bridge (`~/.claude/ide/`), a universal authenticated local MCP server (`byndery-cli mcp`), and `byndery-cli --open / --diff / --wait` for `$EDITOR` and `git core.editor`.
-  - **On-demand extensions.** Moved MSYS2 + zsh, Powerlevel10k + zsh plugins, Clink for `cmd.exe`, Starship, Nerd Fonts (`Symbols Nerd Font Mono`, `JetBrains Mono NF`, `Maple Mono NF CN`), and CLI essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) out of the core installers into SHA-256-verified downloads with Global / China mirror selection.
-  - **Flagship WYSIWYG Markdown mode.** Registered as the first mode in a pluggable Editor Mode Registry alongside Code and Diff Review. Features `<1 ms` Visual / Split / Source switching, lossless byte-exact git diffs, interactive in-place DOM tables, `/` slash block menu, floating selection toolbar, left-gutter drag-reorder handles, GitHub Alerts and foldable callouts, rich fenced code blocks with language picker and Copy, lazy KaTeX math, lazy Mermaid diagrams, drag-drop and clipboard image pasting, collapsible YAML/TOML frontmatter cards, Document Outline with scroll-spy, Auto-TOC, Typewriter and Focus modes, CJK-aware word count, and HTML / PDF export.
-- **2026-11-13.** 0.0.2 moved byndery from Electron to Tauri (Rust backend and the system web view), added Windows 11 Default Terminal support, PowerShell shell integration, and WSL profiles.
-- **2026-11-12.** First release with Windows x64/ARM64, macOS Intel/Apple Silicon, and Linux x64/ARM64 installers and SHA-256 verified updates.
+</div>
 
-## Downloads
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design.assets/overview-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/design.assets/overview-light.png">
+    <img src="docs/design.assets/overview-light.png" alt="Byndery showing the file explorer, terminal, and editor in one window" width="960">
+  </picture>
+</p>
 
-[Download the latest installers from GitHub Releases](https://github.com/thd2020/byndery/releases/latest). The release includes Windows x64 and ARM64 Setup files, macOS Intel and Apple Silicon DMGs, and Linux AppImage, deb and rpm packages for x64 and ARM64.
+## Overview
 
-## Running from source
+Byndery brings a native multi-shell terminal, a synced file explorer, a Git diff reviewer, and a lossless WYSIWYG Markdown and code editor into one desktop window. It runs on Tauri v2 with a Rust backend, the operating system's native web view, and a WebGL2 terminal renderer. There is no account requirement, no telemetry, and no built-in AI lock-in: you run whatever shells, editors, and coding agents you already use.
 
-You need Node.js 22 or later and Rust (stable, from rustup). On Linux, Tauri also needs WebKitGTK: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`.
+The name comes from a *bindery*, the workshop where loose sheets are sewn into one book. Any folder opens as it is, while Byndery keeps its own settings and history outside your projects.
+
+## Features
+
+### Multi-shell native terminal
+
+- **Side-by-side shells in one window.** Run tabs and binary-tree split panes across PowerShell 7, Windows PowerShell 5.1, Zsh, Git Bash, Command Prompt, and WSL without switching apps.
+- **Fast binary I/O and rich terminal protocols.** PTY output streams over binary Tauri channels with async Rust I/O, WebGL2 rendering, ligatures, floating regex search (`Ctrl+F`), and support for OSC 0, 2, 7, 8, 9, 52, 99, 133, 633, 777 and DECSET 1004.
+- **In-place privilege control.** Open Administrator or root tabs inside a standard window (`Alt+Shift+T`, `Ctrl+click`, or the shield button), or open standard-privilege tabs inside an elevated Windows window through an authenticated ConPTY broker.
+- **Windows 11 Default Terminal.** On Windows 11 22H2 and later, console programs started from Start, File Explorer, or Run can open directly in Byndery.
+
+### File explorer and changes review
+
+- **Synced navigation without shell noise.** Click a folder to expand it, click the row's `>_` button to jump the active terminal into that directory silently (preserving half-typed commands and keeping history clean in PowerShell, Zsh, and Bash), or enable one-way *Follow Terminal Folder*.
+- **Dialect-aware path handling.** Dragging or pasting paths converts them to match the active shell (`C:\x`, `/c/x`, or `/mnt/c/x`).
+- **Built-in agent review.** Inspect working-tree and session changes in the **Changes** tab with inline and side-by-side diffs powered by `@codemirror/merge`.
+
+### Lossless WYSIWYG Markdown and code editor
+
+- **Instant mode switching with exact Git diffs.** Switch between Visual, Split, and Source views in under a millisecond on top of CodeMirror 6 so Markdown edits remain byte-exact on disk.
+- **Rich writing tools.** Edit tables in place, insert blocks from the `/` slash menu, format from a floating selection toolbar, reorder blocks from left-gutter handles, render GitHub Alerts, foldable callouts, KaTeX math, Mermaid diagrams, and collapsible YAML/TOML frontmatter cards, paste or drop images, browse the Document Outline, and export to HTML or PDF.
+- **Focused layouts.** Switch between **Workspace**, **Terminal**, and **Reader** modes (`Ctrl+Shift+1..3`) and pin the window Always-on-Top (`Alt+Shift+P`). Terminal `path:line:col` links open directly in the editor (`Ctrl+click`), and open files reload with line highlights when edited on disk.
+
+### Built for coding agents and IDEs
+
+- **Native Claude Code IDE bridge.** Byndery starts a local WebSocket IDE server (`~/.claude/ide/`) so Claude Code sessions launched inside its terminals receive live selection updates, deferred diff reviews, and `Ctrl+L` `@path#L3-9` mentions automatically.
+- **Universal local MCP server.** Enable the authenticated loopback MCP server or run `byndery-cli mcp` over stdio to let Codex CLI, Gemini CLI, Cursor, Windsurf, and other MCP clients open files, show diffs, read redacted terminal context, send notifications, and switch layouts.
+- **External IDE handoff.** Jump from a terminal link (`Alt+click`) or open file (`Ctrl+Shift+O`) straight into VS Code, Cursor, Windsurf, Antigravity, Zed, JetBrains, or Neovim.
+
+### Command memory, settings, and extensions
+
+- **Searchable command memory.** Press `Ctrl+K` to search both past commands and their captured output via SQLite FTS5 trigrams. Secrets and tokens are redacted before anything is written to disk.
+- **Standalone native Settings window.** Press `Ctrl+,` to adjust preferences in a dedicated OS window with instant search, `@modified` filtering, live 60 fps Terminal and Markdown previews, 30 built-in color schemes (with WCAG contrast ratings and Windows Terminal, iTerm2, and Ghostty import/export), and native Mica, Tabbed, Acrylic, and Vibrancy window materials.
+- **On-demand extensions.** Core installers stay small. Install MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
+
+## Installation
+
+Download the latest installers from [GitHub Releases](https://github.com/thd2020/byndery/releases/latest):
+
+| Platform | Architectures | Packages | Notes |
+|---|---|---|---|
+| **Windows** | x64, ARM64 | NSIS Setup (`.exe`) | Per-machine (`C:\Program Files\Byndery`), Explorer context menus, `byndery-cli`, optional Windows 11 Default Terminal |
+| **macOS** | Apple Silicon, Intel | DMG (`Byndery.app`) | Requires macOS 11 or later |
+| **Linux** | x64, ARM64 | AppImage, `.deb`, `.rpm` | Automatic background updates on AppImage |
+
+Every release asset includes a `.sha256` checksum and a GitHub build attestation. Windows NSIS and Linux AppImage builds check for updates automatically and verify SHA-256 digests before installing. Because Windows and macOS packages are currently unsigned, Windows SmartScreen or macOS Gatekeeper may ask you to confirm on first launch. See [`docs/RELEASE.md`](docs/RELEASE.md) for installer, update, and Windows Default Terminal details.
+
+## CLI and coding agents
+
+Every installer bundles `byndery-cli`, a lightweight console binary for controlling a running Byndery window, blocking as `$EDITOR`, and proxying MCP over stdio.
+
+### Opening files, diffs, and layouts
 
 ```bash
-npm ci && npm run icons
+byndery-cli .                                # open the current folder
+byndery-cli src/main.ts:42:5                 # jump to a file, line, and column
+byndery-cli --diff old.ts new.ts --wait      # open a side-by-side diff and wait
+byndery-cli --layout reader README.md        # open a document in Reader layout
+byndery-cli --profile pwsh --new-window      # open a specific shell in a new window
 ```
 
-```bash
-npm run dev
-```
-
-`npm ci` fetches MesloLGS NF (Apache 2.0) for terminal icons. Core builds do not bundle MSYS2 or Powerlevel10k; install optional extensions any time from Settings → Extensions (or build standalone pack archives with `npm run packs:build`).
-
-`npm run dev` opens the folder you start it in. You can also pass a folder, a file (`path:line:col`), `--layout workspace|terminal|reader`, `--profile <id>`, or `--diff <a> <b>`. For `$EDITOR` and `git core.editor`, use the companion CLI binary:
+### Setting Byndery as `$EDITOR` and `git difftool`
 
 ```bash
 export EDITOR="byndery-cli --wait"
+export VISUAL="$EDITOR"
+
+git config --global core.editor "byndery-cli --wait"
+git config --global diff.tool byndery
+git config --global difftool.byndery.cmd 'byndery-cli --diff "$LOCAL" "$REMOTE" --wait'
 ```
 
-On Windows 11 22H2 and later, byndery can be the system default terminal: console programs started from Start, Explorer or Run open in a dedicated lightweight Terminal-mode window (or attach to an existing window when configured under Settings → Appearance → Console Handoff Behavior). [`docs/RELEASE.md`](docs/RELEASE.md) explains how handoff works.
+### Connecting coding agents
 
-## Keys
+- **Claude Code:** Connects automatically inside Byndery terminals via `CLAUDE_CODE_SSE_PORT` when the Claude Code IDE Bridge is enabled in **Settings → Integrations**.
+- **OpenAI Codex CLI:** Register the stdio MCP proxy once:
+  ```bash
+  codex mcp add byndery -- byndery-cli mcp
+  ```
+- **Gemini CLI, Cursor, Windsurf, and other MCP clients:** Copy ready-to-paste stdio or Streamable HTTP configuration snippets from **Settings → Integrations**.
 
-| Keys | Does |
+## Keyboard shortcuts
+
+On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every binding can be customized in **Settings → Keyboard**.
+
+### Navigation and window
+
+| Shortcut | Action |
 |---|---|
-| `Ctrl+P` | Go to a file; `>` for commands, `:` for a line, or paste an absolute path |
-| `F1` or `Ctrl+Shift+P` | Commands |
-| `Ctrl+T` | New terminal tab (use `+ ▾` to pick any shell profile in this window); in the editor, a new file |
-| `Alt+Shift+T` | New Administrator / elevated terminal tab inside the current window |
-| `Ctrl+Shift+C` | Copy active path (Tree selection, Editor file, Terminal folder, or Workspace root) |
-| `Ctrl+W` | Close the focused terminal pane/tab or the focused editor tab |
+| `Ctrl+P` | Go to file (`>` for commands, `:` for line, or paste an absolute path) |
+| `F1` / `Ctrl+Shift+P` | Show all commands |
+| `Ctrl+,` | Open Settings (standalone window) |
+| `Ctrl+Shift+C` | Copy active path (tree selection, open file, terminal folder, or workspace) |
 | `Ctrl+Shift+N` | Open a new window |
-| `Alt+Shift+=` / `Alt+Shift+-` | Split active terminal pane horizontally or vertically |
+| `Ctrl+Shift+1` / `2` / `3` | Switch layout: Workspace, Terminal, Reader |
+| `Alt+Shift+P` | Toggle Always-on-Top window pin |
+| `Ctrl+B` | Show or hide sidebar (inside Markdown, toggles bold) |
+| `Ctrl+Shift+G` | Open the Changes / Agent Review tab |
+| `` Ctrl+` `` | Switch focus between terminal and editor |
+
+### Terminal
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+T` | New terminal tab (use `+ ▾` to pick any shell profile in this window) |
+| `Alt+Shift+T` | New Administrator / root terminal tab in the current window |
+| `Alt+Shift+=` / `Alt+Shift+-` | Split active terminal pane right or down |
 | `Alt+Arrows` | Move focus between split terminal panes |
 | `Ctrl+Shift+Z` | Zoom or unzoom the active split pane |
-| `Ctrl+F` | Find in active terminal or editor |
+| `Ctrl+W` | Close the focused terminal pane/tab or editor tab |
+| `Ctrl+F` | Find in the active terminal or editor |
 | `Ctrl+K` | Search command memory (inside Markdown, inserts a link) |
-| `Ctrl+Up`, `Ctrl+Down` | Jump to previous or next command block in the terminal |
-| `Ctrl+click` / `Alt+click` | Open a terminal path link in byndery (`Ctrl`) or your default external IDE (`Alt`) |
-| `Ctrl+L` in editor | Send file and selection to Claude Code (`at_mentioned`) or active terminal (`@path#L3-9`) |
-| `Ctrl+E` / `Ctrl+\` in Markdown | Switch Visual / Source, or toggle Split live preview |
-| `Ctrl+/` in Markdown | Open the `/` block menu |
-| `Ctrl+Shift+1..3` | Switch layout mode: Workspace, Terminal, Reader |
-| `Alt+Shift+P` | Toggle Always-on-Top window pin |
-| `Ctrl+Shift+G` | Open the Sidebar Changes / Agent Review tab |
+| `Ctrl+Up` / `Ctrl+Down` | Jump to previous or next command prompt |
+| `Ctrl+click` / `Alt+click` | Open a terminal link in Byndery (`Ctrl`) or your external IDE (`Alt`) |
+
+### Editor and Markdown
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+S` | Save active file |
+| `Ctrl+E` / `Ctrl+\` | Toggle Markdown Visual / Source, or toggle Split preview |
+| `Ctrl+/` | Open the Markdown `/` block menu |
+| `Ctrl+L` | Send active file and selection to Claude Code or the terminal (`@path#L3-9`) |
 | `Ctrl+Shift+O` | Open the active file in your configured external IDE |
-| `Ctrl+B` | Show or hide the sidebar (inside Markdown, toggles Bold) |
-| `Ctrl+` ` | Move focus between terminal and editor |
-| `Ctrl+S` | Save |
-| `Ctrl+,` | Open Settings (standalone window) |
 
-(On macOS, `Ctrl` combinations marked `Mod` use `⌘`.)
+## Building from source
 
-## Tests
+### Prerequisites
+
+- **Node.js** 22.18 or later (Node.js 24 recommended)
+- **Rust** stable toolchain (1.80 or later via `rustup`)
+- **Linux only:** WebKitGTK and GTK 3 development libraries:
+  ```bash
+  sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+  ```
+  Building Linux packages (`npm run package`) also requires `patchelf file rpm squashfs-tools`.
+- **Windows packaging only:** Visual Studio Build Tools with the C++ workload (to compile `byndery-handoff.exe`)
+
+### Development
 
 ```bash
+git clone https://github.com/thd2020/byndery.git
+cd byndery
+npm ci && npm run icons
+npm run dev
+```
+
+`npm ci` downloads MesloLGS NF (Apache 2.0) for terminal icons. Core builds stay lightweight and do not bundle MSYS2 or Powerlevel10k; install optional extensions any time from **Settings → Extensions** (or build standalone pack archives with `npm run packs:build`).
+
+### Tests and checks
+
+```bash
+npm run typecheck
+npm run build && npm run icons
 npm test
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-`npm test` runs the TypeScript test suite (paths, links, fuzzy search, command history redaction, settings migration, color scheme import/export) and the Rust test suite (PTY ring buffer, binary handoff, atomic lossless files, git stage/revert, FTS5 history migration/pruning, font discovery, pack extraction/security, IDE detection, Claude Code WebSocket bridge, universal MCP server, and `byndery-cli`).
+`npm test` runs both the TypeScript suite (paths, terminal links, fuzzy search, history redaction, settings migration, color scheme import/export) and the Rust backend suite (PTY streaming, binary handoff, atomic lossless file writes, Git stage/revert, SQLite FTS5 history, font discovery, extension extraction security, IDE detection, Claude Code WebSocket bridge, MCP server, and `byndery-cli`).
 
-## Licence
+### Building installers locally
 
-The code is released under the [MIT License](LICENSE). The byndery and Holarky names and logos are not covered by it; see [`TRADEMARKS.md`](TRADEMARKS.md). Third-party libraries, fonts, and optional packs keep their own licences; see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+```bash
+npm run package
+```
+
+This prepares assets, builds the frontend and `byndery-cli`, bundles the native installer for the current platform with Tauri, and copies release-named packages into `dist/`.
+
+## Documentation
+
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history and detailed version notes
+- [`docs/RELEASE.md`](docs/RELEASE.md) — Installers, Windows 11 Default Terminal handoff, automatic updates, and releasing
+- [`docs/design.md`](docs/design.md) — Architecture, design decisions, and product notes
+- [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) — Core and optional third-party software licenses
+- [`TRADEMARKS.md`](TRADEMARKS.md) — Naming and logo guidelines
+
+## License
+
+Byndery's source code is licensed under the [MIT License](LICENSE).
+
+The **Byndery** and **Holarky** names and logos are not covered by the MIT License; see [`TRADEMARKS.md`](TRADEMARKS.md). Third-party libraries, fonts, and optional extensions keep their own licenses; see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
