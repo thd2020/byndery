@@ -3,7 +3,7 @@
    WCAG AA+ contrast across all text tiers, 3-mode responsive layout engine
    (Workspace / Terminal / Reader), surface-only translucent window materials,
    non-overlapping 3-column titlebar, tabbed Files | Changes sidebar,
-   28px status bar, custom confirm modal, context menu, palette, and history panel. */
+   24px status bar, custom confirm modal, context menu, palette, and history panel. */
 
 @font-face {
   font-family: 'MesloLGS NF';
@@ -50,10 +50,10 @@
 
   --ui-size: 13.5px;
   --code-size: 13.5px;
-  --row: 28px;
-  --titlebar: 40px;
-  --pane-head: 38px;
-  --statusbar: 28px;
+  --row: 26px;
+  --titlebar: 34px;
+  --pane-head: 34px;
+  --statusbar: 24px;
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 10px;
@@ -176,10 +176,10 @@
 
 /* Compact density option */
 :root[data-density='compact'] {
-  --titlebar: 36px;
-  --pane-head: 32px;
-  --row: 24px;
-  --statusbar: 24px;
+  --titlebar: 30px;
+  --pane-head: 30px;
+  --row: 23px;
+  --statusbar: 22px;
 }
 
 /* ==========================================================================
@@ -431,13 +431,13 @@ body.mac #titlebar {
 .tb-item {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 30px;
+  gap: 6px;
+  height: 26px;
   max-width: 240px;
   min-width: 0;
-  padding: 0 9px 0 7px;
+  padding: 0 7px 0 6px;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   transition: background var(--quick) var(--ease);
@@ -454,24 +454,24 @@ body.mac #titlebar {
 }
 
 .logo {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
   flex: 0 0 auto;
 }
 
 /* Centered Quick Open trigger */
 .tb-search {
   width: clamp(190px, 28vw, 380px);
-  height: 28px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: 7px;
+  padding: 0 8px;
   border-radius: var(--radius);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   color: var(--text-3);
-  font-size: 13.5px;
+  font-size: 12.5px;
   transition: border-color var(--quick) var(--ease), background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
 
@@ -482,8 +482,8 @@ body.mac #titlebar {
 }
 
 .tb-search .ic {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .tb-search-label {
@@ -496,8 +496,8 @@ body.mac #titlebar {
 
 .tb-search kbd {
   background: var(--bg-chrome);
-  font-size: 11px;
-  padding: 2px 5px;
+  font-size: 10.5px;
+  padding: 1px 5px;
 }
 
 /* 3-Mode Layout Switcher Segmented Control (Workspace / Terminal / Reader) */
@@ -506,7 +506,7 @@ body.mac #titlebar {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  height: 30px;
+  height: 26px;
   border-radius: var(--radius);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
@@ -514,23 +514,23 @@ body.mac #titlebar {
 }
 
 .tb-seg-btn {
-  height: 24px;
-  padding: 0 9px;
+  height: 20px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   border-radius: var(--radius-sm);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease), box-shadow var(--quick) var(--ease);
 }
 
 .tb-seg-btn .ic {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: var(--text-3);
 }
 
@@ -555,13 +555,13 @@ body.mac #titlebar {
 }
 
 .tb-action {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
 }
 
 .tb-action svg {
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
 }
 
 .tb-action[aria-pressed='true'] {
@@ -569,7 +569,7 @@ body.mac #titlebar {
   background: var(--accent-soft);
 }
 
-/* Win/Linux Caption Buttons (46px x 40px, crisp 11px geometric icons) */
+/* Win/Linux Caption Buttons (44px x 34px, crisp 10px geometric icons) */
 #caption {
   display: flex;
   align-self: stretch;
@@ -578,7 +578,7 @@ body.mac #titlebar {
 }
 
 .cap-btn {
-  width: 46px;
+  width: 44px;
   height: 100%;
   display: grid;
   place-items: center;
@@ -588,8 +588,8 @@ body.mac #titlebar {
 }
 
 .cap-btn svg {
-  width: 11px;
-  height: 11px;
+  width: 10px;
+  height: 10px;
   stroke-width: 1.25;
 }
 
@@ -810,8 +810,8 @@ body[data-layout='reader'] #editor {
 }
 
 .icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   border-radius: var(--radius);
@@ -821,8 +821,8 @@ body[data-layout='reader'] #editor {
 }
 
 .icon-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .icon-btn:hover {
@@ -841,14 +841,14 @@ body[data-layout='reader'] #editor {
 }
 
 .text-btn {
-  height: 28px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border-radius: var(--radius);
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   flex: 0 0 auto;
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
@@ -893,14 +893,14 @@ body[data-layout='reader'] #editor {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 5px 0 10px;
+  height: 26px;
+  padding: 0 5px 0 9px;
   border-radius: var(--radius);
   color: var(--text-2);
   white-space: nowrap;
   flex: 0 0 auto;
   max-width: 230px;
-  font-size: 13.5px;
+  font-size: 13px;
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
 
@@ -1004,13 +1004,13 @@ body[data-layout='reader'] #editor {
 }
 
 .sb-tab {
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-2);
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
@@ -1234,6 +1234,48 @@ body[data-layout='reader'] #editor {
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+.row .row-cd-btn {
+  display: none;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.row .row-cd-btn .ic {
+  width: 13px;
+  height: 13px;
+}
+
+.row.dir.selected:not(.cwd) .row-cd-btn:not([hidden]) {
+  display: inline-flex;
+  opacity: 0.72;
+}
+
+.row.dir:hover .row-cd-btn:not([hidden]),
+.row.dir:focus-within .row-cd-btn:not([hidden]) {
+  display: inline-flex;
+  opacity: 1;
+}
+
+.row .row-cd-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.row .row-cd-btn:active {
+  transform: scale(0.95);
 }
 
 .row.ignored .name,
@@ -1249,6 +1291,10 @@ body[data-layout='reader'] #editor {
   text-align: center;
   background: none !important;
   user-select: none;
+}
+
+.row .badge:empty {
+  display: none;
 }
 
 .row .dot {
@@ -1612,16 +1658,16 @@ body.tree-dragging * {
 }
 
 .sb-item {
-  height: 22px;
-  padding: 0 7px;
+  height: 20px;
+  padding: 0 6px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border-radius: var(--radius-sm);
   color: var(--text-2);
   white-space: nowrap;
   flex: 0 0 auto;
-  font-size: 12.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
 }
@@ -1645,23 +1691,33 @@ body.tree-dragging * {
   color: var(--text);
 }
 
-/* Restrained, authoritative Administrator indicator (only shown when actually elevated) */
+/* Restrained privilege indicator (shown when active tab is elevated, or standard inside an elevated window) */
 .sb-admin {
-  height: 20px;
-  padding: 0 7px;
+  height: 18px;
+  padding: 0 6px;
   margin: 0 2px;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   color: var(--text);
   font-weight: 500;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .sb-admin .sb-ic {
   color: var(--accent-text);
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
+}
+
+.sb-admin.is-standard {
+  color: var(--text-2);
+  background: transparent;
+  border-color: var(--line);
+}
+
+.sb-admin.is-standard .sb-ic {
+  color: var(--text-3);
 }
 
 .sb-admin:hover {

@@ -270,19 +270,71 @@ fn resolve_profile_id_from_cached(
         .unwrap_or_default()
 }
 
-fn position_visible_on_monitors(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) -> bool {
-    let Ok(monitors) = app.available_monitors() else {
-        return true;
-    };
+/// Clamps a logical window rectangle `(x, y, w, h)` to a monitor's logical work area
+/// `(wx, wy, ww, wh)` so borderless windows never overlap top bars (e.g. Seelen UI /
+/// macOS menu bar) or taskbars or overflow off-screen when restored from `state.json`.
+fn clamp_bounds_rect(
+    (x, y, w, h): (f64, f64, f64, f64),
+    (wx, wy, ww, wh): (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    let cw = w.clamp(320.0, ww.max(320.0));
+    let ch = h.clamp(360.0, wh.max(360.0));
+    let max_x = (wx + ww - cw).max(wx);
+    let max_y = (wy + wh - ch).max(wy);
+    let cx = x.clamp(wx, max_x);
+    let cy = y.clamp(wy, max_y);
+    (cx, cy, cw, ch)
+}
+
+fn clamp_bounds_to_work_area(
+    app: &AppHandle,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let monitors = app.available_monitors().ok()?;
     if monitors.is_empty() {
-        return true;
+        return None;
     }
-    monitors.iter().any(|m| {
+    let center_x = x + w * 0.5;
+    let center_y = y + h * 0.5;
+    let pick = monitors
+        .iter()
+        .find(|m| {
+            let scale = m.scale_factor();
+            let mp = m.position().to_logical::<f64>(scale);
+            let ms = m.size().to_logical::<f64>(scale);
+            center_x >= mp.x
+                && center_x <= mp.x + ms.width
+                && center_y >= mp.y
+                && center_y <= mp.y + ms.height
+        })
+        .or_else(|| {
+            monitors.iter().find(|m| {
+                let scale = m.scale_factor();
+                let mp = m.position().to_logical::<f64>(scale);
+                let ms = m.size().to_logical::<f64>(scale);
+                x + w > mp.x + 60.0
+                    && x < mp.x + ms.width - 60.0
+                    && y + h > mp.y + 40.0
+                    && y < mp.y + ms.height - 40.0
+            })
+        })?;
+    let scale = pick.scale_factor();
+    let wa = pick.work_area();
+    let wp = wa.position.to_logical::<f64>(scale);
+    let ws = wa.size.to_logical::<f64>(scale);
+    Some(clamp_bounds_rect((x, y, w, h), (wp.x, wp.y, ws.width, ws.height)))
+}
+
+fn clamp_size_to_primary_work_area(app: &AppHandle, w: f64, h: f64) -> (f64, f64) {
+    if let Ok(Some(m)) = app.primary_monitor() {
         let scale = m.scale_factor();
-        let mp = m.position().to_logical::<f64>(scale);
-        let ms = m.size().to_logical::<f64>(scale);
-        x + w > mp.x + 60.0 && x < mp.x + ms.width - 60.0 && y + h > mp.y + 40.0 && y < mp.y + ms.height - 40.0
-    })
+        let ws = m.work_area().size.to_logical::<f64>(scale);
+        return (w.clamp(320.0, ws.width.max(320.0)), h.clamp(360.0, ws.height.max(360.0)));
+    }
+    (w.max(320.0), h.max(360.0))
 }
 
 /// Resolves the actual OS-supported window material for the current platform/build.
@@ -507,9 +559,17 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         json!({ "platform": platform(), "sys": boot_sys })
     );
 
-    let width = saved["bounds"]["width"].as_f64().unwrap_or(1280.0).max(320.0);
-    let height = saved["bounds"]["height"].as_f64().unwrap_or(800.0).max(360.0);
+    let raw_w = saved["bounds"]["width"].as_f64().unwrap_or(1280.0).max(320.0);
+    let raw_h = saved["bounds"]["height"].as_f64().unwrap_or(800.0).max(360.0);
     let offset = if label == "main" { 0.0 } else { 28.0 };
+    let restored = match (saved["bounds"]["x"].as_f64(), saved["bounds"]["y"].as_f64()) {
+        (Some(x), Some(y)) => clamp_bounds_to_work_area(app, x + offset, y + offset, raw_w, raw_h),
+        _ => None,
+    };
+    let (width, height) = match restored {
+        Some((_, _, cw, ch)) => (cw, ch),
+        None => clamp_size_to_primary_work_area(app, raw_w, raw_h),
+    };
 
     let nav_app = app.clone();
     let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
@@ -535,12 +595,8 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
             internal
         });
 
-    if let (Some(x), Some(y)) = (saved["bounds"]["x"].as_f64(), saved["bounds"]["y"].as_f64()) {
-        let nx = x + offset;
-        let ny = y + offset;
-        if position_visible_on_monitors(app, nx, ny, width, height) {
-            b = b.position(nx, ny);
-        }
+    if let Some((cx, cy, _, _)) = restored {
+        b = b.position(cx, cy);
     }
 
     // Restrict `.transparent(true)` to macOS ONLY: on Windows, tao's `.transparent(true)`
@@ -923,11 +979,26 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 {
                     let (p, s) = (pos.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
                     if s.width > 100.0 && s.height > 100.0 {
+                        // Clamp against the monitor's work area so invisible Windows DWM
+                        // border offsets (e.g. x=-8, y=work_area.y-8) never persist and
+                        // push the next launch into top bars like Seelen UI.
+                        let (bx, by, bw, bh) = window
+                            .current_monitor()
+                            .ok()
+                            .flatten()
+                            .map(|m| {
+                                let ms = m.scale_factor();
+                                let wa = m.work_area();
+                                let wp = wa.position.to_logical::<f64>(ms);
+                                let ws = wa.size.to_logical::<f64>(ms);
+                                clamp_bounds_rect((p.x, p.y, s.width, s.height), (wp.x, wp.y, ws.width, ws.height))
+                            })
+                            .unwrap_or((p.x, p.y, s.width, s.height));
                         schedule_state_save(
                             app,
                             json!({
                                 "maximized": false,
-                                "bounds": { "x": p.x, "y": p.y, "width": s.width, "height": s.height }
+                                "bounds": { "x": bx, "y": by, "width": bw, "height": bh }
                             }),
                         );
                     }
@@ -1671,7 +1742,7 @@ async fn ws_initial(window: WebviewWindow, st: State<'_, App>) -> R<String> {
     let initial_folder = st.initial_folder.clone();
     let restore_session = st.settings.get()["general"]["restoreSession"]
         .as_bool()
-        .unwrap_or(true);
+        .unwrap_or(false);
     let res = tauri::async_runtime::spawn_blocking(move || {
         if let Some(dir) = win_ws {
             if paths::native(&dir).is_dir() {
@@ -1741,7 +1812,6 @@ async fn term_create(
         .filter(|p| !p.trim().is_empty())
         .or(fallback_profile);
     let want_elevated = args.elevated.unwrap_or(false);
-    let effective_elevated = want_elevated || elevated_pty::is_process_elevated();
 
     let dirs = st.dirs.clone();
     let s = st.settings.get();
@@ -1790,7 +1860,7 @@ async fn term_create(
             "profileName": p["name"],
             "cwd": start,
             "integrated": spec.integrated,
-            "elevated": effective_elevated,
+            "elevated": want_elevated,
             "msys": spec.msys,
             "wsl": spec.wsl
         });
@@ -1827,6 +1897,14 @@ async fn term_write(st: State<'_, App>, id: u32, data: String) -> R<()> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+async fn term_silent_cd(st: State<'_, App>, id: u32, dir: String) -> R<bool> {
+    let sessions = st.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || sessions.silent_cd(id, &dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3644,6 +3722,7 @@ pub fn run() {
             ws_save,
             term_create,
             term_write,
+            term_silent_cd,
             term_ack,
             term_resize,
             term_kill,
@@ -4158,5 +4237,26 @@ mod tests {
                 Some(19045)
             ));
         }
+    }
+
+    #[test]
+    fn clamp_bounds_rect_prevents_topbar_overlap_and_overflow() {
+        let work = (0.0, 28.0, 1920.0, 992.0);
+        // Seelen UI 28px top bar on 1920x1080 (work area y=28, h=992):
+        // persisted DWM border offset (-8, 20) clamps cleanly to (0, 28).
+        assert_eq!(
+            clamp_bounds_rect((-8.0, 20.0, 1920.0, 992.0), work),
+            (0.0, 28.0, 1920.0, 992.0)
+        );
+        // Oversized window shrinks to fit work area.
+        assert_eq!(
+            clamp_bounds_rect((100.0, 10.0, 2200.0, 1100.0), work),
+            (0.0, 28.0, 1920.0, 992.0)
+        );
+        // Normal window inside work area stays untouched.
+        assert_eq!(
+            clamp_bounds_rect((120.0, 80.0, 1280.0, 800.0), work),
+            (120.0, 80.0, 1280.0, 800.0)
+        );
     }
 }

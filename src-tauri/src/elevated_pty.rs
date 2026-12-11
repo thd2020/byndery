@@ -1,14 +1,24 @@
-//! In-place elevated (Administrator / root) terminal sessions.
+//! In-place elevated (Administrator / root) and de-elevated (standard user)
+//! terminal sessions.
 //!
-//! - On Windows, when byndery is not already elevated, spawns a hidden elevated
-//!   broker (`byndery.exe --elevated-pty <spec.json>`) via `ShellExecuteExW("runas")`
-//!   communicating over an overlapped local named pipe secured with an explicit
-//!   DACL (current user SID + `BUILTIN\Administrators`, `PIPE_REJECT_REMOTE_CLIENTS`)
-//!   and a 256-bit random session authentication token. The broker owns a ConPTY
-//!   bound to a `WinJob` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and terminates
-//!   the entire job immediately if the host pipe disconnects.
-//! - On Unix (macOS / Linux), wraps the requested shell specification in `sudo -E`
-//!   so authentication happens cleanly in-place inside the terminal tab.
+//! - On Windows:
+//!   - When byndery is standard-privilege and an Admin tab is requested, spawns a
+//!     hidden elevated broker (`byndery.exe --elevated-pty <spec.json>`) via
+//!     `ShellExecuteExW("runas")` over an overlapped local named pipe secured with
+//!     an explicit DACL (current user SID + `BUILTIN\Administrators`,
+//!     `PIPE_REJECT_REMOTE_CLIENTS`) and a 256-bit random session token.
+//!   - When byndery is already elevated and a standard-privilege tab is requested,
+//!     spawns the same hidden broker at Medium Integrity via
+//!     `CreateProcessWithTokenW` using the desktop shell (`explorer.exe`) token
+//!     over a named pipe labeled `S:(ML;;NW;;;ME)` with the same strict DACL and
+//!     256-bit session token.
+//!   - For WSL profiles, elevation also injects `-u root` so the Linux shell
+//!     starts as `uid=0(root)` rather than the default unprivileged distro user.
+//! - On Unix (macOS / Linux):
+//!   - Elevation wraps the shell in `sudo -- /usr/bin/env ...` (compatible with
+//!     `env_reset` sudoers where `sudo -E` is forbidden).
+//!   - De-elevation (when started as root under `SUDO_USER`) wraps the shell in
+//!     `sudo -u <SUDO_USER> -- /usr/bin/env ...`.
 
 use crate::shell::ShellSpec;
 use serde::{Deserialize, Serialize};
@@ -224,17 +234,124 @@ pub fn read_frame<R: Read>(r: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
     Ok(Some((kind, payload)))
 }
 
-/// Wraps a Unix `ShellSpec` with `sudo -E` when not already UID 0 so `sudo`
-/// authenticates cleanly in-place inside the terminal tab.
+/// Returns `true` when `spec` launches WSL (`wsl.exe` / `wsl` or `spec.wsl.is_some()`).
+pub fn is_wsl_spec(spec: &ShellSpec) -> bool {
+    if spec.wsl.is_some() {
+        return true;
+    }
+    let base = std::path::Path::new(&spec.file)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&spec.file)
+        .to_ascii_lowercase();
+    base == "wsl.exe" || base == "wsl"
+}
+
+/// Applies shell-specific privilege adjustments before launching an elevated
+/// session.
+///
+/// For WSL profiles, running `wsl.exe` with a Windows Administrator token alone
+/// still opens the distro's default unprivileged Linux account; this injects
+/// `-u root` (or overrides an existing `-u` / `--user` flag before `--`/`-e`)
+/// so the session genuinely starts as Linux `root` (`uid=0`).
+pub fn prepare_elevated_spec(spec: &ShellSpec) -> ShellSpec {
+    if !is_wsl_spec(spec) {
+        return spec.clone();
+    }
+    let mut out = spec.clone();
+    let mut new_args: Vec<String> = Vec::with_capacity(spec.args.len() + 2);
+    let mut i = 0usize;
+    let mut replaced = false;
+    let mut inserted = false;
+
+    while i < spec.args.len() {
+        let a = &spec.args[i];
+        // Everything at or after `--`, `-e`, or `--exec` is the command passed
+        // to the Linux distro, not a `wsl.exe` flag.
+        if !inserted && (a == "--" || a == "-e" || a == "--exec") {
+            if !replaced {
+                new_args.push("-u".into());
+                new_args.push("root".into());
+            }
+            inserted = true;
+            new_args.extend(spec.args[i..].iter().cloned());
+            break;
+        }
+        if a == "-u" || a == "--user" {
+            if !replaced {
+                new_args.push("-u".into());
+                new_args.push("root".into());
+                replaced = true;
+            }
+            i += if i + 1 < spec.args.len() { 2 } else { 1 };
+            continue;
+        }
+        if a.starts_with("--user=") {
+            if !replaced {
+                new_args.push("-u".into());
+                new_args.push("root".into());
+                replaced = true;
+            }
+            i += 1;
+            continue;
+        }
+        new_args.push(a.clone());
+        i += 1;
+    }
+
+    if !replaced && !inserted {
+        new_args.push("-u".into());
+        new_args.push("root".into());
+    }
+    out.args = new_args;
+    out
+}
+
+/// Appends `/usr/bin/env` arguments for `spec` + `extra_env` followed by the
+/// target shell executable and its arguments.
 #[cfg_attr(windows, allow(dead_code))]
-pub fn wrap_unix_sudo(spec: &ShellSpec) -> ShellSpec {
+fn append_unix_env_command(
+    args: &mut Vec<String>,
+    spec: &ShellSpec,
+    extra_env: &[(String, String)],
+) {
+    let mut env = build_merged_env(spec, extra_env);
+    // Avoid forwarding empty unset keys except as explicit `-u KEY`.
+    let mut unsets: Vec<String> = Vec::new();
+    env.retain(|k, v| {
+        if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+            return false;
+        }
+        if v.is_empty() {
+            unsets.push(k.clone());
+            return false;
+        }
+        true
+    });
+
+    args.push("/usr/bin/env".to_string());
+    for k in unsets {
+        args.push("-u".to_string());
+        args.push(k);
+    }
+    for (k, v) in env {
+        args.push(format!("{k}={v}"));
+    }
+    args.push(spec.file.clone());
+    args.extend(spec.args.iter().cloned());
+}
+
+/// Wraps a Unix `ShellSpec` with `sudo -- /usr/bin/env ...` when not already
+/// UID 0 so authentication happens cleanly in-place without requiring `SETENV`
+/// (`sudo -E` fails under default `env_reset` sudoers policies).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn wrap_unix_sudo(spec: &ShellSpec, extra_env: &[(String, String)]) -> ShellSpec {
     if is_process_elevated() {
         return spec.clone();
     }
-    let mut args = Vec::with_capacity(spec.args.len() + 2);
-    args.push("-E".to_string());
-    args.push(spec.file.clone());
-    args.extend(spec.args.iter().cloned());
+    let mut args = Vec::with_capacity(spec.args.len() + spec.env.len() + extra_env.len() + 8);
+    args.push("--".to_string());
+    append_unix_env_command(&mut args, spec, extra_env);
     ShellSpec {
         name: spec.name.clone(),
         file: "sudo".to_string(),
@@ -244,6 +361,34 @@ pub fn wrap_unix_sudo(spec: &ShellSpec) -> ShellSpec {
         msys: spec.msys.clone(),
         wsl: spec.wsl.clone(),
     }
+}
+
+/// Wraps a Unix `ShellSpec` to drop back to `SUDO_USER` when byndery itself is
+/// running as root (`geteuid() == 0`) and the user opens a standard-privilege tab.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn wrap_unix_deelevate(
+    spec: &ShellSpec,
+    extra_env: &[(String, String)],
+) -> Option<ShellSpec> {
+    let target = std::env::var("SUDO_USER").ok()?;
+    let target = target.trim();
+    if target.is_empty() || target == "root" {
+        return None;
+    }
+    let mut args = Vec::with_capacity(spec.args.len() + spec.env.len() + extra_env.len() + 10);
+    args.push("-u".to_string());
+    args.push(target.to_string());
+    args.push("--".to_string());
+    append_unix_env_command(&mut args, spec, extra_env);
+    Some(ShellSpec {
+        name: spec.name.clone(),
+        file: "sudo".to_string(),
+        args,
+        env: spec.env.clone(),
+        integrated: spec.integrated,
+        msys: spec.msys.clone(),
+        wsl: spec.wsl.clone(),
+    })
 }
 
 /// Builds the merged environment table passed to an elevated Windows broker.
@@ -274,7 +419,21 @@ pub fn spawn_windows_elevated(
     cwd: &str,
     extra_env: &[(String, String)],
 ) -> Result<(), String> {
-    win::spawn_windows_elevated(sessions, id, slot, spec, cwd, extra_env)
+    win::spawn_windows_broker(sessions, id, slot, spec, cwd, extra_env, true)
+}
+
+/// Spawns a standard-privilege (Medium-Integrity) terminal session on Windows
+/// from an elevated Administrator byndery process via the hidden broker.
+#[cfg(windows)]
+pub fn spawn_windows_unelevated(
+    sessions: &crate::pty::Sessions,
+    id: u32,
+    slot: &std::sync::Arc<crate::pty::Slot>,
+    spec: &ShellSpec,
+    cwd: &str,
+    extra_env: &[(String, String)],
+) -> Result<(), String> {
+    win::spawn_windows_broker(sessions, id, slot, spec, cwd, extra_env, false)
 }
 
 /// Entry point when invoked as `byndery.exe --elevated-pty <spec-file>`.
@@ -343,10 +502,23 @@ mod win {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, CREATE_NO_WINDOW, PROCESS_INFORMATION,
+        PROCESS_QUERY_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetShellWindow, GetWindowThreadProcessId,
+    };
 
+    const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
+    const TOKEN_DUPLICATE: u32 = 0x0002;
     const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
+    const TOKEN_ADJUST_SESSIONID: u32 = 0x0100;
+    const SECURITY_IMPERSONATION: u32 = 2;
+    const TOKEN_PRIMARY: u32 = 1;
     const TOKEN_USER_CLASS: u32 = 1;
+    const TOKEN_LINKED_TOKEN_CLASS: u32 = 19;
     const TOKEN_ELEVATION_CLASS: u32 = 20;
     const SDDL_REVISION_1: u32 = 1;
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
@@ -450,6 +622,25 @@ mod win {
             string_sd_revision: u32,
             security_descriptor: *mut *mut c_void,
             security_descriptor_size: *mut u32,
+        ) -> i32;
+        fn DuplicateTokenEx(
+            h_existing_token: HANDLE,
+            dw_desired_access: u32,
+            lp_token_attributes: *const c_void,
+            impersonation_level: u32,
+            token_type: u32,
+            ph_new_token: *mut HANDLE,
+        ) -> i32;
+        fn CreateProcessWithTokenW(
+            h_token: HANDLE,
+            dw_logon_flags: u32,
+            lp_application_name: *const u16,
+            lp_command_line: *mut u16,
+            dw_creation_flags: u32,
+            lp_environment: *const c_void,
+            lp_current_directory: *const u16,
+            lp_startup_info: *const STARTUPINFOW,
+            lp_process_information: *mut PROCESS_INFORMATION,
         ) -> i32;
     }
 
@@ -861,13 +1052,24 @@ mod win {
         }
     }
 
-    fn create_secured_pipe(pipe_name: &str) -> Result<Arc<OverlappedPipe>, String> {
+    fn create_secured_pipe(
+        pipe_name: &str,
+        allow_medium_client: bool,
+    ) -> Result<Arc<OverlappedPipe>, String> {
         let user_sid = current_user_sid_string()
-            .ok_or_else(|| "Could not determine current user SID for elevated pipe.".to_string())?;
+            .ok_or_else(|| "Could not determine current user SID for PTY broker pipe.".to_string())?;
         // Protected DACL: ONLY current user SID + BUILTIN\Administrators.
-        let sddl = format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;BA)");
+        // When an elevated host launches a Medium-Integrity (unelevated) broker,
+        // attach `S:(ML;;NW;;;ME)` so the Medium-Integrity client can connect
+        // across the High -> Medium Mandatory Integrity boundary while keeping
+        // the exact same SID DACL + 256-bit auth token protection.
+        let sddl = if allow_medium_client {
+            format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;BA)S:(ML;;NW;;;ME)")
+        } else {
+            format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;BA)")
+        };
         let sd = WinSecurityDescriptor::from_sddl(&sddl)
-            .ok_or_else(|| "Failed to build security descriptor for elevated pipe.".to_string())?;
+            .ok_or_else(|| "Failed to build security descriptor for PTY broker pipe.".to_string())?;
 
         let sa = SecurityAttributes {
             n_length: size_of::<SecurityAttributes>() as u32,
@@ -993,26 +1195,171 @@ mod win {
         }
     }
 
-    pub fn spawn_windows_elevated(
+    fn find_desktop_shell_pid() -> Option<u32> {
+        unsafe {
+            let mut hwnd = GetShellWindow();
+            if hwnd.is_null() {
+                let progman = to_wide("Progman");
+                hwnd = FindWindowW(progman.as_ptr(), null());
+            }
+            if hwnd.is_null() {
+                let tray = to_wide("Shell_TrayWnd");
+                hwnd = FindWindowW(tray.as_ptr(), null());
+            }
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            (pid != 0).then_some(pid)
+        }
+    }
+
+    fn obtain_unelevated_primary_token() -> Result<WinHandle, String> {
+        let desired = TOKEN_QUERY
+            | TOKEN_DUPLICATE
+            | TOKEN_ASSIGN_PRIMARY
+            | TOKEN_ADJUST_DEFAULT
+            | TOKEN_ADJUST_SESSIONID;
+
+        // Primary path: duplicate the interactive desktop shell (`explorer.exe`)
+        // Medium-Integrity primary token.
+        if let Some(shell_pid) = find_desktop_shell_pid() {
+            unsafe {
+                let proc_h = OpenProcess(PROCESS_QUERY_INFORMATION, 0, shell_pid);
+                if !proc_h.is_null() {
+                    let _proc_guard = WinHandle(proc_h);
+                    let mut shell_tok: HANDLE = null_mut();
+                    if OpenProcessToken(proc_h, TOKEN_DUPLICATE, &mut shell_tok) != 0
+                        && !shell_tok.is_null()
+                    {
+                        let _tok_guard = WinHandle(shell_tok);
+                        let mut primary: HANDLE = null_mut();
+                        if DuplicateTokenEx(
+                            shell_tok,
+                            desired,
+                            null(),
+                            SECURITY_IMPERSONATION,
+                            TOKEN_PRIMARY,
+                            &mut primary,
+                        ) != 0
+                            && !primary.is_null()
+                        {
+                            return Ok(WinHandle(primary));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Secondary fallback: query the current split-token's linked Medium-Integrity token.
+        unsafe {
+            let mut cur_tok: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut cur_tok) != 0
+                && !cur_tok.is_null()
+            {
+                let _cur_guard = WinHandle(cur_tok);
+                let mut linked: HANDLE = null_mut();
+                let mut ret_len: u32 = 0;
+                if GetTokenInformation(
+                    cur_tok,
+                    TOKEN_LINKED_TOKEN_CLASS,
+                    &mut linked as *mut _ as *mut c_void,
+                    size_of::<HANDLE>() as u32,
+                    &mut ret_len,
+                ) != 0
+                    && !linked.is_null()
+                {
+                    let _linked_guard = WinHandle(linked);
+                    let mut primary: HANDLE = null_mut();
+                    if DuplicateTokenEx(
+                        linked,
+                        desired,
+                        null(),
+                        SECURITY_IMPERSONATION,
+                        TOKEN_PRIMARY,
+                        &mut primary,
+                    ) != 0
+                        && !primary.is_null()
+                    {
+                        return Ok(WinHandle(primary));
+                    }
+                }
+            }
+        }
+
+        Err("Could not obtain a standard-privilege user token.".to_string())
+    }
+
+    fn launch_unelevated_broker(spec_path: &std::path::Path) -> Result<Option<WinHandle>, String> {
+        let primary_tok = obtain_unelevated_primary_token()?;
+        let exe = std::env::current_exe().map_err(|e| format!("Could not resolve current exe: {e}"))?;
+        let exe_s = exe.to_string_lossy();
+        let exe_w = to_wide(&exe_s);
+        let mut cmd_w = to_wide(&format!("\"{exe_s}\" --elevated-pty \"{}\"", spec_path.to_string_lossy()));
+
+        let mut si: STARTUPINFOW = unsafe { zeroed() };
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE as u16;
+        let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+
+        let ok = unsafe {
+            CreateProcessWithTokenW(
+                primary_tok.0,
+                0,
+                exe_w.as_ptr(),
+                cmd_w.as_mut_ptr(),
+                CREATE_NO_WINDOW,
+                null(),
+                null(),
+                &si,
+                &mut pi,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!(
+                "Failed to launch standard-privilege terminal broker (Win32 error {err})."
+            ));
+        }
+        if !pi.hThread.is_null() && pi.hThread != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(pi.hThread);
+            }
+        }
+        let proc_handle = if !pi.hProcess.is_null() && pi.hProcess != INVALID_HANDLE_VALUE {
+            Some(WinHandle(pi.hProcess))
+        } else {
+            None
+        };
+        Ok(proc_handle)
+    }
+
+    pub fn spawn_windows_broker(
         sessions: &Sessions,
         id: u32,
         slot: &Arc<Slot>,
         spec: &ShellSpec,
         cwd: &str,
         extra_env: &[(String, String)],
+        elevated: bool,
     ) -> Result<(), String> {
         let (cols, rows, pixel_width, pixel_height) = *slot.size.lock().unwrap();
         let token = generate_auth_token();
+        let tag = if elevated { "elev" } else { "std" };
         let pipe_name = format!(
-            r"\\.\pipe\byndery-elev-{}-{}",
+            r"\\.\pipe\byndery-{}-{}-{}",
+            tag,
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         );
 
-        let pipe = create_secured_pipe(&pipe_name)?;
+        let pipe = create_secured_pipe(&pipe_name, !elevated)?;
 
         let spec_path = std::env::temp_dir().join(format!(
-            "byndery-elev-{}-{}.json",
+            "byndery-{}-{}-{}.json",
+            tag,
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
@@ -1030,10 +1377,14 @@ mod win {
         };
         let payload = serde_json::to_string(&launch_spec).map_err(|e| e.to_string())?;
         std::fs::write(&spec_path, payload)
-            .map_err(|e| format!("Failed to write elevated launch spec: {e}"))?;
+            .map_err(|e| format!("Failed to write PTY broker launch spec: {e}"))?;
         let spec_guard = SpecFileGuard(Some(spec_path.clone()));
 
-        let broker_proc = launch_elevated_broker(&spec_path)?;
+        let broker_proc = if elevated {
+            launch_elevated_broker(&spec_path)?
+        } else {
+            launch_unelevated_broker(&spec_path)?
+        };
 
         wait_for_broker_connect(&pipe, broker_proc.as_ref(), 30_000)?;
         drop(spec_guard);
@@ -1062,10 +1413,13 @@ mod win {
             w.pipe.flush();
         });
 
-        slot.fill(Box::new(ElevatedPtyProc {
-            tx: Mutex::new(Some(tx)),
-            pipe: pipe.clone(),
-        }));
+        slot.fill(
+            Arc::new(ElevatedPtyProc {
+                tx: Mutex::new(Some(tx)),
+                pipe: pipe.clone(),
+            }),
+            Some((cols, rows, pixel_width, pixel_height)),
+        );
 
         let out_sessions = sessions.clone();
         let read_pipe = pipe;
@@ -1389,7 +1743,7 @@ mod tests {
     }
 
     #[test]
-    fn unix_sudo_wrapping_prepends_sudo_e() {
+    fn unix_sudo_wrapping_uses_usr_bin_env() {
         let spec = ShellSpec {
             name: "zsh".into(),
             file: "/bin/zsh".into(),
@@ -1400,13 +1754,67 @@ mod tests {
             wsl: None,
         };
         if !is_process_elevated() {
-            let wrapped = wrap_unix_sudo(&spec);
+            let wrapped = wrap_unix_sudo(
+                &spec,
+                &[("BYNDERY_CD_FILE".into(), "/tmp/cd-1".into())],
+            );
             assert_eq!(wrapped.file, "sudo");
-            assert_eq!(wrapped.args, vec!["-E", "/bin/zsh", "-l", "-i"]);
+            assert_eq!(wrapped.args[0], "--");
+            assert_eq!(wrapped.args[1], "/usr/bin/env");
+            assert!(wrapped.args.contains(&"ZDOTDIR=/tmp/z".to_string()));
+            assert!(wrapped.args.contains(&"BYNDERY_CD_FILE=/tmp/cd-1".to_string()));
+            let tail = &wrapped.args[wrapped.args.len() - 3..];
+            assert_eq!(tail, ["/bin/zsh", "-l", "-i"]);
             assert_eq!(wrapped.name, "zsh");
             assert!(wrapped.integrated);
-            assert_eq!(wrapped.env.get("ZDOTDIR").map(String::as_str), Some("/tmp/z"));
         }
+    }
+
+    #[test]
+    fn prepare_elevated_spec_injects_wsl_root_user() {
+        let wsl_spec = ShellSpec {
+            name: "wsl".into(),
+            file: "wsl.exe".into(),
+            args: vec!["-d".into(), "Ubuntu".into()],
+            env: BTreeMap::new(),
+            integrated: false,
+            msys: None,
+            wsl: Some("Ubuntu".into()),
+        };
+        assert_eq!(
+            prepare_elevated_spec(&wsl_spec).args,
+            vec!["-d", "Ubuntu", "-u", "root"]
+        );
+
+        let wsl_with_cmd = ShellSpec {
+            args: vec!["-d".into(), "Ubuntu".into(), "--".into(), "bash".into(), "-l".into()],
+            ..wsl_spec.clone()
+        };
+        assert_eq!(
+            prepare_elevated_spec(&wsl_with_cmd).args,
+            vec!["-d", "Ubuntu", "-u", "root", "--", "bash", "-l"]
+        );
+
+        let wsl_custom_user = ShellSpec {
+            args: vec!["-d".into(), "Ubuntu".into(), "--user=alice".into(), "-e".into(), "zsh".into()],
+            wsl: None,
+            ..wsl_spec.clone()
+        };
+        assert_eq!(
+            prepare_elevated_spec(&wsl_custom_user).args,
+            vec!["-d", "Ubuntu", "-u", "root", "-e", "zsh"]
+        );
+
+        let non_wsl = ShellSpec {
+            name: "cmd".into(),
+            file: r"C:\Windows\System32\cmd.exe".into(),
+            args: vec!["/K".into()],
+            env: BTreeMap::new(),
+            integrated: false,
+            msys: None,
+            wsl: None,
+        };
+        assert_eq!(prepare_elevated_spec(&non_wsl).args, vec!["/K"]);
     }
 
     #[test]
@@ -1434,7 +1842,8 @@ mod tests {
         let sid = current_user_sid_string().expect("current user SID");
         assert!(sid.starts_with("S-1-"));
         let sddl = format!("D:P(A;;GA;;;{sid})(A;;GA;;;BA)");
-        let sd = WinSecurityDescriptor::from_sddl(&sddl);
-        assert!(sd.is_some());
+        assert!(WinSecurityDescriptor::from_sddl(&sddl).is_some());
+        let med_sddl = format!("D:P(A;;GA;;;{sid})(A;;GA;;;BA)S:(ML;;NW;;;ME)");
+        assert!(WinSecurityDescriptor::from_sddl(&med_sddl).is_some());
     }
 }

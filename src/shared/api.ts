@@ -248,6 +248,7 @@ export interface Bridge {
       opts?: { elevated?: boolean }
     ): Promise<TermInfo>
     write(id: number, data: string): void
+    silentCd(id: number, dir: string): Promise<boolean>
     ack(id: number, chars: number): void
     resize(id: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): void
     kill(id: number): void

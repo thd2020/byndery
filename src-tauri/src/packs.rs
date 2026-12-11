@@ -3586,26 +3586,28 @@ pub fn msys2_added_packages(pack_dir: &Path) -> Vec<String> {
         let _ = child.wait();
         return Vec::new();
     };
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let deadline = Instant::now() + Duration::from_millis(1500);
     let bytes = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let buf = reader.join().unwrap_or_default();
-                if status.success() {
-                    break Some(buf);
+                if !status.success() {
+                    break None;
                 }
-                break None;
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(150));
+                break rx.recv_timeout(remaining).ok();
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(15));
@@ -3613,7 +3615,6 @@ pub fn msys2_added_packages(pack_dir: &Path) -> Vec<String> {
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
                 break None;
             }
         }

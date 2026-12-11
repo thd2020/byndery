@@ -48,6 +48,9 @@ if [ -z "$__byndery_loaded" ]; then
     if [ "$__byndery_clear_line_bound" = 1 ]; then
       printf '\e]633;P;ClearLine=1\a'
     fi
+    if [ "$__byndery_silent_cd_bound" = 1 ]; then
+      printf '\e]633;P;SilentCd=1\a'
+    fi
     # Git Bash reports $PWD as /c/Users/me or, when started in a Windows
     # folder, as C:/Users/me; either way the URL needs a slash before it.
     case "$PWD" in
@@ -71,6 +74,7 @@ if [ -z "$__byndery_loaded" ]; then
   # line the user submitted counts as the start of output.
   __byndery_preexec() {
     [ -n "$COMP_LINE" ] && return
+    [ -n "${READLINE_LINE+x}" ] && return
     [ "$__byndery_in_command" = 1 ] && return
     [ "$__byndery_in_prompt" = 1 ] && return
     case "$BASH_COMMAND" in __byndery_*) return ;; esac
@@ -107,15 +111,62 @@ if [ -z "$__byndery_loaded" ]; then
   __byndery_tail=__byndery_wrap_ps1
   [ -n "$__byndery_theme_on" ] && __byndery_tail="__byndery_theme; __byndery_wrap_ps1"
 
-  # Bind Ctrl+Shift+F12 (`\e[24;6~`) across emacs, vi-insert, and vi-command so
-  # file-tree sync and command history insertion clear the prompt line cleanly.
+  # Bind Ctrl+Shift+F12 (`\e[24;6~`) to clear the prompt line and Ctrl+Shift+F11
+  # (`\e[23;6~`) to switch working directory silently without echoing `cd` or adding history.
   __byndery_clear_line_bound=0
+  __byndery_silent_cd_bound=0
+  __byndery_cd_pending=0
+  __byndery_cd_saved_line=''
+  __byndery_cd_saved_point=0
+
+  __byndery_silent_cd_begin() {
+    __byndery_in_prompt=1
+    __byndery_cd_saved_line=$READLINE_LINE
+    __byndery_cd_saved_point=$READLINE_POINT
+    __byndery_cd_pending=1
+    READLINE_LINE=''
+    READLINE_POINT=0
+    if [ -n "$BYNDERY_CD_FILE" ] && [ -r "$BYNDERY_CD_FILE" ]; then
+      local dir=''
+      IFS= read -r dir < "$BYNDERY_CD_FILE" || true
+      dir=${dir%$'\r'}
+      if [ -n "$dir" ] && [ -d "$dir" ]; then
+        builtin cd -- "$dir" 2>/dev/null || true
+      fi
+    fi
+    __byndery_in_prompt=0
+  }
+
+  __byndery_silent_cd_end() {
+    __byndery_in_prompt=1
+    if [ "$__byndery_cd_pending" = 1 ]; then
+      __byndery_cd_pending=0
+      READLINE_LINE=$__byndery_cd_saved_line
+      READLINE_POINT=$__byndery_cd_saved_point
+      __byndery_cd_saved_line=''
+      __byndery_cd_saved_point=0
+    fi
+    __byndery_in_prompt=0
+  }
+
   if [[ $- == *i* ]]; then
     if bind -m emacs '"\e[24;6~": "\C-e\C-u"' 2>/dev/null; then
       bind -m vi-insert '"\e[24;6~": "\e0Di"' 2>/dev/null || true
       bind -m vi-command '"\e[24;6~": "0Di"' 2>/dev/null || true
       __byndery_clear_line_bound=1
       printf '\e]633;P;ClearLine=1\a'
+    fi
+    if [ -n "$BYNDERY_CD_FILE" ] && bind -m emacs -x '"\e[23;7~": __byndery_silent_cd_begin' 2>/dev/null; then
+      bind -m emacs -x '"\e[23;8~": __byndery_silent_cd_end' 2>/dev/null || true
+      bind -m emacs '"\e[23;6~": "\e[23;7~\C-m\e[23;8~"' 2>/dev/null || true
+      bind -m vi-insert -x '"\e[23;7~": __byndery_silent_cd_begin' 2>/dev/null || true
+      bind -m vi-insert -x '"\e[23;8~": __byndery_silent_cd_end' 2>/dev/null || true
+      bind -m vi-insert '"\e[23;6~": "\e[23;7~\C-m\e[23;8~"' 2>/dev/null || true
+      bind -m vi-command -x '"\e[23;7~": __byndery_silent_cd_begin' 2>/dev/null || true
+      bind -m vi-command -x '"\e[23;8~": __byndery_silent_cd_end' 2>/dev/null || true
+      bind -m vi-command '"\e[23;6~": "i\e[23;7~\C-m\e[23;8~"' 2>/dev/null || true
+      __byndery_silent_cd_bound=1
+      printf '\e]633;P;SilentCd=1\a'
     fi
   fi
 

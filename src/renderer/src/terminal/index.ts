@@ -651,16 +651,14 @@ export class TerminalArea {
     api.term.write(pane.info.id, pane.clearLineSequence())
   }
 
-  cd(dir: string): void {
+  async cd(dir: string): Promise<void> {
     const pane = this.activePane()
-    if (
-      !pane?.info ||
-      !pane.info.integrated ||
-      pane.isInAltScreen ||
-      pane.status === 'busy' ||
-      pane.status === 'attention' ||
-      pane.status === 'exited'
-    ) {
+    if (!pane?.info || pane.status === 'exited') return
+    if (pane.isInAltScreen || pane.status === 'busy' || pane.status === 'attention') {
+      showToast('Terminal is running a command', 'info', {
+        detail: 'Wait until the shell prompt is idle before switching folders.',
+        durationMs: 2000
+      })
       return
     }
     const target = normalize(dir)
@@ -670,10 +668,18 @@ export class TerminalArea {
         : target === normalize(pane.cwd)
     if (same) return
 
+    const dialected = toDialect(target, pane.dialect)
+    if (pane.supportsSilentCd) {
+      const ok = await api.term.silentCd(pane.info.id, dialected).catch(() => false)
+      if (ok) {
+        pane.focus()
+        return
+      }
+    }
+
     const clearSeq = pane.clearLineSequence()
     const rawShell = pane.info.shell || pane.profile()?.shellKind || ''
     const shell = (rawShell.split(/[\\/]/).pop() ?? rawShell).toLowerCase().replace(/\.exe$/, '')
-    const dialected = toDialect(target, pane.dialect)
     let line: string
     if (shell.includes('pwsh') || shell.includes('powershell')) {
       line = `${clearSeq} Set-Location -LiteralPath '${dialected.replace(/'/g, "''")}'`
@@ -685,6 +691,7 @@ export class TerminalArea {
       line = `${clearSeq} cd -- ${shellQuote(dialected)}`
     }
     api.term.write(pane.info.id, line + '\r')
+    pane.focus()
   }
 
   insert(text: string): void {
@@ -998,7 +1005,8 @@ export class TerminalArea {
           this.close(tab.id)
         }
         const cancelled = /cancel|denied|1223|abort/i.test(error)
-        const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
+        const roleLabel =
+          api.platform !== 'win32' || pane.profile()?.shellKind === 'wsl' ? 'Root' : 'Administrator'
         if (cancelled) {
           showToast(`${roleLabel} terminal cancelled`, 'info', {
             detail: 'Elevation permission was not granted.'
@@ -1323,7 +1331,8 @@ export class TerminalArea {
     const elevated = this.isTabElevated(tab)
     const paneProfile = pane?.profile() ?? this.resolveProfile(this.resolvedWindowProfileId())
     const profileName = pane?.info?.profileName ?? paneProfile?.name ?? 'Terminal'
-    const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
+    const roleLabel =
+      api.platform !== 'win32' || paneProfile?.shellKind === 'wsl' ? 'Root' : 'Administrator'
 
     tab.tabEl.replaceChildren()
     tab.tabEl.classList.toggle('has-attention', status === 'attention')
@@ -1386,13 +1395,15 @@ export class TerminalArea {
   private async showTabContextMenu(tab: TerminalTab): Promise<void> {
     const pane = tab.panes.get(tab.activePaneId) ?? tab.panes.values().next().value
     const elevated = this.isTabElevated(tab)
-    const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
+    const paneProfile = pane?.profile() ?? this.resolveProfile(this.resolvedWindowProfileId())
+    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? 'Terminal'
+    const adminLabel = api.platform !== 'win32' || paneProfile?.shellKind === 'wsl' ? 'Root' : 'Admin'
     const canSplitH = this.activeTab === tab ? this.canSplit('horizontal') : true
     const canSplitV = this.activeTab === tab ? this.canSplit('vertical') : true
 
     const items: MenuItem[] = [
-      { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },
-      { id: 'new-admin', label: `New ${adminLabel} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
+      { id: 'new', label: `New ${profileName} Tab`, accel: 'CmdOrCtrl+T', icon: 'plus' },
+      { id: 'new-admin', label: `New ${adminLabel} ${profileName} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
       { id: 'dup', label: 'Duplicate Tab', icon: 'copy' },
       { separator: true },
       { id: 'split-h', label: 'Split Right', icon: 'splitH', enabled: canSplitH },
@@ -1408,7 +1419,7 @@ export class TerminalArea {
     if (!id || this.disposed) return
 
     if (id === 'new') {
-      void this.open(undefined, { profileId: pane?.profileId })
+      void this.open(undefined, { profileId: pane?.profileId, elevated: false })
     } else if (id === 'new-admin') {
       void this.openAdmin(pane?.cwd, pane?.profileId)
     } else if (id === 'dup') {
@@ -1565,18 +1576,23 @@ export class TerminalArea {
     const activeId = this.activeProfileId()
     const visible = s.profiles.filter((p) => !p.hidden)
     const list = visible.length ? visible : s.profiles
-    const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
     const modKey = isMac ? '⌘' : 'Ctrl'
-    const adminShort = api.platform === 'win32' ? 'Admin' : 'Root'
+    const adminShort = api.platform === 'win32' ? 'Admin / Root' : 'Root'
+    const processElevated = Boolean((api.sys as { isElevated?: boolean }).isElevated)
 
     for (const p of list) {
       const isActive = p.id === activeId
+      const pIsRoot = api.platform !== 'win32' || p.shellKind === 'wsl'
+      const pRoleFull = pIsRoot ? 'Root' : 'Administrator'
+      const pRoleShort = pIsRoot ? 'Root' : 'Admin'
       const row = h('div', `term-profile-row${isActive ? ' is-active' : ''}`)
 
       const mainBtn = h('button', 'term-profile-main term-profile-primary')
       mainBtn.type = 'button'
       mainBtn.setAttribute('role', 'menuitem')
-      mainBtn.title = `Open ${p.name} tab (${modKey}+click: ${adminShort}, Shift+click: New window)`
+      mainBtn.title = processElevated
+        ? `Open standard ${p.name} tab (${modKey}+click: ${pRoleShort}, Shift+click: New window)`
+        : `Open ${p.name} tab (${modKey}+click: ${pRoleShort}, Shift+click: New window)`
 
       const ic = svgIcon(profileIconFor(p), 'term-profile-ic')
       const name = h('span', 'term-profile-name', p.name)
@@ -1595,7 +1611,7 @@ export class TerminalArea {
         } else if (e.shiftKey) {
           this.onOpenNewProfileWindow(p.id, this.activeCwd || this.root())
         } else {
-          void this.open(undefined, { profileId: p.id })
+          void this.open(undefined, { profileId: p.id, elevated: false })
         }
       })
 
@@ -1603,8 +1619,8 @@ export class TerminalArea {
 
       const adminBtn = h('button', 'term-profile-act term-profile-act-admin')
       adminBtn.type = 'button'
-      adminBtn.title = `Run ${p.name} as ${roleLabel}`
-      adminBtn.setAttribute('aria-label', `Run ${p.name} as ${roleLabel}`)
+      adminBtn.title = `Run ${p.name} as ${pRoleFull}`
+      adminBtn.setAttribute('aria-label', `Run ${p.name} as ${pRoleFull}`)
       adminBtn.append(svgIcon('shield', 'ic'))
       adminBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1628,7 +1644,15 @@ export class TerminalArea {
       pop.append(row)
     }
 
-    pop.append(h('div', 'term-profile-hint', `${modKey}+click: ${adminShort} · Shift+click: New window`))
+    pop.append(
+      h(
+        'div',
+        'term-profile-hint',
+        processElevated
+          ? `Click: Standard · ${modKey}+click: ${adminShort} · Shift: Window`
+          : `${modKey}+click: ${adminShort} · Shift+click: New window`
+      )
+    )
     pop.append(h('div', 'term-profile-sep'))
 
     const manageBtn = h('button', 'term-profile-item term-profile-primary')

@@ -235,7 +235,7 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'tree.focus', label: 'Focus File Tree', category: 'Sidebar', keys: ['Mod+Shift+E'], scope: 'window' },
   { id: 'sidebar.changes', label: 'Show Changes & Agent Review', category: 'Sidebar', keys: ['Mod+Shift+G'], scope: 'window' },
   { id: 'tree.toggle', label: 'Toggle Sidebar', category: 'Sidebar', keys: ['Mod+B'], scope: 'window' },
-  { id: 'tree.follow', label: 'Sync File Tree with Terminal Folder', category: 'Sidebar', keys: [], scope: 'window' },
+  { id: 'tree.follow', label: 'Follow Terminal Folder in File Tree', category: 'Sidebar', keys: [], scope: 'window' },
   { id: 'tree.collapse', label: 'Collapse All Folders', category: 'Sidebar', keys: [], scope: 'window' },
   { id: 'tree.up', label: 'Go to Parent Folder', category: 'Sidebar', keys: ['Alt+Up'], scope: 'tree' },
   { id: 'tree.back', label: 'Go Back', category: 'Sidebar', keys: ['Alt+Left'], scope: 'tree' },
@@ -606,7 +606,8 @@ function bootWorkspaceWindow(): void {
   // ---- Terminal & Admin Helpers ----
 
   function syncAdminStatus(): void {
-    statusBar.setElevated(terms.isActiveElevated(), !!api.sys.isElevated)
+    const activeP = currentProfile()
+    statusBar.setElevated(terms.isActiveElevated(), !!api.sys.isElevated, activeP?.shellKind === 'wsl')
   }
 
   function sendTerminalCommand(cmd: string): void {
@@ -775,16 +776,54 @@ function bootWorkspaceWindow(): void {
 
   async function openAdminMenu(anchorEl?: HTMLElement, preferAbove = true): Promise<void> {
     const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
+    const activeP = currentProfile()
+    const activeName = activeP?.name ?? 'Terminal'
+    const activeRole = api.platform !== 'win32' || activeP?.shellKind === 'wsl' ? 'Root' : 'Admin'
+    const showStandard = terms.isActiveElevated() || Boolean(api.sys.isElevated)
+    const visibleProfiles = state.profiles.filter((p) => !p.hidden)
     const items: RichMenuItem[] = [
-      { header: true, label: 'Administrator' },
-      { id: 'new', label: 'New Admin Terminal Tab', icon: 'shield', accel: keymap.keysOf('term.newAdmin')[0] },
-      { id: 'split-h', label: 'Split Admin Pane Right', icon: 'splitH' },
-      { id: 'split-v', label: 'Split Admin Pane Down', icon: 'splitV' }
+      { header: true, label: 'Shell Privileges' },
+      ...(showStandard
+        ? [
+            {
+              id: 'new-std',
+              label: `New Standard ${activeName} Tab`,
+              icon: profileIconFor(activeP),
+              accel: keymap.keysOf('term.new')[0]
+            } satisfies RichMenuItem
+          ]
+        : []),
+      {
+        id: 'new',
+        label: `New ${activeRole} ${activeName} Tab`,
+        icon: 'shield',
+        accel: keymap.keysOf('term.newAdmin')[0]
+      },
+      { id: 'split-h', label: `Split ${activeRole} ${activeName} Right`, icon: 'splitH' },
+      { id: 'split-v', label: `Split ${activeRole} ${activeName} Down`, icon: 'splitV' }
     ]
+    if (visibleProfiles.length > 0) {
+      items.push(
+        { separator: true },
+        { header: true, label: api.platform === 'win32' ? 'Run Any Shell Elevated' : 'Run Any Shell as Root' }
+      )
+      for (const p of visibleProfiles) {
+        const pRole = api.platform !== 'win32' || p.shellKind === 'wsl' ? 'Root' : 'Admin'
+        items.push({
+          id: `elev:${p.id}`,
+          label: p.name,
+          icon: profileIconFor(p),
+          hint: pRole
+        })
+      }
+    }
     const picked = await popupMenu(items, anchor)
-    if (picked === 'new') openAdminTerminal(currentCwd())
+    if (!picked) return
+    if (picked === 'new-std') void openTerminalTab(currentCwd(), { profileId: activeP?.id, elevated: false })
+    else if (picked === 'new') openAdminTerminal(currentCwd(), activeP?.id)
     else if (picked === 'split-h') splitAdminTerminal('horizontal')
     else if (picked === 'split-v') splitAdminTerminal('vertical')
+    else if (picked.startsWith('elev:')) openAdminTerminal(currentCwd(), picked.slice(5))
   }
 
   async function openBridgeMenu(anchorEl?: HTMLElement): Promise<void> {
@@ -1108,7 +1147,6 @@ function bootWorkspaceWindow(): void {
     else backHistory.push(root)
     if (backHistory.length > 100) backHistory.shift()
     await setWorkspace(to)
-    if (follow && !opts.fromTerminal) terms.cd(to)
     if (terms.activeCwd) void tree.setCwd(terms.activeCwd, follow)
   }
 
@@ -1385,8 +1423,9 @@ function bootWorkspaceWindow(): void {
   })
 
   tree.open.on(({ path, pin }) => void openFileInApp(path, { pin }))
-  tree.folderClicked.on((dir) => {
-    if (follow) terms.cd(dir)
+  tree.cdToFolder.on((dir) => {
+    ensureTerminalVisible()
+    void terms.cd(dir)
   })
   tree.enter.on((dir) => void navigate(dir))
   tree.terminalHere.on((dir) => {
@@ -1967,14 +2006,22 @@ function bootWorkspaceWindow(): void {
       })
     }
 
-    // Open New Tab / Window with Shell Profile…
+    // Open New Tab / Elevated Tab / Window with Shell Profile…
     for (const profile of state.profiles.filter((p) => !p.hidden)) {
+      const pRole = api.platform !== 'win32' || profile.shellKind === 'wsl' ? 'Root' : 'Admin'
       cmds.push({
         id: `profile-tab:${profile.id}`,
         label: `New ${profile.name} Tab`,
         category: 'Terminal',
         icon: profileIconFor(profile),
-        run: () => void openTerminalTab(currentCwd(), { profileId: profile.id })
+        run: () => void openTerminalTab(currentCwd(), { profileId: profile.id, elevated: false })
+      })
+      cmds.push({
+        id: `profile-admin:${profile.id}`,
+        label: `New ${pRole} ${profile.name} Tab`,
+        category: 'Terminal',
+        icon: 'shield',
+        run: () => openAdminTerminal(currentCwd(), profile.id)
       })
       cmds.push({
         id: `profile-window:${profile.id}`,
@@ -2158,7 +2205,9 @@ function bootWorkspaceWindow(): void {
       signalReady()
 
       const initialWs = await api.workspace.initial()
-      await setWorkspace(initialWs)
+      // Start loading the file tree in parallel with PTY startup so a slow home
+      // folder scan (e.g., OneDrive placeholders or AV) never delays the first prompt.
+      const wsReady = setWorkspace(initialWs)
 
       if (api.sys.diffLeft && api.sys.diffRight) {
         const [leftRead, rightRead] = await Promise.all([
@@ -2190,13 +2239,16 @@ function bootWorkspaceWindow(): void {
 
       if (!handed.length && !api.sys.handoff && (layoutMode === 'workspace' || layoutMode === 'terminal')) {
         if (terms.count === 0) {
-          await terms.open(root, api.sys.initialElevated ? { elevated: true } : undefined)
+          const startElevated = Boolean(api.sys.initialElevated || api.sys.isElevated)
+          await terms.open(root, startElevated ? { elevated: true } : undefined)
         }
       } else if (!handed.length && api.sys.handoff) {
         window.setTimeout(() => {
           if (terms.count === 0) void terms.open(root)
         }, 15_000)
       }
+
+      await wsReady
 
       syncAdminStatus()
       syncWindowTitle()

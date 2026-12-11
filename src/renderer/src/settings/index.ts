@@ -855,9 +855,10 @@ export class SettingsSheet {
   private async openProfileRailMenu(profile: Profile, x: number, y: number): Promise<void> {
     const st = this.state()
     const isDefault = st.effective.general.defaultProfile === profile.id
+    const roleLabel = api.platform !== 'win32' || profile.shellKind === 'wsl' ? 'Root' : 'Administrator'
     const items: MenuItem[] = [
       { id: 'open-tab', label: 'Open New Tab', icon: 'terminal' },
-      { id: 'run-admin', label: 'Run as Administrator', icon: 'shield' },
+      { id: 'run-admin', label: `Run as ${roleLabel}`, icon: 'shield' },
       { id: 'open-window', label: 'Open in New Window', icon: 'windowNew' },
       { separator: true },
       { id: 'set-default', label: 'Set as Default', icon: 'check', checked: isDefault },
@@ -2526,8 +2527,8 @@ export class SettingsSheet {
     this.pageHeader('Files & History', 'File explorer behavior and local command history storage.')
 
     const filesCard = this.card('File Explorer')
-    this.addToggle(filesCard, ['files', 'sync'], 'Sync File Tree with Terminal Folder', {
-      hint: 'Selecting a folder updates the terminal directory, and running cd updates the tree.'
+    this.addToggle(filesCard, ['files', 'sync'], 'Follow Terminal Folder', {
+      hint: 'Automatically reveals the active terminal’s folder in the file tree when you cd.'
     })
     this.addToggle(filesCard, ['files', 'showHidden'], 'Show Hidden Files')
     this.addToggle(filesCard, ['files', 'confirmDelete'], 'Confirm Before Trashing Files')
@@ -4001,7 +4002,7 @@ function buildSearchIndex(): SearchEntry[] {
     { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Always Render Code Blocks Dark', path: ['editor', 'markdownAlwaysDarkCode'], synonyms: ['fenced code'] },
 
     // Files & History
-    { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Sync File Tree with Terminal Folder', path: ['files', 'sync'], synonyms: ['cd', 'cwd', 'explorer'] },
+    { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Follow Terminal Folder', path: ['files', 'sync'], synonyms: ['cd', 'cwd', 'explorer', 'sync'] },
     { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Show Hidden Files', path: ['files', 'showHidden'], synonyms: ['dotfiles'] },
     { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Confirm Before Trashing Files', path: ['files', 'confirmDelete'], synonyms: ['delete'] },
     { pageId: 'files', pageLabel: 'Files & History', section: 'Command History', label: 'Record Commands', path: ['history', 'enabled'], synonyms: ['history', 'memory'] },

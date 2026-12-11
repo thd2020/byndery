@@ -1,6 +1,6 @@
 import type { GitState, IntegrationStatus } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
-import { h } from './bridge'
+import { api, h } from './bridge'
 import { svgIcon } from './icons'
 
 export interface StatusBarActions {
@@ -72,17 +72,30 @@ export class StatusBar {
     this.setPacks([])
   }
 
-  setElevated(activePaneElevated: boolean, processElevated = false): void {
-    const elevated = activePaneElevated || processElevated
-    this.adminBtn.hidden = !elevated
-    if (!elevated) return
-    this.adminBtn.title = processElevated
-      ? 'Running as Administrator'
-      : 'Active terminal pane is running as Administrator'
-    this.adminBtn.setAttribute(
-      'aria-label',
-      processElevated ? 'Administrator window' : 'Active terminal running as Administrator'
-    )
+  setElevated(activePaneElevated: boolean, processElevated = false, activeIsWsl = false): void {
+    const show = activePaneElevated || processElevated
+    this.adminBtn.hidden = !show
+    if (!show) return
+
+    this.adminBtn.classList.toggle('is-standard', !activePaneElevated && processElevated)
+
+    if (activePaneElevated) {
+      const isRoot = api.platform !== 'win32' || activeIsWsl
+      const label = isRoot ? 'Root' : 'Admin'
+      this.adminBtn.replaceChildren(svgIcon('shield', 'sb-ic'), h('span', '', label))
+      const detail = activeIsWsl
+        ? 'Active WSL tab is running as root (click for privilege options)'
+        : api.platform === 'win32'
+          ? 'Active terminal tab is running as Administrator (click for privilege options)'
+          : 'Active terminal tab is running as root (click for privilege options)'
+      this.adminBtn.title = detail
+      this.adminBtn.setAttribute('aria-label', detail)
+    } else {
+      this.adminBtn.replaceChildren(svgIcon('terminal', 'sb-ic'), h('span', '', 'Standard'))
+      const detail = 'Standard-privilege tab inside an Administrator window (click for privilege options)'
+      this.adminBtn.title = detail
+      this.adminBtn.setAttribute('aria-label', detail)
+    }
   }
 
   setGit(git: GitState | null, changeCount = 0): void {

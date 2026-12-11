@@ -33,8 +33,37 @@ bindkey -M emacs '^[[24;6~' __byndery_clear_line 2>/dev/null || true
 bindkey -M viins '^[[24;6~' __byndery_clear_line 2>/dev/null || true
 bindkey -M vicmd '^[[24;6~' __byndery_clear_line 2>/dev/null || true
 
+typeset -gi __byndery_silent_cd_bound=0
+if [[ -n $BYNDERY_CD_FILE ]]; then
+  __byndery_silent_cd() {
+    [[ -r $BYNDERY_CD_FILE ]] || return
+    local dir
+    dir=$(<"$BYNDERY_CD_FILE")
+    dir=${dir%$'\r'}
+    dir=${dir%$'\n'}
+    [[ -n $dir && -d $dir ]] || return
+    builtin cd -- "$dir" 2>/dev/null || return
+    local fn
+    for fn in $precmd_functions; do
+      [[ $fn == __byndery_prompt_start ]] && continue
+      (( $+functions[$fn] )) && "$fn"
+    done
+    zle reset-prompt
+  }
+  zle -N __byndery_silent_cd
+  if bindkey -M emacs '^[[23;6~' __byndery_silent_cd 2>/dev/null; then
+    bindkey -M viins '^[[23;6~' __byndery_silent_cd 2>/dev/null || true
+    bindkey -M vicmd '^[[23;6~' __byndery_silent_cd 2>/dev/null || true
+    __byndery_silent_cd_bound=1
+  fi
+fi
+
 __byndery_prompt_start() {
-  print -n "\e]633;P;ClearLine=1\a\e]133;A\a"
+  if (( __byndery_silent_cd_bound )); then
+    print -n "\e]633;P;ClearLine=1\a\e]633;P;SilentCd=1\a\e]133;A\a"
+  else
+    print -n "\e]633;P;ClearLine=1\a\e]133;A\a"
+  fi
 }
 
 # OSC 633;E carries the command line itself, escaped the way VS Code does:

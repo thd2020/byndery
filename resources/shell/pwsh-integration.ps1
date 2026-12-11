@@ -56,6 +56,7 @@ function Global:__BynderyEscape([string]$text) {
 
 $Global:__BynderyBoundEditMode = $null
 $Global:__BynderyClearLineBound = $false
+$Global:__BynderySilentCdBound = $false
 
 function Global:__BynderyBindKeys {
     if (-not (Get-Module -Name PSReadLine)) { return }
@@ -78,6 +79,36 @@ function Global:__BynderyBindKeys {
             $curOpt = Get-PSReadLineOption -ErrorAction SilentlyContinue
             if ($curOpt -and $curOpt.EditMode -eq 'Vi') {
                 [Microsoft.PowerShell.PSConsoleReadLine]::ViInsertMode()
+            }
+        } catch {}
+    }
+
+    $silentCdBlock = {
+        $f = $env:BYNDERY_CD_FILE
+        if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { return }
+        try {
+            $dir = [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8).Trim()
+            if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+            Set-Location -LiteralPath $dir -ErrorAction Stop
+            $Global:__BynderyRunning = $false
+            try {
+                [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt()
+            } catch {
+                # Older PSReadLine 2.0.0 on Windows PowerShell 5.1 can throw if the prompt
+                # scrolled above the top of the buffer. Emit OSC 7 and redraw safely only
+                # when the input line is empty so a half-typed command is never executed.
+                $loc = $ExecutionContext.SessionState.Path.CurrentLocation
+                if ($loc.Provider.Name -eq 'FileSystem') {
+                    $p = $loc.ProviderPath -replace '\\', '/'
+                    if (-not $p.StartsWith('/')) { $p = "/$p" }
+                    [Console]::Write("$Global:__BynderyEsc]7;file://$env:COMPUTERNAME$p$Global:__BynderyBel")
+                }
+                $curLine = $null
+                $curPos = $null
+                [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$curLine, [ref]$curPos)
+                if (-not $curLine) {
+                    [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+                }
             }
         } catch {}
     }
@@ -106,6 +137,17 @@ function Global:__BynderyBindKeys {
             Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
         }
         $Global:__BynderyClearLineBound = $true
+        if ($env:BYNDERY_CD_FILE) {
+            try {
+                if ($mode -eq 'Vi') {
+                    Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F11' -ViMode Insert -ScriptBlock $silentCdBlock -ErrorAction Stop
+                    Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F11' -ViMode Command -ScriptBlock $silentCdBlock -ErrorAction Stop
+                } else {
+                    Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F11' -ScriptBlock $silentCdBlock -ErrorAction Stop
+                }
+                $Global:__BynderySilentCdBound = $true
+            } catch {}
+        }
     } catch {}
 }
 
@@ -132,13 +174,19 @@ function Global:prompt {
     if ($Global:__BynderyClearLineBound) {
         $out += "$e]633;P;ClearLine=1$b"
     }
+    if ($Global:__BynderySilentCdBound) {
+        $out += "$e]633;P;SilentCd=1$b"
+    }
     $out += "$inner$e]133;B$b"
     $global:LASTEXITCODE = $code
     $out
 }
 
-# Bind Enter and Ctrl+Shift+F12 clear-line handler on initial load.
+# Bind Enter, Ctrl+Shift+F12 clear-line, and Ctrl+Shift+F11 silent-cd handlers on initial load.
 __BynderyBindKeys
 if ($Global:__BynderyClearLineBound) {
     [Console]::Write("$Global:__BynderyEsc]633;P;ClearLine=1$Global:__BynderyBel")
+}
+if ($Global:__BynderySilentCdBound) {
+    [Console]::Write("$Global:__BynderyEsc]633;P;SilentCd=1$Global:__BynderyBel")
 }

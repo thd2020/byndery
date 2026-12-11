@@ -8,6 +8,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::ipc::{Channel, Response};
@@ -27,8 +28,11 @@ pub trait Proc: Send + Sync {
 }
 
 /// The process behind a session; empty until it starts.
+/// Uses `Arc<dyn Proc>` so callers clone the handle and release `inner` before
+/// performing blocking PTY I/O (`write`, `resize`, `kill`), eliminating lock
+/// inversion between ConPTY `ResizePseudoConsole` and `WriteFile`.
 pub struct Slot {
-    inner: Mutex<Option<Box<dyn Proc>>>,
+    inner: Mutex<Option<Arc<dyn Proc>>>,
     pub(crate) size: Mutex<(u16, u16, u16, u16)>,
 }
 
@@ -40,10 +44,18 @@ impl Slot {
         })
     }
 
-    pub fn fill(&self, p: Box<dyn Proc>) {
-        let (c, r, pw, ph) = *self.size.lock().unwrap();
-        p.resize(c, r, pw, ph);
-        *self.inner.lock().unwrap() = Some(p);
+    pub fn proc(&self) -> Option<Arc<dyn Proc>> {
+        self.inner.lock().unwrap().clone()
+    }
+
+    pub fn fill(&self, p: Arc<dyn Proc>, initial_size: Option<(u16, u16, u16, u16)>) {
+        // Publish the proc first so `write()` can deliver early terminal query replies
+        // immediately, and skip a redundant `resize()` when size is unchanged.
+        *self.inner.lock().unwrap() = Some(p.clone());
+        let cur = *self.size.lock().unwrap();
+        if initial_size != Some(cur) {
+            p.resize(cur.0, cur.1, cur.2, cur.3);
+        }
     }
 }
 
@@ -51,6 +63,7 @@ struct Session {
     owner: Option<String>,
     channel: Option<Channel<Response>>,
     slot: Arc<Slot>,
+    cd_file: Option<PathBuf>,
     info: Value,
     pending: Vec<u8>,
     tail: VecDeque<u8>,
@@ -58,6 +71,26 @@ struct Session {
     unacked: usize,
     exit_code: Option<i32>,
     closed: bool,
+}
+
+fn make_cd_file_path(id: u32) -> PathBuf {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    std::env::temp_dir().join(format!("byndery-cd-{}-{}-{}.path", std::process::id(), id, &token[..8]))
+}
+
+fn write_cd_file(path: &std::path::Path, dir: &str) -> Result<(), String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path).map_err(|e| format!("Could not write silent cd path: {e}"))?;
+    file.write_all(dir.as_bytes())
+        .map_err(|e| format!("Could not write silent cd path: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("Could not flush silent cd path: {e}"))
 }
 
 #[derive(Clone)]
@@ -189,7 +222,7 @@ impl Sessions {
         channel: Channel<Response>,
         elevated: bool,
     ) -> Result<Value, String> {
-        let (id, slot, info) = self.add(
+        let (id, slot, mut info) = self.add(
             Some(owner),
             Some(channel),
             info,
@@ -198,22 +231,91 @@ impl Sessions {
             pixel_width,
             pixel_height,
         );
-        let spawn_res = if elevated && !crate::elevated_pty::is_process_elevated() {
+        let mut merged_env: Vec<(String, String)> = extra_env.to_vec();
+        if spec.integrated {
+            let cd_path = make_cd_file_path(id);
+            let env_path = if spec.msys.is_some() {
+                crate::paths::to_msys(&crate::paths::normalize_path(&cd_path))
+            } else {
+                cd_path.to_string_lossy().into_owned()
+            };
+            {
+                let mut st = self.inner.0.lock().unwrap();
+                if let Some(s) = st.map.get_mut(&id) {
+                    s.cd_file = Some(cd_path);
+                }
+            }
+            merged_env.push(("BYNDERY_CD_FILE".into(), env_path));
+        }
+
+        let proc_elevated = crate::elevated_pty::is_process_elevated();
+        let (spawn_res, actual_elevated) = if elevated {
+            // Prepare shell-specific elevation (e.g., inject `-u root` for WSL).
+            let elev_spec = crate::elevated_pty::prepare_elevated_spec(spec);
+            if !proc_elevated {
+                #[cfg(windows)]
+                {
+                    (
+                        crate::elevated_pty::spawn_windows_elevated(
+                            self,
+                            id,
+                            &slot,
+                            &elev_spec,
+                            cwd,
+                            &merged_env,
+                        ),
+                        true,
+                    )
+                }
+                #[cfg(not(windows))]
+                {
+                    let wrapped = crate::elevated_pty::wrap_unix_sudo(&elev_spec, &merged_env);
+                    (spawn(self, id, &slot, &wrapped, cwd, &merged_env), true)
+                }
+            } else {
+                // Process is already elevated — spawn directly (with WSL `-u root` applied).
+                (spawn(self, id, &slot, &elev_spec, cwd, &merged_env), true)
+            }
+        } else if proc_elevated {
+            // Process is running as Administrator / root, but the user asked for a
+            // standard-privilege (unelevated) shell tab: drop privilege when possible,
+            // falling back honestly to elevated only when no standard token exists.
             #[cfg(windows)]
             {
-                crate::elevated_pty::spawn_windows_elevated(self, id, &slot, spec, cwd, extra_env)
+                match crate::elevated_pty::spawn_windows_unelevated(
+                    self,
+                    id,
+                    &slot,
+                    spec,
+                    cwd,
+                    &merged_env,
+                ) {
+                    Ok(()) => (Ok(()), false),
+                    Err(_) => (spawn(self, id, &slot, spec, cwd, &merged_env), true),
+                }
             }
             #[cfg(not(windows))]
             {
-                let wrapped = crate::elevated_pty::wrap_unix_sudo(spec);
-                spawn(self, id, &slot, &wrapped, cwd, extra_env)
+                if let Some(wrapped) = crate::elevated_pty::wrap_unix_deelevate(spec, &merged_env) {
+                    (spawn(self, id, &slot, &wrapped, cwd, &merged_env), false)
+                } else {
+                    (spawn(self, id, &slot, spec, cwd, &merged_env), true)
+                }
             }
         } else {
-            spawn(self, id, &slot, spec, cwd, extra_env)
+            (spawn(self, id, &slot, spec, cwd, &merged_env), false)
         };
+
         if let Err(e) = spawn_res {
             self.kill(id);
             return Err(e);
+        }
+        info["elevated"] = Value::from(actual_elevated);
+        {
+            let mut st = self.inner.0.lock().unwrap();
+            if let Some(s) = st.map.get_mut(&id) {
+                s.info["elevated"] = Value::from(actual_elevated);
+            }
         }
         Ok(info)
     }
@@ -244,6 +346,7 @@ impl Sessions {
                 owner,
                 channel,
                 slot: slot.clone(),
+                cd_file: None,
                 info: info.clone(),
                 pending: Vec::new(),
                 tail: VecDeque::new(),
@@ -340,9 +443,12 @@ impl Sessions {
                 cv.notify_all();
             }
             Some(label) => {
-                st.map.remove(&id);
+                let cd_file = st.map.remove(&id).and_then(|s| s.cd_file);
                 cv.notify_all();
                 drop(st);
+                if let Some(path) = cd_file {
+                    let _ = std::fs::remove_file(path);
+                }
                 let _ = self.app.emit_to(label.as_str(), "term:exit", (id, code));
             }
         }
@@ -360,11 +466,42 @@ impl Sessions {
     }
 
     pub fn write(&self, id: u32, data: &str) {
-        if let Some(slot) = self.slot(id) {
-            if let Some(p) = slot.inner.lock().unwrap().as_ref() {
-                p.write(data.as_bytes());
-            }
+        if let Some(p) = self.slot(id).and_then(|s| s.proc()) {
+            p.write(data.as_bytes());
         }
+    }
+
+    /// Writes `dir` to the session's private `BYNDERY_CD_FILE` and triggers the
+    /// shell's silent `Ctrl+Shift+F11` (`\x1b[23;6~`) handler so the shell changes
+    /// directory in-process without echoing a visible `cd` command or adding history.
+    pub fn silent_cd(&self, id: u32, dir: &str) -> Result<bool, String> {
+        let trimmed = dir.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('\0')
+            || trimmed.contains('\r')
+            || trimmed.contains('\n')
+        {
+            return Ok(false);
+        }
+        let target = {
+            let st = self.inner.0.lock().unwrap();
+            st.map.get(&id).and_then(|s| {
+                if s.closed {
+                    None
+                } else {
+                    s.cd_file.clone().map(|p| (s.slot.clone(), p))
+                }
+            })
+        };
+        let Some((slot, cd_path)) = target else {
+            return Ok(false);
+        };
+        write_cd_file(&cd_path, trimmed)?;
+        if let Some(p) = slot.proc() {
+            p.write(b"\x1b[23;6~");
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) {
@@ -373,7 +510,7 @@ impl Sessions {
         }
         if let Some(slot) = self.slot(id) {
             *slot.size.lock().unwrap() = (cols, rows, pixel_width, pixel_height);
-            if let Some(p) = slot.inner.lock().unwrap().as_ref() {
+            if let Some(p) = slot.proc() {
                 p.resize(cols, rows, pixel_width, pixel_height);
             }
         }
@@ -381,19 +518,23 @@ impl Sessions {
 
     pub fn kill(&self, id: u32) {
         let (lock, cv) = &*self.inner;
-        let slot = {
+        let (slot, cd_file) = {
             let mut st = lock.lock().unwrap();
             if let Some(s) = st.map.get_mut(&id) {
                 s.closed = true;
             }
             let s = st.map.remove(&id);
             cv.notify_all();
-            s.map(|s| s.slot)
-        };
-        if let Some(slot) = slot {
-            if let Some(p) = slot.inner.lock().unwrap().as_ref() {
-                p.kill();
+            match s {
+                Some(s) => (Some(s.slot), s.cd_file),
+                None => (None, None),
             }
+        };
+        if let Some(path) = cd_file {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(p) = slot.and_then(|s| s.proc()) {
+            p.kill();
         }
     }
 
@@ -693,14 +834,9 @@ pub fn spawn(
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let killer = child.clone_killer();
-    slot.fill(Box::new(PtyProc {
-        master: Mutex::new(pair.master),
-        writer: Mutex::new(writer),
-        killer: Mutex::new(killer),
-        #[cfg(windows)]
-        job,
-    }));
 
+    // Start draining ConPTY output BEFORE filling the slot (which may resize),
+    // preventing ConPTY pipe backpressure stalls during startup.
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let out = sessions.clone();
     std::thread::spawn(move || {
@@ -713,6 +849,17 @@ pub fn spawn(
         }
         let _ = done_tx.send(());
     });
+
+    slot.fill(
+        Arc::new(PtyProc {
+            master: Mutex::new(pair.master),
+            writer: Mutex::new(writer),
+            killer: Mutex::new(killer),
+            #[cfg(windows)]
+            job,
+        }),
+        Some((cols, rows, pixel_width, pixel_height)),
+    );
 
     let waiter = sessions.clone();
     let slot = slot.clone();
@@ -766,5 +913,52 @@ mod tests {
         assert_eq!(decode_tail(&small, 6), "world\n");
         assert_eq!(decode_tail(&small, 100), "hello world\n");
         assert_eq!(decode_tail(&small, 0), "");
+    }
+
+    #[test]
+    fn slot_fill_skips_redundant_resize_and_releases_lock_before_io() {
+        use super::{Proc, Slot};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct FakeProc {
+            resizes: AtomicUsize,
+            writes: AtomicUsize,
+        }
+        impl Proc for FakeProc {
+            fn write(&self, _data: &[u8]) {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+            }
+            fn resize(&self, _c: u16, _r: u16, _pw: u16, _ph: u16) {
+                self.resizes.fetch_add(1, Ordering::SeqCst);
+            }
+            fn kill(&self) {}
+        }
+
+        let slot = Slot::new(80, 24, 0, 0);
+        let p = Arc::new(FakeProc {
+            resizes: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+        });
+        slot.fill(p.clone(), Some((80, 24, 0, 0)));
+        assert_eq!(p.resizes.load(Ordering::SeqCst), 0, "matching initial size must not trigger redundant resize");
+        assert!(slot.proc().is_some());
+
+        let slot2 = Slot::new(100, 30, 0, 0);
+        let p2 = Arc::new(FakeProc {
+            resizes: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+        });
+        slot2.fill(p2.clone(), Some((80, 24, 0, 0)));
+        assert_eq!(p2.resizes.load(Ordering::SeqCst), 1, "changed size must trigger resize");
+    }
+
+    #[test]
+    fn cd_file_write_roundtrip() {
+        let p = super::make_cd_file_path(42);
+        super::write_cd_file(&p, r"C:\Users\8114\projects\byndery").unwrap();
+        let got = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(got, r"C:\Users\8114\projects\byndery");
+        let _ = std::fs::remove_file(&p);
     }
 }

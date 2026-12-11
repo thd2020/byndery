@@ -17,37 +17,35 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 38px;
-  flex: 0 0 38px;
-  padding: 0 8px;
+  height: var(--pane-head);
+  flex: 0 0 var(--pane-head);
+  padding: 0 6px;
   min-width: 0;
 }
 
 :root[data-density='compact'] .term-tabbar {
-  height: 32px;
-  flex: 0 0 32px;
-  padding: 0 6px;
+  padding: 0 5px;
 }
 
 .term-tabbar .icon-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
 }
 
 .term-tabbar .icon-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 :root[data-density='compact'] .term-tabbar .icon-btn {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
 }
 
 :root[data-density='compact'] .term-tabbar .icon-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 /* Never hide terminal controls completely: collapse single-tab bar into a compact floating hover strip. */
@@ -145,17 +143,17 @@
 .term-tab {
   position: relative;
   overflow: hidden;
-  height: 30px;
-  padding: 0 6px 0 10px;
-  gap: 7px;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  gap: 6px;
   max-width: 240px;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 :root[data-density='compact'] .term-tab {
-  height: 24px;
-  font-size: 12.5px;
-  padding: 0 4px 0 8px;
+  height: 22px;
+  font-size: 12px;
+  padding: 0 4px 0 7px;
   gap: 5px;
 }
 

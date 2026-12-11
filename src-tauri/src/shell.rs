@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
@@ -67,6 +67,8 @@ pub fn quiet(cmd: &mut Command) -> &mut Command {
 }
 
 /// Runs a probe subprocess with a bounded timeout so slow OS tools never stall detection.
+/// Never blocks on `reader.join()` after timeout so a grandchild that inherited the stdout
+/// pipe (e.g. `wsl.exe` / `WslService`) cannot hang startup indefinitely.
 fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
     let mut child = quiet(cmd)
         .stdin(Stdio::null())
@@ -75,23 +77,28 @@ fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> 
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let bytes = reader.join().unwrap_or_default();
-                return status.success().then_some(bytes);
+                if !status.success() {
+                    return None;
+                }
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(150));
+                return rx.recv_timeout(remaining).ok();
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(15));
@@ -99,7 +106,6 @@ fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> 
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
                 return None;
             }
         }
@@ -133,6 +139,12 @@ pub fn on_path(exe: &str) -> Option<String> {
         }
         #[cfg(windows)]
         {
+            // Skip UNC / network share PATH entries during startup shell detection so a
+            // disconnected SMB share never triggers a 21s Windows timeout per probe.
+            let dir_s = dir.to_string_lossy();
+            if dir_s.starts_with(r"\\") || dir_s.starts_with("//") {
+                continue;
+            }
             for ext in &exts {
                 let candidate = if ext.is_empty() {
                     dir.join(trimmed)
@@ -568,24 +580,42 @@ pub fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Cached detection state paired with a generation counter so `forget_detected()`
-/// is race-free even when slow probes run outside the lock.
-static DETECTED: OnceLock<Mutex<(u64, Option<Vec<Detected>>)>> = OnceLock::new();
+/// Cached detection state paired with a generation counter and in-flight flag
+/// so concurrent boot callers (`warm_cache`, `settings_get`, `term_create`)
+/// share one probe instead of spawning duplicate `wsl.exe` / PATH walks.
+struct DetectCache {
+    gen: u64,
+    value: Option<Vec<Detected>>,
+    probing: bool,
+}
 
-fn cache_cell() -> &'static Mutex<(u64, Option<Vec<Detected>>)> {
-    DETECTED.get_or_init(|| Mutex::new((0, None)))
+static DETECTED: OnceLock<(Mutex<DetectCache>, Condvar)> = OnceLock::new();
+
+fn cache_cell() -> &'static (Mutex<DetectCache>, Condvar) {
+    DETECTED.get_or_init(|| {
+        (
+            Mutex::new(DetectCache {
+                gen: 0,
+                value: None,
+                probing: false,
+            }),
+            Condvar::new(),
+        )
+    })
 }
 
 /// Forgets the shells found so far, e.g. after installing or uninstalling a pack.
 pub fn forget_detected() {
-    let mut guard = cache_cell().lock().unwrap();
-    guard.0 = guard.0.wrapping_add(1);
-    guard.1 = None;
+    let (lock, cv) = cache_cell();
+    let mut guard = lock.lock().unwrap();
+    guard.gen = guard.gen.wrapping_add(1);
+    guard.value = None;
+    cv.notify_all();
 }
 
 /// Returns cached detected shells without running any OS probes.
 pub fn detect_cached() -> Option<Vec<Detected>> {
-    cache_cell().lock().unwrap().1.clone()
+    cache_cell().0.lock().unwrap().value.clone()
 }
 
 /// Pre-warms shell detection on a detached background thread so initial window creation never blocks.
@@ -598,22 +628,46 @@ pub fn warm_cache(dirs: Dirs) {
     });
 }
 
-/// Shells on this computer, best first. Never holds the global cache lock during subprocess probes.
+/// Shells on this computer, best first. Coalesces concurrent probes and never
+/// holds the global cache lock during subprocess probes.
 pub fn detect(dirs: &Dirs) -> Vec<Detected> {
+    let (lock, cv) = cache_cell();
     let gen = {
-        let guard = cache_cell().lock().unwrap();
-        if let Some(d) = guard.1.as_ref() {
-            return d.clone();
+        let mut guard = lock.lock().unwrap();
+        loop {
+            if let Some(d) = guard.value.as_ref() {
+                return d.clone();
+            }
+            if guard.probing {
+                guard = cv.wait(guard).unwrap();
+                continue;
+            }
+            guard.probing = true;
+            break guard.gen;
         }
-        guard.0
     };
+
+    struct ProbeGuard;
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            let (lock, cv) = cache_cell();
+            let mut guard = lock.lock().unwrap();
+            if guard.probing {
+                guard.probing = false;
+                cv.notify_all();
+            }
+        }
+    }
+    let _probe_guard = ProbeGuard;
 
     let out = probe_shells(dirs);
 
-    let mut guard = cache_cell().lock().unwrap();
-    if guard.0 == gen {
-        guard.1 = Some(out.clone());
+    let mut guard = lock.lock().unwrap();
+    if guard.gen == gen {
+        guard.value = Some(out.clone());
     }
+    guard.probing = false;
+    cv.notify_all();
     out
 }
 
@@ -623,7 +677,7 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
         if let Some(pwsh) = on_path("pwsh.exe") {
             out.push(Detected {
                 id: "pwsh".into(),
-                name: "PowerShell".into(),
+                name: "PowerShell 7".into(),
                 icon: default_icon_for_kind("pwsh").into(),
                 accent: default_accent_for_kind("pwsh", "pwsh").into(),
                 shell_kind: "pwsh".into(),
@@ -663,7 +717,7 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
             .join("powershell.exe");
         out.push(Detected {
             id: "powershell".into(),
-            name: "Windows PowerShell".into(),
+            name: "Windows PowerShell 5.1".into(),
             icon: default_icon_for_kind("powershell").into(),
             accent: default_accent_for_kind("powershell", "powershell").into(),
             shell_kind: "powershell".into(),
@@ -783,7 +837,7 @@ fn probe_shells(dirs: &Dirs) -> Vec<Detected> {
                 },
             };
             let display_name = match base.as_str() {
-                "pwsh" => "PowerShell".into(),
+                "pwsh" => "PowerShell 7".into(),
                 "nu" => "Nushell".into(),
                 _ => base.clone(),
             };

@@ -57,8 +57,8 @@ export class FileTree {
   readonly dropOnTerminal = new Emitter<{ path: string; x: number; y: number }>()
   readonly dropOnEditor = new Emitter<string>()
   readonly openInIde = new Emitter<{ path: string; ideId: string }>()
-  /** A folder row was clicked or opened with Enter. */
-  readonly folderClicked = new Emitter<string>()
+  /** User explicitly asked to switch the active terminal to this folder. */
+  readonly cdToFolder = new Emitter<string>()
   /** Show this folder as the tree's root. */
   readonly enter = new Emitter<string>()
   /** Open a terminal in this folder. */
@@ -241,7 +241,20 @@ export class FileTree {
     const tw = h('span', 'twisty')
     tw.append(svgIcon('chevronRight', 'twisty-ic'))
     const icSlot = h('span', 'row-ic')
-    el.append(tw, icSlot, h('span', 'name'), h('span', 'dot'), h('span', 'badge'))
+    const cdBtn = h('button', 'row-cd-btn')
+    cdBtn.type = 'button'
+    cdBtn.tabIndex = -1
+    cdBtn.title = 'Go to folder in terminal'
+    cdBtn.setAttribute('aria-label', 'Go to folder in terminal')
+    cdBtn.append(svgIcon('terminal', 'ic'))
+    cdBtn.addEventListener('pointerdown', (e) => e.stopPropagation())
+    cdBtn.addEventListener('dblclick', (e) => e.stopPropagation())
+    cdBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const r = this.rows[Number(el.dataset.i)]
+      if (r?.entry.dir) this.cdToFolder.emit(r.entry.path)
+    })
+    el.append(tw, icSlot, h('span', 'name'), cdBtn, h('span', 'dot'), h('span', 'badge'))
 
     el.addEventListener('click', (e) => {
       if (this.suppressNextClick) {
@@ -276,7 +289,7 @@ export class FileTree {
    */
   private onPointerDown(el: HTMLDivElement, e: PointerEvent): void {
     if (e.button !== 0 || this.renaming) return
-    if ((e.target as HTMLElement).closest('input')) return
+    if ((e.target as HTMLElement).closest('input, button')) return
     const r = this.rows[Number(el.dataset.i)]
     if (!r) return
     const entry = r.entry
@@ -475,6 +488,7 @@ export class FileTree {
     const tw = el.querySelector<HTMLElement>('.twisty')
     const icSlot = el.querySelector<HTMLElement>('.row-ic')
     const name = el.querySelector<HTMLElement>('.name')
+    const cdBtn = el.querySelector<HTMLButtonElement>('.row-cd-btn')
     const dot = el.querySelector<HTMLElement>('.dot')
     const badge = el.querySelector<HTMLElement>('.badge')
     if (tw) tw.style.visibility = entry.dir ? 'visible' : 'hidden'
@@ -487,6 +501,7 @@ export class FileTree {
     }
 
     if (name) name.textContent = entry.name
+    if (cdBtn) cdBtn.hidden = !entry.dir || isRenaming || isCwd
     if (dot) dot.style.display = roll ? '' : 'none'
     if (badge) badge.textContent = code && !entry.dir ? code : ''
     el.title = entry.symlink ? `${toOsPath(entry.path)} (link)` : ''
@@ -512,7 +527,6 @@ export class FileTree {
       // The second click of a double click goes into the folder instead.
       if (e.detail > 1) return
       void this.toggle(r.entry.path)
-      this.folderClicked.emit(r.entry.path)
     } else if (e.detail === 1) {
       // Double-click pins via the `dblclick` listener; avoid triple-emitting `open`.
       this.open.emit({ path: r.entry.path, pin: false })
@@ -754,7 +768,6 @@ export class FileTree {
       case 'Enter':
         if (r?.entry.dir) {
           void this.toggle(r.entry.path)
-          this.folderClicked.emit(r.entry.path)
         } else if (r) {
           this.open.emit({ path: r.entry.path, pin: true })
         }
@@ -828,7 +841,10 @@ export class FileTree {
       ...(!entry && !samePath(dirname(this.root), this.root)
         ? [{ id: 'up', label: 'Go to Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
-      { id: 'terminal', label: 'Open Terminal Here', icon: 'terminal' },
+      ...(!this.cwd || !samePath(dir, this.cwd)
+        ? [{ id: 'cd-here', label: 'Go to Folder in Terminal', icon: 'terminal' }]
+        : []),
+      { id: 'terminal', label: 'Open New Terminal Here', icon: 'terminal' },
       { id: 'agent:claude', label: 'Run Claude Code Here', icon: 'sparkle' },
       { id: 'agent:codex', label: 'Run Codex Here', icon: 'sparkle' },
       { separator: true },
@@ -865,6 +881,9 @@ export class FileTree {
         break
       case 'up':
         this.enter.emit(dirname(this.root))
+        break
+      case 'cd-here':
+        this.cdToFolder.emit(dir)
         break
       case 'terminal':
         this.terminalHere.emit(dir)

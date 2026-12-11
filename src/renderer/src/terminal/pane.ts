@@ -382,9 +382,12 @@ export class TerminalPane {
   private progressClearTimer = 0
   private bellFlashTimer = 0
   private pendingAckBytes = 0
+  private pendingInput: string[] = []
+  private lastSentSize: { cols: number; rows: number; pw: number; ph: number } | null = null
 
   private inAltScreen = false
   private hasClearLineBinding = false
+  private hasSilentCdBinding = false
   private lastReportedFocus: boolean | null = null
   private marks: Mark[] = []
   private jumpLine: number | null = null
@@ -411,7 +414,7 @@ export class TerminalPane {
     this.profileId = profileId
     this.cwd = startCwd
     this.requestedElevated = elevated
-    this.elevated = elevated || Boolean((api.sys as { isElevated?: boolean }).isElevated)
+    this.elevated = elevated
 
     retainModHeld()
 
@@ -605,7 +608,35 @@ export class TerminalPane {
     this.safeFit()
     const cols = Math.max(2, this.xterm.cols || 80)
     const rows = Math.max(1, this.xterm.rows || 24)
+    this.lastSentSize = { cols, rows, pw: 0, ph: 0 }
     const onData = (bytes: Uint8Array): void => this.handlePtyBytes(bytes)
+
+    // Attach xterm.onData / onBinary BEFORE spawning the PTY so early terminal
+    // protocol responses (e.g., Windows ConPTY `PSEUDOCONSOLE_INHERIT_CURSOR`
+    // `\x1b[6n` -> `\x1b[1;1R` or DA1 replies) are never dropped while `term_create`
+    // or `term_attach` is still resolving.
+    const enqueueOrWrite = (d: string): void => {
+      if (this.disposed || this.status === 'exited') return
+      if (this.info) {
+        api.term.write(this.info.id, d)
+      } else if (this.pendingInput.length < 128) {
+        this.pendingInput.push(d)
+      }
+    }
+    this.disposables.push(
+      this.xterm.onData((d) => {
+        if (this.disposed || this.status === 'exited') return
+        if (this.jumpLine != null) this.clearJump()
+        if (this.status === 'attention') this.setStatus('busy')
+        if (this.profile()?.scrollOnInput && this.xterm.buffer.active.type === 'normal') {
+          this.xterm.scrollToBottom()
+        }
+        enqueueOrWrite(d)
+      }),
+      this.xterm.onBinary((d) => {
+        enqueueOrWrite(d)
+      })
+    )
 
     const started: Promise<TermInfo | null> =
       attachId == null
@@ -615,10 +646,12 @@ export class TerminalPane {
     this.ready = started
       .then((info) => {
         if (this.disposed) {
+          this.pendingInput.length = 0
           if (info) api.term.kill(info.id)
           return null
         }
         if (!info) {
+          this.pendingInput.length = 0
           this.xterm.write('\x1b[2m[the console closed before it could be shown]\x1b[0m\r\n')
           this.setStatus('exited')
           this.showDeadBar('Console closed before it could be shown')
@@ -626,6 +659,12 @@ export class TerminalPane {
           return null
         }
         this.info = info
+        if (this.pendingInput.length > 0) {
+          const queued = this.pendingInput.splice(0)
+          for (const chunk of queued) {
+            api.term.write(info.id, chunk)
+          }
+        }
         const resolvedInfoProfile = info.profile?.trim()
         if (resolvedInfoProfile && resolvedInfoProfile !== this.profileId) {
           this.profileId = resolvedInfoProfile
@@ -642,27 +681,13 @@ export class TerminalPane {
           api.term.ack(info.id, this.pendingAckBytes)
           this.pendingAckBytes = 0
         }
-        this.disposables.push(
-          this.xterm.onData((d) => {
-            if (this.status === 'exited') return
-            if (this.jumpLine != null) this.clearJump()
-            if (this.status === 'attention') this.setStatus('busy')
-            if (this.profile()?.scrollOnInput && this.xterm.buffer.active.type === 'normal') {
-              this.xterm.scrollToBottom()
-            }
-            api.term.write(info.id, d)
-          }),
-          this.xterm.onBinary((d) => {
-            if (this.status === 'exited') return
-            api.term.write(info.id, d)
-          })
-        )
         this.scheduleFit()
         this.host.onReady(this, info)
         this.host.onTitleChange(this)
         return info
       })
       .catch((err) => {
+        this.pendingInput.length = 0
         if (!this.disposed) {
           const msg = err instanceof Error ? err.message : String(err)
           this.host.onStartFailed(this, msg, this.requestedElevated)
@@ -682,6 +707,10 @@ export class TerminalPane {
 
   get isInAltScreen(): boolean {
     return this.inAltScreen
+  }
+
+  get supportsSilentCd(): boolean {
+    return this.hasSilentCdBinding
   }
 
   isTabCurrentlyActive(): boolean {
@@ -1117,7 +1146,7 @@ export class TerminalPane {
     this.splitHeadTitleEl.textContent = titleText
 
     const nativeCwd = api.platform === 'win32' ? this.cwd.replace(/\//g, '\\') : this.cwd
-    const roleLabel = api.platform === 'win32' ? 'Administrator' : 'Root'
+    const roleLabel = api.platform !== 'win32' || p?.shellKind === 'wsl' ? 'Root' : 'Administrator'
     this.splitHeaderEl.title = this.elevated
       ? `${roleLabel} — ${profileName}\n${nativeCwd}`
       : `${profileName}\n${nativeCwd}`
@@ -1211,7 +1240,22 @@ export class TerminalPane {
         const screen = this.xtermWrapEl.querySelector<HTMLElement>('.xterm-screen')
         const pw = Math.max(0, Math.round(screen?.clientWidth || this.xtermWrapEl.clientWidth))
         const ph = Math.max(0, Math.round(screen?.clientHeight || this.xtermWrapEl.clientHeight))
-        api.term.resize(this.info.id, this.xterm.cols, this.xterm.rows, pw, ph)
+        const prev = this.lastSentSize
+        if (
+          !prev ||
+          prev.cols !== this.xterm.cols ||
+          prev.rows !== this.xterm.rows ||
+          (prev.pw !== pw && pw > 0) ||
+          (prev.ph !== ph && ph > 0)
+        ) {
+          // On Windows ConPTY, pixel dimensions are unused; avoid a redundant ResizePseudoConsole
+          // right after spawn when cols & rows did not change.
+          const sameCells = prev && prev.cols === this.xterm.cols && prev.rows === this.xterm.rows
+          if (!(api.platform === 'win32' && sameCells)) {
+            this.lastSentSize = { cols: this.xterm.cols, rows: this.xterm.rows, pw, ph }
+            api.term.resize(this.info.id, this.xterm.cols, this.xterm.rows, pw, ph)
+          }
+        }
       }
     }, 40)
   }
@@ -1612,6 +1656,7 @@ export class TerminalPane {
           this.run.promptEnd?.dispose()
           this.run = { promptEnd: x.registerMarker(0), promptEndX: b.cursorX }
         } else if (kind === 'C') {
+          this.hasSilentCdBinding = false
           this.setStatus('busy')
           this.armIdleAttentionTimer()
           const b = x.buffer.active
@@ -1661,7 +1706,7 @@ export class TerminalPane {
       })
     )
 
-    // OSC 633: VS Code shell integration command line (E;) & properties (P;ClearLine=1).
+    // OSC 633: VS Code shell integration command line (E;) & properties (P;ClearLine=1, P;SilentCd=1).
     this.disposables.push(
       x.parser.registerOscHandler(633, (data) => {
         if (data.startsWith('E;')) {
@@ -1670,6 +1715,8 @@ export class TerminalPane {
           const prop = data.slice(2)
           if (prop === 'ClearLine=1') this.hasClearLineBinding = true
           else if (prop === 'ClearLine=0') this.hasClearLineBinding = false
+          else if (prop === 'SilentCd=1') this.hasSilentCdBinding = true
+          else if (prop === 'SilentCd=0') this.hasSilentCdBinding = false
         }
         return true
       })
@@ -2223,7 +2270,9 @@ export class TerminalPane {
     const canSplitV = this.host.canSplit('vertical')
     const canZoom = this.host.canZoom()
     const zoomed = this.host.isZoomed()
-    const adminLabel = api.platform === 'win32' ? 'Admin' : 'Root'
+    const profile = this.profile()
+    const profileName = this.info?.profileName ?? profile?.name ?? 'Terminal'
+    const adminLabel = api.platform !== 'win32' || profile?.shellKind === 'wsl' ? 'Root' : 'Admin'
 
     const items: MenuItem[] = [
       { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', icon: 'copy', enabled: hasSel },
@@ -2239,8 +2288,8 @@ export class TerminalPane {
       { id: 'split-v', label: 'Split Down', icon: 'splitV', enabled: canSplitV },
       { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', icon: 'zoom', enabled: canZoom },
       { separator: true },
-      { id: 'new', label: 'New Tab', accel: 'CmdOrCtrl+T', icon: 'plus' },
-      { id: 'new-admin', label: `New ${adminLabel} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
+      { id: 'new', label: `New ${profileName} Tab`, accel: 'CmdOrCtrl+T', icon: 'plus' },
+      { id: 'new-admin', label: `New ${adminLabel} ${profileName} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
       ...(isExited ? [{ id: 'restart', label: 'Restart Terminal', icon: 'rotateCcw' }] : []),
       { id: 'close', label: canZoom ? 'Close Pane' : 'Close Tab', accel: 'CmdOrCtrl+W', icon: 'close', danger: true }
     ]
@@ -2298,6 +2347,7 @@ export class TerminalPane {
     this.run.promptEnd?.dispose()
     this.run = {}
     this.osc99Pending.clear()
+    this.pendingInput.length = 0
 
     for (const d of this.disposables) d.dispose()
     this.disposables = []

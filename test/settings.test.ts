@@ -26,6 +26,7 @@ test('the user layer merges over the defaults, nested objects deep-merge, arrays
   assert.equal(s.profileDefaults.fontFamily, 'MesloLGS NF')
   assert.equal(s.profileDefaults.trimTrailingNewlineOnPaste, true)
   assert.equal(DEFAULT_SETTINGS.profileDefaults.fontSize, 13, 'defaults are not mutated')
+  assert.equal(DEFAULT_SETTINGS.general.restoreSession, false)
   assert.equal(DEFAULT_SETTINGS.integrations.explorerMenu, true)
   assert.equal(DEFAULT_SETTINGS.integrations.explorerFileMenu, true)
 })

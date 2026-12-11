@@ -8,7 +8,7 @@
     "handoffWindowing": "newWindow",
     "defaultLayout": "workspace",
     "confirmClose": true,
-    "restoreSession": true,
+    "restoreSession": false,
     "singleTabBarHide": false
   },
   "window": {

@@ -35,7 +35,7 @@ const SKIP_DIRS: [&str; 11] = [
     "target",
     ".next",
 ];
-const WATCH_IGNORED_DIRS: [&str; 7] = [
+const WATCH_IGNORED_DIRS: [&str; 9] = [
     "node_modules",
     "target",
     "dist",
@@ -43,6 +43,8 @@ const WATCH_IGNORED_DIRS: [&str; 7] = [
     ".next",
     "__pycache__",
     ".venv",
+    "AppData",
+    ".cache",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -64,6 +64,8 @@ function createTauriBridge(): Bridge {
     void listen<T>(event, cb)
   }
 
+  let handoffListenReady: Promise<void> = Promise.resolve()
+
   // Links open in the user's browser or mail client, never inside the app.
   window.open = ((url?: string | URL) => {
     const u = String(url ?? '')
@@ -141,6 +143,7 @@ function createTauriBridge(): Bridge {
         })
       },
       write: (id, data) => void invoke('term_write', { id, data }),
+      silentCd: (id, dir) => invoke('term_silent_cd', { id, dir }),
       ack: (id, n) => void invoke('term_ack', { id, n }),
       resize: (id, cols, rows, pixelWidth, pixelHeight) =>
         void invoke('term_resize', { id, cols, rows, pixelWidth: pixelWidth ?? 0, pixelHeight: pixelHeight ?? 0 }),
@@ -151,8 +154,18 @@ function createTauriBridge(): Bridge {
         ch.onmessage = (chunk) => onData(toUint8(chunk))
         return invoke('term_attach', { id, cols, rows, onData: ch })
       },
-      handoffs: () => invoke('term_handoffs'),
-      onHandoff: (cb) => on<number>('term:handoff', cb)
+      handoffs: async () => {
+        await handoffListenReady
+        return invoke('term_handoffs')
+      },
+      onHandoff: (cb) => {
+        handoffListenReady = me
+          .listen<number>('term:handoff', (e) => cb(e.payload))
+          .then(
+            () => undefined,
+            () => undefined
+          )
+      }
     },
     fs: {
       list: (dir) => invoke('fs_list', { dir }),

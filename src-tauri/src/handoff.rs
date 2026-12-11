@@ -301,7 +301,7 @@ pub mod server {
             let cols = if header.cols > 1 { header.cols } else { 120 };
             let rows = if header.rows > 0 { header.rows } else { 30 };
             let (id, slot, _) = sessions.add(None, None, info, cols, rows, 0, 0);
-            slot.fill(Box::new(Handed { tx: tx.clone() }));
+            slot.fill(std::sync::Arc::new(Handed { tx: tx.clone() }), Some((cols, rows, 0, 0)));
             on_console(id, header);
             Some(id)
         };

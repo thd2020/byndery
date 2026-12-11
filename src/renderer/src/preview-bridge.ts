@@ -255,6 +255,12 @@ export function createBrowserPreviewBridge(): Bridge {
         if (data === '\r') fn(enc.encode('\r\n\x1b[38;5;79m➜\x1b[0m \x1b[1;38;5;110mbyndery\x1b[0m $ '))
         else fn(enc.encode(data))
       },
+      silentCd: async (id, dir) => {
+        const fn = termStreams.get(id)
+        if (!fn) return false
+        fn(enc.encode(`\x1b]7;file://localhost${dir}\x07`))
+        return true
+      },
       ack: () => {},
       resize: () => {},
       kill: (id) => {
