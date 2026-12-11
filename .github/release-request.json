@@ -1,4 +1,4 @@
 {
   "tag": "v0.1.2",
-  "reason": "Add hover silent cd and one-way Follow Terminal Folder, start in ~ by default, fix first-launch terminal stalls, clamp window bounds to work area with a slimmer 34px titlebar, support standard-privilege tabs inside Admin windows, inject WSL -u root and shell-neutral elevation menus, and clearly distinguish PowerShell 7 vs Windows PowerShell 5.1."
+  "reason": "Capitalize Byndery branding across app metadata, window titles, macOS bundle, Linux desktop entry, Windows installer and Explorer menus, Claude IDE bridge, color schemes, CLI copy, and overhauled README."
 }
