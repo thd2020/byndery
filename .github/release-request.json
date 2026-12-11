@@ -1,4 +1,4 @@
 {
   "tag": "v0.1.2",
-  "reason": "Remove duplicate titlebar and status bar controls and fix Windows 10 Acrylic font-size jump and window border growth."
+  "reason": "Add hover silent cd and one-way Follow Terminal Folder, start in ~ by default, fix first-launch terminal stalls, clamp window bounds to work area with a slimmer 34px titlebar, support standard-privilege tabs inside Admin windows, inject WSL -u root and shell-neutral elevation menus, and clearly distinguish PowerShell 7 vs Windows PowerShell 5.1."
 }
