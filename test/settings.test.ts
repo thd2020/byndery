@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  BACKGROUND_GRADIENTS,
   DEFAULT_SETTINGS,
+  GLASS_PRESETS,
   deletePath,
   merge,
   migrate,
@@ -23,12 +25,18 @@ test('the user layer merges over the defaults, nested objects deep-merge, arrays
   assert.deepEqual(s.profileDefaults.fallbackFonts, ['JetBrains Mono'])
   assert.equal(s.profileDefaults.background.blur, 8)
   assert.equal(s.profileDefaults.background.stretch, 'cover')
+  assert.equal(s.profileDefaults.background.mode, 'none')
   assert.equal(s.profileDefaults.fontFamily, 'MesloLGS NF')
   assert.equal(s.profileDefaults.trimTrailingNewlineOnPaste, true)
   assert.equal(DEFAULT_SETTINGS.profileDefaults.fontSize, 13, 'defaults are not mutated')
   assert.equal(DEFAULT_SETTINGS.general.restoreSession, false)
   assert.equal(DEFAULT_SETTINGS.integrations.explorerMenu, true)
   assert.equal(DEFAULT_SETTINGS.integrations.explorerFileMenu, true)
+  assert.equal(DEFAULT_SETTINGS.window.glassSheen, true)
+  assert.equal(DEFAULT_SETTINGS.editor.lintEnabled, true)
+  assert.equal(DEFAULT_SETTINGS.editor.lspEnabled, true)
+  assert.equal(DEFAULT_SETTINGS.git.confirmDiscard, true)
+  assert.equal(DEFAULT_SETTINGS.git.showGutterIndicators, true)
 })
 
 test('a reset removes the value and the objects it leaves empty', () => {
@@ -76,15 +84,48 @@ test('legacy shell-blending commands, companion layout, and old settings keys mi
   const migrated = migrate({
     commands: { order: ['linux', 'powershell', 'cmd'], overrides: { dir: 'cmd' } },
     memory: false,
-    integration: { explorerMenu: false },
+    integration: { explorerMenu: false, toolsOnPath: false },
+    integrations: { explorerMenu: true },
     general: { defaultLayout: 'companion', theme: 'dark' },
-    editor: { markdownPreview: false }
+    window: { padding: 14, opacity: 0.9 },
+    profileDefaults: { background: { image: '/wallpapers/hero.png', opacity: 0.2 } },
+    profiles: {
+      zsh: { background: { image: '/wallpapers/zsh.jpg' } }
+    },
+    editor: { markdownPreview: false, markdownAutoToc: true },
+    packs: { customRegistries: ['https://example.com'] }
   })
   assert.equal('commands' in migrated, false)
   assert.deepEqual(migrated.history, { enabled: false })
-  assert.deepEqual(migrated.integrations, { explorerMenu: false })
+  assert.deepEqual(migrated.integrations, { explorerMenu: true, toolsOnPath: false })
   assert.deepEqual(migrated.general, { defaultLayout: 'workspace', theme: 'dark' })
+  assert.deepEqual(migrated.window, { opacity: 0.9 })
+  assert.deepEqual(migrated.profileDefaults, {
+    padding: 14,
+    background: { image: '/wallpapers/hero.png', opacity: 0.2, mode: 'image' }
+  })
+  assert.deepEqual(migrated.profiles, {
+    zsh: { background: { image: '/wallpapers/zsh.jpg', mode: 'image' } }
+  })
   assert.deepEqual(migrated.editor, { defaultMarkdownView: 'source' })
+  assert.deepEqual(migrated.packs, {})
+  assert.deepEqual(pruneUserDefaults(migrated).packs, undefined)
+})
+
+test('glass presets and background gradients have distinct IDs and valid ranges', () => {
+  assert.ok(GLASS_PRESETS.length >= 4)
+  assert.equal(new Set(GLASS_PRESETS.map((p) => p.id)).size, GLASS_PRESETS.length)
+  for (const p of GLASS_PRESETS) {
+    assert.ok(p.opacity >= 0.5 && p.opacity <= 1)
+  }
+
+  assert.ok(BACKGROUND_GRADIENTS.length >= 8)
+  assert.equal(new Set(BACKGROUND_GRADIENTS.map((g) => g.id)).size, BACKGROUND_GRADIENTS.length)
+  for (const g of BACKGROUND_GRADIENTS) {
+    assert.match(g.from, /^#[0-9a-f]{6}$/i)
+    assert.match(g.to, /^#[0-9a-f]{6}$/i)
+    assert.ok(g.angle >= 0 && g.angle <= 360)
+  }
 })
 
 test('settings.json strips comments and trailing commas including before comments', () => {

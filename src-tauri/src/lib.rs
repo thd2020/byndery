@@ -11,7 +11,9 @@ mod fonts;
 mod git;
 mod handoff;
 mod history;
+mod inspect;
 mod integrate;
+mod lsp;
 mod mcp_server;
 mod packs;
 mod paths;
@@ -66,6 +68,8 @@ struct App {
     history: Arc<history::History>,
     updater: updater::Updater,
     packs: Arc<packs::PackManager>,
+    lsp: Arc<lsp::LspManager>,
+    probed_files: Mutex<std::collections::VecDeque<std::path::PathBuf>>,
     hub: Arc<IntegrationHub>,
     servers: Mutex<Servers>,
     server_sync_lock: Arc<tokio::sync::Mutex<()>>,
@@ -203,6 +207,44 @@ fn os_prefers_dark() -> bool {
         {
             if let Ok(light) = key.get_value::<u32, _>("AppsUseLightTheme") {
                 return light == 0;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+        {
+            return out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .eq_ignore_ascii_case("dark");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(theme) = std::env::var("GTK_THEME") {
+            let lower = theme.to_ascii_lowercase();
+            if lower.contains("dark") {
+                return true;
+            }
+            if lower.contains("light") {
+                return false;
+            }
+        }
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            if out.status.success() {
+                let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                if txt.contains("prefer-dark") {
+                    return true;
+                }
+                if txt.contains("prefer-light") || txt.contains("default") {
+                    return false;
+                }
             }
         }
     }
@@ -375,8 +417,20 @@ fn effective_material_for_build(material: &str, win_build: Option<u32>) -> &'sta
 fn is_window_translucent_for_build(s: &Value, win_build: Option<u32>) -> bool {
     let material = s["window"]["material"].as_str().unwrap_or("solid");
     let eff = effective_material_for_build(material, win_build);
-    let opacity = s["window"]["opacity"].as_f64().unwrap_or(1.0);
-    eff != "solid" || opacity < 0.99
+    #[cfg(windows)]
+    {
+        eff != "solid"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let opacity = s["window"]["opacity"].as_f64().unwrap_or(1.0);
+        eff != "solid" || opacity < 0.99
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (s, eff);
+        false
+    }
 }
 
 fn is_window_translucent(s: &Value) -> bool {
@@ -723,7 +777,7 @@ fn apply_windows_backdrop_inner(
     window: &WebviewWindow,
     eff_mat: &str,
     dark: bool,
-    eff_opacity: f64,
+    _eff_opacity: f64,
     set_shadow_to: Option<bool>,
 ) {
     use windows_sys::Win32::Foundation::RECT;
@@ -837,10 +891,12 @@ fn apply_windows_backdrop_inner(
                 "mica" | "tabbed" => Effect::Mica,
                 _ => Effect::Acrylic,
             };
+            // Minimal tint alpha (24/255) lets the renderer's unified --win-opacity
+            // drive the visible frost monotonically without double-alpha stacking.
             let tint = if dark {
-                tauri::window::Color(20, 19, 18, 185)
+                tauri::window::Color(18, 18, 20, 24)
             } else {
-                tauri::window::Color(250, 248, 245, 210)
+                tauri::window::Color(248, 246, 242, 24)
             };
             let mut builder = EffectsBuilder::new()
                 .effect(eff)
@@ -854,36 +910,14 @@ fn apply_windows_backdrop_inner(
         let _ = window.set_effects(None);
         if let Some(h) = hwnd {
             set_backdrop(h, 1); // DWMSBT_NONE
-            if eff_opacity >= 0.99 {
-                extend_margins(h, 0);
-            } else {
-                extend_margins(h, -1);
-            }
+            extend_margins(h, 0);
         }
-        if eff_opacity >= 0.99 {
-            let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
-        } else {
-            let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-        }
+        let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
     }
 }
 
 /// Applies platform window backdrop material and opacity cleanly without ever using
 /// `SetLayeredWindowAttributes` window-wide alpha (which would make text/menus transparent).
-///
-/// Windows behavior:
-/// - Always synchronizes `DWMWA_USE_IMMERSIVE_DARK_MODE`.
-/// - **Windows 11 (`build >= 22523`)**: extends DWM frame (`MARGINS{-1,-1,-1,-1}`) and sets
-///   `DWMWA_SYSTEMBACKDROP_TYPE` directly (`mica=2`, `acrylic=3`, `tabbed=4`) with a
-///   transparent WebView2 background; when `material == "solid"` and `opacity >= 0.99`,
-///   resets `DWMWA_SYSTEMBACKDROP_TYPE = 1`, clears effects, resets `MARGINS{0,0,0,0}`, and
-///   restores an opaque theme-matched background color.
-/// - **Windows 11 21H2 (`22000..22523`)**: applies `Effect::Mica` / theme-tinted `Effect::Acrylic`
-///   with `MARGINS{-1,-1,-1,-1}`.
-/// - **Windows 10 (`build < 22000`)**: `mica` and `tabbed` are unsupported by DWM and fall
-///   back cleanly to `solid`; `acrylic` disables `MARKER_UNDECORATED_SHADOW` (preserving exact
-///   client screen bounds) and applies theme-matched `Effect::Acrylic` with `MARGINS{-1,-1,-1,-1}`
-///   so neither a 7px frosted border halo nor a 1px bright top bar appears.
 fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
     // Keep the native decorated Settings OS window solid & opaque so its OS frame never glitches.
     let is_settings = window.label() == "settings";
@@ -915,24 +949,21 @@ fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opac
             None
         };
 
-        if set_shadow_to.is_some() {
-            let win = window.clone();
-            let mat = eff_mat.to_string();
-            let _ = window.run_on_main_thread(move || {
-                apply_windows_backdrop_inner(&win, &mat, dark, eff_opacity, set_shadow_to);
-            });
-        } else {
-            apply_windows_backdrop_inner(window, eff_mat, dark, eff_opacity, None);
-        }
+        // Always execute DWM + WebView2 backdrop updates sequentially on the UI thread
+        // so `set_effects(None)` can never race ahead/behind `DwmSetWindowAttribute`.
+        let win = window.clone();
+        let mat = eff_mat.to_string();
+        let _ = window.run_on_main_thread(move || {
+            apply_windows_backdrop_inner(&win, &mat, dark, eff_opacity, set_shadow_to);
+        });
     }
 
     #[cfg(target_os = "macos")]
     {
         if eff_mat == "vibrancy" {
             let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-            let eff = if dark { Effect::HudWindow } else { Effect::Popover };
             let cfg = EffectsBuilder::new()
-                .effect(eff)
+                .effect(Effect::UnderWindowBackground)
                 .state(EffectState::FollowsWindowActiveState)
                 .build();
             let _ = window.set_effects(cfg);
@@ -1484,11 +1515,19 @@ async fn win_new(app: AppHandle, spec: WindowLaunchSpec) -> R<()> {
 }
 
 #[tauri::command]
-async fn win_open_settings(app: AppHandle, st: State<'_, App>, page: Option<String>) -> R<()> {
+async fn win_open_settings(
+    app: AppHandle,
+    st: State<'_, App>,
+    page: Option<String>,
+    active_profile_id: Option<String>,
+) -> R<()> {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if let Some(pid) = active_profile_id.filter(|p| !p.is_empty()) {
+            let _ = app.emit_to("settings", "win:profile-changed", pid);
+        }
         let _ = app.emit_to("settings", "settings:navigate", page);
         return Ok(());
     }
@@ -1499,6 +1538,7 @@ async fn win_open_settings(app: AppHandle, st: State<'_, App>, page: Option<Stri
         "home": paths::home(),
         "handoff": false,
         "isElevated": elevated_pty::is_process_elevated(),
+        "profileId": active_profile_id,
         "view": "settings",
         "settingsPage": page,
     });
@@ -2235,6 +2275,82 @@ fn fs_reset_baselines(st: State<'_, App>, root: String) {
 }
 
 #[tauri::command]
+async fn fs_probe(st: State<'_, App>, path: String) -> R<Option<inspect::FileProbe>> {
+    // Register probed path into byndery-file:// scope immediately so previews
+    // for out-of-workspace files never race with reportEditors().
+    let trimmed = path.trim();
+    if !trimmed.is_empty() {
+        let p = paths::native(trimmed);
+        let mut ring = st.probed_files.lock().unwrap();
+        if let Some(pos) = ring.iter().position(|existing| existing == &p) {
+            ring.remove(pos);
+        }
+        if ring.len() >= 256 {
+            ring.pop_front();
+        }
+        ring.push_back(p);
+    }
+    tauri::async_runtime::spawn_blocking(move || inspect::probe(&path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fs_read_hex(
+    path: String,
+    offset: u64,
+    length: usize,
+    include_meta: Option<bool>,
+) -> R<inspect::HexSlice> {
+    let meta = include_meta.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || inspect::read_hex(&path, offset, length, meta))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_inspect_archive(path: String) -> R<inspect::ArchiveListing> {
+    tauri::async_runtime::spawn_blocking(move || inspect::inspect_archive(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_read_archive_entry(path: String, entry_path: String) -> R<files::ReadResult> {
+    tauri::async_runtime::spawn_blocking(move || inspect::read_archive_entry(&path, &entry_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_inspect_sqlite(path: String) -> R<inspect::SqliteOverview> {
+    tauri::async_runtime::spawn_blocking(move || inspect::inspect_sqlite(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_query_sqlite(
+    path: String,
+    sql: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> R<inspect::SqliteQueryResult> {
+    let lim = limit.unwrap_or(200);
+    let off = offset.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || inspect::query_sqlite(&path, &sql, lim, off))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_inspect_font(path: String) -> R<inspect::FontOverview> {
+    tauri::async_runtime::spawn_blocking(move || inspect::inspect_font(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn git_status(st: State<'_, App>, root: String) -> R<git::GitState> {
     let msys = st.dirs.msys_pack_dir();
     Ok(tauri::async_runtime::spawn_blocking(move || git::status_with_msys(&root, Some(&msys)))
@@ -2252,9 +2368,62 @@ async fn git_show(st: State<'_, App>, path: String) -> R<Option<String>> {
 }
 
 #[tauri::command]
+async fn git_show_ref(st: State<'_, App>, root: String, spec: String) -> R<Option<String>> {
+    let msys = st.dirs.msys_pack_dir();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || git::show_ref_with_msys(&root, &spec, Some(&msys)))
+            .await
+            .ok()
+            .flatten(),
+    )
+}
+
+#[tauri::command]
 async fn git_stage_file(st: State<'_, App>, path: String) -> R<()> {
     let msys = st.dirs.msys_pack_dir();
     tauri::async_runtime::spawn_blocking(move || git::stage_file_with_msys(&path, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_unstage_file(st: State<'_, App>, path: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::unstage_file_with_msys(&path, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stage_files(st: State<'_, App>, root: String, paths: Vec<String>) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::stage_files_with_msys(&root, &paths, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_unstage_files(st: State<'_, App>, root: String, paths: Vec<String>) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::unstage_files_with_msys(&root, &paths, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stage_all(st: State<'_, App>, root: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::stage_all_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_unstage_all(st: State<'_, App>, root: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::unstage_all_with_msys(&root, Some(&msys)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -2265,6 +2434,395 @@ async fn git_revert_file(st: State<'_, App>, path: String) -> R<()> {
     tauri::async_runtime::spawn_blocking(move || git::revert_file_with_msys(&path, Some(&msys)))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_discard_all(
+    st: State<'_, App>,
+    root: String,
+    include_untracked: Option<bool>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    let untracked = include_untracked.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::discard_all_with_msys(&root, untracked, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_apply_patch(
+    st: State<'_, App>,
+    root: String,
+    patch: String,
+    cached: Option<bool>,
+    reverse: Option<bool>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    let c = cached.unwrap_or(false);
+    let r = reverse.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::apply_patch_with_msys(&root, &patch, c, r, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_commit(
+    st: State<'_, App>,
+    root: String,
+    message: String,
+    amend: Option<bool>,
+    no_verify: Option<bool>,
+    sign_off: Option<bool>,
+) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    let am = amend.unwrap_or(false);
+    let nv = no_verify.unwrap_or(false);
+    let so = sign_off.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::commit_with_msys(&root, &message, am, nv, so, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_last_commit_message(st: State<'_, App>, root: String) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::last_commit_message_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_undo_last_commit(st: State<'_, App>, root: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::undo_last_commit_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_branches(st: State<'_, App>, root: String) -> R<Vec<git::GitBranchInfo>> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::branches_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_checkout(
+    st: State<'_, App>,
+    root: String,
+    target: String,
+    create_new: Option<bool>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    let create = create_new.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::checkout_with_msys(&root, &target, create, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_create_branch(
+    st: State<'_, App>,
+    root: String,
+    name: String,
+    start_point: Option<String>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::create_branch_with_msys(&root, &name, start_point.as_deref(), Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_delete_branch(
+    st: State<'_, App>,
+    root: String,
+    name: String,
+    force: Option<bool>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    let f = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::delete_branch_with_msys(&root, &name, f, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_merge_branch(st: State<'_, App>, root: String, name: String) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::merge_branch_with_msys(&root, &name, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_fetch(st: State<'_, App>, root: String) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::fetch_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_pull(st: State<'_, App>, root: String, rebase: Option<bool>) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    let rb = rebase.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || git::pull_with_msys(&root, rb, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_push(st: State<'_, App>, root: String, set_upstream: Option<bool>) -> R<String> {
+    let msys = st.dirs.msys_pack_dir();
+    let su = set_upstream.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || git::push_with_msys(&root, su, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_init(st: State<'_, App>, root: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::init_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_log(
+    st: State<'_, App>,
+    root: String,
+    limit: Option<usize>,
+    skip: Option<usize>,
+    branch: Option<String>,
+    path: Option<String>,
+    query: Option<String>,
+) -> R<Vec<git::GitCommitInfo>> {
+    let msys = st.dirs.msys_pack_dir();
+    let lim = limit.unwrap_or(80);
+    let sk = skip.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::log_with_msys(
+            &root,
+            lim,
+            sk,
+            branch.as_deref(),
+            path.as_deref(),
+            query.as_deref(),
+            Some(&msys),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_commit_files(st: State<'_, App>, root: String, oid: String) -> R<Vec<git::GitCommitFile>> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::commit_files_with_msys(&root, &oid, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stashes(st: State<'_, App>, root: String) -> R<Vec<git::GitStashEntry>> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::stashes_with_msys(&root, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stash_push(
+    st: State<'_, App>,
+    root: String,
+    message: Option<String>,
+    include_untracked: Option<bool>,
+) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    let untracked = include_untracked.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        git::stash_push_with_msys(&root, message.as_deref(), untracked, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stash_pop(st: State<'_, App>, root: String, ref_name: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::stash_pop_with_msys(&root, &ref_name, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stash_apply(st: State<'_, App>, root: String, ref_name: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::stash_apply_with_msys(&root, &ref_name, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stash_drop(st: State<'_, App>, root: String, ref_name: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::stash_drop_with_msys(&root, &ref_name, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_operation_action(st: State<'_, App>, root: String, action: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::operation_action_with_msys(&root, &action, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_resolve_conflict(st: State<'_, App>, path: String, side: String) -> R<()> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        git::resolve_conflict_with_msys(&path, &side, Some(&msys))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_gutter_diff(st: State<'_, App>, path: String) -> R<Vec<git::GitDiffLineMarker>> {
+    let msys = st.dirs.msys_pack_dir();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || git::gutter_diff_with_msys(&path, Some(&msys)))
+            .await
+            .unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+async fn git_blame(st: State<'_, App>, path: String) -> R<Vec<git::GitBlameLine>> {
+    let msys = st.dirs.msys_pack_dir();
+    tauri::async_runtime::spawn_blocking(move || git::blame_with_msys(&path, Some(&msys)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// ---------- Language Server Protocol (LSP) Commands ----------
+
+fn lsp_bin_overrides(settings: &Value) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(obj) = settings["packs"]["languageBinOverrides"].as_object() {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let t = s.trim();
+                if !t.is_empty() {
+                    map.insert(k.clone(), t.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+#[tauri::command]
+async fn lsp_statuses(st: State<'_, App>, root: Option<String>) -> R<Vec<lsp::LspServerStatus>> {
+    let overrides = lsp_bin_overrides(&st.settings.get());
+    Ok(st
+        .lsp
+        .statuses_for_root(&st.packs, &overrides, root.as_deref())
+        .await)
+}
+
+#[tauri::command]
+async fn lsp_open_document(
+    st: State<'_, App>,
+    root: String,
+    path: String,
+    language_id: String,
+    text: String,
+) -> R<bool> {
+    let overrides = lsp_bin_overrides(&st.settings.get());
+    st.lsp
+        .open_document(&st.packs, &overrides, &root, &path, &language_id, &text)
+        .await
+}
+
+#[tauri::command]
+async fn lsp_change_document(
+    st: State<'_, App>,
+    path: String,
+    version: i64,
+    text: String,
+) -> R<()> {
+    st.lsp.change_document(&path, version, &text).await
+}
+
+#[tauri::command]
+async fn lsp_save_document(st: State<'_, App>, path: String, text: String) -> R<()> {
+    st.lsp.save_document(&path, &text).await
+}
+
+#[tauri::command]
+async fn lsp_close_document(st: State<'_, App>, path: String) -> R<()> {
+    st.lsp.close_document(&path).await
+}
+
+#[tauri::command]
+async fn lsp_hover(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+) -> R<Option<lsp::LspHoverResult>> {
+    st.lsp.hover(&path, line, col).await
+}
+
+#[tauri::command]
+async fn lsp_completion(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+) -> R<Vec<lsp::LspCompletionItem>> {
+    st.lsp.completion(&path, line, col).await
+}
+
+#[tauri::command]
+async fn lsp_definition(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+) -> R<Vec<lsp::LspLocation>> {
+    st.lsp.definition(&path, line, col).await
+}
+
+#[tauri::command]
+async fn lsp_document_symbols(st: State<'_, App>, path: String) -> R<Vec<lsp::LspDocumentSymbol>> {
+    st.lsp.document_symbols(&path).await
 }
 
 // ---------- Fonts & Optional Packs Commands ----------
@@ -2281,7 +2839,17 @@ async fn fonts_list(st: State<'_, App>) -> R<Vec<fonts::SystemFont>> {
 async fn packs_list(st: State<'_, App>) -> R<Vec<packs::PackStatus>> {
     let pm = st.packs.clone();
     let dirs = st.dirs.clone();
-    tauri::async_runtime::spawn_blocking(move || pm.list(&dirs))
+    let overrides = lsp_bin_overrides(&st.settings.get());
+    tauri::async_runtime::spawn_blocking(move || pm.list_with_overrides(&dirs, &overrides))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn packs_read_grammars(st: State<'_, App>) -> R<Vec<packs::DeclarativeGrammar>> {
+    let pm = st.packs.clone();
+    let dirs = st.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || pm.read_installed_grammars(&dirs))
         .await
         .map_err(|e| e.to_string())
 }
@@ -2342,6 +2910,7 @@ async fn packs_repair(
 
 #[tauri::command]
 async fn packs_uninstall(app: AppHandle, st: State<'_, App>, id: String) -> R<packs::PackStatus> {
+    st.lsp.shutdown_for_pack(&id, &st.packs).await;
     let pm = st.packs.clone();
     let dirs = st.dirs.clone();
     let status = pm.uninstall(&dirs, &id).await?;
@@ -2370,6 +2939,7 @@ async fn packs_add_custom(app: AppHandle, st: State<'_, App>, source: String) ->
 
 #[tauri::command]
 async fn packs_remove_custom(app: AppHandle, st: State<'_, App>, id: String) -> R<()> {
+    st.lsp.shutdown_for_pack(&id, &st.packs).await;
     let pm = st.packs.clone();
     let dirs = st.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || pm.remove_custom(&dirs, &id))
@@ -3222,6 +3792,19 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
 
 const MAX_FILE_PROTOCOL_BYTES: u64 = 32 * 1024 * 1024;
 
+fn expand_tilde_path(raw: &str) -> std::path::PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| paths::native(trimmed));
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest.replace('/', std::path::MAIN_SEPARATOR_STR));
+        }
+    }
+    paths::native(trimmed)
+}
+
 fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     for ws in st.window_workspaces.lock().unwrap().values() {
@@ -3244,13 +3827,16 @@ fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::p
     }
 
     let mut exact_files: Vec<std::path::PathBuf> = Vec::new();
+    for probed in st.probed_files.lock().unwrap().iter() {
+        exact_files.push(probed.clone());
+    }
     let settings_val = st.settings.get();
     if let Some(img) = settings_val["profileDefaults"]["background"]["image"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        exact_files.push(paths::native(img));
+        exact_files.push(expand_tilde_path(img));
     }
     if let Some(profiles) = settings_val["profiles"].as_object() {
         for prof in profiles.values() {
@@ -3259,7 +3845,7 @@ fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::p
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                exact_files.push(paths::native(img));
+                exact_files.push(expand_tilde_path(img));
             }
         }
     }
@@ -3507,6 +4093,12 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("byndery-file", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let raw = request.uri().path().to_string();
+            let is_head = request.method().as_str().eq_ignore_ascii_case("HEAD");
+            let range_hdr = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             tauri::async_runtime::spawn(async move {
                 let (roots, exact_files) = {
                     let st: State<App> = app.state();
@@ -3520,25 +4112,15 @@ pub fn run() {
 
                 let resp = match resolved {
                     Err(status) => tauri::http::Response::builder().status(status).body(Vec::new()),
-                    Ok((canon, ext)) => match read_capped_file(&canon, MAX_FILE_PROTOCOL_BYTES).await {
-                        Ok(bytes) => {
-                            let mut builder = tauri::http::Response::builder()
-                                .header("Content-Type", mime_for_ext(&ext))
-                                .header("Cache-Control", "max-age=300")
-                                .header("X-Content-Type-Options", "nosniff");
-                            if ext == "svg" {
-                                builder = builder.header(
-                                    "Content-Security-Policy",
-                                    "default-src 'none'; sandbox",
-                                );
+                    Ok((canon, ext)) => {
+                        match serve_file_protocol(&canon, &ext, range_hdr.as_deref(), is_head).await
+                        {
+                            Ok(r) => Ok(r),
+                            Err(status) => {
+                                tauri::http::Response::builder().status(status).body(Vec::new())
                             }
-                            if is_font_ext(&ext) {
-                                builder = builder.header("Access-Control-Allow-Origin", "*");
-                            }
-                            builder.body(bytes)
                         }
-                        Err(status) => tauri::http::Response::builder().status(status).body(Vec::new()),
-                    },
+                    }
                 };
                 responder.respond(resp.unwrap());
             });
@@ -3612,10 +4194,20 @@ pub fn run() {
                 }));
             }
 
+            let lsp_handle = handle.clone();
+            let lsp_mgr = Arc::new(lsp::LspManager::new(
+                dirs.clone(),
+                Arc::new(move |ev| {
+                    let _ = lsp_handle.emit("lsp:diagnostics", ev);
+                }),
+            ));
+
             app.manage(App {
                 history,
                 updater: updater::Updater::new(dirs.data.clone()),
                 packs: Arc::new(packs::PackManager::new()),
+                lsp: lsp_mgr,
+                probed_files: Mutex::new(std::collections::VecDeque::new()),
                 dirs: dirs.clone(),
                 settings: store.clone(),
                 sessions: sessions.clone(),
@@ -3730,6 +4322,13 @@ pub fn run() {
             term_handoffs,
             fs_list,
             fs_read,
+            fs_probe,
+            fs_read_hex,
+            fs_inspect_archive,
+            fs_read_archive_entry,
+            fs_inspect_sqlite,
+            fs_query_sqlite,
+            fs_inspect_font,
             fs_write,
             fs_save_asset,
             fs_export_file,
@@ -3749,10 +4348,51 @@ pub fn run() {
             fs_reset_baselines,
             git_status,
             git_show,
+            git_show_ref,
             git_stage_file,
+            git_unstage_file,
+            git_stage_files,
+            git_unstage_files,
+            git_stage_all,
+            git_unstage_all,
             git_revert_file,
+            git_discard_all,
+            git_apply_patch,
+            git_commit,
+            git_last_commit_message,
+            git_undo_last_commit,
+            git_branches,
+            git_checkout,
+            git_create_branch,
+            git_delete_branch,
+            git_merge_branch,
+            git_fetch,
+            git_pull,
+            git_push,
+            git_init,
+            git_log,
+            git_commit_files,
+            git_stashes,
+            git_stash_push,
+            git_stash_pop,
+            git_stash_apply,
+            git_stash_drop,
+            git_operation_action,
+            git_resolve_conflict,
+            git_gutter_diff,
+            git_blame,
+            lsp_statuses,
+            lsp_open_document,
+            lsp_change_document,
+            lsp_save_document,
+            lsp_close_document,
+            lsp_hover,
+            lsp_completion,
+            lsp_definition,
+            lsp_document_symbols,
             fonts_list,
             packs_list,
+            packs_read_grammars,
             packs_install,
             packs_repair,
             packs_uninstall,
@@ -3805,6 +4445,10 @@ pub fn run() {
                         ctl.shutdown();
                     }
                 }
+                let lsp_mgr = st.lsp.clone();
+                tauri::async_runtime::block_on(async move {
+                    lsp_mgr.shutdown_all().await;
+                });
                 st.sessions.kill_all();
                 st.updater.install_on_quit();
             }
@@ -3839,12 +4483,11 @@ fn is_allowed_asset_ext(ext: &str) -> bool {
     matches!(
         ext,
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "avif"
+            | "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus" | "weba"
+            | "mp4" | "webm" | "mov" | "mkv" | "m4v" | "ogv"
+            | "pdf"
             | "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2"
     )
-}
-
-fn is_font_ext(ext: &str) -> bool {
-    matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
 }
 
 fn path_ext_lower(p: &std::path::Path) -> String {
@@ -4031,26 +4674,115 @@ fn resolve_scoped_file_path(
     Ok((canon, canon_ext))
 }
 
-async fn read_capped_file(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>, u16> {
-    use tokio::io::AsyncReadExt;
+const MAX_RANGE_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Parses a single HTTP `Range: bytes=start-end` header against `total_len`.
+/// Returns `Ok((start, end_inclusive))` or `Err(())` when invalid/unsatisfiable.
+fn parse_byte_range(header: &str, total_len: u64) -> Result<(u64, u64), ()> {
+    if total_len == 0 {
+        return Err(());
+    }
+    let spec = header.trim().strip_prefix("bytes=").ok_or(())?.trim();
+    // Only handle a single range (first comma-separated part if multipart requested).
+    let first = spec.split(',').next().ok_or(())?.trim();
+    let (start_s, end_s) = first.split_once('-').ok_or(())?;
+    if start_s.is_empty() {
+        // Suffix range: bytes=-N (clamped to MAX_RANGE_CHUNK_BYTES to avoid OOM on multi-GB files)
+        let suffix: u64 = end_s.trim().parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let clamped = suffix.min(total_len).min(MAX_RANGE_CHUNK_BYTES);
+        let start = total_len.saturating_sub(clamped);
+        return Ok((start, total_len - 1));
+    }
+    let start: u64 = start_s.trim().parse().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if end_s.trim().is_empty() {
+        (start.saturating_add(MAX_RANGE_CHUNK_BYTES - 1)).min(total_len - 1)
+    } else {
+        let req_end: u64 = end_s.trim().parse().map_err(|_| ())?;
+        if req_end < start {
+            return Err(());
+        }
+        req_end
+            .min(total_len - 1)
+            .min(start.saturating_add(MAX_RANGE_CHUNK_BYTES - 1))
+    };
+    Ok((start, end))
+}
+
+async fn serve_file_protocol(
+    path: &std::path::Path,
+    ext: &str,
+    range_header: Option<&str>,
+    is_head: bool,
+) -> Result<tauri::http::Response<Vec<u8>>, u16> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     let meta = tokio::fs::metadata(path).await.map_err(|_| 404u16)?;
     if !meta.is_file() {
         return Err(404);
     }
-    if meta.len() > max_bytes {
+    let total_len = meta.len();
+
+    let mut builder = tauri::http::Response::builder()
+        .header("Content-Type", mime_for_ext(ext))
+        .header("Accept-Ranges", "bytes")
+        .header("Cache-Control", "no-cache")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Access-Control-Allow-Origin", "*");
+    if ext == "svg" {
+        builder = builder.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    }
+
+    if let Some(range_raw) = range_header {
+        let Ok((start, end)) = parse_byte_range(range_raw, total_len) else {
+            return tauri::http::Response::builder()
+                .status(416)
+                .header("Content-Range", format!("bytes */{total_len}"))
+                .body(Vec::new())
+                .map_err(|_| 500u16);
+        };
+        let chunk_len = end - start + 1;
+        builder = builder
+            .status(206)
+            .header("Content-Range", format!("bytes {start}-{end}/{total_len}"))
+            .header("Content-Length", chunk_len.to_string());
+        if is_head {
+            return builder.body(Vec::new()).map_err(|_| 500u16);
+        }
+        let mut file = tokio::fs::File::open(path).await.map_err(|_| 404u16)?;
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|_| 500u16)?;
+        let mut bytes = Vec::with_capacity((chunk_len as usize).min(256 * 1024));
+        file.take(chunk_len)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| 404u16)?;
+        return builder.body(bytes).map_err(|_| 500u16);
+    }
+
+    builder = builder.header("Content-Length", total_len.to_string());
+    if is_head {
+        return builder.body(Vec::new()).map_err(|_| 500u16);
+    }
+    if total_len > MAX_FILE_PROTOCOL_BYTES {
         return Err(413);
     }
     let file = tokio::fs::File::open(path).await.map_err(|_| 404u16)?;
-    let mut bytes = Vec::with_capacity((meta.len() as usize).min(256 * 1024));
-    file.take(max_bytes + 1)
+    let mut bytes = Vec::with_capacity((total_len as usize).min(256 * 1024));
+    file.take(MAX_FILE_PROTOCOL_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| 404u16)?;
-    if bytes.len() as u64 > max_bytes {
+    if bytes.len() as u64 > MAX_FILE_PROTOCOL_BYTES {
         return Err(413);
     }
-    Ok(bytes)
+    builder.body(bytes).map_err(|_| 500u16)
 }
 
 fn mime_for_ext(ext: &str) -> &'static str {
@@ -4063,6 +4795,20 @@ fn mime_for_ext(ext: &str) -> &'static str {
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "avif" => "image/avif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "opus" => "audio/opus",
+        "weba" => "audio/webm",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "ogv" => "video/ogg",
+        "pdf" => "application/pdf",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
         "ttc" | "otc" => "font/collection",
@@ -4089,6 +4835,23 @@ mod tests {
     }
 
     #[test]
+    fn byte_range_parsing_supports_open_closed_and_suffix_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-1", 100), Ok((0, 1)));
+        assert_eq!(parse_byte_range("bytes=10-19", 100), Ok((10, 19)));
+        assert_eq!(parse_byte_range("bytes=90-", 100), Ok((90, 99)));
+        assert_eq!(parse_byte_range("bytes=-16", 100), Ok((84, 99)));
+        assert_eq!(
+            parse_byte_range("bytes=-999999999", 100 * 1024 * 1024),
+            Ok((100 * 1024 * 1024 - MAX_RANGE_CHUNK_BYTES, 100 * 1024 * 1024 - 1))
+        );
+        assert_eq!(parse_byte_range("bytes=0-999999", 100), Ok((0, 99)));
+        assert!(parse_byte_range("bytes=100-105", 100).is_err());
+        assert!(parse_byte_range("bytes=20-10", 100).is_err());
+        assert!(parse_byte_range("bytes=-0", 100).is_err());
+        assert!(parse_byte_range("bytes=0-1", 0).is_err());
+    }
+
+    #[test]
     fn clean_cli_path_arg_fixes_windows_explorer_drive_root_quotes() {
         assert_eq!(clean_cli_path_arg(r#"C:""#), "C:/");
         assert_eq!(clean_cli_path_arg(r#"D:\""#), r"D:\");
@@ -4109,12 +4872,16 @@ mod tests {
         let ok_png = allowed_dir.join("pic.png");
         let ok_svg = allowed_dir.join("diagram.svg");
         let ok_font = allowed_dir.join("Meslo.woff2");
+        let ok_wav = allowed_dir.join("clip.wav");
+        let ok_pdf = allowed_dir.join("doc.pdf");
         let bad_txt = allowed_dir.join("secret.txt");
         let outside_png = outside_dir.join("bg.png");
         let other_outside_png = outside_dir.join("other.png");
         std::fs::write(&ok_png, b"png").unwrap();
         std::fs::write(&ok_svg, b"<svg/>").unwrap();
         std::fs::write(&ok_font, b"woff2").unwrap();
+        std::fs::write(&ok_wav, b"RIFF").unwrap();
+        std::fs::write(&ok_pdf, b"%PDF-1.7").unwrap();
         std::fs::write(&bad_txt, b"nope").unwrap();
         std::fs::write(&outside_png, b"bg").unwrap();
         std::fs::write(&other_outside_png, b"nope").unwrap();
@@ -4134,7 +4901,13 @@ mod tests {
         assert_eq!(ext_svg, "svg");
         let (_, ext_font) = resolve_scoped_file_path(&to_uri(&ok_font), &roots, &exact).unwrap();
         assert_eq!(ext_font, "woff2");
-        assert!(is_font_ext(&ext_font));
+        assert!(is_allowed_asset_ext(&ext_font));
+        let (_, ext_wav) = resolve_scoped_file_path(&to_uri(&ok_wav), &roots, &exact).unwrap();
+        assert_eq!(ext_wav, "wav");
+        assert_eq!(mime_for_ext(&ext_wav), "audio/wav");
+        let (_, ext_pdf) = resolve_scoped_file_path(&to_uri(&ok_pdf), &roots, &exact).unwrap();
+        assert_eq!(ext_pdf, "pdf");
+        assert_eq!(mime_for_ext(&ext_pdf), "application/pdf");
 
         // Exact profile background match succeeds, sibling outside root is rejected.
         assert!(resolve_scoped_file_path(&to_uri(&outside_png), &roots, &exact).is_ok());
@@ -4190,8 +4963,8 @@ mod tests {
         assert!(is_wsl_unc_path_str(r"\\?\UNC\wsl.localhost\Ubuntu\home\pic.png"));
         assert!(!is_wsl_unc_path_str("//server/share/img.png"));
         assert!(!is_wsl_unc_path_str("//wsl.localhost/"));
-        assert!(is_font_ext("ttc"));
-        assert!(is_font_ext("otc"));
+        assert!(is_allowed_asset_ext("ttc"));
+        assert!(is_allowed_asset_ext("otc"));
         assert_eq!(mime_for_ext("ttc"), "font/collection");
 
         // WSL UNC outside allowed_roots must still be rejected with 403 before touching FS.
@@ -4214,7 +4987,13 @@ mod tests {
             &json!({ "window": { "material": "mica", "opacity": 1.0 } }),
             Some(22631)
         ));
+        #[cfg(target_os = "macos")]
         assert!(is_window_translucent_for_build(
+            &json!({ "window": { "material": "solid", "opacity": 0.9 } }),
+            Some(22631)
+        ));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!is_window_translucent_for_build(
             &json!({ "window": { "material": "solid", "opacity": 0.9 } }),
             Some(22631)
         ));
@@ -4242,18 +5021,14 @@ mod tests {
     #[test]
     fn clamp_bounds_rect_prevents_topbar_overlap_and_overflow() {
         let work = (0.0, 28.0, 1920.0, 992.0);
-        // Seelen UI 28px top bar on 1920x1080 (work area y=28, h=992):
-        // persisted DWM border offset (-8, 20) clamps cleanly to (0, 28).
         assert_eq!(
             clamp_bounds_rect((-8.0, 20.0, 1920.0, 992.0), work),
             (0.0, 28.0, 1920.0, 992.0)
         );
-        // Oversized window shrinks to fit work area.
         assert_eq!(
             clamp_bounds_rect((100.0, 10.0, 2200.0, 1100.0), work),
             (0.0, 28.0, 1920.0, 992.0)
         );
-        // Normal window inside work area stays untouched.
         assert_eq!(
             clamp_bounds_rect((120.0, 80.0, 1280.0, 800.0), work),
             (120.0, 80.0, 1280.0, 800.0)

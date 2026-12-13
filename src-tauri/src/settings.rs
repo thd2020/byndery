@@ -234,6 +234,19 @@ pub fn prune_defaults(user: &mut Value) {
     }
 }
 
+fn migrate_background(bg: &mut Map<String, Value>) {
+    if !bg.contains_key("mode") {
+        let has_img = bg
+            .get("image")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if has_img {
+            bg.insert("mode".into(), Value::String("image".into()));
+        }
+    }
+}
+
 /// Migrates legacy settings files (drops removed shell-blending `commands`, maps old keys).
 pub fn migrate(mut raw: Value) -> Value {
     if let Some(map) = raw.as_object_mut() {
@@ -269,6 +282,36 @@ pub fn migrate(mut raw: Value) -> Value {
             }
         }
 
+        let migrated_win_pad = map
+            .get_mut("window")
+            .and_then(|w| w.as_object_mut())
+            .and_then(|w| w.remove("padding"))
+            .filter(|v| v.is_number());
+        if let Some(pad) = migrated_win_pad {
+            let pd = map
+                .entry("profileDefaults")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(pd_obj) = pd.as_object_mut() {
+                pd_obj.entry("padding").or_insert(pad);
+            }
+        }
+
+        if let Some(Value::Object(pd)) = map.get_mut("profileDefaults") {
+            if let Some(Value::Object(bg)) = pd.get_mut("background") {
+                migrate_background(bg);
+            }
+        }
+
+        if let Some(Value::Object(profiles)) = map.get_mut("profiles") {
+            for (_, entry) in profiles.iter_mut() {
+                if let Some(Value::Object(bg)) =
+                    entry.as_object_mut().and_then(|e| e.get_mut("background"))
+                {
+                    migrate_background(bg);
+                }
+            }
+        }
+
         if let Some(Value::Object(ed)) = map.get_mut("editor") {
             if let Some(Value::Bool(preview)) = ed.remove("markdownPreview") {
                 if !ed.contains_key("defaultMarkdownView") {
@@ -278,6 +321,11 @@ pub fn migrate(mut raw: Value) -> Value {
                     );
                 }
             }
+            ed.remove("markdownAutoToc");
+        }
+
+        if let Some(Value::Object(p)) = map.get_mut("packs") {
+            p.remove("customRegistries");
         }
     }
     raw

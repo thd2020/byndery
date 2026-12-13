@@ -1331,8 +1331,10 @@ impl Baselines {
         guard.retain(|_, (path, _)| relative_to_root(path, &r).is_none());
     }
 
-    /// Lists all git-modified and session-modified files under `root` with exact
-    /// `(added, removed)` line counts computed via `similar::TextDiff::from_lines`.
+    /// Lists all git-modified and session-modified files under `root` with
+    /// `(added, removed)` line counts. Reuses batched numstat counts already in
+    /// `git_state.entries` so git-only changes require zero extra git processes,
+    /// while still computing exact diffs against in-memory session baselines.
     #[allow(dead_code)]
     pub fn list_changes(&self, root: &str, git_state: &GitState) -> Vec<SessionChange> {
         self.list_changes_with_msys(root, git_state, None)
@@ -1355,6 +1357,14 @@ impl Baselines {
                 .collect()
         };
 
+        // Precomputed batched numstat counts from `GitState.entries` keyed by `baseline_key`.
+        let mut entry_stats: HashMap<String, (Option<usize>, Option<usize>)> =
+            HashMap::with_capacity(git_state.entries.len());
+        for entry in &git_state.entries {
+            let norm_path = normalize(&entry.path);
+            entry_stats.insert(baseline_key(&norm_path), (entry.added, entry.removed));
+        }
+
         // Unified map: baseline_key -> (display_path, rel_path, Option<git_code>, Option<baseline_text>)
         let mut combined: BTreeMap<String, (String, String, Option<String>, Option<String>)> = BTreeMap::new();
 
@@ -1376,17 +1386,40 @@ impl Baselines {
             }
         }
 
-        let mut changes = Vec::new();
-        for (_, (path, rel_path, git_code, baseline)) in combined {
-            let is_deleted = git_code.as_deref() == Some("D");
-            let current = if is_deleted {
+        let fallback_git_counts = |path: &str, code: &str, current: Option<&str>| -> (usize, usize) {
+            let cur_owned;
+            let cur = match current {
+                Some(s) => s,
+                None => {
+                    cur_owned = if code == "D" {
+                        String::new()
+                    } else {
+                        read(path).text.unwrap_or_default()
+                    };
+                    &cur_owned
+                }
+            };
+            let old = if code == "U" || code == "A" {
                 String::new()
             } else {
-                read(&path).text.unwrap_or_default()
+                let shown = match msys_dir {
+                    Some(dir) => crate::git::show_with_msys(path, Some(dir)),
+                    None => crate::git::show(path),
+                };
+                shown.map(|s| normalize_newlines(&s)).unwrap_or_default()
             };
+            diff_line_counts(&old, cur)
+        };
 
+        let mut changes = Vec::new();
+        for (key, (path, rel_path, git_code, baseline)) in combined {
             match (git_code, baseline) {
                 (Some(code), Some(base_raw)) => {
+                    let current = if code == "D" {
+                        String::new()
+                    } else {
+                        read(&path).text.unwrap_or_default()
+                    };
                     let base = normalize_newlines(&base_raw);
                     if base != current {
                         let (added, removed) = diff_line_counts(&base, &current);
@@ -1399,16 +1432,10 @@ impl Baselines {
                             removed,
                         });
                     } else {
-                        let old = if code == "U" || code == "A" {
-                            String::new()
-                        } else {
-                            let shown = match msys_dir {
-                                Some(dir) => crate::git::show_with_msys(&path, Some(dir)),
-                                None => crate::git::show(&path),
-                            };
-                            shown.map(|s| normalize_newlines(&s)).unwrap_or_default()
+                        let (added, removed) = match entry_stats.get(&key) {
+                            Some(&(a, r)) => (a.unwrap_or(0), r.unwrap_or(0)),
+                            None => fallback_git_counts(&path, &code, Some(&current)),
                         };
-                        let (added, removed) = diff_line_counts(&old, &current);
                         changes.push(SessionChange {
                             path,
                             rel_path,
@@ -1420,16 +1447,10 @@ impl Baselines {
                     }
                 }
                 (Some(code), None) => {
-                    let old = if code == "U" || code == "A" {
-                        String::new()
-                    } else {
-                        let shown = match msys_dir {
-                            Some(dir) => crate::git::show_with_msys(&path, Some(dir)),
-                            None => crate::git::show(&path),
-                        };
-                        shown.map(|s| normalize_newlines(&s)).unwrap_or_default()
+                    let (added, removed) = match entry_stats.get(&key) {
+                        Some(&(a, r)) => (a.unwrap_or(0), r.unwrap_or(0)),
+                        None => fallback_git_counts(&path, &code, None),
                     };
-                    let (added, removed) = diff_line_counts(&old, &current);
                     changes.push(SessionChange {
                         path,
                         rel_path,
@@ -1440,6 +1461,7 @@ impl Baselines {
                     });
                 }
                 (None, Some(base_raw)) => {
+                    let current = read(&path).text.unwrap_or_default();
                     let base = normalize_newlines(&base_raw);
                     if base == current {
                         continue;
@@ -1608,6 +1630,7 @@ mod tests {
             behind: 0,
             files: git_files,
             ignored: vec![],
+            ..Default::default()
         };
 
         let changes = baselines.list_changes(&root, &git_state);
@@ -1627,6 +1650,32 @@ mod tests {
         assert_eq!(c_sess.source, "session");
         assert_eq!(c_sess.git_code, None);
         assert_eq!((c_sess.added, c_sess.removed), (2, 1));
+
+        // Precomputed numstat counts in `GitState.entries` must be reused without spawning `git show`.
+        let precomputed_path = normalize_path(&dir.join("precomputed.rs"));
+        let mut pre_files = BTreeMap::new();
+        pre_files.insert(precomputed_path.clone(), "M".into());
+        let pre_state = GitState {
+            root: Some(root.clone()),
+            branch: Some("main".into()),
+            files: pre_files,
+            entries: vec![crate::git::GitFileEntry {
+                path: precomputed_path.clone(),
+                rel_path: "precomputed.rs".into(),
+                index_status: ".".into(),
+                worktree_status: "M".into(),
+                code: "M".into(),
+                unstaged: true,
+                added: Some(17),
+                removed: Some(4),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let pre_changes = baselines.list_changes(&root, &pre_state);
+        let c_pre = pre_changes.iter().find(|c| c.rel_path == "precomputed.rs").unwrap();
+        assert_eq!(c_pre.source, "git");
+        assert_eq!((c_pre.added, c_pre.removed), (17, 4));
 
         // Reset scoped to root clears entries under root but keeps outside entries.
         baselines.capture("/other/workspace/file.txt", "keep".into());

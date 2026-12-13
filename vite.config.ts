@@ -6,7 +6,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   root: 'src/renderer',
   clearScreen: false,
-  server: { port: 5173, strictPort: true },
+  server: { port: 5173, strictPort: true, fs: { allow: ['../..'] } },
   build: {
     outDir: '../../out/renderer',
     emptyOutDir: true,

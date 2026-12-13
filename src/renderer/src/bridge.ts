@@ -87,7 +87,8 @@ function createTauriBridge(): Bridge {
       close: () => void invoke('win_close'),
       forceClose: () => void invoke('win_force_close'),
       newWindow: (spec) => invoke('win_new', { spec: spec ?? {} }),
-      openSettings: (page) => invoke('win_open_settings', { page: page ?? null }),
+      openSettings: (page, activeProfileId) =>
+        invoke('win_open_settings', { page: page ?? null, activeProfileId: activeProfileId ?? null }),
       onSettingsNavigate: (cb) => listen<string | null>('settings:navigate', cb),
       openFileInMain: (path) => invoke('win_open_file_in_main', { path }),
       openTabInMain: (profileId, opts) =>
@@ -170,6 +171,15 @@ function createTauriBridge(): Bridge {
     fs: {
       list: (dir) => invoke('fs_list', { dir }),
       read: (path) => invoke('fs_read', { path }),
+      probe: (path) => invoke('fs_probe', { path }),
+      readHex: (path, offset, length, includeMeta) =>
+        invoke('fs_read_hex', { path, offset, length, includeMeta: !!includeMeta }),
+      inspectArchive: (path) => invoke('fs_inspect_archive', { path }),
+      readArchiveEntry: (path, entryPath) => invoke('fs_read_archive_entry', { path, entryPath }),
+      inspectSqlite: (path) => invoke('fs_inspect_sqlite', { path }),
+      querySqlite: (path, sql, limit, offset) =>
+        invoke('fs_query_sqlite', { path, sql, limit: limit ?? 200, offset: offset ?? 0 }),
+      inspectFont: (path) => invoke('fs_inspect_font', { path }),
       write: (path, text, opts) => invoke('fs_write', { path, text, bom: opts?.bom ?? null, eol: opts?.eol ?? null }),
       saveAsset: (docPath, bytes, suggestedName, assetDirPattern) =>
         invoke('fs_save_asset', { docPath, bytes: Array.from(bytes), suggestedName, assetDirPattern }),
@@ -204,14 +214,78 @@ function createTauriBridge(): Bridge {
     git: {
       status: (root) => invoke('git_status', { root }),
       show: (path) => invoke('git_show', { path }),
+      showRef: (root, spec) => invoke('git_show_ref', { root, spec }),
       stageFile: (path) => invoke('git_stage_file', { path }),
-      revertFile: (path) => invoke('git_revert_file', { path })
+      unstageFile: (path) => invoke('git_unstage_file', { path }),
+      stageFiles: (root, paths) => invoke('git_stage_files', { root, paths }),
+      unstageFiles: (root, paths) => invoke('git_unstage_files', { root, paths }),
+      stageAll: (root) => invoke('git_stage_all', { root }),
+      unstageAll: (root) => invoke('git_unstage_all', { root }),
+      revertFile: (path) => invoke('git_revert_file', { path }),
+      discardAll: (root, includeUntracked) =>
+        invoke('git_discard_all', { root, includeUntracked: !!includeUntracked }),
+      applyPatch: (root, patch, opts) =>
+        invoke('git_apply_patch', { root, patch, cached: !!opts?.cached, reverse: !!opts?.reverse }),
+      commit: (root, message, opts) =>
+        invoke('git_commit', {
+          root,
+          message,
+          amend: !!opts?.amend,
+          noVerify: !!opts?.noVerify,
+          signOff: !!opts?.signOff
+        }),
+      lastCommitMessage: (root) => invoke('git_last_commit_message', { root }),
+      undoLastCommit: (root) => invoke('git_undo_last_commit', { root }),
+      branches: (root) => invoke('git_branches', { root }),
+      checkout: (root, target, createNew) => invoke('git_checkout', { root, target, createNew: !!createNew }),
+      createBranch: (root, name, startPoint) =>
+        invoke('git_create_branch', { root, name, startPoint: startPoint ?? null }),
+      deleteBranch: (root, name, force) => invoke('git_delete_branch', { root, name, force: !!force }),
+      mergeBranch: (root, name) => invoke('git_merge_branch', { root, name }),
+      fetch: (root) => invoke('git_fetch', { root }),
+      pull: (root, rebase) => invoke('git_pull', { root, rebase: !!rebase }),
+      push: (root, setUpstream) => invoke('git_push', { root, setUpstream: !!setUpstream }),
+      init: (root) => invoke('git_init', { root }),
+      log: (root, opts) =>
+        invoke('git_log', {
+          root,
+          limit: opts?.limit ?? 80,
+          skip: opts?.skip ?? 0,
+          branch: opts?.branch ?? null,
+          path: opts?.path ?? null,
+          query: opts?.query ?? null
+        }),
+      commitFiles: (root, oid) => invoke('git_commit_files', { root, oid }),
+      stashes: (root) => invoke('git_stashes', { root }),
+      stashPush: (root, message, includeUntracked) =>
+        invoke('git_stash_push', { root, message: message ?? null, includeUntracked: !!includeUntracked }),
+      stashPop: (root, refName) => invoke('git_stash_pop', { root, refName }),
+      stashApply: (root, refName) => invoke('git_stash_apply', { root, refName }),
+      stashDrop: (root, refName) => invoke('git_stash_drop', { root, refName }),
+      operationAction: (root, action) => invoke('git_operation_action', { root, action }),
+      resolveConflict: (path, side) => invoke('git_resolve_conflict', { path, side }),
+      gutterDiff: (path) => invoke('git_gutter_diff', { path }),
+      blame: (path) => invoke('git_blame', { path })
+    },
+    lsp: {
+      statuses: (root) => invoke('lsp_statuses', { root: root ?? null }),
+      openDocument: (root, path, languageId, text) =>
+        invoke('lsp_open_document', { root, path, languageId, text }),
+      changeDocument: (path, version, text) => invoke('lsp_change_document', { path, version, text }),
+      saveDocument: (path, text) => invoke('lsp_save_document', { path, text }),
+      closeDocument: (path) => invoke('lsp_close_document', { path }),
+      hover: (path, line, col) => invoke('lsp_hover', { path, line, col }),
+      completion: (path, line, col) => invoke('lsp_completion', { path, line, col }),
+      definition: (path, line, col) => invoke('lsp_definition', { path, line, col }),
+      documentSymbols: (path) => invoke('lsp_document_symbols', { path }),
+      onDiagnostics: (cb) => listen('lsp:diagnostics', cb)
     },
     fonts: {
       list: () => invoke('fonts_list')
     },
     packs: {
       list: () => invoke('packs_list'),
+      readGrammars: () => invoke('packs_read_grammars'),
       install: (id, onProgress) => {
         const ch = new Channel<PackProgressEvent>()
         ch.onmessage = onProgress

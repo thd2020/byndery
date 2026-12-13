@@ -1,12 +1,14 @@
 //! Declarative optional Pack Manager for byndery.
 //!
-//! Manages curated official packs (MSYS2 + zsh, Powerlevel10k + zsh plugins,
-//! Clink, Starship, Nerd Fonts, CLI essentials) alongside user-registered
+//! Manages curated official extensions (MSYS2 + zsh, Powerlevel10k + zsh plugins,
+//! Clink, Starship, Nerd Fonts, CLI essentials, declarative niche language
+//! grammars, and per-language LSP definitions) alongside user-registered
 //! third-party manifests (`<data>/custom-packs.json`).
 //!
 //! Security guarantees:
 //! - Strictly declarative manifests: no arbitrary shell commands; only
-//!   allowlisted `postInstallSteps` (`msys2_configure`, `clink_configure`).
+//!   allowlisted `postInstallSteps` (`msys2_configure`, `clink_configure`,
+//!   `materialize_language_pack`).
 //! - Mandatory SHA-256 verification before extraction (via manifest digest or
 //!   official GitHub `.sha256` sidecar), failing closed if unavailable.
 //! - Strict zip-slip / path traversal and unsafe symlink rejection for all
@@ -31,8 +33,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const BYNDERY_REPO: &str = "thd2020/byndery";
 const PACKS_RELEASE_TAG: &str = "packs-v1";
 const RECEIPT_FILE: &str = "pack.installed.json";
+const LSP_CONFIG_FILE: &str = "lsp-config.json";
 const MSYS_BASE_STAMP: &str = ".byndery-base";
 const MAX_CUSTOM_MANIFEST_BYTES: usize = 1024 * 1024; // 1 MiB
+const MAX_GRAMMAR_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB
 const MAX_SIDECAR_BYTES: usize = 4 * 1024; // 4 KiB
 const MAX_EXTRACT_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB uncompressed total
 const MAX_EXTRACT_ENTRIES: u64 = 50_000;
@@ -47,7 +51,11 @@ const VALID_PLATFORMS: &[&str] = &[
     "any",
 ];
 
-const ALLOWED_POST_INSTALL_STEPS: &[&str] = &["msys2_configure", "clink_configure"];
+const ALLOWED_POST_INSTALL_STEPS: &[&str] = &[
+    "msys2_configure",
+    "clink_configure",
+    "materialize_language_pack",
+];
 
 // ---------------------------------------------------------------------------
 // Public Serde schema (1:1 camelCase mirror of src/shared/packs.ts)
@@ -60,6 +68,7 @@ pub enum PackKind {
     Prompt,
     Font,
     CliTools,
+    Language,
     ThemeBundle,
 }
 
@@ -100,6 +109,92 @@ pub struct PackFontSpec {
     pub style: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackGrammarSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filenames: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    pub grammar_file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackLspSpec {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub language_ids: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub root_markers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackLinterSpec {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub language_ids: Vec<String>,
+    pub format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<bool>,
+}
+
+/// Declarative syntax grammar definition (1:1 camelCase mirror of
+/// `DeclarativeGrammar` in `src/shared/api.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarativeGrammar {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filenames: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_comment: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keywords: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constants: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operators: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub string_delimiters: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_insensitive: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackProvides {
@@ -113,6 +208,12 @@ pub struct PackProvides {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zsh_plugins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grammars: Option<Vec<PackGrammarSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lsp: Option<Vec<PackLspSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linters: Option<Vec<PackLinterSpec>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +382,17 @@ fn gh_release_artifact(spec: GhArtifactSpec<'_>) -> PackArtifact {
     }
 }
 
-/// Curated built-in official pack catalog (8 packs).
+fn offline_language_platforms() -> BTreeMap<String, PackPlatformSpec> {
+    BTreeMap::from([(
+        "any".into(),
+        PackPlatformSpec {
+            artifacts: Vec::new(),
+            post_install_steps: Some(vec!["materialize_language_pack".into()]),
+        },
+    )])
+}
+
+/// Curated built-in official extension catalog (15 extensions: 8 shell/prompt/font/CLI + 7 language).
 pub fn official_catalog() -> Vec<PackManifest> {
     vec![
         // 1. msys2-zsh
@@ -769,7 +880,777 @@ pub fn official_catalog() -> Vec<PackManifest> {
                 "bin/jq".into(),
             ]),
         },
+        // 9. lang-systems-infra
+        PackManifest {
+            id: "lang-systems-infra".into(),
+            name: "Systems & Infrastructure Grammars".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Declarative syntax grammars for Zig, Nix, HCL/Terraform, Justfile, CUE, and Starlark/Bazel.".into(),
+            description: "Installs compact offline declarative syntax grammars for Zig, Nix, HCL/Terraform, Justfile, CUE, and Starlark/Bazel into your local extensions directory without bloating the core editor.".into(),
+            license: "MIT".into(),
+            homepage: "https://github.com/thd2020/byndery".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                grammars: Some(vec![
+                    PackGrammarSpec {
+                        id: "zig".into(),
+                        name: "Zig".into(),
+                        extensions: vec!["zig".into()],
+                        filenames: None,
+                        aliases: Some(vec!["ziglang".into()]),
+                        grammar_file: "grammars/zig.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "nix".into(),
+                        name: "Nix".into(),
+                        extensions: vec!["nix".into()],
+                        filenames: None,
+                        aliases: Some(vec!["nixos".into()]),
+                        grammar_file: "grammars/nix.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "hcl".into(),
+                        name: "HCL / Terraform".into(),
+                        extensions: vec!["tf".into(), "tfvars".into(), "hcl".into()],
+                        filenames: None,
+                        aliases: Some(vec!["terraform".into(), "tf".into()]),
+                        grammar_file: "grammars/hcl.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "just".into(),
+                        name: "Justfile".into(),
+                        extensions: vec!["just".into()],
+                        filenames: Some(vec!["justfile".into(), "Justfile".into(), ".justfile".into()]),
+                        aliases: Some(vec!["justfile".into()]),
+                        grammar_file: "grammars/just.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "cue".into(),
+                        name: "CUE".into(),
+                        extensions: vec!["cue".into()],
+                        filenames: None,
+                        aliases: Some(vec!["cuelang".into()]),
+                        grammar_file: "grammars/cue.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "starlark".into(),
+                        name: "Starlark / Bazel".into(),
+                        extensions: vec!["bzl".into(), "bazel".into()],
+                        filenames: Some(vec![
+                            "BUILD".into(),
+                            "BUILD.bazel".into(),
+                            "WORKSPACE".into(),
+                            "WORKSPACE.bazel".into(),
+                            "MODULE.bazel".into(),
+                        ]),
+                        aliases: Some(vec!["bazel".into(), "bzl".into()]),
+                        grammar_file: "grammars/starlark.json".into(),
+                    },
+                ]),
+                ..Default::default()
+            },
+            health_check: Some(vec![
+                "grammars/zig.json".into(),
+                "grammars/nix.json".into(),
+                "grammars/hcl.json".into(),
+                "grammars/just.json".into(),
+                "grammars/cue.json".into(),
+                "grammars/starlark.json".into(),
+            ]),
+        },
+        // 10. lang-domain-dsl
+        PackManifest {
+            id: "lang-domain-dsl".into(),
+            name: "Domain & Scientific Grammars".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Declarative syntax grammars for Typst, GraphQL, Prisma, Protocol Buffers, Solidity, and WGSL/GLSL shaders.".into(),
+            description: "Installs compact offline declarative syntax grammars for Typst, GraphQL, Prisma, Protocol Buffers, Solidity, and WGSL/GLSL shaders into your local extensions directory.".into(),
+            license: "MIT".into(),
+            homepage: "https://github.com/thd2020/byndery".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                grammars: Some(vec![
+                    PackGrammarSpec {
+                        id: "typst".into(),
+                        name: "Typst".into(),
+                        extensions: vec!["typ".into()],
+                        filenames: None,
+                        aliases: Some(vec!["typ".into()]),
+                        grammar_file: "grammars/typst.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "graphql".into(),
+                        name: "GraphQL".into(),
+                        extensions: vec!["graphql".into(), "gql".into()],
+                        filenames: None,
+                        aliases: Some(vec!["gql".into()]),
+                        grammar_file: "grammars/graphql.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "prisma".into(),
+                        name: "Prisma".into(),
+                        extensions: vec!["prisma".into()],
+                        filenames: None,
+                        aliases: None,
+                        grammar_file: "grammars/prisma.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "protobuf".into(),
+                        name: "Protocol Buffers".into(),
+                        extensions: vec!["proto".into()],
+                        filenames: None,
+                        aliases: Some(vec!["proto".into(), "proto3".into()]),
+                        grammar_file: "grammars/protobuf.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "solidity".into(),
+                        name: "Solidity".into(),
+                        extensions: vec!["sol".into()],
+                        filenames: None,
+                        aliases: Some(vec!["sol".into()]),
+                        grammar_file: "grammars/solidity.json".into(),
+                    },
+                    PackGrammarSpec {
+                        id: "wgsl".into(),
+                        name: "WGSL / GLSL Shaders".into(),
+                        extensions: vec!["wgsl".into(), "glsl".into(), "vert".into(), "frag".into()],
+                        filenames: None,
+                        aliases: Some(vec!["glsl".into(), "shader".into()]),
+                        grammar_file: "grammars/wgsl.json".into(),
+                    },
+                ]),
+                ..Default::default()
+            },
+            health_check: Some(vec![
+                "grammars/typst.json".into(),
+                "grammars/graphql.json".into(),
+                "grammars/prisma.json".into(),
+                "grammars/protobuf.json".into(),
+                "grammars/solidity.json".into(),
+                "grammars/wgsl.json".into(),
+            ]),
+        },
+        // 11. lang-typescript
+        PackManifest {
+            id: "lang-typescript".into(),
+            name: "TypeScript & JavaScript Intelligence".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Cross-file type checking, hover documentation, completions, and go-to-definition via typescript-language-server.".into(),
+            description: "Connects Byndery over stdio JSON-RPC to typescript-language-server for multi-file TypeScript and JavaScript symbol resolution, diagnostics, hover types, and document outlines.".into(),
+            license: "Apache-2.0".into(),
+            homepage: "https://github.com/typescript-language-server/typescript-language-server".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                lsp: Some(vec![PackLspSpec {
+                    id: "typescript-language-server".into(),
+                    name: "TypeScript Language Server".into(),
+                    command: "typescript-language-server".into(),
+                    args: vec!["--stdio".into()],
+                    language_ids: vec![
+                        "typescript".into(),
+                        "javascript".into(),
+                        "typescriptreact".into(),
+                        "javascriptreact".into(),
+                    ],
+                    extensions: vec![
+                        "ts".into(),
+                        "tsx".into(),
+                        "js".into(),
+                        "jsx".into(),
+                        "mjs".into(),
+                        "cjs".into(),
+                    ],
+                    root_markers: vec![
+                        "tsconfig.json".into(),
+                        "jsconfig.json".into(),
+                        "package.json".into(),
+                    ],
+                    install_command: Some("npm install -g typescript-language-server typescript".into()),
+                    homepage: Some("https://github.com/typescript-language-server/typescript-language-server".into()),
+                }]),
+                ..Default::default()
+            },
+            health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
+        // 12. lang-python
+        PackManifest {
+            id: "lang-python".into(),
+            name: "Python Intelligence (Pyright & Ruff)".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Static type checking, hover, completions, and fast linting for Python via Pyright and Ruff.".into(),
+            description: "Connects Byndery over stdio JSON-RPC to pyright-langserver for Python type analysis and go-to-definition alongside Ruff's native LSP server for rapid lint diagnostics.".into(),
+            license: "MIT".into(),
+            homepage: "https://github.com/microsoft/pyright".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                lsp: Some(vec![
+                    PackLspSpec {
+                        id: "pyright".into(),
+                        name: "Pyright Language Server".into(),
+                        command: "pyright-langserver".into(),
+                        args: vec!["--stdio".into()],
+                        language_ids: vec!["python".into()],
+                        extensions: vec!["py".into(), "pyi".into()],
+                        root_markers: vec![
+                            "pyproject.toml".into(),
+                            "pyrightconfig.json".into(),
+                            "setup.py".into(),
+                        ],
+                        install_command: Some("npm install -g pyright".into()),
+                        homepage: Some("https://github.com/microsoft/pyright".into()),
+                    },
+                    PackLspSpec {
+                        id: "ruff".into(),
+                        name: "Ruff Language Server".into(),
+                        command: "ruff".into(),
+                        args: vec!["server".into()],
+                        language_ids: vec!["python".into()],
+                        extensions: vec!["py".into(), "pyi".into()],
+                        root_markers: vec![
+                            "pyproject.toml".into(),
+                            "ruff.toml".into(),
+                            ".ruff.toml".into(),
+                        ],
+                        install_command: Some("uv tool install ruff".into()),
+                        homepage: Some("https://docs.astral.sh/ruff/".into()),
+                    },
+                ]),
+                ..Default::default()
+            },
+            health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
+        // 13. lang-rust
+        PackManifest {
+            id: "lang-rust".into(),
+            name: "Rust Intelligence (rust-analyzer)".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Macro expansion, borrow and type checking, hover types, completions, and go-to-definition for Rust.".into(),
+            description: "Connects Byndery over stdio JSON-RPC to rust-analyzer for full Cargo workspace intelligence, semantic diagnostics, hover docs, and symbol navigation.".into(),
+            license: "MIT / Apache-2.0".into(),
+            homepage: "https://rust-analyzer.github.io/".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                lsp: Some(vec![PackLspSpec {
+                    id: "rust-analyzer".into(),
+                    name: "rust-analyzer".into(),
+                    command: "rust-analyzer".into(),
+                    args: Vec::new(),
+                    language_ids: vec!["rust".into()],
+                    extensions: vec!["rs".into()],
+                    root_markers: vec!["Cargo.toml".into()],
+                    install_command: Some("rustup component add rust-analyzer".into()),
+                    homepage: Some("https://rust-analyzer.github.io/".into()),
+                }]),
+                ..Default::default()
+            },
+            health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
+        // 14. lang-go
+        PackManifest {
+            id: "lang-go".into(),
+            name: "Go Intelligence (gopls)".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Type checking, completions, hover documentation, and go-to-definition for Go modules via gopls.".into(),
+            description: "Connects Byndery over stdio JSON-RPC to the official Go language server (gopls) for multi-package Go analysis, diagnostics, and symbol navigation.".into(),
+            license: "BSD-3-Clause".into(),
+            homepage: "https://pkg.go.dev/golang.org/x/tools/gopls".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                lsp: Some(vec![PackLspSpec {
+                    id: "gopls".into(),
+                    name: "gopls".into(),
+                    command: "gopls".into(),
+                    args: Vec::new(),
+                    language_ids: vec!["go".into()],
+                    extensions: vec!["go".into()],
+                    root_markers: vec!["go.mod".into()],
+                    install_command: Some("go install golang.org/x/tools/gopls@latest".into()),
+                    homepage: Some("https://pkg.go.dev/golang.org/x/tools/gopls".into()),
+                }]),
+                ..Default::default()
+            },
+            health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
+        // 15. lang-cpp
+        PackManifest {
+            id: "lang-cpp".into(),
+            name: "C / C++ Intelligence (clangd)".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::Language,
+            summary: "Semantic diagnostics, completions, hover types, and go-to-definition for C and C++ via clangd.".into(),
+            description: "Connects Byndery over stdio JSON-RPC to clangd for C and C++ projects using compile_commands.json or CMake.".into(),
+            license: "Apache-2.0 WITH LLVM-exception".into(),
+            homepage: "https://clangd.llvm.org/".into(),
+            official: true,
+            platforms: offline_language_platforms(),
+            provides: PackProvides {
+                lsp: Some(vec![PackLspSpec {
+                    id: "clangd".into(),
+                    name: "clangd".into(),
+                    command: "clangd".into(),
+                    args: Vec::new(),
+                    language_ids: vec!["c".into(), "cpp".into()],
+                    extensions: vec![
+                        "c".into(),
+                        "h".into(),
+                        "cpp".into(),
+                        "cc".into(),
+                        "cxx".into(),
+                        "hpp".into(),
+                        "hh".into(),
+                    ],
+                    root_markers: vec!["compile_commands.json".into(), "CMakeLists.txt".into()],
+                    install_command: Some("winget install LLVM.LLVM  # or brew install llvm / apt install clangd".into()),
+                    homepage: Some("https://clangd.llvm.org/".into()),
+                }]),
+                ..Default::default()
+            },
+            health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
     ]
+}
+
+fn sv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Embedded compact declarative grammar definitions materialized offline by
+/// `lang-systems-infra` and `lang-domain-dsl` when installed.
+fn embedded_language_grammar(id: &str) -> Option<DeclarativeGrammar> {
+    match id {
+        "zig" => Some(DeclarativeGrammar {
+            id: "zig".into(),
+            name: "Zig".into(),
+            extensions: sv(&["zig"]),
+            filenames: None,
+            aliases: Some(sv(&["ziglang"])),
+            line_comment: Some("//".into()),
+            block_comment: None,
+            keywords: Some(sv(&[
+                "addrspace", "align", "allowzero", "and", "anyframe", "anytype", "asm", "async",
+                "await", "break", "callconv", "catch", "comptime", "const", "continue", "defer",
+                "else", "enum", "errdefer", "error", "export", "extern", "fn", "for", "if",
+                "inline", "linksection", "noalias", "noinline", "nosuspend", "opaque", "or",
+                "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch",
+                "test", "threadlocal", "try", "union", "unreachable", "usingnamespace", "var",
+                "volatile", "while",
+            ])),
+            types: Some(sv(&[
+                "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i128", "u128", "isize",
+                "usize", "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong",
+                "c_longlong", "c_ulonglong", "c_longdouble", "f16", "f32", "f64", "f80", "f128",
+                "bool", "anyopaque", "void", "noreturn", "type", "anyerror", "comptime_int",
+                "comptime_float",
+            ])),
+            builtins: Some(sv(&[
+                "@import", "@embedFile", "@as", "@intCast", "@floatCast", "@ptrCast", "@alignCast",
+                "@bitCast", "@truncate", "@sizeOf", "@alignOf", "@offsetOf", "@typeInfo",
+                "@typeName", "@TypeOf", "@hasDecl", "@hasField", "@field", "@compileError",
+                "@compileLog", "@panic", "@src", "@This", "@min", "@max", "@abs", "@clz", "@ctz",
+                "@popCount", "@memcpy", "@memset", "@atomicLoad", "@atomicStore", "@cmpxchgWeak",
+                "@cmpxchgStrong",
+            ])),
+            constants: Some(sv(&["true", "false", "null", "undefined"])),
+            operators: Some("+-*/%&|^~!<>?=:.".into()),
+            string_delimiters: Some(sv(&["\"", "'"])),
+            number_pattern: Some(
+                r"^(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eEpP][+-]?\d[\d_]*)?)"
+                    .into(),
+            ),
+            case_insensitive: None,
+        }),
+        "nix" => Some(DeclarativeGrammar {
+            id: "nix".into(),
+            name: "Nix".into(),
+            extensions: sv(&["nix"]),
+            filenames: None,
+            aliases: Some(sv(&["nixos"])),
+            line_comment: Some("#".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with",
+            ])),
+            types: Some(sv(&[
+                "int", "float", "bool", "string", "path", "list", "set", "lambda", "derivation",
+            ])),
+            builtins: Some(sv(&[
+                "builtins", "import", "derivation", "abort", "throw", "baseNameOf", "dirOf",
+                "fetchTarball", "fetchGit", "fetchurl", "fromJSON", "toJSON", "toString", "toPath",
+                "map", "filter", "foldl'", "attrNames", "attrValues", "hasAttr", "getAttr",
+                "removeAttrs", "listToAttrs", "concatStringsSep", "concatLists", "concatMap",
+                "elem", "elemAt", "length", "head", "tail", "readFile", "readDir", "pathExists",
+                "isAttrs", "isBool", "isFloat", "isFunction", "isInt", "isList", "isNull",
+                "isPath", "isString", "typeOf", "trace", "tryEval", "seq", "deepSeq",
+                "mkDerivation", "callPackage",
+            ])),
+            constants: Some(sv(&["true", "false", "null"])),
+            operators: Some("+-*/!=<>?&|@:.".into()),
+            string_delimiters: Some(sv(&["\"", "''"])),
+            number_pattern: Some(r"^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?".into()),
+            case_insensitive: None,
+        }),
+        "hcl" => Some(DeclarativeGrammar {
+            id: "hcl".into(),
+            name: "HCL / Terraform".into(),
+            extensions: sv(&["tf", "tfvars", "hcl"]),
+            filenames: None,
+            aliases: Some(sv(&["terraform", "tf"])),
+            line_comment: Some("#".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "resource", "data", "variable", "output", "locals", "module", "provider",
+                "terraform", "required_providers", "required_version", "backend", "lifecycle",
+                "provisioner", "connection", "dynamic", "content", "for", "in", "if", "else",
+                "endif", "endfor", "moved", "import", "check", "assert", "precondition",
+                "postcondition", "removed", "ephemeral",
+            ])),
+            types: Some(sv(&[
+                "string", "number", "bool", "any", "list", "set", "map", "object", "tuple",
+            ])),
+            builtins: Some(sv(&[
+                "abs", "alltrue", "anytrue", "base64decode", "base64encode", "can", "ceil",
+                "chomp", "cidrhost", "cidrnetmask", "cidrsubnet", "coalesce", "coalescelist",
+                "compact", "concat", "contains", "dirname", "distinct", "element", "file",
+                "filebase64", "fileexists", "fileset", "flatten", "floor", "format", "formatlist",
+                "indent", "index", "join", "jsondecode", "jsonencode", "keys", "length", "lookup",
+                "lower", "max", "merge", "min", "nonsensitive", "one", "pathexpand", "range",
+                "regex", "regexall", "replace", "reverse", "sensitive", "setintersection",
+                "setproduct", "setsubtract", "setunion", "sha256", "slice", "sort", "split",
+                "startswith", "endswith", "substr", "templatefile", "timestamp", "tolist", "tomap",
+                "tonumber", "toset", "tostring", "trim", "trimprefix", "trimsuffix", "trimspace",
+                "try", "upper", "values", "yamldecode", "yamlencode", "zipmap", "var", "local",
+                "each", "count", "self", "path",
+            ])),
+            constants: Some(sv(&["true", "false", "null"])),
+            operators: Some("+-*/%!=<>?&|:.".into()),
+            string_delimiters: Some(sv(&["\""])),
+            number_pattern: Some(r"^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?".into()),
+            case_insensitive: None,
+        }),
+        "just" => Some(DeclarativeGrammar {
+            id: "just".into(),
+            name: "Justfile".into(),
+            extensions: sv(&["just"]),
+            filenames: Some(sv(&["justfile", "Justfile", ".justfile"])),
+            aliases: Some(sv(&["justfile"])),
+            line_comment: Some("#".into()),
+            block_comment: None,
+            keywords: Some(sv(&[
+                "alias", "export", "import", "mod", "set", "if", "else", "unexport",
+            ])),
+            types: Some(sv(&[
+                "shell", "dotenv-load", "dotenv-filename", "dotenv-path", "dotenv-required",
+                "fallback", "ignore-comments", "positional-arguments", "quiet", "tempdir",
+                "unstable", "windows-shell", "windows-powershell", "allow-duplicate-recipes",
+                "allow-duplicate-variables",
+            ])),
+            builtins: Some(sv(&[
+                "arch", "os", "os_family", "num_cpus", "env", "env_var", "env_var_or_default",
+                "invocation_directory", "invocation_directory_native", "justfile",
+                "justfile_directory", "just_executable", "just_pid", "source_file",
+                "source_directory", "quote", "replace", "replace_regex", "trim", "trim_start",
+                "trim_end", "uppercase", "lowercase", "snakecase", "kebabcase", "uppercamelcase",
+                "lowercamelcase", "titlecase", "join", "clean", "parent_directory", "file_name",
+                "file_stem", "extension", "without_extension", "canonicalize", "path_exists",
+                "sha256", "sha256_file", "blake3", "uuid", "semver_matches", "error", "style",
+            ])),
+            constants: Some(sv(&["true", "false"])),
+            operators: Some("+=/!=~:@".into()),
+            string_delimiters: Some(sv(&["\"", "'", "`"])),
+            number_pattern: Some(r"^\d+(?:\.\d+)?".into()),
+            case_insensitive: None,
+        }),
+        "cue" => Some(DeclarativeGrammar {
+            id: "cue".into(),
+            name: "CUE".into(),
+            extensions: sv(&["cue"]),
+            filenames: None,
+            aliases: Some(sv(&["cuelang"])),
+            line_comment: Some("//".into()),
+            block_comment: None,
+            keywords: Some(sv(&[
+                "package", "import", "if", "for", "in", "let", "div", "mod", "quo", "rem",
+            ])),
+            types: Some(sv(&[
+                "bool", "bytes", "float", "float32", "float64", "int", "int8", "int16", "int32",
+                "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uint128", "int128",
+                "number", "rune", "string", "null",
+            ])),
+            builtins: Some(sv(&[
+                "and", "or", "len", "close", "list", "math", "net", "path", "regexp", "strconv",
+                "strings", "struct", "time", "tool", "uuid", "encoding", "json", "yaml",
+            ])),
+            constants: Some(sv(&["true", "false", "null", "_", "_|_"])),
+            operators: Some("+-*/&|!=<>?:~.".into()),
+            string_delimiters: Some(sv(&["\"", "'"])),
+            number_pattern: Some(
+                r"^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?[KMGTPEYZ]?i?)"
+                    .into(),
+            ),
+            case_insensitive: None,
+        }),
+        "starlark" => Some(DeclarativeGrammar {
+            id: "starlark".into(),
+            name: "Starlark / Bazel".into(),
+            extensions: sv(&["bzl", "bazel"]),
+            filenames: Some(sv(&[
+                "BUILD",
+                "BUILD.bazel",
+                "WORKSPACE",
+                "WORKSPACE.bazel",
+                "MODULE.bazel",
+            ])),
+            aliases: Some(sv(&["bazel", "bzl"])),
+            line_comment: Some("#".into()),
+            block_comment: None,
+            keywords: Some(sv(&[
+                "and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else",
+                "for", "from", "if", "import", "in", "is", "lambda", "load", "not", "or", "pass",
+                "return", "while", "with", "yield",
+            ])),
+            types: Some(sv(&[
+                "bool", "dict", "int", "list", "string", "tuple", "depset", "struct", "Label",
+                "File", "Target", "Provider",
+            ])),
+            builtins: Some(sv(&[
+                "abs", "all", "any", "dir", "enumerate", "fail", "getattr", "hasattr", "hash",
+                "len", "max", "min", "print", "range", "repr", "reversed", "sorted", "str", "type",
+                "zip", "glob", "select", "package", "exports_files", "rule", "provider", "aspect",
+                "repository_rule", "module_extension", "bazel_dep", "use_extension", "use_repo",
+                "http_archive", "cc_library", "cc_binary", "cc_test", "py_library", "py_binary",
+                "py_test", "go_library", "go_binary", "go_test", "rust_library", "rust_binary",
+                "rust_test", "genrule", "filegroup", "alias", "config_setting", "attr", "ctx",
+                "native",
+            ])),
+            constants: Some(sv(&["True", "False", "None"])),
+            operators: Some("+-*/%&|^~!<>:=.".into()),
+            string_delimiters: Some(sv(&["\"", "'"])),
+            number_pattern: Some(
+                r"^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)"
+                    .into(),
+            ),
+            case_insensitive: None,
+        }),
+        "typst" => Some(DeclarativeGrammar {
+            id: "typst".into(),
+            name: "Typst".into(),
+            extensions: sv(&["typ"]),
+            filenames: None,
+            aliases: Some(sv(&["typ"])),
+            line_comment: Some("//".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "let", "set", "show", "import", "include", "as", "if", "else", "for", "in",
+                "while", "break", "continue", "return", "and", "or", "not", "context",
+            ])),
+            types: Some(sv(&[
+                "auto", "none", "bool", "int", "float", "length", "angle", "ratio", "relative",
+                "fraction", "color", "gradient", "stroke", "str", "bytes", "label", "datetime",
+                "duration", "content", "array", "dictionary", "function", "arguments", "selector",
+                "location", "module", "type", "version",
+            ])),
+            builtins: Some(sv(&[
+                "text", "par", "heading", "strong", "emph", "raw", "link", "ref", "cite",
+                "footnote", "figure", "table", "grid", "stack", "box", "block", "align", "pad",
+                "place", "move", "scale", "rotate", "hide", "page", "pagebreak", "columns",
+                "colbreak", "outline", "bibliography", "document", "counter", "state", "query",
+                "locate", "measure", "layout", "style", "calc", "sym", "emoji", "rgb", "luma",
+                "cmyk", "oklab", "oklch", "image", "line", "rect", "square", "ellipse", "circle",
+                "polygon", "path", "curve", "math", "repr", "panic", "assert", "eval", "read",
+                "json", "toml", "yaml", "xml", "csv", "cbor",
+            ])),
+            constants: Some(sv(&["true", "false", "none", "auto"])),
+            operators: Some("+-*/=<>!&|:#@.$".into()),
+            string_delimiters: Some(sv(&["\"", "`"])),
+            number_pattern: Some(r"^\d+(?:\.\d+)?(?:pt|mm|cm|in|em|fr|%|deg|rad)?".into()),
+            case_insensitive: None,
+        }),
+        "graphql" => Some(DeclarativeGrammar {
+            id: "graphql".into(),
+            name: "GraphQL".into(),
+            extensions: sv(&["graphql", "gql"]),
+            filenames: None,
+            aliases: Some(sv(&["gql"])),
+            line_comment: Some("#".into()),
+            block_comment: None,
+            keywords: Some(sv(&[
+                "query", "mutation", "subscription", "fragment", "on", "type", "interface",
+                "union", "enum", "input", "scalar", "schema", "extend", "implements", "directive",
+                "repeatable",
+            ])),
+            types: Some(sv(&["Int", "Float", "String", "Boolean", "ID"])),
+            builtins: Some(sv(&[
+                "@deprecated", "@skip", "@include", "@specifiedBy", "@oneOf", "QUERY", "MUTATION",
+                "SUBSCRIPTION", "FIELD", "FRAGMENT_DEFINITION", "FRAGMENT_SPREAD",
+                "INLINE_FRAGMENT", "VARIABLE_DEFINITION", "SCHEMA", "SCALAR", "OBJECT",
+                "FIELD_DEFINITION", "ARGUMENT_DEFINITION", "INTERFACE", "UNION", "ENUM",
+                "ENUM_VALUE", "INPUT_OBJECT", "INPUT_FIELD_DEFINITION",
+            ])),
+            constants: Some(sv(&["true", "false", "null"])),
+            operators: Some("!=|&:.$@".into()),
+            string_delimiters: Some(sv(&["\""])),
+            number_pattern: Some(r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?".into()),
+            case_insensitive: None,
+        }),
+        "prisma" => Some(DeclarativeGrammar {
+            id: "prisma".into(),
+            name: "Prisma".into(),
+            extensions: sv(&["prisma"]),
+            filenames: None,
+            aliases: None,
+            line_comment: Some("//".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&["datasource", "generator", "model", "enum", "type", "view"])),
+            types: Some(sv(&[
+                "String", "Boolean", "Int", "BigInt", "Float", "Decimal", "DateTime", "Json",
+                "Bytes", "Unsupported",
+            ])),
+            builtins: Some(sv(&[
+                "@id", "@default", "@unique", "@relation", "@map", "@updatedAt", "@ignore",
+                "@@id", "@@unique", "@@index", "@@map", "@@schema", "@@ignore", "@@fulltext",
+                "autoincrement", "cuid", "uuid", "ulid", "nanoid", "now", "dbgenerated", "env",
+                "fields", "references", "onDelete", "onUpdate", "Cascade", "Restrict", "NoAction",
+                "SetNull", "SetDefault",
+            ])),
+            constants: Some(sv(&["true", "false", "null"])),
+            operators: Some("=?@[]".into()),
+            string_delimiters: Some(sv(&["\""])),
+            number_pattern: Some(r"^\d+(?:\.\d+)?".into()),
+            case_insensitive: None,
+        }),
+        "protobuf" => Some(DeclarativeGrammar {
+            id: "protobuf".into(),
+            name: "Protocol Buffers".into(),
+            extensions: sv(&["proto"]),
+            filenames: None,
+            aliases: Some(sv(&["proto", "proto3"])),
+            line_comment: Some("//".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "syntax", "edition", "package", "import", "weak", "public", "option", "message",
+                "enum", "service", "rpc", "returns", "stream", "oneof", "map", "repeated",
+                "optional", "required", "reserved", "extensions", "extend", "group", "to", "max",
+            ])),
+            types: Some(sv(&[
+                "double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64",
+                "fixed32", "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes",
+            ])),
+            builtins: Some(sv(&[
+                "deprecated", "packed", "jstype", "default", "json_name", "allow_alias",
+                "java_package", "java_outer_classname", "java_multiple_files", "go_package",
+                "optimize_for", "csharp_namespace", "objc_class_prefix", "swift_prefix",
+                "php_namespace", "ruby_package", "google", "protobuf", "Any", "Timestamp",
+                "Duration", "Empty", "Struct", "Value", "FieldMask",
+            ])),
+            constants: Some(sv(&["true", "false", "inf", "nan"])),
+            operators: Some("=<>.".into()),
+            string_delimiters: Some(sv(&["\"", "'"])),
+            number_pattern: Some(
+                r"^(?:0[xX][0-9a-fA-F]+|0[0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)".into(),
+            ),
+            case_insensitive: None,
+        }),
+        "solidity" => Some(DeclarativeGrammar {
+            id: "solidity".into(),
+            name: "Solidity".into(),
+            extensions: sv(&["sol"]),
+            filenames: None,
+            aliases: Some(sv(&["sol"])),
+            line_comment: Some("//".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "pragma", "solidity", "import", "as", "from", "contract", "interface", "library",
+                "abstract", "is", "struct", "enum", "event", "error", "modifier", "function",
+                "constructor", "fallback", "receive", "returns", "return", "public", "private",
+                "internal", "external", "pure", "view", "payable", "constant", "immutable",
+                "virtual", "override", "anonymous", "indexed", "memory", "storage", "calldata",
+                "mapping", "using", "for", "if", "else", "while", "do", "break", "continue",
+                "try", "catch", "revert", "emit", "new", "delete", "unchecked", "assembly", "type",
+                "transient",
+            ])),
+            types: Some(sv(&[
+                "bool", "string", "bytes", "bytes1", "bytes2", "bytes4", "bytes8", "bytes16",
+                "bytes20", "bytes32", "address", "uint", "uint8", "uint16", "uint32", "uint64",
+                "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128", "int256",
+                "fixed", "ufixed",
+            ])),
+            builtins: Some(sv(&[
+                "msg", "block", "tx", "abi", "require", "assert", "keccak256", "sha256",
+                "ripemd160", "ecrecover", "addmod", "mulmod", "selfdestruct", "blockhash",
+                "gasleft", "wei", "gwei", "ether", "seconds", "minutes", "hours", "days", "weeks",
+                "super", "this",
+            ])),
+            constants: Some(sv(&["true", "false"])),
+            operators: Some("+-*/%&|^~!<>?=:.".into()),
+            string_delimiters: Some(sv(&["\"", "'"])),
+            number_pattern: Some(
+                r"^(?:0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)".into(),
+            ),
+            case_insensitive: None,
+        }),
+        "wgsl" => Some(DeclarativeGrammar {
+            id: "wgsl".into(),
+            name: "WGSL / GLSL Shaders".into(),
+            extensions: sv(&["wgsl", "glsl", "vert", "frag"]),
+            filenames: None,
+            aliases: Some(sv(&["glsl", "shader"])),
+            line_comment: Some("//".into()),
+            block_comment: Some(["/*".into(), "*/".into()]),
+            keywords: Some(sv(&[
+                "alias", "break", "case", "const", "const_assert", "continue", "continuing",
+                "default", "diagnostic", "discard", "else", "enable", "fn", "for", "if", "let",
+                "loop", "override", "requires", "return", "struct", "switch", "var", "while",
+                "uniform", "in", "out", "inout", "layout", "location", "binding", "set",
+                "version", "precision", "highp", "mediump", "lowp", "flat", "smooth",
+                "noperspective", "invariant", "centroid", "varying", "attribute", "buffer",
+                "shared", "coherent", "volatile", "restrict", "readonly", "writeonly",
+            ])),
+            types: Some(sv(&[
+                "bool", "i32", "u32", "f32", "f16", "int", "uint", "float", "double", "void",
+                "vec2", "vec3", "vec4", "vec2f", "vec3f", "vec4f", "vec2i", "vec3i", "vec4i",
+                "vec2u", "vec3u", "vec4u", "vec2h", "vec3h", "vec4h", "ivec2", "ivec3", "ivec4",
+                "uvec2", "uvec3", "uvec4", "bvec2", "bvec3", "bvec4", "mat2", "mat3", "mat4",
+                "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3",
+                "mat4x4", "mat2x2f", "mat3x3f", "mat4x4f", "array", "atomic", "ptr", "sampler",
+                "sampler_comparison", "sampler2D", "sampler3D", "samplerCube", "texture_1d",
+                "texture_2d", "texture_2d_array", "texture_3d", "texture_cube",
+                "texture_multisampled_2d", "texture_depth_2d", "texture_storage_2d",
+            ])),
+            builtins: Some(sv(&[
+                "abs", "acos", "all", "any", "asin", "atan", "atan2", "ceil", "clamp", "cos",
+                "cosh", "cross", "degrees", "determinant", "distance", "dot", "dpdx", "dpdy",
+                "exp", "exp2", "faceForward", "floor", "fma", "fract", "fwidth", "inverseSqrt",
+                "length", "log", "log2", "max", "min", "mix", "mod", "modf", "normalize", "pow",
+                "quantizeToF16", "radians", "reflect", "refract", "round", "saturate", "select",
+                "sign", "sin", "sinh", "smoothstep", "sqrt", "step", "tan", "tanh", "texture",
+                "textureSample", "textureSampleLevel", "textureLoad", "textureStore",
+                "textureDimensions", "transpose", "trunc", "workgroupBarrier", "storageBarrier",
+                "gl_Position", "gl_FragCoord", "gl_VertexID", "gl_InstanceID", "@vertex",
+                "@fragment", "@compute", "@group", "@binding", "@location", "@builtin",
+                "@workgroup_size", "@align", "@size",
+            ])),
+            constants: Some(sv(&["true", "false"])),
+            operators: Some("+-*/%&|^~!<>?=:.".into()),
+            string_delimiters: Some(sv(&["\""])),
+            number_pattern: Some(
+                r"^(?:0[xX][0-9a-fA-F]+[iu]?|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[fhiu]?)".into(),
+            ),
+            case_insensitive: None,
+        }),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,8 +1960,9 @@ fn ensure_no_symlink_ancestors(root: &Path, rel: &Path) -> Result<(), String> {
 
 /// Validates a `PackManifest` schema strictly: valid slug ID, valid platform
 /// keys, non-empty artifacts with HTTPS URLs and valid SHA-256 digests
-/// (mandatory for custom packs), safe relative paths, and allowlisted
-/// `postInstallSteps` only.
+/// (mandatory for custom packs; empty artifacts are permitted solely for
+/// official built-in language extensions using `materialize_language_pack`),
+/// safe relative paths, and allowlisted `postInstallSteps` only.
 pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
     if !id_regex().is_match(&m.id) {
         return Err(format!(
@@ -1101,7 +1983,26 @@ pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
         if !VALID_PLATFORMS.contains(&plat.as_str()) {
             return Err(format!("Unsupported platform key: {plat:?}"));
         }
-        if spec.artifacts.is_empty() {
+        let mut has_materialize = false;
+        if let Some(steps) = &spec.post_install_steps {
+            for step in steps {
+                if !ALLOWED_POST_INSTALL_STEPS.contains(&step.as_str()) {
+                    return Err(format!(
+                        "Post-install step {step:?} is not allowed; arbitrary commands are forbidden."
+                    ));
+                }
+                if step == "materialize_language_pack" {
+                    if !m.official || m.kind != PackKind::Language {
+                        return Err(
+                            "Post-install step \"materialize_language_pack\" is reserved for official language extensions."
+                                .into(),
+                        );
+                    }
+                    has_materialize = true;
+                }
+            }
+        }
+        if spec.artifacts.is_empty() && !(m.official && m.kind == PackKind::Language && has_materialize) {
             return Err(format!("Platform {plat:?} must declare at least one artifact."));
         }
         for art in &spec.artifacts {
@@ -1134,15 +2035,6 @@ pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
                 sanitize_rel_path(sub)?;
             }
         }
-        if let Some(steps) = &spec.post_install_steps {
-            for step in steps {
-                if !ALLOWED_POST_INSTALL_STEPS.contains(&step.as_str()) {
-                    return Err(format!(
-                        "Post-install step {step:?} is not allowed; arbitrary commands are forbidden."
-                    ));
-                }
-            }
-        }
     }
     if let Some(bins) = &m.provides.bins {
         for bin in bins {
@@ -1155,6 +2047,42 @@ pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
                 return Err("Provided font family cannot be empty.".into());
             }
             sanitize_rel_path(&f.file)?;
+        }
+    }
+    if let Some(grammars) = &m.provides.grammars {
+        for g in grammars {
+            if g.id.trim().is_empty() || g.name.trim().is_empty() {
+                return Err("Provided grammar id and name cannot be empty.".into());
+            }
+            sanitize_rel_path(&g.grammar_file)?;
+        }
+    }
+    if let Some(lsps) = &m.provides.lsp {
+        for l in lsps {
+            if l.id.trim().is_empty() || l.name.trim().is_empty() {
+                return Err("Provided LSP id and name cannot be empty.".into());
+            }
+            validate_single_name(&l.command, "LSP command")?;
+            if l.language_ids.is_empty() {
+                return Err(format!(
+                    "Provided LSP {:?} must declare at least one languageId.",
+                    l.id
+                ));
+            }
+        }
+    }
+    if let Some(linters) = &m.provides.linters {
+        for l in linters {
+            if l.id.trim().is_empty() || l.name.trim().is_empty() {
+                return Err("Provided linter id and name cannot be empty.".into());
+            }
+            validate_single_name(&l.command, "linter command")?;
+            if !matches!(
+                l.format.as_str(),
+                "json-ruff" | "json-eslint" | "json-biome" | "line-regex"
+            ) {
+                return Err(format!("Unsupported linter output format: {:?}", l.format));
+            }
         }
     }
     if let Some(checks) = &m.health_check {
@@ -1231,6 +2159,16 @@ impl PackManager {
     }
 
     fn build_status(&self, dirs: &Dirs, manifest: PackManifest) -> PackStatus {
+        let empty = HashMap::new();
+        self.build_status_with_overrides(dirs, manifest, &empty)
+    }
+
+    fn build_status_with_overrides(
+        &self,
+        dirs: &Dirs,
+        manifest: PackManifest,
+        overrides: &HashMap<String, String>,
+    ) -> PackStatus {
         let plat_spec = resolve_platform_spec(&manifest, current_platform_key());
         let supported = plat_spec.is_some();
         let download_size_bytes = plat_spec
@@ -1264,6 +2202,7 @@ impl PackManager {
                 &pack_dir,
                 receipt.as_ref(),
                 healthy,
+                overrides,
             ))
         } else {
             None
@@ -1291,10 +2230,20 @@ impl PackManager {
         }
     }
 
+    #[cfg(test)]
     pub fn list(&self, dirs: &Dirs) -> Vec<PackStatus> {
+        let empty = HashMap::new();
+        self.list_with_overrides(dirs, &empty)
+    }
+
+    pub fn list_with_overrides(
+        &self,
+        dirs: &Dirs,
+        overrides: &HashMap<String, String>,
+    ) -> Vec<PackStatus> {
         self.all_manifests(dirs)
             .into_iter()
-            .map(|m| self.build_status(dirs, m))
+            .map(|m| self.build_status_with_overrides(dirs, m, overrides))
             .collect()
     }
 
@@ -1304,7 +2253,94 @@ impl PackManager {
             .into_iter()
             .find(|m| m.id == id)
             .ok_or_else(|| format!("Unknown pack: {id}"))?;
-        Ok(self.build_status(dirs, manifest))
+        let empty = HashMap::new();
+        Ok(self.build_status_with_overrides(dirs, manifest, &empty))
+    }
+
+    /// Reads and parses all declarative syntax grammars declared by currently
+    /// installed language extensions (official and custom). Rejects traversal
+    /// or symlinks escaping `<pack_dir>` and skips invalid JSON cleanly.
+    pub fn read_installed_grammars(&self, dirs: &Dirs) -> Vec<DeclarativeGrammar> {
+        let mut out = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for manifest in self.all_manifests(dirs) {
+            let Some(specs) = manifest.provides.grammars else {
+                continue;
+            };
+            let pack_dir = dirs.pack_dir(&manifest.id);
+            if read_receipt(&pack_dir).is_none() {
+                continue;
+            }
+            let Ok(canon_root) = std::fs::canonicalize(&pack_dir) else {
+                continue;
+            };
+            for spec in specs {
+                let Ok(rel) = sanitize_rel_path(&spec.grammar_file) else {
+                    continue;
+                };
+                let Ok(full) = verify_pack_path_no_symlink(&pack_dir, &rel) else {
+                    continue;
+                };
+                if !is_safe_file_inside_root(&canon_root, &full) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&full) else {
+                    continue;
+                };
+                if meta.len() > MAX_GRAMMAR_FILE_BYTES {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&full) else {
+                    continue;
+                };
+                let Ok(grammar) = serde_json::from_str::<DeclarativeGrammar>(&raw) else {
+                    continue;
+                };
+                if grammar.id.trim().is_empty() || grammar.name.trim().is_empty() {
+                    continue;
+                }
+                if seen_ids.insert(grammar.id.to_ascii_lowercase()) {
+                    out.push(grammar);
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns `(pack_id, spec)` for every LSP definition belonging to a
+    /// currently installed language extension (official or custom).
+    pub fn installed_lsp_specs(&self, dirs: &Dirs) -> Vec<(String, PackLspSpec)> {
+        let mut out = Vec::new();
+        for manifest in self.all_manifests(dirs) {
+            let Some(lsps) = manifest.provides.lsp else {
+                continue;
+            };
+            let pack_dir = dirs.pack_dir(&manifest.id);
+            if read_receipt(&pack_dir).is_none() {
+                continue;
+            }
+            for spec in lsps {
+                out.push((manifest.id.clone(), spec));
+            }
+        }
+        out
+    }
+
+    /// Returns `(pack_id, installed, spec)` for every LSP definition across
+    /// the official and custom catalogs for Settings / status display.
+    pub fn all_lsp_specs(&self, dirs: &Dirs) -> Vec<(String, bool, PackLspSpec)> {
+        let mut out = Vec::new();
+        for manifest in self.all_manifests(dirs) {
+            let Some(lsps) = manifest.provides.lsp else {
+                continue;
+            };
+            let pack_dir = dirs.pack_dir(&manifest.id);
+            let installed = read_receipt(&pack_dir).is_some();
+            for spec in lsps {
+                out.push((manifest.id.clone(), installed, spec));
+            }
+        }
+        out
     }
 
     pub fn cancel(&self, id: &str) {
@@ -1385,7 +2421,10 @@ impl PackManager {
         };
 
         let result: Result<PackStatus, String> = async {
-            let effective_mirror = if mirror_preset.eq_ignore_ascii_case("auto") || mirror_preset.is_empty() {
+            let has_artifacts = !platform_spec.artifacts.is_empty();
+            let effective_mirror = if !has_artifacts {
+                "global".to_string()
+            } else if mirror_preset.eq_ignore_ascii_case("auto") || mirror_preset.is_empty() {
                 let probes = self.probe_mirrors().await;
                 probes
                     .into_iter()
@@ -1399,7 +2438,9 @@ impl PackManager {
             let packs_root = dirs.packs_dir();
             tokio::fs::create_dir_all(&packs_root).await.map_err(|e| e.to_string())?;
             let dl_dir = packs_root.join(".downloads").join(id);
-            tokio::fs::create_dir_all(&dl_dir).await.map_err(|e| e.to_string())?;
+            if has_artifacts {
+                tokio::fs::create_dir_all(&dl_dir).await.map_err(|e| e.to_string())?;
+            }
 
             let staging_dir = packs_root.join(format!(".staging-{id}-{}", uuid::Uuid::new_v4()));
             tokio::fs::create_dir_all(&staging_dir).await.map_err(|e| e.to_string())?;
@@ -1409,42 +2450,44 @@ impl PackManager {
             let mut completed_bytes: u64 = 0;
             let mut downloaded_files: Vec<(PackArtifact, PathBuf)> = Vec::new();
 
-            let http = build_http_client();
+            if has_artifacts {
+                let http = build_http_client();
 
-            for (idx, artifact) in platform_spec.artifacts.iter().enumerate() {
-                check_cancelled(&token)?;
-                let expected_sha256 = resolve_expected_sha256_with_mirror(
-                    &http,
-                    &manifest,
-                    artifact,
-                    &effective_mirror,
-                    custom_mirror,
-                    &token,
-                )
-                .await?;
-                let urls = candidate_urls(artifact, &effective_mirror, custom_mirror);
-                if urls.is_empty() {
-                    return Err(format!("No download URL available for {}", artifact.filename));
+                for (idx, artifact) in platform_spec.artifacts.iter().enumerate() {
+                    check_cancelled(&token)?;
+                    let expected_sha256 = resolve_expected_sha256_with_mirror(
+                        &http,
+                        &manifest,
+                        artifact,
+                        &effective_mirror,
+                        custom_mirror,
+                        &token,
+                    )
+                    .await?;
+                    let urls = candidate_urls(artifact, &effective_mirror, custom_mirror);
+                    if urls.is_empty() {
+                        return Err(format!("No download URL available for {}", artifact.filename));
+                    }
+                    let cached = download_artifact_resumable(
+                        &http,
+                        &dl_dir,
+                        artifact,
+                        &expected_sha256,
+                        &urls,
+                        &token,
+                        completed_bytes,
+                        total_bytes,
+                        idx,
+                        platform_spec.artifacts.len(),
+                        &on_progress,
+                        id,
+                    )
+                    .await?;
+                    completed_bytes = completed_bytes.saturating_add(
+                        tokio::fs::metadata(&cached).await.map(|m| m.len()).unwrap_or(artifact.size),
+                    );
+                    downloaded_files.push((artifact.clone(), cached));
                 }
-                let cached = download_artifact_resumable(
-                    &http,
-                    &dl_dir,
-                    artifact,
-                    &expected_sha256,
-                    &urls,
-                    &token,
-                    completed_bytes,
-                    total_bytes,
-                    idx,
-                    platform_spec.artifacts.len(),
-                    &on_progress,
-                    id,
-                )
-                .await?;
-                completed_bytes = completed_bytes.saturating_add(
-                    tokio::fs::metadata(&cached).await.map(|m| m.len()).unwrap_or(artifact.size),
-                );
-                downloaded_files.push((artifact.clone(), cached));
             }
 
             // Extraction phase (blocking I/O on Tokio blocking pool).
@@ -1538,8 +2581,8 @@ impl PackManager {
                 for step in &steps {
                     run_post_install_step(
                         step,
+                        &manifest_clone,
                         &staging_for_commit,
-                        &manifest_clone.version,
                         &mirror_for_post,
                         &custom_mirror_owned,
                     )?;
@@ -1886,6 +2929,7 @@ fn collect_installed_items(
     pack_dir: &Path,
     receipt: Option<&InstalledReceipt>,
     healthy: bool,
+    overrides: &HashMap<String, String>,
 ) -> Vec<PackInstalledItem> {
     let mut items: Vec<PackInstalledItem> = Vec::new();
     let packs_bin_dir = dirs.packs_bin_dir();
@@ -2170,7 +3214,106 @@ fn collect_installed_items(
         }
     }
 
-    // 7. Generic fallback for custom packs with no structured items above
+    // 7. Declarative language grammars
+    if let Some(grammars) = &manifest.provides.grammars {
+        let canon_root = std::fs::canonicalize(pack_dir).ok();
+        for g in grammars {
+            let safe_path = sanitize_rel_path(&g.grammar_file).ok().and_then(|rel| {
+                let p = verify_pack_path_no_symlink(pack_dir, &rel).ok()?;
+                let root = canon_root.as_deref()?;
+                is_safe_file_inside_root(root, &p).then_some(p)
+            });
+            let mut tags: Vec<String> = g.extensions.iter().map(|e| format!(".{e}")).collect();
+            if let Some(names) = &g.filenames {
+                for n in names.iter().take(2) {
+                    tags.push(n.clone());
+                }
+            }
+            let detail = if safe_path.is_some() {
+                if tags.is_empty() {
+                    "Declarative syntax grammar".to_string()
+                } else {
+                    format!("Syntax grammar ({})", tags.join(", "))
+                }
+            } else {
+                format!("Missing grammar file ({})", g.grammar_file)
+            };
+            items.push(PackInstalledItem {
+                kind: "grammar".into(),
+                label: g.name.clone(),
+                detail: Some(detail),
+                path: safe_path.as_ref().map(|p| normalize_path(p)),
+                active: Some(safe_path.is_some()),
+            });
+        }
+    }
+
+    // 8. Language Server Protocol (LSP) definitions
+    if let Some(lsps) = &manifest.provides.lsp {
+        let config_path = pack_dir.join(LSP_CONFIG_FILE);
+        for l in lsps {
+            let override_bin = overrides
+                .get(&manifest.id)
+                .or_else(|| overrides.get(&l.command))
+                .map(|raw| raw.trim())
+                .filter(|raw| !raw.is_empty())
+                .and_then(|raw| {
+                    let expanded = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+                        PathBuf::from(crate::paths::home()).join(rest)
+                    } else {
+                        crate::paths::native(raw)
+                    };
+                    if expanded.is_file() {
+                        Some(expanded)
+                    } else {
+                        resolve_pack_tool_bin(pack_dir, &packs_bin_dir, raw)
+                    }
+                });
+            let resolved =
+                override_bin.or_else(|| resolve_pack_tool_bin(pack_dir, &packs_bin_dir, &l.command));
+            let langs = l.language_ids.join(", ");
+            let detail = if resolved.is_some() {
+                format!("{} ({langs})", l.command)
+            } else if let Some(cmd) = &l.install_command {
+                format!("Server '{}' not found — install: {cmd}", l.command)
+            } else {
+                format!("Server '{}' not found on PATH ({langs})", l.command)
+            };
+            let display_path = resolved
+                .as_ref()
+                .map(|p| normalize_path(p))
+                .or_else(|| config_path.is_file().then(|| normalize_path(&config_path)));
+            items.push(PackInstalledItem {
+                kind: "lsp".into(),
+                label: l.name.clone(),
+                detail: Some(detail),
+                path: display_path,
+                active: Some(resolved.is_some()),
+            });
+        }
+    }
+
+    // 9. External linters
+    if let Some(linters) = &manifest.provides.linters {
+        for l in linters {
+            let resolved = resolve_pack_tool_bin(pack_dir, &packs_bin_dir, &l.command);
+            let langs = l.language_ids.join(", ");
+            let detail = if resolved.is_some() {
+                format!("{} ({langs}) — Found on PATH", l.command)
+            } else {
+                format!("{} ({langs}) — Not found on PATH", l.command)
+            };
+            items.push(PackInstalledItem {
+                kind: "linter".into(),
+                label: l.name.clone(),
+                detail: Some(detail),
+                path: resolved.as_ref().map(|p| normalize_path(p)),
+                active: None,
+            });
+        }
+    }
+
+    // 10. Generic fallback for custom packs with no structured items above
     if items.is_empty() {
         if let Some(checks) = &manifest.health_check {
             for rel in checks {
@@ -2199,6 +3342,35 @@ fn collect_installed_items(
     }
 
     items
+}
+
+fn resolve_pack_tool_bin(pack_dir: &Path, packs_bin_dir: &Path, command: &str) -> Option<PathBuf> {
+    let candidates: Vec<String> = if cfg!(windows) {
+        let lower = command.to_ascii_lowercase();
+        if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            vec![command.to_string()]
+        } else {
+            vec![
+                format!("{command}.exe"),
+                format!("{command}.cmd"),
+                format!("{command}.bat"),
+                command.to_string(),
+            ]
+        }
+    } else {
+        vec![command.to_string()]
+    };
+    for name in &candidates {
+        let in_pack = pack_dir.join("bin").join(name);
+        if in_pack.is_file() {
+            return Some(in_pack);
+        }
+        let in_shared = packs_bin_dir.join(name);
+        if in_shared.is_file() {
+            return Some(in_shared);
+        }
+    }
+    crate::shell::on_path(command).map(PathBuf::from)
 }
 
 fn check_health(pack_dir: &Path, checks: &[String]) -> Vec<String> {
@@ -3350,16 +4522,63 @@ fn verify_pack_path_no_symlink(pack_dir: &Path, rel: &Path) -> Result<PathBuf, S
 
 fn run_post_install_step(
     step: &str,
+    manifest: &PackManifest,
     pack_dir: &Path,
-    version: &str,
     mirror_preset: &str,
     custom_mirror: &str,
 ) -> Result<(), String> {
     match step {
-        "msys2_configure" => msys2_configure(pack_dir, version, mirror_preset, custom_mirror),
+        "msys2_configure" => msys2_configure(pack_dir, &manifest.version, mirror_preset, custom_mirror),
         "clink_configure" => clink_configure(pack_dir),
+        "materialize_language_pack" => materialize_language_pack(manifest, pack_dir),
         other => Err(format!("Refusing unknown post-install step: {other:?}")),
     }
+}
+
+/// Materializes embedded declarative grammar JSON files (`grammars/<id>.json`)
+/// and/or an LSP descriptor receipt (`lsp-config.json`) for official built-in
+/// language extensions without requiring external downloads or shell execution.
+pub fn materialize_language_pack(manifest: &PackManifest, pack_dir: &Path) -> Result<(), String> {
+    if !manifest.official || manifest.kind != PackKind::Language {
+        return Err(format!(
+            "Refusing materialize_language_pack for non-official or non-language pack {:?}",
+            manifest.id
+        ));
+    }
+    std::fs::create_dir_all(pack_dir).map_err(|e| e.to_string())?;
+
+    if let Some(grammars) = &manifest.provides.grammars {
+        for spec in grammars {
+            let grammar = embedded_language_grammar(&spec.id).ok_or_else(|| {
+                format!(
+                    "Missing embedded grammar definition for {:?} in pack {:?}",
+                    spec.id, manifest.id
+                )
+            })?;
+            let rel = sanitize_rel_path(&spec.grammar_file)?;
+            if let Some(parent_rel) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let parent_dir = verify_pack_path_no_symlink(pack_dir, parent_rel)?;
+                std::fs::create_dir_all(&parent_dir).map_err(|e| e.to_string())?;
+            }
+            let target = verify_pack_path_no_symlink(pack_dir, &rel)?;
+            let body = serde_json::to_string_pretty(&grammar).map_err(|e| e.to_string())?;
+            std::fs::write(&target, body.as_bytes()).map_err(|e| e.to_string())?;
+        }
+    }
+
+    if manifest.provides.lsp.is_some() || manifest.provides.linters.is_some() {
+        let cfg_path = verify_pack_path_no_symlink(pack_dir, Path::new(LSP_CONFIG_FILE))?;
+        let descriptor = serde_json::json!({
+            "packId": manifest.id,
+            "version": manifest.version,
+            "lsp": manifest.provides.lsp.clone().unwrap_or_default(),
+            "linters": manifest.provides.linters.clone().unwrap_or_default(),
+        });
+        let body = serde_json::to_string_pretty(&descriptor).map_err(|e| e.to_string())?;
+        std::fs::write(&cfg_path, body.as_bytes()).map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
 /// Configures MSYS2 `etc/nsswitch.conf`, `etc/fstab`, pacman mirrorlists
@@ -3761,7 +4980,7 @@ mod tests {
     #[test]
     fn official_catalog_validates_and_matches_platforms() {
         let catalog = official_catalog();
-        assert_eq!(catalog.len(), 8);
+        assert_eq!(catalog.len(), 15);
         for m in &catalog {
             assert!(m.official, "official flag must be true for {}", m.id);
             validate_manifest(m).unwrap_or_else(|e| panic!("official pack {} failed validation: {e}", m.id));
@@ -3780,6 +4999,22 @@ mod tests {
         assert_eq!(v["kind"], "prompt");
         assert_eq!(v["provides"]["zshPlugins"], true);
         assert!(v["healthCheck"].is_array());
+
+        let sys_lang = catalog.iter().find(|m| m.id == "lang-systems-infra").unwrap();
+        let sv_json = serde_json::to_value(sys_lang).unwrap();
+        assert_eq!(sv_json["kind"], "language");
+        assert_eq!(sv_json["provides"]["grammars"][0]["grammarFile"], "grammars/zig.json");
+
+        let ts_lang = catalog.iter().find(|m| m.id == "lang-typescript").unwrap();
+        let tv_json = serde_json::to_value(ts_lang).unwrap();
+        assert_eq!(tv_json["kind"], "language");
+        assert_eq!(
+            tv_json["provides"]["lsp"][0]["command"],
+            "typescript-language-server"
+        );
+        assert!(tv_json["provides"]["lsp"][0]["languageIds"].is_array());
+        assert!(tv_json["provides"]["lsp"][0]["rootMarkers"].is_array());
+        assert!(tv_json["provides"]["lsp"][0]["installCommand"].is_string());
     }
 
     #[test]
@@ -4629,4 +5864,174 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(tmp);
     }
+
+    #[test]
+    fn language_manifest_validation_stays_strict_for_custom_packs() {
+        let valid_sha = "b".repeat(64);
+        // Third-party custom language pack with empty artifacts MUST be rejected even with materialize_language_pack.
+        let mut custom_empty = sample_custom_manifest(
+            "custom-lang",
+            "https://example.com/lang.zip",
+            &valid_sha,
+            PackArchiveFormat::Zip,
+        );
+        custom_empty.kind = PackKind::Language;
+        custom_empty.platforms.get_mut("any").unwrap().artifacts.clear();
+        custom_empty.platforms.get_mut("any").unwrap().post_install_steps =
+            Some(vec!["materialize_language_pack".into()]);
+        assert!(validate_manifest(&custom_empty).is_err());
+
+        // Custom language pack with valid HTTPS artifact + 64-hex SHA-256 + provides.lsp is accepted.
+        let mut custom_valid = sample_custom_manifest(
+            "custom-lsp",
+            "https://example.com/custom-lsp.zip",
+            &valid_sha,
+            PackArchiveFormat::Zip,
+        );
+        custom_valid.kind = PackKind::Language;
+        custom_valid.provides.lsp = Some(vec![PackLspSpec {
+            id: "my-lsp".into(),
+            name: "My LSP".into(),
+            command: "my-lsp-server".into(),
+            args: vec!["--stdio".into()],
+            language_ids: vec!["mylang".into()],
+            extensions: vec!["mlg".into()],
+            root_markers: vec!["mylang.toml".into()],
+            install_command: None,
+            homepage: None,
+        }]);
+        assert!(validate_manifest(&custom_valid).is_ok());
+
+        // Grammar file path traversal MUST be rejected.
+        let mut bad_grammar = custom_valid.clone();
+        bad_grammar.provides.grammars = Some(vec![PackGrammarSpec {
+            id: "evil".into(),
+            name: "Evil".into(),
+            extensions: vec!["ev".into()],
+            filenames: None,
+            aliases: None,
+            grammar_file: "../../etc/passwd".into(),
+        }]);
+        assert!(validate_manifest(&bad_grammar).is_err());
+
+        // LSP command containing path separator MUST be rejected.
+        let mut bad_lsp_cmd = custom_valid.clone();
+        bad_lsp_cmd.provides.lsp.as_mut().unwrap()[0].command = "/bin/sh".into();
+        assert!(validate_manifest(&bad_lsp_cmd).is_err());
+    }
+
+    #[tokio::test]
+    async fn language_extensions_install_grammars_lsp_and_uninstall() {
+        let tmp = std::env::temp_dir().join(format!("byndery-lang-ext-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dirs = test_dirs(&tmp);
+        let mgr = PackManager::new();
+
+        // Initially no grammars or LSP extensions are installed.
+        assert!(mgr.read_installed_grammars(&dirs).is_empty());
+        assert!(mgr.installed_lsp_specs(&dirs).is_empty());
+        let all_before = mgr.all_lsp_specs(&dirs);
+        // TS (1) + Python (Pyright + Ruff = 2) + Rust (1) + Go (1) + C/C++ (1) = 6 official LSP specs.
+        assert_eq!(all_before.len(), 6);
+        assert!(all_before.iter().all(|(_, installed, _)| !installed));
+
+        // 1. Install `lang-systems-infra` completely offline.
+        let sys_status = mgr
+            .install(&dirs, "lang-systems-infra", "auto", "", |_| {})
+            .await
+            .unwrap();
+        assert!(sys_status.installed);
+        assert!(sys_status.healthy);
+        assert!(sys_status.missing.is_empty());
+        let sys_items = sys_status.installed_items.as_ref().expect("installedItems");
+        assert_eq!(sys_items.iter().filter(|i| i.kind == "grammar").count(), 6);
+        assert!(sys_items.iter().all(|i| i.active == Some(true)));
+
+        // Verify Zig, Nix, HCL, Justfile, CUE, Starlark parse from disk.
+        let grammars = mgr.read_installed_grammars(&dirs);
+        assert_eq!(grammars.len(), 6);
+        let zig = grammars.iter().find(|g| g.id == "zig").expect("zig grammar");
+        assert_eq!(zig.extensions, vec!["zig"]);
+        assert_eq!(zig.line_comment.as_deref(), Some("//"));
+        assert!(zig.keywords.as_ref().unwrap().contains(&"comptime".to_string()));
+
+        let nix = grammars.iter().find(|g| g.id == "nix").expect("nix grammar");
+        assert_eq!(nix.extensions, vec!["nix"]);
+        assert_eq!(nix.line_comment.as_deref(), Some("#"));
+
+        let hcl = grammars.iter().find(|g| g.id == "hcl").expect("hcl grammar");
+        assert!(hcl.extensions.contains(&"tf".to_string()));
+        assert!(hcl.extensions.contains(&"hcl".to_string()));
+
+        let just = grammars.iter().find(|g| g.id == "just").expect("just grammar");
+        assert!(just.filenames.as_ref().unwrap().contains(&"justfile".to_string()));
+
+        let starlark = grammars.iter().find(|g| g.id == "starlark").expect("starlark grammar");
+        assert!(starlark.filenames.as_ref().unwrap().contains(&"BUILD".to_string()));
+        assert!(starlark.filenames.as_ref().unwrap().contains(&"WORKSPACE".to_string()));
+
+        // Symlink escaping pack_dir MUST be skipped cleanly by read_installed_grammars.
+        #[cfg(unix)]
+        {
+            let outside_json = tmp.join("outside.json");
+            let zig_path = dirs.pack_dir("lang-systems-infra").join("grammars/zig.json");
+            std::fs::copy(&zig_path, &outside_json).unwrap();
+            std::fs::remove_file(&zig_path).unwrap();
+            std::os::unix::fs::symlink(&outside_json, &zig_path).unwrap();
+            let filtered = mgr.read_installed_grammars(&dirs);
+            assert!(!filtered.iter().any(|g| g.id == "zig"));
+            assert_eq!(filtered.len(), 5);
+        }
+
+        // 2. Install `lang-domain-dsl` offline and verify all 6 domain grammars.
+        let dom_status = mgr
+            .install(&dirs, "lang-domain-dsl", "auto", "", |_| {})
+            .await
+            .unwrap();
+        assert!(dom_status.installed && dom_status.healthy);
+        let all_grammars = mgr.read_installed_grammars(&dirs);
+        for expected in ["typst", "graphql", "prisma", "protobuf", "solidity", "wgsl"] {
+            assert!(
+                all_grammars.iter().any(|g| g.id == expected),
+                "missing domain grammar {expected}"
+            );
+        }
+
+        // 3. Install `lang-python` and `lang-rust` offline and verify LSP descriptor receipts & helpers.
+        let py_status = mgr
+            .install(&dirs, "lang-python", "auto", "", |_| {})
+            .await
+            .unwrap();
+        assert!(py_status.installed && py_status.healthy);
+        assert!(dirs.pack_dir("lang-python").join(LSP_CONFIG_FILE).is_file());
+        let py_items = py_status.installed_items.as_ref().unwrap();
+        assert_eq!(py_items.iter().filter(|i| i.kind == "lsp").count(), 2);
+
+        let rs_status = mgr
+            .install(&dirs, "lang-rust", "auto", "", |_| {})
+            .await
+            .unwrap();
+        assert!(rs_status.installed && rs_status.healthy);
+
+        let installed_lsps = mgr.installed_lsp_specs(&dirs);
+        assert_eq!(installed_lsps.len(), 3);
+        assert!(installed_lsps.iter().any(|(pid, s)| pid == "lang-python" && s.command == "pyright-langserver"));
+        assert!(installed_lsps.iter().any(|(pid, s)| pid == "lang-python" && s.command == "ruff"));
+        assert!(installed_lsps.iter().any(|(pid, s)| pid == "lang-rust" && s.command == "rust-analyzer"));
+
+        let all_after = mgr.all_lsp_specs(&dirs);
+        assert_eq!(all_after.iter().filter(|(_, inst, _)| *inst).count(), 3);
+        assert_eq!(all_after.iter().filter(|(_, inst, _)| !*inst).count(), 3);
+
+        // 4. Uninstall `lang-systems-infra` and verify grammars are gone and directory removed.
+        let uninstalled = mgr.uninstall(&dirs, "lang-systems-infra").await.unwrap();
+        assert!(!uninstalled.installed);
+        assert!(!dirs.pack_dir("lang-systems-infra").exists());
+        let after_uninstall = mgr.read_installed_grammars(&dirs);
+        assert!(!after_uninstall.iter().any(|g| g.id == "nix" || g.id == "hcl"));
+        assert_eq!(after_uninstall.len(), 6); // only lang-domain-dsl remains
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }
+

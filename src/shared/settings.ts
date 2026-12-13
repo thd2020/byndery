@@ -1,4 +1,4 @@
-// byndery's settings model, shared between the Rust backend and the renderer.
+// Byndery's settings model, shared between the Rust backend and the renderer.
 //
 // Built-in defaults sit under the user's settings.json, which stores only
 // overrides. Every terminal profile inherits from `profileDefaults` and can
@@ -20,18 +20,157 @@ export type MarkdownViewMode = 'visual' | 'split' | 'source'
 export type BellStyle = 'none' | 'visual' | 'badge' | 'sound'
 export type Osc52Policy = 'write' | 'both' | 'off'
 export type HandoffWindowing = 'newWindow' | 'reuseSameShell'
-export type BackgroundStretch = 'cover' | 'contain' | 'fill' | 'none'
+export type BackgroundMode = 'none' | 'gradient' | 'image'
+export type BackgroundStretch = 'cover' | 'contain' | 'fill' | 'tile' | 'center' | 'none'
 export type BackgroundAlign =
   | 'top-left' | 'top' | 'top-right'
   | 'left' | 'center' | 'right'
   | 'bottom-left' | 'bottom' | 'bottom-right'
+export type DiffLayoutPreference = 'auto' | 'side-by-side' | 'unified'
+
+export interface BackgroundGradientPreset {
+  id: string
+  name: string
+  from: string
+  to: string
+  via?: string
+  angle: number
+  appearance: 'dark' | 'light'
+}
+
+export const BACKGROUND_GRADIENTS: BackgroundGradientPreset[] = [
+  {
+    id: 'midnight-aurora',
+    name: 'Midnight Aurora',
+    from: '#0d1b2a',
+    via: '#122932',
+    to: '#16213e',
+    angle: 135,
+    appearance: 'dark'
+  },
+  {
+    id: 'obsidian-slate',
+    name: 'Obsidian Slate',
+    from: '#111318',
+    to: '#1d2430',
+    angle: 160,
+    appearance: 'dark'
+  },
+  {
+    id: 'ocean-depth',
+    name: 'Ocean Depth',
+    from: '#0a192f',
+    via: '#0f2c3f',
+    to: '#0d1b26',
+    angle: 145,
+    appearance: 'dark'
+  },
+  {
+    id: 'warm-ember',
+    name: 'Warm Ember',
+    from: '#1a1414',
+    via: '#261b18',
+    to: '#19161b',
+    angle: 135,
+    appearance: 'dark'
+  },
+  {
+    id: 'forest-canopy',
+    name: 'Forest Canopy',
+    from: '#0e1a16',
+    via: '#132620',
+    to: '#11191d',
+    angle: 150,
+    appearance: 'dark'
+  },
+  {
+    id: 'sakura-dusk',
+    name: 'Sakura Dusk',
+    from: '#1c1524',
+    via: '#261a2c',
+    to: '#171928',
+    angle: 135,
+    appearance: 'dark'
+  },
+  {
+    id: 'nordic-frost',
+    name: 'Nordic Frost',
+    from: '#edf2f7',
+    via: '#e6eff6',
+    to: '#f1f5f9',
+    angle: 140,
+    appearance: 'light'
+  },
+  {
+    id: 'paper-warmth',
+    name: 'Paper Warmth',
+    from: '#faf6ef',
+    via: '#f5efe4',
+    to: '#f2f4f0',
+    angle: 145,
+    appearance: 'light'
+  }
+]
+
+export interface GlassPreset {
+  id: 'solid' | 'tinted' | 'frosted' | 'clear'
+  name: string
+  description: string
+  opacity: number
+  preferMaterial: WindowMaterial
+  glassSheen: boolean
+}
+
+export const GLASS_PRESETS: GlassPreset[] = [
+  {
+    id: 'solid',
+    name: 'Solid',
+    description: 'Opaque surfaces for maximum text contrast over any background.',
+    opacity: 1.0,
+    preferMaterial: 'solid',
+    glassSheen: true
+  },
+  {
+    id: 'tinted',
+    name: 'Tinted',
+    description: 'Subtle translucent tint that preserves high legibility over busy wallpapers.',
+    opacity: 0.88,
+    preferMaterial: 'acrylic',
+    glassSheen: true
+  },
+  {
+    id: 'frosted',
+    name: 'Frosted',
+    description: 'Balanced frosted glass with native desktop blur and layered chrome depth.',
+    opacity: 0.74,
+    preferMaterial: 'acrylic',
+    glassSheen: true
+  },
+  {
+    id: 'clear',
+    name: 'Clear',
+    description: 'Lighter glass surface for ambient desktop translucency.',
+    opacity: 0.56,
+    preferMaterial: 'acrylic',
+    glassSheen: true
+  }
+]
 
 export interface BackgroundSettings {
+  mode: BackgroundMode
+  gradient: string
+  gradientFrom: string
+  gradientTo: string
+  gradientAngle: number
+  gradientOpacity: number
   image: string
   opacity: number
   blur: number
   stretch: BackgroundStretch
   align: BackgroundAlign
+  brightness: number
+  saturation: number
+  scrim: number
 }
 
 /** Terminal settings that live in `profileDefaults` and can be overridden per profile. */
@@ -98,9 +237,9 @@ export interface Profile extends TerminalSettings {
   startIn: string
   env: Record<string, string>
   hidden: boolean
-  /** Detected on this machine (or provided by an installed pack) rather than user-created. */
+  /** Detected on this machine (or provided by an installed extension) rather than user-created. */
   detected: boolean
-  /** Optional pack id that provided this profile, if any. */
+  /** Optional extension id that provided this profile, if any. */
   packId?: string
 }
 
@@ -112,11 +251,11 @@ export type ShellPlugin =
   | 'gitAliases'
 
 export const SHELL_PLUGINS: [ShellPlugin, string, string][] = [
-  ['autosuggestions', 'Suggestions as you type', 'Grey completions from history; right arrow accepts.'],
-  ['syntaxHighlighting', 'Syntax highlighting', 'Commands, strings, and errors highlighted as you type.'],
-  ['completions', 'Extra completions', 'Tab completion for hundreds of CLI tools.'],
-  ['historySubstringSearch', 'Arrow-key history search', 'Up and down filter earlier commands matching what you typed.'],
-  ['gitAliases', 'Git aliases', 'Short forms like gst, gco, gp when the zsh plugin pack is installed.']
+  ['autosuggestions', 'Inline History Suggestions', 'Shows dimmed command completions from history; press Right Arrow to accept.'],
+  ['syntaxHighlighting', 'Command Syntax Highlighting', 'Highlights commands, arguments, strings, and syntax errors as you type.'],
+  ['completions', 'Extended Tab Completions', 'Adds tab completion definitions for common command-line utilities.'],
+  ['historySubstringSearch', 'Prefix History Search', 'Filters earlier commands matching the current input with Up and Down Arrow.'],
+  ['gitAliases', 'Git Command Aliases', 'Enables standard shorthand Git aliases (such as gst, gco, and gp) in Zsh.']
 ]
 
 export interface EditorSettings {
@@ -125,6 +264,11 @@ export interface EditorSettings {
   tabSize: number
   wordWrap: boolean
   lineNumbers: boolean
+  lintEnabled: boolean
+  lintOnType: boolean
+  lspEnabled: boolean
+  formatOnSave: boolean
+  codeOutline: boolean
   proseFont: ProseFontMode
   proseFontFamily: string
   proseFontSize: number
@@ -135,9 +279,15 @@ export interface EditorSettings {
   markdownTypewriter: boolean
   markdownFocus: boolean
   markdownOutline: boolean
-  markdownAutoToc: boolean
   markdownAlwaysDarkCode: boolean
   autoReloadFollow: boolean
+}
+
+export interface GitSettings {
+  autoFetchIntervalMinutes: number
+  confirmDiscard: boolean
+  defaultDiffLayout: DiffLayoutPreference
+  showGutterIndicators: boolean
 }
 
 export interface IntegrationsSettings {
@@ -170,10 +320,10 @@ export interface Settings {
   window: {
     material: WindowMaterial
     opacity: number
+    glassSheen: boolean
     unfocusedDim: number
     opaqueInAltScreen: boolean
     tabBarDensity: TabBarDensity
-    padding: number
     alwaysOnTop: boolean
   }
   profileDefaults: TerminalSettings
@@ -184,13 +334,14 @@ export interface Settings {
     showHidden: boolean
     confirmDelete: boolean
   }
+  git: GitSettings
   editor: EditorSettings
   integrations: IntegrationsSettings
   packs: {
     mirror: PackMirrorPreset
     customMirrorUrl: string
     addBinsToPath: boolean
-    customRegistries: string[]
+    languageBinOverrides: Record<string, string>
   }
   history: {
     enabled: boolean
@@ -230,10 +381,10 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 
 /** Objects merge key by key; arrays and scalars from `over` replace. */
 export function merge<T>(base: T, over: unknown): T {
-  if (!isObject(base) || !isObject(over)) return (over === undefined ? base : over) as T
+  if (!isObject(base) || !isObject(over)) return (over === undefined || over === null ? base : over) as T
   const out: Record<string, unknown> = { ...base }
   for (const [k, v] of Object.entries(over)) {
-    if (v === undefined) continue
+    if (v === undefined || v === null) continue
     out[k] = k in out ? merge(out[k], v) : v
   }
   return out as T
@@ -272,6 +423,15 @@ export function deletePath(obj: Record<string, unknown>, path: string[]): void {
   }
 }
 
+function migrateBackground(bg: unknown): unknown {
+  if (!isObject(bg)) return bg
+  const copy = { ...bg }
+  if (copy.mode === undefined && typeof copy.image === 'string' && copy.image.trim().length > 0) {
+    copy.mode = 'image'
+  }
+  return copy
+}
+
 /** Migrate legacy settings files (drops removed shell-blending `commands`, maps old keys). */
 export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...raw }
@@ -281,20 +441,58 @@ export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
     out.history = { ...(isObject(out.history) ? out.history : {}), enabled: out.memory }
     delete out.memory
   }
-  if (isObject(out.integration) && !isObject(out.integrations)) {
-    out.integrations = { ...out.integration }
+  if (isObject(out.integration)) {
+    if (isObject(out.integrations)) {
+      out.integrations = { ...out.integration, ...out.integrations }
+    } else {
+      out.integrations = { ...out.integration }
+    }
     delete out.integration
   }
   if (isObject(out.general) && out.general.defaultLayout === 'companion') {
     out.general = { ...out.general, defaultLayout: 'workspace' }
   }
-  if (isObject(out.editor) && typeof out.editor.markdownPreview === 'boolean') {
-    const ed = { ...out.editor }
-    if (ed.defaultMarkdownView === undefined) {
-      ed.defaultMarkdownView = ed.markdownPreview ? 'visual' : 'source'
+  if (isObject(out.window) && 'padding' in out.window) {
+    const win = { ...out.window }
+    const oldPad = win.padding
+    delete win.padding
+    if (typeof oldPad === 'number') {
+      const pd = isObject(out.profileDefaults) ? { ...out.profileDefaults } : {}
+      if (pd.padding === undefined) pd.padding = oldPad
+      out.profileDefaults = pd
     }
-    delete ed.markdownPreview
+    out.window = win
+  }
+  if (isObject(out.profileDefaults) && isObject(out.profileDefaults.background)) {
+    out.profileDefaults = {
+      ...out.profileDefaults,
+      background: migrateBackground(out.profileDefaults.background)
+    }
+  }
+  if (isObject(out.profiles)) {
+    const nextProfiles: Record<string, unknown> = { ...out.profiles }
+    for (const [pid, entry] of Object.entries(nextProfiles)) {
+      if (isObject(entry) && isObject(entry.background)) {
+        nextProfiles[pid] = { ...entry, background: migrateBackground(entry.background) }
+      }
+    }
+    out.profiles = nextProfiles
+  }
+  if (isObject(out.editor)) {
+    const ed = { ...out.editor }
+    if (typeof ed.markdownPreview === 'boolean') {
+      if (ed.defaultMarkdownView === undefined) {
+        ed.defaultMarkdownView = ed.markdownPreview ? 'visual' : 'source'
+      }
+      delete ed.markdownPreview
+    }
+    delete ed.markdownAutoToc
     out.editor = ed
+  }
+  if (isObject(out.packs) && 'customRegistries' in out.packs) {
+    const p = { ...out.packs }
+    delete p.customRegistries
+    out.packs = p
   }
   return out
 }
@@ -431,7 +629,6 @@ export function pruneUserDefaults(
  * when a trailing comma is followed by comments before `}` or `]`.
  */
 export function stripComments(text: string): string {
-  // Pass 1: strip comments while preserving strings and line structure.
   let noComments = ''
   let inString = false
   for (let i = 0; i < text.length; i++) {
@@ -457,7 +654,6 @@ export function stripComments(text: string): string {
       noComments += c
     }
   }
-  // Pass 2: strip trailing commas before `}` or `]`.
   let out = ''
   inString = false
   for (let i = 0; i < noComments.length; i++) {

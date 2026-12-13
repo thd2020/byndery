@@ -11,8 +11,17 @@ import {
   importItermColors,
   importWindowsTerminalSchemes,
   isLightHex,
+  parseHexColor,
   resolveSchemePalette
 } from '../src/shared/schemes.ts'
+
+test('parseHexColor supports 3-, 6-, and 8-digit hex formats cleanly', () => {
+  assert.deepEqual(parseHexColor('#abc'), [0xaa, 0xbb, 0xcc])
+  assert.deepEqual(parseHexColor('#1a2b3c'), [0x1a, 0x2b, 0x3c])
+  assert.deepEqual(parseHexColor('#1a2b3c80'), [0x1a, 0x2b, 0x3c])
+  assert.equal(parseHexColor('not-a-color'), null)
+  assert.equal(parseHexColor('#12345'), null)
+})
 
 test('built-in catalog ships at least 25 distinct schemes with per-shell adaptive palettes', () => {
   assert.ok(BUILTIN_SCHEMES.length >= 25)

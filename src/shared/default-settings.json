@@ -14,10 +14,10 @@
   "window": {
     "material": "solid",
     "opacity": 1,
+    "glassSheen": true,
     "unfocusedDim": 0,
     "opaqueInAltScreen": true,
     "tabBarDensity": "comfortable",
-    "padding": 10,
     "alwaysOnTop": false
   },
   "profileDefaults": {
@@ -42,11 +42,20 @@
     "darkColorScheme": "",
     "customColors": {},
     "background": {
+      "mode": "none",
+      "gradient": "",
+      "gradientFrom": "#141b2d",
+      "gradientTo": "#1b2a38",
+      "gradientAngle": 135,
+      "gradientOpacity": 0.45,
       "image": "",
-      "opacity": 0.2,
+      "opacity": 0.25,
       "blur": 0,
       "stretch": "cover",
-      "align": "center"
+      "align": "center",
+      "brightness": 1,
+      "saturation": 1,
+      "scrim": 0.35
     },
     "scrollback": 10000,
     "scrollOnInput": true,
@@ -68,12 +77,23 @@
     "showHidden": false,
     "confirmDelete": true
   },
+  "git": {
+    "autoFetchIntervalMinutes": 0,
+    "confirmDiscard": true,
+    "defaultDiffLayout": "auto",
+    "showGutterIndicators": true
+  },
   "editor": {
     "fontFamily": "Cascadia Mono, JetBrains Mono, ui-monospace, monospace",
     "fontSize": 13,
     "tabSize": 4,
     "wordWrap": false,
     "lineNumbers": true,
+    "lintEnabled": true,
+    "lintOnType": true,
+    "lspEnabled": true,
+    "formatOnSave": false,
+    "codeOutline": false,
     "proseFont": "serif",
     "proseFontFamily": "",
     "proseFontSize": 16,
@@ -84,7 +104,6 @@
     "markdownTypewriter": false,
     "markdownFocus": false,
     "markdownOutline": false,
-    "markdownAutoToc": false,
     "markdownAlwaysDarkCode": false,
     "autoReloadFollow": false
   },
@@ -105,7 +124,7 @@
     "mirror": "auto",
     "customMirrorUrl": "",
     "addBinsToPath": true,
-    "customRegistries": []
+    "languageBinOverrides": {}
   },
   "history": {
     "enabled": true,

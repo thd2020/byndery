@@ -1,7 +1,19 @@
 // Lightweight browser-only Bridge fallback used when previewing the Vite
 // renderer outside Tauri. Never executed inside the desktop Tauri runtime.
 
-import type { Bridge, DirEntry, SessionChange } from '../../shared/api'
+import type {
+  Bridge,
+  DeclarativeGrammar,
+  DirEntry,
+  FileProbe,
+  GitBranchInfo,
+  GitCommitFile,
+  GitCommitInfo,
+  GitFileEntry,
+  GitStashEntry,
+  GitState,
+  SessionChange
+} from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
 import { defaultCursorForShell, defaultSchemeForShell } from '../../shared/schemes'
 import {
@@ -16,47 +28,26 @@ import {
 } from '../../shared/settings'
 
 const SAMPLE_MD = `---
-title: Byndery Architecture Notes
-status: production
-tags: [terminal, markdown, agents]
-updated: 2026-12-04
+title: Byndery Release Notes
+status: active
+tags: [terminal, editor, git, previews]
+updated: 2026-12-13
 ---
 
 # Byndery Workspace Guide
 
-Byndery combines a **multi-shell terminal**, a *fast file explorer*, and a \`WYSIWYG\` Markdown editor in one lightweight window. Press ==Ctrl+E== to switch between **Visual**, **Split**, and **Source** modes at any time.
+Byndery combines a **multi-shell terminal**, a *fast file explorer*, an **IDE-grade Source Control panel**, in-place media/binary previews, and a multi-format code & Markdown editor. Press ==Ctrl+E== to toggle views at any time.
 
 > [!TIP]+ Keyboard-first workflow
-> Type \`/\` on any blank line for the block picker, select text for the floating formatting toolbar, or press \`Ctrl+L\` to send lines straight to Claude Code or Codex as \`@path#L1-10\`.
-
-> [!TIP]
-> Open any installed shell (PowerShell, Git Bash, WSL, Command Prompt, or Zsh) as a tab or split pane in the same window, or open it in its own window.
+> Type \`/\` on any blank line for the block picker, press \`F8\` to jump between lint diagnostics, or press \`Ctrl+Shift+G\` to open Source Control.
 
 ## Feature Comparison
 
-| Capability | Visual Mode | Source Mode | Lossless Git Diff |
+| Capability | Built-in | Extensions | Lossless Git Diff |
 | :--- | :---: | :---: | ---: |
-| Interactive Tables | Live Grid | Pipe Syntax | 100% Exact |
-| Math Equations | KaTeX Render | LaTeX | 100% Exact |
-| Mermaid Diagrams | Live SVG | Fenced Block | 100% Exact |
-| Agent Reload | Highlight Glow | Highlight Glow | Native O(1) |
-
-## Inline & Block Mathematics
-
-The terminal flow-control watermark holds at $W = 512\\,\\text{KiB}$ with batching interval $\\Delta t = 5\\,\\text{ms}$.
-
-$$
-\\text{Throughput} = \\frac{1}{N} \\sum_{i=1}^{N} \\frac{\\text{bytes}_i}{t_i} \\ge 120\\,\\text{MB/s}
-$$
-
-## System Data Flow
-
-\`\`\`mermaid
-flowchart LR
-  PTY["Native PTY (ConPTY / Unix)"] -->|"Binary Channel"| XTerm["xterm.js WebGL2"]
-  FS["File Watcher & Git"] --> Tree["File Tree + Changes"]
-  Agent["Claude Code / Codex / MCP"] <-->|"WebSocket / HTTP MCP"| Editor["Markdown & Diff Modes"]
-\`\`\`
+| Syntax & Standard Lint | Instant Local | LSP + Heavy Lint | 100% Exact |
+| In-Place Previews | Media, DB, Hex, CSV | Custom Manifests | Read-Only Safe |
+| Source Control | Stage, Commit, Graph | Git Aliases | Native Porcelain v2 |
 
 ## Code Example
 
@@ -65,15 +56,6 @@ export async function openInWorkspace(path: string, line = 1): Promise<void> {
   await api.editors.openIn('auto', workspaceRoot, path, line)
 }
 \`\`\`
-
-## Release Checklist
-
-- [x] Remove prompt-level shell blending; enforce one shell per window
-- [x] Upgrade PTY IPC to binary channels with split panes and search
-- [x] Build 3-zone Settings Studio with live terminal preview and 25 schemes
-- [ ] Publish optional MSYS2, Starship, Clink, and Nerd Font packs[^1]
-
-[^1]: Optional packs install on demand with SHA-256 verification and China/Global mirror support.
 `
 
 const SAMPLE_TS = `import { resolveSchemePalette } from '../shared/schemes'
@@ -90,6 +72,85 @@ export function createTerminalTheme(schemeId: string, dark: boolean) {
 }
 `
 
+const SAMPLE_CSV = `language,category,lint_tier,extension_lsp,startup_ms
+TypeScript,Code,Built-in Lezer,typescript-language-server,12
+Python,Code,Built-in Lezer,ruff / pyright,14
+Rust,Code,Built-in Lezer,rust-analyzer,18
+JSON,Config,Built-in Strict + Format,none,3
+YAML,Config,Built-in Parser,none,5
+TOML,Config,Built-in Validator,none,4
+Zig,Systems,Declarative Extension,zls,6
+`
+
+const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f2027"/>
+      <stop offset="50%" stop-color="#203a43"/>
+      <stop offset="100%" stop-color="#2c5364"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="180" rx="14" fill="url(#bg)"/>
+  <circle cx="96" cy="90" r="36" fill="none" stroke="#2bb68b" stroke-width="5"/>
+  <path d="M84 90 l10 10 l18 -22" fill="none" stroke="#80f2cc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="150" y="84" fill="#eef4f8" font-family="system-ui, sans-serif" font-size="22" font-weight="600">Byndery</text>
+  <text x="150" y="108" fill="#9fb6c4" font-family="ui-monospace, monospace" font-size="12">SVG Live Preview</text>
+</svg>
+`
+
+const SAMPLE_JSON = `{
+  "name": "byndery-demo",
+  "version": "0.2.0",
+  "lint": {
+    "standard": true,
+    "extensions": ["lang-typescript", "lang-rust"]
+  }
+}
+`
+
+function buildTinyWavDataUrl(): string {
+  const sampleRate = 8000
+  const seconds = 1.5
+  const numSamples = Math.floor(sampleRate * seconds)
+  const buf = new ArrayBuffer(44 + numSamples * 2)
+  const view = new DataView(buf)
+  const writeStr = (off: number, s: string): void => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + numSamples * 2, true)
+  writeStr(8, 'WAVEfmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeStr(36, 'data')
+  view.setUint32(40, numSamples * 2, true)
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate
+    const env = Math.sin(Math.PI * (i / numSamples))
+    const sample = Math.sin(2 * Math.PI * 440 * t) * 0.45 * env + Math.sin(2 * Math.PI * 660 * t) * 0.25 * env
+    view.setInt16(44 + i * 2, Math.round(sample * 32767), true)
+  }
+  const bytes = new Uint8Array(buf)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+  return `data:audio/wav;base64,${btoa(bin)}`
+}
+
+const SAMPLE_WASM_BYTES = [
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+  0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+  0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09,
+  0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a,
+  0x0b, 0x00, 0x10, 0x04, 0x6e, 0x61, 0x6d, 0x65,
+  0x01, 0x06, 0x01, 0x00, 0x03, 0x61, 0x64, 0x64
+]
+
 export function createBrowserPreviewBridge(): Bridge {
   let userLayer: Record<string, unknown> = {}
   const settingsListeners = new Set<(s: SettingsState) => void>()
@@ -99,39 +160,231 @@ export function createBrowserPreviewBridge(): Bridge {
   const termStreams = new Map<number, (b: Uint8Array) => void>()
   let nextTermId = 1
 
+  const wavDataUrl = typeof btoa === 'function' ? buildTinyWavDataUrl() : ''
+  const svgDataUrl =
+    typeof btoa === 'function' ? `data:image/svg+xml;base64,${btoa(SAMPLE_SVG)}` : ''
+
   const files = new Map<string, string>([
     ['/workspace/README.md', SAMPLE_MD],
     ['/workspace/src/terminal.ts', SAMPLE_TS],
-    ['/workspace/docs/architecture.md', '# Architecture\n\nClean single-shell windows.\n'],
-    ['/workspace/package.json', '{\n  "name": "byndery",\n  "version": "0.1.0"\n}\n']
+    ['/workspace/docs/architecture.md', '# Architecture\n\nClean multi-shell windows.\n'],
+    ['/workspace/package.json', SAMPLE_JSON],
+    ['/workspace/data/metrics.csv', SAMPLE_CSV],
+    ['/workspace/assets/badge.svg', SAMPLE_SVG]
   ])
   const baselines = new Map<string, string>([
-    ['/workspace/src/terminal.ts', `import { resolveSchemePalette } from '../shared/schemes'\n\nexport function createTerminalTheme(schemeId: string, dark: boolean) {\n  return resolveSchemePalette(schemeId, dark)\n}\n`]
+    [
+      '/workspace/src/terminal.ts',
+      `import { resolveSchemePalette } from '../shared/schemes'\n\nexport function createTerminalTheme(schemeId: string, dark: boolean) {\n  return resolveSchemePalette(schemeId, dark)\n}\n`
+    ]
   ])
+
+  let currentBranch = 'feat/v0.2'
+  let gitEntries: GitFileEntry[] = [
+    {
+      path: '/workspace/src/terminal.ts',
+      relPath: 'src/terminal.ts',
+      indexStatus: 'M',
+      worktreeStatus: '.',
+      code: 'M',
+      staged: true,
+      unstaged: false,
+      untracked: false,
+      conflicted: false,
+      added: 7,
+      removed: 0
+    },
+    {
+      path: '/workspace/README.md',
+      relPath: 'README.md',
+      indexStatus: '.',
+      worktreeStatus: 'M',
+      code: 'M',
+      staged: false,
+      unstaged: true,
+      untracked: false,
+      conflicted: false,
+      added: 14,
+      removed: 3
+    },
+    {
+      path: '/workspace/data/metrics.csv',
+      relPath: 'data/metrics.csv',
+      indexStatus: '?',
+      worktreeStatus: '?',
+      code: 'U',
+      staged: false,
+      unstaged: false,
+      untracked: true,
+      conflicted: false,
+      added: 8,
+      removed: 0
+    }
+  ]
+
+  let gitCommits: GitCommitInfo[] = [
+    {
+      oid: 'a7f3c91d4b82e10a9f4c2b6d8e1a3c5f7b9d0e2a',
+      shortOid: 'a7f3c91',
+      parents: ['5dc8d6a1234567890abcdef1234567890abcdef1'],
+      refs: ['HEAD -> feat/v0.2', 'origin/feat/v0.2'],
+      author: 'Byndery Developer',
+      email: 'dev@byndery.dev',
+      timestamp: Math.floor(Date.now() / 1000) - 1800,
+      subject: 'feat(editor): add built-in linting and language extensions',
+      body: 'Adds standard Lezer/format diagnostics built-in and LSP integration via extensions.'
+    },
+    {
+      oid: '5dc8d6a1234567890abcdef1234567890abcdef1',
+      shortOid: '5dc8d6a',
+      parents: ['9c70ed91234567890abcdef1234567890abcdef2', 'e12b34c1234567890abcdef1234567890abcdef3'],
+      refs: ['main', 'origin/main', 'tag: v0.1.2'],
+      author: 'Byndery Developer',
+      email: 'dev@byndery.dev',
+      timestamp: Math.floor(Date.now() / 1000) - 86400,
+      subject: 'merge: release v0.1.2 standalone settings and multi-shell tabs',
+      body: ''
+    },
+    {
+      oid: 'e12b34c1234567890abcdef1234567890abcdef3',
+      shortOid: 'e12b34c',
+      parents: ['9c70ed91234567890abcdef1234567890abcdef2'],
+      refs: ['feat/previews'],
+      author: 'Byndery Developer',
+      email: 'dev@byndery.dev',
+      timestamp: Math.floor(Date.now() / 1000) - 120000,
+      subject: 'feat(preview): add image, audio, SQLite, archive, and hex viewers',
+      body: ''
+    },
+    {
+      oid: '9c70ed91234567890abcdef1234567890abcdef2',
+      shortOid: '9c70ed9',
+      parents: [],
+      refs: [],
+      author: 'Byndery Developer',
+      email: 'dev@byndery.dev',
+      timestamp: Math.floor(Date.now() / 1000) - 210000,
+      subject: 'docs(readme): overhaul README with mature project structure',
+      body: ''
+    }
+  ]
+
+  let gitBranches: GitBranchInfo[] = [
+    {
+      name: 'feat/v0.2',
+      remote: false,
+      current: true,
+      upstream: 'origin/feat/v0.2',
+      ahead: 2,
+      behind: 0,
+      oid: 'a7f3c91',
+      subject: 'feat(editor): add built-in linting and language extensions'
+    },
+    {
+      name: 'main',
+      remote: false,
+      current: false,
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 0,
+      oid: '5dc8d6a',
+      subject: 'merge: release v0.1.2 standalone settings and multi-shell tabs'
+    },
+    {
+      name: 'origin/main',
+      remote: true,
+      current: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      oid: '5dc8d6a',
+      subject: 'merge: release v0.1.2 standalone settings and multi-shell tabs'
+    }
+  ]
+
+  let gitStashes: GitStashEntry[] = [
+    {
+      refName: 'stash@{0}',
+      index: 0,
+      branch: 'feat/v0.2',
+      message: 'WIP: translucent pane gradient experiments',
+      timestamp: Math.floor(Date.now() / 1000) - 5400
+    }
+  ]
+
+  const buildGitState = (): GitState => {
+    const fileMap: Record<string, GitState['files'][string]> = {}
+    for (const e of gitEntries) fileMap[e.path] = e.code
+    return {
+      root: '/workspace',
+      gitDir: '/workspace/.git',
+      branch: currentBranch,
+      headOid: gitCommits[0]?.shortOid ?? 'a7f3c91',
+      upstream: `origin/${currentBranch}`,
+      ahead: 2,
+      behind: 0,
+      unborn: false,
+      operation: null,
+      files: fileMap,
+      entries: [...gitEntries],
+      ignored: [],
+      error: null
+    }
+  }
 
   const profiles: Profile[] = [
     {
       ...DEFAULT_SETTINGS.profileDefaults,
-      id: 'zsh', name: 'Zsh', icon: 'zsh', accent: '#2bb68b', shellKind: 'zsh',
-      command: '', program: '/bin/zsh', args: [], startIn: '', env: {}, hidden: false, detected: true
+      id: 'zsh',
+      name: 'Zsh',
+      icon: 'zsh',
+      accent: '#2bb68b',
+      shellKind: 'zsh',
+      command: '',
+      program: '/bin/zsh',
+      args: [],
+      startIn: '',
+      env: {},
+      hidden: false,
+      detected: true
     },
     {
       ...DEFAULT_SETTINGS.profileDefaults,
-      id: 'bash', name: 'Bash', icon: 'bash', accent: '#68a063', shellKind: 'bash',
-      command: '', program: '/bin/bash', args: [], startIn: '', env: {}, hidden: false, detected: true
+      id: 'bash',
+      name: 'Bash',
+      icon: 'bash',
+      accent: '#68a063',
+      shellKind: 'bash',
+      command: '',
+      program: '/bin/bash',
+      args: [],
+      startIn: '',
+      env: {},
+      hidden: false,
+      detected: true
     },
     {
       ...DEFAULT_SETTINGS.profileDefaults,
-      id: 'pwsh', name: 'PowerShell 7', icon: 'pwsh', accent: '#4f8fe6', shellKind: 'pwsh',
-      command: '', program: 'pwsh', args: [], startIn: '', env: {}, hidden: false, detected: true
+      id: 'pwsh',
+      name: 'PowerShell 7',
+      icon: 'pwsh',
+      accent: '#4f8fe6',
+      shellKind: 'pwsh',
+      command: '',
+      program: 'pwsh',
+      args: [],
+      startIn: '',
+      env: {},
+      hidden: false,
+      detected: true
     }
   ]
 
   const buildSettings = (): SettingsState => {
     const effective = merge(DEFAULT_SETTINGS, userLayer) as Settings
-    const userPd = (userLayer.profileDefaults && typeof userLayer.profileDefaults === 'object'
-      ? userLayer.profileDefaults
-      : {}) as Record<string, unknown>
+    const userPd = (
+      userLayer.profileDefaults && typeof userLayer.profileDefaults === 'object' ? userLayer.profileDefaults : {}
+    ) as Record<string, unknown>
     const resolved = profiles.map((p) => {
       const ov = effective.profiles[p.id] ?? {}
       const shellBase = {
@@ -153,43 +406,182 @@ export function createBrowserPreviewBridge(): Bridge {
   const packs: PackStatus[] = [
     {
       manifest: {
-        id: 'msys2-zsh', name: 'MSYS2 + Zsh Environment', version: '2026.11', kind: 'shell-env',
+        id: 'lang-nix-zig-hcl',
+        name: 'Systems & Infrastructure Grammars',
+        version: '1.0.0',
+        kind: 'language',
+        summary: 'Declarative syntax highlighting for Zig, Nix, HCL/Terraform, Justfile, Cue, and Starlark.',
+        description:
+          'Adds lightweight declarative grammars for systems and infrastructure formats without relaxing editor security.',
+        license: 'MIT',
+        homepage: 'https://github.com/thd2020/byndery',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          grammars: [
+            { id: 'zig', name: 'Zig', extensions: ['zig'], grammarFile: 'grammars/zig.json' },
+            { id: 'nix', name: 'Nix', extensions: ['nix'], grammarFile: 'grammars/nix.json' },
+            { id: 'hcl', name: 'HCL / Terraform', extensions: ['tf', 'tfvars', 'hcl'], grammarFile: 'grammars/hcl.json' }
+          ]
+        }
+      },
+      supported: true,
+      installed: true,
+      installedVersion: '1.0.0',
+      updateAvailable: false,
+      healthy: true,
+      missing: [],
+      installPath: '/home/user/.local/share/byndery/packs/lang-nix-zig-hcl'
+    },
+    {
+      manifest: {
+        id: 'lang-typescript',
+        name: 'TypeScript & JavaScript Intelligence',
+        version: '1.0.0',
+        kind: 'language',
+        summary: 'Cross-file type checking, hover documentation, completions, and go-to-definition via LSP.',
+        description:
+          'Connects Byndery to typescript-language-server for multi-file symbol resolution and strict TypeScript diagnostics.',
+        license: 'Apache-2.0',
+        homepage: 'https://github.com/typescript-language-server/typescript-language-server',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          lsp: [
+            {
+              id: 'typescript-language-server',
+              name: 'TypeScript Language Server',
+              command: 'typescript-language-server',
+              args: ['--stdio'],
+              languageIds: ['typescript', 'javascript', 'typescriptreact', 'javascriptreact'],
+              extensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
+              rootMarkers: ['tsconfig.json', 'package.json'],
+              installCommand: 'npm install -g typescript-language-server typescript'
+            }
+          ]
+        }
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
+    },
+    {
+      manifest: {
+        id: 'lang-rust',
+        name: 'Rust Intelligence (rust-analyzer)',
+        version: '1.0.0',
+        kind: 'language',
+        summary: 'Macro expansion, borrow/type checking, hover types, and go-to-definition for Rust.',
+        description: 'Connects Byndery to rust-analyzer over stdio JSON-RPC for full Cargo workspace intelligence.',
+        license: 'MIT / Apache-2.0',
+        homepage: 'https://rust-analyzer.github.io',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          lsp: [
+            {
+              id: 'rust-analyzer',
+              name: 'rust-analyzer',
+              command: 'rust-analyzer',
+              args: [],
+              languageIds: ['rust'],
+              extensions: ['rs'],
+              rootMarkers: ['Cargo.toml'],
+              installCommand: 'rustup component add rust-analyzer'
+            }
+          ]
+        }
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
+    },
+    {
+      manifest: {
+        id: 'msys2-zsh',
+        name: 'MSYS2 + Zsh Environment',
+        version: '2026.11',
+        kind: 'shell-env',
         summary: 'Optional Unix shell environment for Windows x64 with zsh, git, and pacman.',
-        description: 'Installs an isolated UCRT64 MSYS2 toolchain on demand with Tsinghua TUNA and global mirror support.',
-        license: 'GPL-3.0 / MIT', homepage: 'https://www.msys2.org', official: true,
-        platforms: { 'windows-x64': { artifacts: [] } }, provides: { profiles: ['msys2-zsh'] }
+        description:
+          'Installs an isolated UCRT64 MSYS2 toolchain on demand with Tsinghua TUNA and global mirror support.',
+        license: 'GPL-3.0 / MIT',
+        homepage: 'https://www.msys2.org',
+        official: true,
+        platforms: { 'windows-x64': { artifacts: [] } },
+        provides: { profiles: ['msys2-zsh'] }
       },
-      supported: true, installed: false, installedVersion: null, updateAvailable: false, healthy: false, missing: [], installPath: null
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
     },
     {
       manifest: {
-        id: 'starship', name: 'Starship Prompt', version: '1.22.1', kind: 'prompt',
+        id: 'starship',
+        name: 'Starship Prompt',
+        version: '1.22.1',
+        kind: 'prompt',
         summary: 'Cross-shell prompt written in Rust for zsh, bash, PowerShell, and cmd.',
-        description: 'Installs the Starship prompt binary inside Byndery packs without modifying global PATH unless enabled.',
-        license: 'ISC', homepage: 'https://starship.rs', official: true,
-        platforms: { any: { artifacts: [] } }, provides: { prompt: 'starship', bins: ['starship'] }
+        description: 'Installs the Starship prompt binary inside Byndery extensions without modifying global PATH unless enabled.',
+        license: 'ISC',
+        homepage: 'https://starship.rs',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: { prompt: 'starship', bins: ['starship'] }
       },
-      supported: true, installed: true, installedVersion: '1.22.1', updateAvailable: false, healthy: true, missing: [], installPath: '/home/user/.local/share/byndery/packs/starship'
+      supported: true,
+      installed: true,
+      installedVersion: '1.22.1',
+      updateAvailable: false,
+      healthy: true,
+      missing: [],
+      installPath: '/home/user/.local/share/byndery/packs/starship'
     },
     {
       manifest: {
-        id: 'nerd-symbols', name: 'Symbols Nerd Font Mono', version: '3.3.0', kind: 'font',
+        id: 'nerd-symbols',
+        name: 'Symbols Nerd Font Mono',
+        version: '3.3.0',
+        kind: 'font',
         summary: 'Fallback symbol font adding Nerd icons to any monospace font.',
         description: 'Lightweight ~2 MB symbol fallback font loaded dynamically into terminals.',
-        license: 'MIT', homepage: 'https://www.nerdfonts.com', official: true,
-        platforms: { any: { artifacts: [] } }, provides: { fonts: [] }
+        license: 'MIT',
+        homepage: 'https://www.nerdfonts.com',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: { fonts: [] }
       },
-      supported: true, installed: true, installedVersion: '3.3.0', updateAvailable: false, healthy: true, missing: [], installPath: '/home/user/.local/share/byndery/packs/nerd-symbols'
-    },
+      supported: true,
+      installed: true,
+      installedVersion: '3.3.0',
+      updateAvailable: false,
+      healthy: true,
+      missing: [],
+      installPath: '/home/user/.local/share/byndery/packs/nerd-symbols'
+    }
+  ]
+
+  const previewGrammars: DeclarativeGrammar[] = [
     {
-      manifest: {
-        id: 'cli-essentials', name: 'CLI Essentials (rg, fd, fzf, bat, jq)', version: '2026.11', kind: 'cli-tools',
-        summary: 'Standalone search and inspection tools (rg, fd, fzf, bat, jq) for terminal sessions.',
-        description: 'Installs ripgrep, fd, fzf, bat, and jq into your local packs bin folder.',
-        license: 'MIT / Apache-2.0', homepage: 'https://github.com/thd2020/byndery', official: true,
-        platforms: { any: { artifacts: [] } }, provides: { bins: ['rg', 'fd', 'fzf', 'bat', 'jq'] }
-      },
-      supported: true, installed: false, installedVersion: null, updateAvailable: false, healthy: false, missing: [], installPath: null
+      id: 'zig',
+      name: 'Zig',
+      extensions: ['zig'],
+      lineComment: '//',
+      keywords: ['const', 'var', 'fn', 'pub', 'return', 'if', 'else', 'while', 'for', 'switch', 'struct', 'enum', 'union', 'try', 'catch', 'defer', 'errdefer', 'comptime', 'inline', 'test'],
+      types: ['u8', 'u16', 'u32', 'u64', 'usize', 'i8', 'i16', 'i32', 'i64', 'isize', 'f32', 'f64', 'bool', 'void', 'anyerror', 'type'],
+      constants: ['true', 'false', 'null', 'undefined']
     }
   ]
 
@@ -211,7 +603,9 @@ export function createBrowserPreviewBridge(): Bridge {
       },
       onOpenTab: (cb) => {
         openTabListeners.add(cb)
-        return () => { openTabListeners.delete(cb) }
+        return () => {
+          openTabListeners.delete(cb)
+        }
       },
       setTitleBarColors: () => {},
       setTheme: () => {},
@@ -236,18 +630,28 @@ export function createBrowserPreviewBridge(): Bridge {
         const id = nextTermId++
         termStreams.set(id, onData)
         setTimeout(() => {
-          onData(enc.encode(
-            `\x1b]7;file://localhost${cwd}\x07` +
-            `\x1b]133;A\x07\x1b[38;5;79m➜\x1b[0m \x1b[1;38;5;110mbyndery\x1b[0m \x1b[38;5;244mgit:(\x1b[38;5;214mfeat/overhaul\x1b[38;5;244m)\x1b[0m $ ` +
-            `npm test\r\n` +
-            `\x1b[38;5;79m✓\x1b[0m 42 TypeScript tests passed (180ms)\r\n` +
-            `\x1b[38;5;79m✓\x1b[0m 28 Rust backend tests passed (0.06s)\r\n` +
-            `\x1b[38;5;244m  modified: \x1b[4msrc/terminal.ts:10:3\x1b[0m\r\n` +
-            `\x1b]133;D;0\x07\x1b]133;A\x07\x1b[38;5;79m➜\x1b[0m \x1b[1;38;5;110mbyndery\x1b[0m \x1b[38;5;244mgit:(\x1b[38;5;214mfeat/overhaul\x1b[38;5;244m)\x1b[0m $ `
-          ))
+          onData(
+            enc.encode(
+              `\x1b]7;file://localhost${cwd}\x07` +
+                `\x1b]133;A\x07\x1b[38;5;79m➜\x1b[0m \x1b[1;38;5;110mbyndery\x1b[0m \x1b[38;5;244mgit:(\x1b[38;5;214m${currentBranch}\x1b[38;5;244m)\x1b[0m $ ` +
+                `npm test\r\n` +
+                `\x1b[38;5;79m✓\x1b[0m TypeScript suite passed (142ms)\r\n` +
+                `\x1b[38;5;79m✓\x1b[0m Rust backend suite passed (0.09s)\r\n` +
+                `\x1b[38;5;244m  modified: \x1b[4msrc/terminal.ts:10:3\x1b[0m\r\n` +
+                `\x1b]133;D;0\x07\x1b]133;A\x07\x1b[38;5;79m➜\x1b[0m \x1b[1;38;5;110mbyndery\x1b[0m \x1b[38;5;244mgit:(\x1b[38;5;214m${currentBranch}\x1b[38;5;244m)\x1b[0m $ `
+            )
+          )
         }, 40)
         const p = profiles.find((x) => x.id === profile) ?? profiles[0]
-        return { id, shell: p.shellKind, profile: p.id, profileName: p.name, cwd, integrated: true, elevated: !!opts?.elevated }
+        return {
+          id,
+          shell: p.shellKind,
+          profile: p.id,
+          profileName: p.name,
+          cwd,
+          integrated: true,
+          elevated: !!opts?.elevated
+        }
       },
       write: (id, data) => {
         const fn = termStreams.get(id)
@@ -269,7 +673,9 @@ export function createBrowserPreviewBridge(): Bridge {
       },
       onExit: (cb) => {
         exitListeners.add(cb)
-        return () => { exitListeners.delete(cb) }
+        return () => {
+          exitListeners.delete(cb)
+        }
       },
       attach: async () => null,
       handoffs: async () => [],
@@ -279,6 +685,8 @@ export function createBrowserPreviewBridge(): Bridge {
       list: async (dir): Promise<DirEntry[]> => {
         if (dir === '/workspace') {
           return [
+            { name: 'assets', path: '/workspace/assets', dir: true, symlink: false },
+            { name: 'data', path: '/workspace/data', dir: true, symlink: false },
             { name: 'docs', path: '/workspace/docs', dir: true, symlink: false },
             { name: 'src', path: '/workspace/src', dir: true, symlink: false },
             { name: 'README.md', path: '/workspace/README.md', dir: false, symlink: false },
@@ -291,17 +699,138 @@ export function createBrowserPreviewBridge(): Bridge {
         if (dir === '/workspace/docs') {
           return [{ name: 'architecture.md', path: '/workspace/docs/architecture.md', dir: false, symlink: false }]
         }
+        if (dir === '/workspace/data') {
+          return [
+            { name: 'metrics.csv', path: '/workspace/data/metrics.csv', dir: false, symlink: false },
+            { name: 'history.sqlite', path: '/workspace/data/history.sqlite', dir: false, symlink: false },
+            { name: 'bundle.zip', path: '/workspace/data/bundle.zip', dir: false, symlink: false },
+            { name: 'module.wasm', path: '/workspace/data/module.wasm', dir: false, symlink: false }
+          ]
+        }
+        if (dir === '/workspace/assets') {
+          return [
+            { name: 'badge.svg', path: '/workspace/assets/badge.svg', dir: false, symlink: false },
+            { name: 'chime.wav', path: '/workspace/assets/chime.wav', dir: false, symlink: false }
+          ]
+        }
         return []
       },
       read: async (path) => {
         const text = files.get(path)
-        if (text == null) return { text: null, reason: 'missing', size: 0, mtime: 0 }
+        if (text == null) {
+          if (/\.(sqlite|zip|wasm|wav|png|jpg|mp4|pdf|ttf)$/i.test(path)) {
+            return { text: null, reason: 'binary', size: 4096, mtime: Date.now() }
+          }
+          return { text: null, reason: 'missing', size: 0, mtime: 0 }
+        }
         return { text, size: text.length, mtime: Date.now(), bom: false, eol: '\n' }
       },
-      write: async (path, text) => { files.set(path, text); return Date.now() },
+      probe: async (path): Promise<FileProbe | null> => {
+        const mtime = Date.now()
+        if (path.endsWith('.svg')) {
+          return { path, size: SAMPLE_SVG.length, mtime, kind: 'svg', mime: 'image/svg+xml', magicLabel: 'SVG Vector Image', isText: true, tooLargeForText: false }
+        }
+        if (path.endsWith('.wav')) {
+          return { path, size: 24044, mtime, kind: 'audio', mime: 'audio/wav', magicLabel: 'RIFF WAVE Audio', isText: false, tooLargeForText: false, metadata: { sampleRate: 8000, channels: 1, bitDepth: 16 } }
+        }
+        if (path.endsWith('.sqlite')) {
+          return { path, size: 32768, mtime, kind: 'sqlite', mime: 'application/vnd.sqlite3', magicLabel: 'SQLite 3 Database', isText: false, tooLargeForText: false }
+        }
+        if (path.endsWith('.zip')) {
+          return { path, size: 18420, mtime, kind: 'archive', mime: 'application/zip', magicLabel: 'ZIP Archive', isText: false, tooLargeForText: false }
+        }
+        if (path.endsWith('.wasm')) {
+          return { path, size: SAMPLE_WASM_BYTES.length, mtime, kind: 'binary', mime: 'application/wasm', magicLabel: 'WebAssembly Binary', isText: false, tooLargeForText: false }
+        }
+        const text = files.get(path)
+        if (text != null) {
+          return { path, size: text.length, mtime, kind: 'text', mime: 'text/plain', magicLabel: 'UTF-8 Text', isText: true, tooLargeForText: false }
+        }
+        return null
+      },
+      readHex: async (path, offset, length) => ({
+        path,
+        totalSize: SAMPLE_WASM_BYTES.length,
+        offset,
+        bytes: SAMPLE_WASM_BYTES.slice(offset, offset + length),
+        sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
+        magicLabel: 'WebAssembly Binary',
+        structure: {
+          format: 'WebAssembly (WASM)',
+          summary: 'WebAssembly v1 module · 4 sections',
+          fields: [
+            { label: 'Magic', value: '00 61 73 6D (\\0asm)' },
+            { label: 'Version', value: '1' },
+            { label: 'Size', value: `${SAMPLE_WASM_BYTES.length} bytes` }
+          ],
+          sections: [
+            { name: 'Type (1)', offset: '0x00000008', size: '7 B', detail: 'Function signatures' },
+            { name: 'Function (3)', offset: '0x00000011', size: '2 B', detail: 'Declared functions' },
+            { name: 'Export (7)', offset: '0x00000015', size: '7 B', detail: 'Exported symbols' },
+            { name: 'Code (10)', offset: '0x0000001E', size: '9 B', detail: 'Function bodies' },
+            { name: 'Custom: name (0)', offset: '0x00000029', size: '16 B', detail: 'Debug names' }
+          ]
+        },
+        strings: ['asm', 'add', 'name']
+      }),
+      inspectArchive: async (path) => ({
+        path,
+        format: 'ZIP',
+        totalEntries: 3,
+        truncated: false,
+        totalUncompressed: 4120,
+        totalCompressed: 1890,
+        entries: [
+          { path: 'manifest.json', dir: false, size: 420, compressedSize: 210, mtime: Date.now(), encrypted: false, previewable: true },
+          { path: 'README.txt', dir: false, size: 1200, compressedSize: 580, mtime: Date.now(), encrypted: false, previewable: true },
+          { path: 'assets/icon.png', dir: false, size: 2500, compressedSize: 1100, mtime: Date.now(), encrypted: false, previewable: false }
+        ]
+      }),
+      readArchiveEntry: async (_path, entryPath) => ({
+        text: entryPath.endsWith('.json')
+          ? '{\n  "id": "demo-bundle",\n  "version": "1.0.0"\n}\n'
+          : 'Byndery Archive Preview\n\nInspecting entries in place without extracting to disk.\n',
+        size: 80,
+        mtime: Date.now()
+      }),
+      inspectSqlite: async (path) => ({
+        path,
+        pageSize: 4096,
+        pageCount: 8,
+        encoding: 'UTF-8',
+        journalMode: 'wal',
+        objects: [
+          { kind: 'table', name: 'commands', tableName: 'commands', rowCount: 3, sql: 'CREATE TABLE commands (id INTEGER PRIMARY KEY, cmd TEXT, cwd TEXT, exit_code INTEGER, duration_ms INTEGER)' },
+          { kind: 'index', name: 'idx_commands_cwd', tableName: 'commands', rowCount: null, sql: 'CREATE INDEX idx_commands_cwd ON commands(cwd)' }
+        ]
+      }),
+      querySqlite: async () => ({
+        columns: ['id', 'cmd', 'cwd', 'exit_code', 'duration_ms'],
+        rows: [
+          [1, 'npm test', '/workspace', 0, 240],
+          [2, 'git status -sb', '/workspace', 0, 18],
+          [3, 'cargo clippy --all-targets', '/workspace', 0, 1420]
+        ],
+        totalRows: 3,
+        truncated: false,
+        elapsedMs: 1.2
+      }),
+      inspectFont: async (path) => ({
+        path,
+        size: 148000,
+        format: 'TrueType (TTF)',
+        faces: [
+          { family: 'MesloLGS NF', postScriptName: 'MesloLGS-NF-Regular', weight: 400, style: 'Normal', stretch: 'Normal', monospaced: true, index: 0 }
+        ]
+      }),
+      write: async (path, text) => {
+        files.set(path, text)
+        return Date.now()
+      },
       saveAsset: async (_docPath, _bytes, name) => `./README.assets/${name}`,
       exportFile: async (p) => p,
-      stat: async (path) => files.has(path) ? { dir: false, size: files.get(path)!.length, mtime: Date.now() } : null,
+      stat: async (path) =>
+        files.has(path) ? { dir: false, size: files.get(path)!.length, mtime: Date.now() } : null,
       watch: async () => {},
       unwatch: async () => {},
       watchFile: async () => {},
@@ -310,30 +839,205 @@ export function createBrowserPreviewBridge(): Bridge {
       reveal: () => {},
       openExternal: () => {},
       drives: async () => ['/'],
-      find: async () => [...files.keys()].map((k) => k.replace('/workspace/', '')),
+      find: async () => [
+        'README.md',
+        'package.json',
+        'src/terminal.ts',
+        'docs/architecture.md',
+        'data/metrics.csv',
+        'data/history.sqlite',
+        'data/bundle.zip',
+        'data/module.wasm',
+        'assets/badge.svg',
+        'assets/chime.wav'
+      ],
       rename: async () => {},
       trash: async () => {},
-      create: async (p, dir) => { if (!dir) files.set(p, '') },
-      captureBaseline: async (p, t) => { if (!baselines.has(p)) baselines.set(p, t) },
+      create: async (p, dir) => {
+        if (!dir) files.set(p, '')
+      },
+      captureBaseline: async (p, t) => {
+        if (!baselines.has(p)) baselines.set(p, t)
+      },
       getBaseline: async (p) => baselines.get(p) ?? null,
       listSessionChanges: async (): Promise<SessionChange[]> => [
-        { path: '/workspace/src/terminal.ts', relPath: 'src/terminal.ts', source: 'both', gitCode: 'M', added: 7, removed: 0 },
-        { path: '/workspace/README.md', relPath: 'README.md', source: 'git', gitCode: 'M', added: 18, removed: 4 }
+        { path: '/workspace/src/terminal.ts', relPath: 'src/terminal.ts', source: 'both', gitCode: 'M', added: 7, removed: 0 }
       ],
-      resetBaselines: async () => { baselines.clear() }
+      resetBaselines: async () => {
+        baselines.clear()
+      }
     },
     git: {
-      status: async () => ({
-        root: '/workspace',
-        branch: 'feat/overhaul',
-        ahead: 2,
-        behind: 0,
-        files: { '/workspace/src/terminal.ts': 'M', '/workspace/README.md': 'M' },
-        ignored: []
-      }),
+      status: async () => buildGitState(),
       show: async (p) => baselines.get(p) ?? files.get(p) ?? null,
-      stageFile: async () => {},
-      revertFile: async () => {}
+      showRef: async (_root, spec) => {
+        const idx = spec.indexOf(':')
+        const rel = idx >= 0 ? spec.slice(idx + 1) : spec
+        const full = `/workspace/${rel}`
+        return baselines.get(full) ?? files.get(full) ?? null
+      },
+      stageFile: async (path) => {
+        gitEntries = gitEntries.map((e) =>
+          e.path === path ? { ...e, staged: true, unstaged: false, untracked: false, indexStatus: e.untracked ? 'A' : 'M', worktreeStatus: '.' } : e
+        )
+      },
+      unstageFile: async (path) => {
+        gitEntries = gitEntries.map((e) =>
+          e.path === path ? { ...e, staged: false, unstaged: true, indexStatus: '.', worktreeStatus: 'M' } : e
+        )
+      },
+      stageFiles: async (_root, paths) => {
+        const set = new Set(paths)
+        gitEntries = gitEntries.map((e) =>
+          set.has(e.path) ? { ...e, staged: true, unstaged: false, untracked: false, indexStatus: e.untracked ? 'A' : 'M', worktreeStatus: '.' } : e
+        )
+      },
+      unstageFiles: async (_root, paths) => {
+        const set = new Set(paths)
+        gitEntries = gitEntries.map((e) =>
+          set.has(e.path) ? { ...e, staged: false, unstaged: true, indexStatus: '.', worktreeStatus: 'M' } : e
+        )
+      },
+      stageAll: async () => {
+        gitEntries = gitEntries.map((e) => ({ ...e, staged: true, unstaged: false, untracked: false, indexStatus: e.untracked ? 'A' : 'M', worktreeStatus: '.' }))
+      },
+      unstageAll: async () => {
+        gitEntries = gitEntries.map((e) => ({ ...e, staged: false, unstaged: true, indexStatus: '.', worktreeStatus: 'M' }))
+      },
+      revertFile: async (path) => {
+        gitEntries = gitEntries.filter((e) => e.path !== path)
+      },
+      discardAll: async () => {
+        gitEntries = gitEntries.filter((e) => e.staged)
+      },
+      applyPatch: async () => {},
+      commit: async (_root, message) => {
+        const oid = Math.random().toString(16).slice(2, 9).padEnd(7, '0')
+        gitCommits = [
+          {
+            oid: oid.padEnd(40, 'a'),
+            shortOid: oid,
+            parents: gitCommits[0] ? [gitCommits[0].oid] : [],
+            refs: [`HEAD -> ${currentBranch}`],
+            author: 'Byndery Developer',
+            email: 'dev@byndery.dev',
+            timestamp: Math.floor(Date.now() / 1000),
+            subject: message.split('\n')[0] || 'Commit',
+            body: message.split('\n').slice(1).join('\n').trim()
+          },
+          ...gitCommits.map((c) => ({ ...c, refs: c.refs.filter((r) => !r.startsWith('HEAD')) }))
+        ]
+        gitEntries = gitEntries.filter((e) => !e.staged)
+        return oid
+      },
+      lastCommitMessage: async () => gitCommits[0]?.subject ?? '',
+      undoLastCommit: async () => {
+        if (gitCommits.length > 1) gitCommits = gitCommits.slice(1)
+      },
+      branches: async () => [...gitBranches],
+      checkout: async (_root, target, createNew) => {
+        if (createNew && !gitBranches.some((b) => b.name === target)) {
+          gitBranches.push({
+            name: target,
+            remote: false,
+            current: true,
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            oid: gitCommits[0]?.shortOid ?? 'a7f3c91',
+            subject: gitCommits[0]?.subject ?? ''
+          })
+        }
+        currentBranch = target
+        gitBranches = gitBranches.map((b) => ({ ...b, current: !b.remote && b.name === target }))
+      },
+      createBranch: async (_root, name) => {
+        gitBranches.push({
+          name,
+          remote: false,
+          current: false,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          oid: gitCommits[0]?.shortOid ?? 'a7f3c91',
+          subject: gitCommits[0]?.subject ?? ''
+        })
+      },
+      deleteBranch: async (_root, name) => {
+        gitBranches = gitBranches.filter((b) => b.name !== name)
+      },
+      mergeBranch: async (_root, name) => `Merged ${name} into ${currentBranch}`,
+      fetch: async () => 'Fetched origin',
+      pull: async () => 'Already up to date.',
+      push: async () => `Pushed ${currentBranch} to origin`,
+      init: async () => {},
+      log: async (_root, opts) => {
+        const q = opts?.query?.trim().toLowerCase() ?? ''
+        const filtered = q
+          ? gitCommits.filter(
+              (c) =>
+                c.subject.toLowerCase().includes(q) ||
+                c.author.toLowerCase().includes(q) ||
+                c.shortOid.toLowerCase().includes(q) ||
+                (c.refs ?? []).some((r) => r.toLowerCase().includes(q))
+            )
+          : gitCommits
+        const skip = Math.max(0, opts?.skip ?? 0)
+        const limit = Math.max(1, opts?.limit ?? 60)
+        return filtered.slice(skip, skip + limit)
+      },
+      commitFiles: async (): Promise<GitCommitFile[]> => [
+        { path: 'src/terminal.ts', status: 'M', added: 28, removed: 6 },
+        { path: 'README.md', status: 'M', added: 14, removed: 3 }
+      ],
+      stashes: async () => [...gitStashes],
+      stashPush: async (_root, message) => {
+        gitStashes.unshift({
+          refName: `stash@{${gitStashes.length}}`,
+          index: 0,
+          branch: currentBranch,
+          message: message || `WIP on ${currentBranch}`,
+          timestamp: Math.floor(Date.now() / 1000)
+        })
+      },
+      stashPop: async (_root, refName) => {
+        gitStashes = gitStashes.filter((s) => s.refName !== refName)
+      },
+      stashApply: async () => {},
+      stashDrop: async (_root, refName) => {
+        gitStashes = gitStashes.filter((s) => s.refName !== refName)
+      },
+      operationAction: async () => {},
+      resolveConflict: async () => {},
+      gutterDiff: async () => [
+        { line: 4, kind: 'added' },
+        { line: 5, kind: 'added' },
+        { line: 9, kind: 'modified' }
+      ],
+      blame: async () => []
+    },
+    lsp: {
+      statuses: async () => [
+        {
+          packId: 'lang-typescript',
+          languageId: 'typescript',
+          command: 'typescript-language-server',
+          available: false,
+          running: false,
+          resolvedPath: null,
+          installCommand: 'npm install -g typescript-language-server typescript',
+          error: null
+        }
+      ],
+      openDocument: async () => false,
+      changeDocument: async () => {},
+      saveDocument: async () => {},
+      closeDocument: async () => {},
+      hover: async () => null,
+      completion: async () => [],
+      definition: async () => [],
+      documentSymbols: async () => [],
+      onDiagnostics: () => () => {}
     },
     fonts: {
       list: async () => [
@@ -347,12 +1051,15 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     packs: {
       list: async () => packs,
+      readGrammars: async () => previewGrammars,
       install: async (id, onProgress) => {
         onProgress({ packId: id, stage: 'downloading', fraction: 0.4 })
-        await new Promise((r) => setTimeout(r, 200))
+        await new Promise((r) => setTimeout(r, 150))
         onProgress({ packId: id, stage: 'done', fraction: 1 })
         const p = packs.find((x) => x.manifest.id === id)!
-        p.installed = true; p.healthy = true; p.installedVersion = p.manifest.version
+        p.installed = true
+        p.healthy = true
+        p.installedVersion = p.manifest.version
         for (const fn of packsListeners) fn()
         return p
       },
@@ -363,7 +1070,9 @@ export function createBrowserPreviewBridge(): Bridge {
       },
       uninstall: async (id) => {
         const p = packs.find((x) => x.manifest.id === id)!
-        p.installed = false; p.healthy = false; p.installedVersion = null
+        p.installed = false
+        p.healthy = false
+        p.installedVersion = null
         for (const fn of packsListeners) fn()
         return p
       },
@@ -378,7 +1087,9 @@ export function createBrowserPreviewBridge(): Bridge {
       ],
       onChanged: (cb) => {
         packsListeners.add(cb)
-        return () => { packsListeners.delete(cb) }
+        return () => {
+          packsListeners.delete(cb)
+        }
       }
     },
     editors: {
@@ -391,8 +1102,10 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     integrations: {
       status: async () => ({
-        claudeBridgePort: 54321, claudeClients: 1,
-        mcpServerPort: 54322, mcpToken: 'preview-token',
+        claudeBridgePort: 54321,
+        claudeClients: 1,
+        mcpServerPort: 54322,
+        mcpToken: 'preview-token',
         ctlSocket: '/tmp/byndery-ctl.sock',
         detectedIdes: [
           { id: 'vscode', name: 'Visual Studio Code', command: 'code', family: 'vscode', available: true },
@@ -409,9 +1122,22 @@ export function createBrowserPreviewBridge(): Bridge {
         bash: null
       }),
       snippets: async () => [
-        { agent: 'Claude Code', label: 'Native IDE Bridge (Automatic)', snippet: 'Connected automatically in integrated terminals via CLAUDE_CODE_SSE_PORT.' },
-        { agent: 'OpenAI Codex CLI', label: 'MCP Server', command: 'codex mcp add byndery -- byndery-cli mcp', snippet: 'codex mcp add byndery -- byndery-cli mcp' },
-        { agent: 'Git / $EDITOR', label: 'Blocking Editor Mode', snippet: 'export EDITOR="byndery-cli --wait"' }
+        {
+          agent: 'Claude Code',
+          label: 'Native IDE Bridge (Automatic)',
+          snippet: 'Connected automatically in integrated terminals via CLAUDE_CODE_SSE_PORT.'
+        },
+        {
+          agent: 'OpenAI Codex CLI',
+          label: 'MCP Server',
+          command: 'codex mcp add byndery -- byndery-cli mcp',
+          snippet: 'codex mcp add byndery -- byndery-cli mcp'
+        },
+        {
+          agent: 'Git / $EDITOR',
+          label: 'Blocking Editor Mode',
+          snippet: 'export EDITOR="byndery-cli --wait"'
+        }
       ],
       updateWorkspace: async () => {},
       reportSelection: () => {},
@@ -428,16 +1154,38 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     clipboard: {
       write: (t) => void navigator.clipboard?.writeText(t).catch(() => {}),
-      read: async () => navigator.clipboard?.readText().catch(() => '') ?? '',
+      read: async () => (await navigator.clipboard?.readText().catch(() => '')) ?? '',
       readImagePng: async () => null
     },
     history: {
       record: () => {},
       search: async () => [
-        { id: 1, command: 'npm test', cwd: '/workspace', exit: 0, durationMs: 240, startedAt: Date.now() - 60000, session: 's1', host: 'byndery', preview: '42 tests passed', outputBytes: 64 },
-        { id: 2, command: 'git status -sb', cwd: '/workspace', exit: 0, durationMs: 18, startedAt: Date.now() - 120000, session: 's1', host: 'byndery', preview: '## feat/overhaul', outputBytes: 18 }
+        {
+          id: 1,
+          command: 'npm test',
+          cwd: '/workspace',
+          exit: 0,
+          durationMs: 240,
+          startedAt: Date.now() - 60000,
+          session: 's1',
+          host: 'byndery',
+          preview: '42 tests passed',
+          outputBytes: 64
+        },
+        {
+          id: 2,
+          command: 'git status -sb',
+          cwd: '/workspace',
+          exit: 0,
+          durationMs: 18,
+          startedAt: Date.now() - 120000,
+          session: 's1',
+          host: 'byndery',
+          preview: `## ${currentBranch}`,
+          outputBytes: 18
+        }
       ],
-      output: async () => ({ text: '✓ 42 TypeScript tests passed\n✓ 28 Rust backend tests passed\n', truncated: false }),
+      output: async () => ({ text: '✓ TypeScript tests passed\n✓ Rust backend tests passed\n', truncated: false }),
       remove: async () => {},
       clear: async () => {}
     },
@@ -468,28 +1216,62 @@ export function createBrowserPreviewBridge(): Bridge {
         return s
       },
       importWindowsTerminal: async () => null,
-      onChange: (cb) => { settingsListeners.add(cb) }
+      onChange: (cb) => {
+        settingsListeners.add(cb)
+      }
     },
     updates: {
       get: async () => ({
-        currentVersion: '0.1.0', availableVersion: null, releasePage: null,
-        status: 'idle', progress: 0, canCheck: true, supportsAutoUpdate: false,
-        installSupported: false, canInstall: false, autoEnabled: true, error: null
+        currentVersion: '0.1.2',
+        availableVersion: null,
+        releasePage: null,
+        status: 'idle',
+        progress: 0,
+        canCheck: true,
+        supportsAutoUpdate: false,
+        installSupported: false,
+        canInstall: false,
+        autoEnabled: true,
+        error: null
       }),
       check: async () => ({
-        currentVersion: '0.1.0', availableVersion: null, releasePage: null,
-        status: 'idle', progress: 0, canCheck: true, supportsAutoUpdate: false,
-        installSupported: false, canInstall: false, autoEnabled: true, error: null
+        currentVersion: '0.1.2',
+        availableVersion: null,
+        releasePage: null,
+        status: 'idle',
+        progress: 0,
+        canCheck: true,
+        supportsAutoUpdate: false,
+        installSupported: false,
+        canInstall: false,
+        autoEnabled: true,
+        error: null
       }),
       setEnabled: async () => ({
-        currentVersion: '0.1.0', availableVersion: null, releasePage: null,
-        status: 'idle', progress: 0, canCheck: true, supportsAutoUpdate: false,
-        installSupported: false, canInstall: false, autoEnabled: true, error: null
+        currentVersion: '0.1.2',
+        availableVersion: null,
+        releasePage: null,
+        status: 'idle',
+        progress: 0,
+        canCheck: true,
+        supportsAutoUpdate: false,
+        installSupported: false,
+        canInstall: false,
+        autoEnabled: true,
+        error: null
       }),
       install: async () => ({
-        currentVersion: '0.1.0', availableVersion: null, releasePage: null,
-        status: 'idle', progress: 0, canCheck: true, supportsAutoUpdate: false,
-        installSupported: false, canInstall: false, autoEnabled: true, error: null
+        currentVersion: '0.1.2',
+        availableVersion: null,
+        releasePage: null,
+        status: 'idle',
+        progress: 0,
+        canCheck: true,
+        supportsAutoUpdate: false,
+        installSupported: false,
+        canInstall: false,
+        autoEnabled: true,
+        error: null
       }),
       onChange: () => {}
     },
@@ -497,7 +1279,11 @@ export function createBrowserPreviewBridge(): Bridge {
       get: async () => ({ available: false, supported: false, enabled: false, terminalProxy: false, error: null }),
       set: async () => ({ available: false, supported: false, enabled: false, terminalProxy: false, error: null })
     },
-    fileUrl: (abs) => abs,
+    fileUrl: (abs) => {
+      if (abs.endsWith('.wav') && wavDataUrl) return wavDataUrl
+      if (abs.endsWith('.svg') && svgDataUrl) return svgDataUrl
+      return abs
+    },
     menu: async (_items, _anchor) => null,
     confirm: async () => 0,
     devtools: () => {}

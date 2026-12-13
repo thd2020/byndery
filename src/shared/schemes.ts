@@ -359,7 +359,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'shell-powershell',
-    name: 'PowerShell Modern',
+    name: 'PowerShell',
     appearance: 'adaptive',
     builtIn: true,
     palette: SHELL_POWERSHELL_DARK,
@@ -367,7 +367,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'shell-cmd',
-    name: 'Command Prompt Crisp',
+    name: 'Command Prompt',
     appearance: 'adaptive',
     builtIn: true,
     palette: SHELL_CMD_DARK,
@@ -375,7 +375,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'shell-gitbash',
-    name: 'Git Bash Editorial',
+    name: 'Git Bash',
     appearance: 'adaptive',
     builtIn: true,
     palette: SHELL_GITBASH_DARK,
@@ -383,7 +383,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'shell-wsl',
-    name: 'Ubuntu WSL',
+    name: 'WSL',
     appearance: 'adaptive',
     builtIn: true,
     palette: SHELL_WSL_DARK,
@@ -391,7 +391,7 @@ export const BUILTIN_SCHEMES: ColorScheme[] = [
   },
   {
     id: 'shell-zsh',
-    name: 'Zsh Studio',
+    name: 'Zsh',
     appearance: 'adaptive',
     builtIn: true,
     palette: SHELL_ZSH_DARK,
@@ -781,12 +781,12 @@ export function resolveSchemePalette(
   return merged
 }
 
-/** Parse #RGB / #RRGGBB into [r, g, b] 0..255. */
+/** Parse #RGB / #RGBA / #RRGGBB / #RRGGBBAA into [r, g, b] 0..255 (alpha stripped). */
 export function parseHexColor(hex: string): [number, number, number] | null {
-  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim())
+  const m = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(hex.trim())
   if (!m) return null
   const s = m[1]
-  if (s.length === 3) {
+  if (s.length === 3 || s.length === 4) {
     return [parseInt(s[0] + s[0], 16), parseInt(s[1] + s[1], 16), parseInt(s[2] + s[2], 16)]
   }
   return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)]

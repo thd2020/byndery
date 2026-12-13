@@ -29,13 +29,94 @@ export interface DirEntry {
 
 export type GitCode = 'M' | 'A' | 'D' | 'R' | 'U' | 'C'
 
+export type GitOperationState = 'merging' | 'rebasing' | 'cherry-picking' | 'reverting' | 'bisecting'
+
+export interface GitFileEntry {
+  path: string
+  relPath: string
+  origPath?: string | null
+  indexStatus: string
+  worktreeStatus: string
+  code: GitCode
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  conflicted: boolean
+  conflictKind?: string | null
+  added?: number
+  removed?: number
+  stagedAdded?: number
+  stagedRemoved?: number
+  unstagedAdded?: number
+  unstagedRemoved?: number
+}
+
 export interface GitState {
   root: string | null
+  gitDir?: string | null
   branch: string | null
+  headOid?: string | null
+  upstream?: string | null
   ahead: number
   behind: number
+  unborn?: boolean
+  operation?: GitOperationState | null
   files: Record<string, GitCode>
+  entries?: GitFileEntry[]
   ignored: string[]
+  error?: string | null
+}
+
+export interface GitBranchInfo {
+  name: string
+  remote: boolean
+  current: boolean
+  upstream?: string | null
+  ahead: number
+  behind: number
+  oid: string
+  subject: string
+}
+
+export interface GitCommitInfo {
+  oid: string
+  shortOid: string
+  parents: string[]
+  refs: string[]
+  author: string
+  email: string
+  timestamp: number
+  subject: string
+  body: string
+}
+
+export interface GitCommitFile {
+  path: string
+  origPath?: string | null
+  status: string
+  added: number
+  removed: number
+}
+
+export interface GitStashEntry {
+  refName: string
+  index: number
+  branch: string
+  message: string
+  timestamp: number
+}
+
+export interface GitBlameLine {
+  line: number
+  oid: string
+  author: string
+  timestamp: number
+  summary: string
+}
+
+export interface GitDiffLineMarker {
+  line: number
+  kind: 'added' | 'modified' | 'deleted'
 }
 
 export interface FileChange {
@@ -50,6 +131,200 @@ export interface ReadResult {
   mtime: number
   bom?: boolean
   eol?: '\n' | '\r\n' | '\r'
+}
+
+export type DetectedFileKind =
+  | 'text'
+  | 'image'
+  | 'svg'
+  | 'audio'
+  | 'video'
+  | 'pdf'
+  | 'font'
+  | 'archive'
+  | 'sqlite'
+  | 'binary'
+
+export interface FileProbe {
+  path: string
+  size: number
+  mtime: number
+  kind: DetectedFileKind
+  mime: string
+  magicLabel: string
+  isText: boolean
+  tooLargeForText: boolean
+  metadata?: Record<string, string | number | boolean>
+}
+
+export interface BinaryStructureField {
+  label: string
+  value: string
+}
+
+export interface BinarySection {
+  name: string
+  offset: string
+  size: string
+  flags?: string
+  detail?: string
+}
+
+export interface BinaryStructure {
+  format: string
+  summary: string
+  fields: BinaryStructureField[]
+  sections?: BinarySection[]
+}
+
+export interface HexSlice {
+  path: string
+  totalSize: number
+  offset: number
+  bytes: number[]
+  sha256?: string | null
+  magicLabel: string
+  structure?: BinaryStructure | null
+  strings?: string[]
+}
+
+export interface ArchiveEntry {
+  path: string
+  dir: boolean
+  size: number
+  compressedSize: number
+  mtime?: number | null
+  encrypted: boolean
+  previewable: boolean
+}
+
+export interface ArchiveListing {
+  path: string
+  format: string
+  totalEntries: number
+  truncated: boolean
+  totalUncompressed: number
+  totalCompressed: number
+  entries: ArchiveEntry[]
+}
+
+export interface SqliteObject {
+  kind: 'table' | 'view' | 'index' | 'trigger'
+  name: string
+  tableName: string
+  rowCount?: number | null
+  sql?: string | null
+}
+
+export interface SqliteOverview {
+  path: string
+  pageSize: number
+  pageCount: number
+  encoding: string
+  journalMode: string
+  objects: SqliteObject[]
+}
+
+export interface SqliteQueryResult {
+  columns: string[]
+  rows: (string | number | boolean | null)[][]
+  totalRows?: number | null
+  truncated: boolean
+  elapsedMs: number
+}
+
+export interface FontFaceInfo {
+  family: string
+  postScriptName: string
+  weight: number
+  style: string
+  stretch: string
+  monospaced: boolean
+  index: number
+}
+
+export interface FontOverview {
+  path: string
+  size: number
+  format: string
+  faces: FontFaceInfo[]
+}
+
+export interface DeclarativeGrammar {
+  id: string
+  name: string
+  extensions: string[]
+  filenames?: string[]
+  aliases?: string[]
+  lineComment?: string
+  blockComment?: [string, string]
+  keywords?: string[]
+  types?: string[]
+  builtins?: string[]
+  constants?: string[]
+  operators?: string
+  stringDelimiters?: string[]
+  numberPattern?: string
+  caseInsensitive?: boolean
+}
+
+export interface LspDiagnostic {
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+  severity: 'error' | 'warning' | 'info' | 'hint'
+  message: string
+  source?: string
+  code?: string
+}
+
+export interface LspDiagnosticsEvent {
+  uri: string
+  path: string
+  diagnostics: LspDiagnostic[]
+}
+
+export interface LspHoverResult {
+  contents: string
+  startLine?: number
+  startCol?: number
+  endLine?: number
+  endCol?: number
+}
+
+export interface LspCompletionItem {
+  label: string
+  kind?: string
+  detail?: string
+  documentation?: string
+  insertText?: string
+}
+
+export interface LspLocation {
+  path: string
+  line: number
+  col: number
+}
+
+export interface LspDocumentSymbol {
+  name: string
+  kind: string
+  line: number
+  col: number
+  detail?: string
+}
+
+export interface LspServerStatus {
+  packId: string
+  languageId: string
+  languageIds?: string[]
+  command: string
+  available: boolean
+  running: boolean
+  resolvedPath?: string | null
+  installCommand?: string | null
+  error?: string | null
 }
 
 export interface SystemFont {
@@ -106,7 +381,7 @@ export interface AgentOpenFileRequest {
   line?: number
   col?: number
   preview?: boolean
-  view?: 'default' | 'markdown' | 'source' | 'visual' | 'split'
+  view?: 'default' | 'markdown' | 'source' | 'visual' | 'split' | 'preview' | 'hex' | 'table'
   focus?: boolean
   waitId?: string
 }
@@ -214,7 +489,7 @@ export interface Bridge {
     close(): void
     forceClose(): void
     newWindow(spec?: WindowLaunchSpec): Promise<void>
-    openSettings?(page?: string): Promise<void>
+    openSettings?(page?: string, activeProfileId?: string): Promise<void>
     onSettingsNavigate(cb: (page: string | null) => void): () => void
     openFileInMain(path: string): Promise<void>
     openTabInMain(profileId: string, opts?: { elevated?: boolean }): Promise<void>
@@ -260,6 +535,13 @@ export interface Bridge {
   fs: {
     list(dir: string): Promise<DirEntry[]>
     read(path: string): Promise<ReadResult>
+    probe(path: string): Promise<FileProbe | null>
+    readHex(path: string, offset: number, length: number, includeMeta?: boolean): Promise<HexSlice>
+    inspectArchive(path: string): Promise<ArchiveListing>
+    readArchiveEntry(path: string, entryPath: string): Promise<ReadResult>
+    inspectSqlite(path: string): Promise<SqliteOverview>
+    querySqlite(path: string, sql: string, limit?: number, offset?: number): Promise<SqliteQueryResult>
+    inspectFont(path: string): Promise<FontOverview>
     write(path: string, text: string, opts?: { bom?: boolean; eol?: '\n' | '\r\n' | '\r' }): Promise<number>
     saveAsset(docPath: string, bytes: Uint8Array, suggestedName: string, assetDirPattern: string): Promise<string>
     exportFile(defaultPath: string, content: string): Promise<string | null>
@@ -285,14 +567,58 @@ export interface Bridge {
   git: {
     status(root: string): Promise<GitState>
     show(path: string): Promise<string | null>
+    showRef(root: string, spec: string): Promise<string | null>
     stageFile(path: string): Promise<void>
+    unstageFile(path: string): Promise<void>
+    stageFiles(root: string, paths: string[]): Promise<void>
+    unstageFiles(root: string, paths: string[]): Promise<void>
+    stageAll(root: string): Promise<void>
+    unstageAll(root: string): Promise<void>
     revertFile(path: string): Promise<void>
+    discardAll(root: string, includeUntracked?: boolean): Promise<void>
+    applyPatch(root: string, patch: string, opts?: { cached?: boolean; reverse?: boolean }): Promise<void>
+    commit(root: string, message: string, opts?: { amend?: boolean; noVerify?: boolean; signOff?: boolean }): Promise<string>
+    lastCommitMessage(root: string): Promise<string>
+    undoLastCommit(root: string): Promise<void>
+    branches(root: string): Promise<GitBranchInfo[]>
+    checkout(root: string, target: string, createNew?: boolean): Promise<void>
+    createBranch(root: string, name: string, startPoint?: string): Promise<void>
+    deleteBranch(root: string, name: string, force?: boolean): Promise<void>
+    mergeBranch(root: string, name: string): Promise<string>
+    fetch(root: string): Promise<string>
+    pull(root: string, rebase?: boolean): Promise<string>
+    push(root: string, setUpstream?: boolean): Promise<string>
+    init(root: string): Promise<void>
+    log(root: string, opts?: { limit?: number; skip?: number; branch?: string; path?: string; query?: string }): Promise<GitCommitInfo[]>
+    commitFiles(root: string, oid: string): Promise<GitCommitFile[]>
+    stashes(root: string): Promise<GitStashEntry[]>
+    stashPush(root: string, message?: string, includeUntracked?: boolean): Promise<void>
+    stashPop(root: string, refName: string): Promise<void>
+    stashApply(root: string, refName: string): Promise<void>
+    stashDrop(root: string, refName: string): Promise<void>
+    operationAction(root: string, action: 'continue' | 'abort' | 'skip'): Promise<void>
+    resolveConflict(path: string, side: 'ours' | 'theirs'): Promise<void>
+    gutterDiff(path: string): Promise<GitDiffLineMarker[]>
+    blame(path: string): Promise<GitBlameLine[]>
+  }
+  lsp: {
+    statuses(root?: string): Promise<LspServerStatus[]>
+    openDocument(root: string, path: string, languageId: string, text: string): Promise<boolean>
+    changeDocument(path: string, version: number, text: string): Promise<void>
+    saveDocument(path: string, text: string): Promise<void>
+    closeDocument(path: string): Promise<void>
+    hover(path: string, line: number, col: number): Promise<LspHoverResult | null>
+    completion(path: string, line: number, col: number): Promise<LspCompletionItem[]>
+    definition(path: string, line: number, col: number): Promise<LspLocation[]>
+    documentSymbols(path: string): Promise<LspDocumentSymbol[]>
+    onDiagnostics(cb: (ev: LspDiagnosticsEvent) => void): () => void
   }
   fonts: {
     list(): Promise<SystemFont[]>
   }
   packs: {
     list(): Promise<PackStatus[]>
+    readGrammars(): Promise<DeclarativeGrammar[]>
     install(id: string, onProgress: (ev: PackProgressEvent) => void): Promise<PackStatus>
     repair(id: string, onProgress: (ev: PackProgressEvent) => void): Promise<PackStatus>
     uninstall(id: string): Promise<PackStatus>
