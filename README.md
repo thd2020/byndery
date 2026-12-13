@@ -5,7 +5,7 @@
 <h1>Byndery</h1>
 
 <p>
-  <strong>A fast native terminal, file explorer, and lossless WYSIWYG Markdown workspace.</strong><br>
+  <strong>A fast native terminal, file explorer, IDE-grade Source Control panel, and multi-format workspace.</strong><br>
   Built to replace your default terminal and work beside coding agents and IDEs.
 </p>
 
@@ -49,7 +49,7 @@
 
 ## Overview
 
-Byndery brings a native multi-shell terminal, a synced file explorer, a Git diff reviewer, and a lossless WYSIWYG Markdown and code editor into one desktop window. It runs on Tauri v2 with a Rust backend, the operating system's native web view, and a WebGL2 terminal renderer. There is no account requirement, no telemetry, and no built-in AI lock-in: you run whatever shells, editors, and coding agents you already use.
+Byndery brings a native multi-shell terminal, a synced file explorer, an IDE-grade Git Source Control panel, a lossless WYSIWYG Markdown and multi-format code editor, and in-place binary/media/data previews into one desktop window. It runs on Tauri v2 with a Rust backend, the operating system's native web view, and a WebGL2 terminal renderer. There is no account requirement, no telemetry, and no built-in AI lock-in: you run whatever shells, editors, and coding agents you already use.
 
 The name comes from a *bindery*, the workshop where loose sheets are sewn into one book. Any folder opens as it is, while Byndery keeps its own settings and history outside your projects.
 
@@ -62,17 +62,23 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 - **In-place privilege control.** Open Administrator or root tabs inside a standard window (`Alt+Shift+T`, `Ctrl+click`, or the shield button), or open standard-privilege tabs inside an elevated Windows window through an authenticated ConPTY broker.
 - **Windows 11 Default Terminal.** On Windows 11 22H2 and later, console programs started from Start, File Explorer, or Run can open directly in Byndery.
 
-### File explorer and changes review
+### File explorer and IDE-grade Source Control
 
 - **Synced navigation without shell noise.** Click a folder to expand it, click the row's `>_` button to jump the active terminal into that directory silently (preserving half-typed commands and keeping history clean in PowerShell, Zsh, and Bash), or enable one-way *Follow Terminal Folder*.
 - **Dialect-aware path handling.** Dragging or pasting paths converts them to match the active shell (`C:\x`, `/c/x`, or `/mnt/c/x`).
-- **Built-in agent review.** Inspect working-tree and session changes in the **Changes** tab with inline and side-by-side diffs powered by `@codemirror/merge`.
+- **Full Git workspace (`Ctrl+Shift+G`).** Stage or unstage individual files and diff hunks, discard working-tree edits safely without touching staged changes, compose commits with live subject-length hints, Amend, Commit & Push, and Undo Last Commit, resolve merge/rebase conflicts (`Ours`/`Theirs`), browse a multi-lane SVG commit graph with instant history search, switch/create/delete/merge branches from the panel or status bar switcher, push/pull/fetch with Ahead/Behind sync counts, manage stashes, and track Git gutter indicators right in the editor.
+- **Built-in agent review.** Inspect working-tree and Agent Session baseline changes with inline and side-by-side diffs powered by `@codemirror/merge`.
 
-### Lossless WYSIWYG Markdown and code editor
+### Multi-format editor, standard lint, and language extensions
 
-- **Instant mode switching with exact Git diffs.** Switch between Visual, Split, and Source views in under a millisecond on top of CodeMirror 6 so Markdown edits remain byte-exact on disk.
-- **Rich writing tools.** Edit tables in place, insert blocks from the `/` slash menu, format from a floating selection toolbar, reorder blocks from left-gutter handles, render GitHub Alerts, foldable callouts, KaTeX math, Mermaid diagrams, and collapsible YAML/TOML frontmatter cards, paste or drop images, browse the Document Outline, and export to HTML or PDF.
+- **Lossless WYSIWYG Markdown.** Switch between Visual, Split, and Source views in under a millisecond on top of CodeMirror 6 so Markdown edits remain byte-exact on disk. Includes in-place tables, `/` slash menu, floating selection toolbar, block drag handles, GitHub Alerts, foldable callouts, KaTeX math, Mermaid diagrams, collapsible YAML/TOML frontmatter cards, image drop/paste, Document Outline, and HTML/PDF export.
+- **30+ built-in code and config formats with instant standard lint.** Open TypeScript, JavaScript, Rust, Python, Go, C/C++, Java, C#, PHP, HTML, CSS/SCSS/LESS, SQL, JSON/JSONC, YAML, TOML, XML, INI/dotenv, Shell, PowerShell, Dockerfile, Makefile, and more with syntax highlighting, live Code Outline (`Alt+Shift+O`), Problems panel (`Ctrl+Shift+M`, `F8`), safe built-in formatting (`Alt+Shift+F`, optional Format on Save), and instant standard diagnostics (syntax errors, duplicate keys, YAML tabs, TOML headers, CSV ragged rows, Makefile space recipes, merge conflict markers, and unclosed brackets/strings).
+- **Language Extensions for heavy analysis and niche grammars.** Install optional packs from **Settings → Extensions** to add declarative syntax grammars (`Zig`, `Nix`, `HCL/Terraform`, `Protobuf`, `GraphQL`, `Solidity`, `GLSL`, `WGSL`, `Typst`, `LaTeX`, `R`, `Julia`) or connect per-language LSP servers (`rust-analyzer`, `typescript-language-server`, `pyright`, `gopls`, `clangd`) for cross-file type checking, hover docs, autocomplete, and Go to Definition (`F12`).
 - **Focused layouts.** Switch between **Workspace**, **Terminal**, and **Reader** modes (`Ctrl+Shift+1..3`) and pin the window Always-on-Top (`Alt+Shift+P`). Terminal `path:line:col` links open directly in the editor (`Ctrl+click`), and open files reload with line highlights when edited on disk.
+
+### In-place binary, media, and data previews
+
+- **Inspect non-text files without leaving the workspace.** Open images and SVGs (pan/zoom, checkerboard backdrop, pixel/EXIF metadata, SVG source toggle), audio files (interactive canvas waveform, playback speed, loop, ID3/WAV/FLAC tags), video files, CSV/TSV tables (delimiter auto-detect, search, column sorting, summary stats), SQLite databases (schema browser, paginated tables, read-only SQL runner), ZIP/TAR/GZIP/ZSTD archives (entry tree with inline read-only file preview), fonts (live specimen waterfall, glyph grid, OpenType metrics), PDFs, and a universal Hex & Binary Inspector with structured header decoding for ELF, PE/COFF, Mach-O, WebAssembly, PNG, PDF, SQLite, and ZIP files.
 
 ### Built for coding agents and IDEs
 
@@ -80,11 +86,12 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 - **Universal local MCP server.** Enable the authenticated loopback MCP server or run `byndery-cli mcp` over stdio to let Codex CLI, Gemini CLI, Cursor, Windsurf, and other MCP clients open files, show diffs, read redacted terminal context, send notifications, and switch layouts.
 - **External IDE handoff.** Jump from a terminal link (`Alt+click`) or open file (`Ctrl+Shift+O`) straight into VS Code, Cursor, Windsurf, Antigravity, Zed, JetBrains, or Neovim.
 
-### Command memory, settings, and extensions
+### Command memory, Settings, visual customization, and extensions
 
 - **Searchable command memory.** Press `Ctrl+K` to search both past commands and their captured output via SQLite FTS5 trigrams. Secrets and tokens are redacted before anything is written to disk.
-- **Standalone native Settings window.** Press `Ctrl+,` to adjust preferences in a dedicated OS window with instant search, `@modified` filtering, live 60 fps Terminal and Markdown previews, 30 built-in color schemes (with WCAG contrast ratings and Windows Terminal, iTerm2, and Ghostty import/export), and native Mica, Tabbed, Acrylic, and Vibrancy window materials.
-- **On-demand extensions.** Core installers stay small. Install MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
+- **Standardized native Settings window.** Press `Ctrl+,` to open Settings in its own OS window organized into four clear sections (**Application**, **Terminal**, **Workspace**, **Extensions & Integrations**), with instant fuzzy search, `@modified` filtering, live 60 fps Terminal and Markdown previews, and 30 built-in color schemes (with WCAG contrast ratings and Windows Terminal, iTerm2, and Ghostty import/export).
+- **Refined glass, gradients, and terminal backgrounds.** Choose from **Solid**, **Tinted**, **Frosted**, and **Clear** glass presets across Windows Mica/Tabbed/Acrylic and macOS Vibrancy with strictly opaque glyphs, subtle specular edge sheen, built-in and custom background gradients, and background images with blur overscan, brightness/saturation tuning, and readability scrims.
+- **On-demand extensions.** Core installers stay small. Install Language Extensions, MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
 
 ## Installation
 
@@ -134,7 +141,7 @@ git config --global difftool.byndery.cmd 'byndery-cli --diff "$LOCAL" "$REMOTE" 
 
 ## Keyboard shortcuts
 
-On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every binding can be customized in **Settings → Keyboard**.
+On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every binding can be customized in **Settings → Keyboard Shortcuts**.
 
 ### Navigation and window
 
@@ -148,7 +155,7 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 | `Ctrl+Shift+1` / `2` / `3` | Switch layout: Workspace, Terminal, Reader |
 | `Alt+Shift+P` | Toggle Always-on-Top window pin |
 | `Ctrl+B` | Show or hide sidebar (inside Markdown, toggles bold) |
-| `Ctrl+Shift+G` | Open the Changes / Agent Review tab |
+| `Ctrl+Shift+G` | Open the Source Control panel |
 | `` Ctrl+` `` | Switch focus between terminal and editor |
 
 ### Terminal
@@ -171,6 +178,11 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 | Shortcut | Action |
 |---|---|
 | `Ctrl+S` | Save active file |
+| `Alt+Shift+F` | Format active document |
+| `F8` / `Shift+F8` | Jump to next or previous problem |
+| `Ctrl+Shift+M` | Toggle Problems panel |
+| `Alt+Shift+O` | Toggle Document Outline |
+| `F12` | Go to definition (with an active Language Server extension) |
 | `Ctrl+E` / `Ctrl+\` | Toggle Markdown Visual / Source, or toggle Split preview |
 | `Ctrl+/` | Open the Markdown `/` block menu |
 | `Ctrl+L` | Send active file and selection to Claude Code or the terminal (`@path#L3-9`) |
@@ -198,7 +210,7 @@ npm ci && npm run icons
 npm run dev
 ```
 
-`npm ci` downloads MesloLGS NF (Apache 2.0) for terminal icons. Core builds stay lightweight and do not bundle MSYS2 or Powerlevel10k; install optional extensions any time from **Settings → Extensions** (or build standalone pack archives with `npm run packs:build`).
+`npm ci` downloads MesloLGS NF (Apache 2.0) for terminal icons. Core builds stay lightweight and do not bundle MSYS2, Powerlevel10k, or language servers; install optional extensions any time from **Settings → Extensions** (or build standalone pack archives with `npm run packs:build`).
 
 ### Tests and checks
 
@@ -209,7 +221,7 @@ npm test
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-`npm test` runs both the TypeScript suite (paths, terminal links, fuzzy search, history redaction, settings migration, color scheme import/export) and the Rust backend suite (PTY streaming, binary handoff, atomic lossless file writes, Git stage/revert, SQLite FTS5 history, font discovery, extension extraction security, IDE detection, Claude Code WebSocket bridge, MCP server, and `byndery-cli`).
+`npm test` runs both the TypeScript suite (paths, terminal links, fuzzy search, history redaction, settings migration, color scheme import/export, built-in standard lint and formatters) and the Rust backend suite (PTY streaming, binary handoff, atomic lossless file writes, file probing, SQLite/archive/font/binary header inspection, LSP framing and routing, Git porcelain/commit/branch/stash/hunk workflows, SQLite FTS5 history, font discovery, extension extraction security, IDE detection, Claude Code WebSocket bridge, MCP server, and `byndery-cli`).
 
 ### Building installers locally
 
