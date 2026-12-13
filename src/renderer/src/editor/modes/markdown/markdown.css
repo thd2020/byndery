@@ -59,6 +59,54 @@
   background: var(--bg-pane);
 }
 
+:root[data-translucent='1'] .md-root,
+:root[data-translucent='1'] .md-preview-pane,
+:root[data-translucent='1'] .md-outline {
+  background: transparent;
+}
+
+:root[data-translucent='1'] .md-outline-search {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+:root[data-translucent='1'] .md-fm-card,
+:root[data-translucent='1'] .md-pv-fm,
+:root[data-translucent='1'] .md-details-widget,
+:root[data-translucent='1'] .md-root:not([data-dark-code='1']) .md-preview-article pre {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+}
+
+:root[data-translucent='1'] .md-preview-article th {
+  background: color-mix(in srgb, var(--text) 5.5%, transparent);
+}
+
+:root[data-translucent='1'] .md-block-handles {
+  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
+}
+
+:root[data-translucent='1'] .md-visual-cm .md-quote-d2 {
+  box-shadow: inset 11px 0 0 transparent, inset 14px 0 0 var(--line-strong);
+}
+
+:root[data-translucent='1'] .md-visual-cm .md-quote-d3,
+:root[data-translucent='1'] .md-visual-cm .md-quote-d4 {
+  box-shadow:
+    inset 11px 0 0 transparent,
+    inset 14px 0 0 var(--line-strong),
+    inset 23px 0 0 transparent,
+    inset 26px 0 0 var(--line-strong);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] .md-slash-menu,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-bubble-toolbar,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-bubble-dropdown,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-aa-popover,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-block-menu,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-fn-tooltip,
+:root[data-translucent='1'][data-glass-sheen='1'] .md-mermaid-modal {
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong, color-mix(in srgb, #ffffff 14%, transparent)), var(--shadow);
+}
+
 .md-editor-pane > .cm-editor {
   flex: 1 1 0;
   min-height: 0;
@@ -1208,12 +1256,12 @@ body.mod-held .md-link {
 .md-pop-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .md-pop-btn-primary:hover {
   filter: brightness(1.06);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
   background: var(--accent);
 }
 
@@ -1700,7 +1748,7 @@ body.mod-held .md-link {
   padding: 0 9px;
   border-radius: 5px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -2367,7 +2415,7 @@ body.mod-held .md-link {
 .md-preview-check.is-checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .md-preview-article img {

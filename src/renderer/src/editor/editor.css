@@ -119,6 +119,31 @@
   background: transparent;
 }
 
+:root[data-translucent='1'] .diff-header,
+:root[data-translucent='1'] .diff-body .cm-merge-revert,
+:root[data-translucent='1'] .diff-body .cm-editor .cm-collapsedLines,
+:root[data-translucent='1'] .ed-mode-mount .cm-panels,
+:root[data-translucent='1'] #editor-host .cm-panels,
+:root[data-translucent='1'] .diff-body .cm-editor .cm-deletedChunk .cm-chunkButtons {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+:root[data-translucent='1'] .diff-body .cm-editor .cm-collapsedLines:hover {
+  background: var(--bg-hover);
+}
+
+:root[data-translucent='1'] .ed-notice.conflict {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+:root[data-translucent='1'] .ed-notice.external {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+:root[data-translucent='1'] .ed-mode-btn {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
 .ed-mode-mount {
   flex: 1 1 0;
   min-height: 0;
@@ -337,7 +362,7 @@
 .ed-notice-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .ed-notice-btn-primary:hover {
@@ -453,7 +478,7 @@
 .ed-empty-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .ed-empty-btn-primary:hover {
@@ -938,7 +963,7 @@
 .diff-act-accept {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .diff-act-accept:hover {
@@ -1052,7 +1077,7 @@
 .diff-revert-btn:hover {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 /* Unified merge view (inline deletions + green insertions + per-chunk buttons) */

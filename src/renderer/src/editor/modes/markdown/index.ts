@@ -1288,6 +1288,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       case 'markdown.toggleSplit':
         toggleSplitView()
         return true
+      case 'editor.toggleOutline':
       case 'markdown.toggleOutline':
         toggleOutline()
         return true

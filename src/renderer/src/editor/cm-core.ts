@@ -19,6 +19,13 @@ import {
 import { tags as t } from '@lezer/highlight'
 import { basename } from '../../../shared/paths'
 import type { EditorSettings } from '../../../shared/settings'
+import {
+  ensureExtensionGrammarsLoaded,
+  findBuiltinLanguageByName,
+  findBuiltinLanguageForPath,
+  findExtensionGrammarByName,
+  findExtensionGrammarForPath
+} from './languages'
 
 const MAX_FLASH_LINES = 400
 
@@ -119,6 +126,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   cjs: 'javascript',
   jsx: 'jsx',
   py: 'python',
+  pyi: 'python',
   rs: 'rust',
   rb: 'ruby',
   sh: 'shell',
@@ -127,6 +135,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   fish: 'shell',
   ps1: 'powershell',
   psm1: 'powershell',
+  psd1: 'powershell',
   pwsh: 'powershell',
   yml: 'yaml',
   md: 'markdown',
@@ -143,23 +152,26 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   kt: 'kotlin',
   kts: 'kotlin',
   tf: 'hcl',
+  tfvars: 'hcl',
   dockerfile: 'dockerfile',
   docker: 'dockerfile',
-  makefile: 'makefile',
-  make: 'makefile',
   toml: 'toml',
   ini: 'properties',
-  env: 'properties',
   conf: 'properties',
-  cfg: 'properties'
+  cfg: 'properties',
+  editorconfig: 'properties',
+  plist: 'xml',
+  csproj: 'xml',
+  fsproj: 'xml',
+  vbproj: 'xml',
+  xaml: 'xml'
 }
 
 const SPECIAL_FILENAMES: Array<[RegExp, string]> = [
   [/^\.(bashrc|bash_profile|zshrc|zshenv|zprofile|profile|shrc)$/i, 'shell'],
-  [/^\.env(\..+)?$/i, 'properties'],
-  [/^cargo\.lock$/i, 'toml'],
-  [/^dockerfile(\..+)?$/i, 'dockerfile'],
-  [/^(gnu)?makefile$/i, 'makefile'],
+  [/^\.(editorconfig|gitconfig|npmrc)$/i, 'properties'],
+  [/^(cargo\.lock|pipfile|poetry\.lock)$/i, 'toml'],
+  [/^(dockerfile(\..+)?|containerfile)$/i, 'dockerfile'],
   [/^(tsconfig|jsconfig)(\..+)?\.json$/i, 'json']
 ]
 
@@ -169,18 +181,30 @@ export async function loadLanguageByName(info: string): Promise<LanguageSupport 
   if (!token || token === 'text' || token === 'plain' || token === 'plaintext' || token === 'txt') {
     return null
   }
+
+  // 1. Built-in custom formats (Makefile, CSV, TSV, Dotenv)
+  const builtin = findBuiltinLanguageByName(token)
+  if (builtin) return builtin.support
+
+  // 2. Built-in @codemirror/language-data
   const languages = await getLanguageDescriptions()
   const canonical = LANGUAGE_ALIASES[token] ?? token
   const desc =
     LanguageDescription.matchLanguageName(languages, canonical, false) ??
     LanguageDescription.matchLanguageName(languages, token, true) ??
     LanguageDescription.matchFilename(languages, `file.${token}`)
-  if (!desc) return null
-  try {
-    return await desc.load()
-  } catch {
-    return null
+  if (desc) {
+    try {
+      return await desc.load()
+    } catch {
+      // Fall through to extension grammars if built-in loader fails
+    }
   }
+
+  // 3. Installed extension declarative grammars
+  await ensureExtensionGrammarsLoaded()
+  const extMatch = findExtensionGrammarByName(token)
+  return extMatch ? extMatch.support : null
 }
 
 /** Resolves both the display name and LanguageSupport for a file path. */
@@ -189,8 +213,15 @@ export async function resolveLanguageForPath(
 ): Promise<{ name: string; support: LanguageSupport } | null> {
   const base = basename(path)
   if (!base) return null
-  const languages = await getLanguageDescriptions()
 
+  // 1. Built-in custom formats (Makefile, CSV, TSV, Dotenv)
+  const builtin = findBuiltinLanguageForPath(path)
+  if (builtin) {
+    return { name: builtin.name, support: builtin.support }
+  }
+
+  // 2. Built-in @codemirror/language-data
+  const languages = await getLanguageDescriptions()
   let desc = LanguageDescription.matchFilename(languages, base)
 
   if (!desc) {
@@ -213,16 +244,28 @@ export async function resolveLanguageForPath(
     }
   }
 
-  if (!desc) return null
-  try {
-    const support = await desc.load()
-    return { name: desc.name, support }
-  } catch {
-    return null
+  if (desc) {
+    try {
+      const support = await desc.load()
+      const displayName =
+        desc.name === 'JSON' && base.toLowerCase().endsWith('.jsonc') ? 'JSONC' : desc.name
+      return { name: displayName, support }
+    } catch {
+      // Fall through to extension grammars if built-in loader fails
+    }
   }
+
+  // 3. Installed extension declarative grammars (Zig, Nix, HCL, Justfile, Typst, Prisma, etc.)
+  await ensureExtensionGrammarsLoaded()
+  const extMatch = findExtensionGrammarForPath(path)
+  if (extMatch) {
+    return { name: extMatch.grammar.name, support: extMatch.support }
+  }
+
+  return null
 }
 
-/** Lazy language lookup for a file path via `@codemirror/language-data`. */
+/** Lazy language lookup for a file path via built-in formats, `@codemirror/language-data`, and extensions. */
 export async function loadLanguageForPath(path: string): Promise<LanguageSupport | null> {
   const res = await resolveLanguageForPath(path)
   return res ? res.support : null

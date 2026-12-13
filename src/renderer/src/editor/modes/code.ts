@@ -1,18 +1,13 @@
-// Universal CodeMirror 6 Source Code editor mode.
+// Universal CodeMirror 6 Source Code editor mode with built-in standard linting,
+// lightweight formatting, Code Outline rail, Git gutter diff indicators, and
+// extension-driven declarative grammars & LSP intelligence.
 
-import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import {
-  EditorView,
-  crosshairCursor,
-  drawSelection,
-  dropCursor,
-  highlightActiveLine,
-  highlightActiveLineGutter,
-  highlightSpecialChars,
-  keymap,
-  lineNumbers,
-  rectangularSelection
-} from '@codemirror/view'
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap
+} from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import {
   bracketMatching,
@@ -24,10 +19,44 @@ import {
   unfoldAll,
   type LanguageSupport
 } from '@codemirror/language'
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import {
+  closeLintPanel,
+  forceLinting,
+  lintGutter,
+  linter,
+  nextDiagnostic,
+  openLintPanel,
+  previousDiagnostic,
+  type Diagnostic
+} from '@codemirror/lint'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import {
+  Compartment,
+  EditorState,
+  RangeSet,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type Extension
+} from '@codemirror/state'
+import {
+  EditorView,
+  GutterMarker,
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  gutter,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+  rectangularSelection
+} from '@codemirror/view'
+import type { GitDiffLineMarker, LspDocumentSymbol } from '../../../../shared/api'
+import { normalize } from '../../../../shared/paths'
 import type { EditorSettings } from '../../../../shared/settings'
-import { h } from '../../bridge'
+import { api, h } from '../../bridge'
 import { svgIcon } from '../../icons'
 import {
   applyMinimalDiff,
@@ -38,6 +67,32 @@ import {
   flashField,
   resolveLanguageForPath
 } from '../cm-core'
+import '../code-lint.css'
+import { detectLanguageId, onExtensionGrammarsChanged } from '../languages'
+import {
+  extractCodeSymbols,
+  formatDocumentText,
+  runStandardLint,
+  type OutlineSymbol,
+  type OutlineSymbolKind
+} from '../lint'
+import {
+  changeLspDocument,
+  closeLspDocument,
+  getLspDiagnostics,
+  getLspServerForPath,
+  isLspActiveForPath,
+  lspCompletionSource,
+  lspDiagnosticsToCodeMirror,
+  lspHoverExtension,
+  onLspStatusChanged,
+  openLspDocument,
+  requestLspDefinition,
+  requestLspDocumentSymbols,
+  saveLspDocument,
+  subscribeLspDiagnostics,
+  type LspServerInfo
+} from '../lsp-client'
 import type {
   EditorModeContribution,
   EditorModeInstance,
@@ -47,12 +102,160 @@ import type {
   SelectionRangeInfo
 } from '../modes'
 
+// ── Shared git.showGutterIndicators watcher (single subscription, zero leaks) ─
+
+let gitGutterEnabled = true
+let gitGutterWatcherInit = false
+const gitGutterSubs = new Set<(enabled: boolean) => void>()
+
+function subscribeGitGutterSetting(cb: (enabled: boolean) => void): () => void {
+  if (!gitGutterWatcherInit) {
+    gitGutterWatcherInit = true
+    try {
+      if (typeof api?.settings?.get === 'function') {
+        void api.settings
+          .get()
+          .then((s) => {
+            const next = s?.effective?.git?.showGutterIndicators ?? true
+            if (next !== gitGutterEnabled) {
+              gitGutterEnabled = next
+              for (const fn of gitGutterSubs) fn(gitGutterEnabled)
+            }
+          })
+          .catch(() => {})
+      }
+      if (typeof api?.settings?.onChange === 'function') {
+        api.settings.onChange((s) => {
+          const next = s?.effective?.git?.showGutterIndicators ?? true
+          if (next !== gitGutterEnabled) {
+            gitGutterEnabled = next
+            for (const fn of gitGutterSubs) fn(gitGutterEnabled)
+          }
+        })
+      }
+    } catch {
+      // Ignore in headless/test environments
+    }
+  }
+  gitGutterSubs.add(cb)
+  return () => {
+    gitGutterSubs.delete(cb)
+  }
+}
+
+// ── Git Diff Gutter Markers ──────────────────────────────────────────────────
+
+class GitDiffGutterMarker extends GutterMarker {
+  constructor(readonly kind: 'added' | 'modified' | 'deleted') {
+    super()
+  }
+
+  override eq(other: GutterMarker): boolean {
+    return other instanceof GitDiffGutterMarker && other.kind === this.kind
+  }
+
+  override toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = `cm-git-gutter-bar cm-git-gutter-${this.kind}`
+    el.title =
+      this.kind === 'added'
+        ? 'Added line (Git)'
+        : this.kind === 'modified'
+          ? 'Modified line (Git)'
+          : 'Deleted lines below (Git)'
+    return el
+  }
+}
+
+const MARKER_ADDED = new GitDiffGutterMarker('added')
+const MARKER_MODIFIED = new GitDiffGutterMarker('modified')
+const MARKER_DELETED = new GitDiffGutterMarker('deleted')
+
+const setGitGutterEffect = StateEffect.define<GitDiffLineMarker[]>()
+
+const gitGutterField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(set, tr) {
+    if (tr.docChanged) set = set.map(tr.changes)
+    for (const e of tr.effects) {
+      if (!e.is(setGitGutterEffect)) continue
+      if (e.value.length === 0) {
+        set = RangeSet.empty
+        continue
+      }
+      const doc = tr.state.doc
+      // Deduplicate by 1-based line (priority: modified > added > deleted)
+      const byLine = new Map<number, 'added' | 'modified' | 'deleted'>()
+      for (const m of e.value) {
+        const ln = Math.max(1, Math.min(Math.floor(m.line || 1), doc.lines))
+        const prev = byLine.get(ln)
+        if (!prev || m.kind === 'modified' || (prev === 'deleted' && m.kind === 'added')) {
+          byLine.set(ln, m.kind)
+        }
+      }
+      const sortedLines = [...byLine.keys()].sort((a, b) => a - b)
+      const builder = new RangeSetBuilder<GutterMarker>()
+      for (const ln of sortedLines) {
+        const kind = byLine.get(ln)!
+        const from = doc.line(ln).from
+        const marker =
+          kind === 'added' ? MARKER_ADDED : kind === 'modified' ? MARKER_MODIFIED : MARKER_DELETED
+        builder.add(from, from, marker)
+      }
+      set = builder.finish()
+    }
+    return set
+  }
+})
+
+const gitGutterExtension: Extension = [
+  gitGutterField,
+  gutter({
+    class: 'cm-git-gutter',
+    markers: (v) => v.state.field(gitGutterField)
+  })
+]
+
+// ── Outline Helpers ──────────────────────────────────────────────────────────
+
+const KIND_BADGE: Record<OutlineSymbolKind, string> = {
+  function: 'fn',
+  class: 'cls',
+  interface: 'int',
+  type: 'typ',
+  section: 'sec',
+  key: 'key'
+}
+
+function mapLspSymbolKind(rawKind: string): OutlineSymbolKind {
+  const k = rawKind.toLowerCase()
+  if (k.includes('function') || k.includes('method') || k.includes('constructor')) return 'function'
+  if (k.includes('class') || k.includes('struct')) return 'class'
+  if (k.includes('interface') || k.includes('trait')) return 'interface'
+  if (k.includes('enum') || k.includes('type')) return 'type'
+  if (k.includes('module') || k.includes('namespace') || k.includes('package')) return 'section'
+  return 'key'
+}
+
+function fromLspSymbols(list: readonly LspDocumentSymbol[]): OutlineSymbol[] {
+  return list.map((s) => ({
+    name: s.name,
+    kind: mapLspSymbolKind(s.kind),
+    line: Math.max(1, Math.floor(s.line || 1)),
+    col: Math.max(1, Math.floor(s.col || 1)),
+    depth: 0,
+    detail: s.detail
+  }))
+}
+
 interface StashedCodeState {
   editorState: EditorState
   scrollTop: number
   scrollLeft: number
   wordWrap: boolean
   wordWrapOverridden: boolean
+  outlineOpen: boolean
+  outlineOverridden: boolean
   languageName: string
 }
 
@@ -61,6 +264,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   const langSlot = new Compartment()
   const lineNumbersSlot = new Compartment()
   const wrapSlot = new Compartment()
+  const lintSlot = new Compartment()
+  const gitGutterSlot = new Compartment()
 
   let disposed = false
   let view: EditorView | null = null
@@ -75,7 +280,11 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let currentDark = ctx.isDark()
   let wordWrap = currentSettings.wordWrap
   let wordWrapOverridden = false
+  let outlineOpen = !!currentSettings.codeOutline
+  let outlineOverridden = false
+
   let languageName = 'Plain Text'
+  let languageId = detectLanguageId(ctx.doc.path)
   let loadedLangPath = ''
   let loadedSupport: LanguageSupport | null = null
 
@@ -83,15 +292,477 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let savedText = ctx.doc.savedText ?? currentText
   let savedEol: '\n' | '\r\n' | '\r' = ctx.doc.eol
 
-  const isDirty = (): boolean => currentText !== savedText || ctx.doc.eol !== savedEol
+  // Lint & LSP state
+  let errorCount = 0
+  let warningCount = 0
+  let cachedBuiltinDiags: Diagnostic[] = []
+  let builtinLintDirty = true
+  let activeLspPath = ''
+  let activeLspServer: LspServerInfo | null = null
+  let unsubLspDiag: (() => void) | null = null
+  let unsubLspStatus: (() => void) | null = null
+  let unsubGrammars: (() => void) | null = null
+  let unsubGitGutter: (() => void) | null = null
+
+  // Outline state
+  let outlineSymbols: OutlineSymbol[] = []
+  let outlineFromLsp = false
+  let outlineFilter = ''
+  let outlineTimer: ReturnType<typeof setTimeout> | null = null
+  let outlineListEl: HTMLElement | null = null
+  let outlineCountEl: HTMLElement | null = null
+  let outlineSourceEl: HTMLElement | null = null
+  let outlineRowEls = new Map<number, HTMLButtonElement>()
+  let activeOutlineLine = -1
 
   // Chrome elements
   let wrapBtn: HTMLButtonElement | null = null
+  let outlineBtn: HTMLButtonElement | null = null
+  let statusProblemsBtn: HTMLButtonElement | null = null
+  let statusLspEl: HTMLSpanElement | null = null
   let statusPosEl: HTMLSpanElement | null = null
   let statusIndentEl: HTMLSpanElement | null = null
   let statusEolBtn: HTMLButtonElement | null = null
   let statusEncEl: HTMLSpanElement | null = null
   let statusLangEl: HTMLSpanElement | null = null
+
+  const isDirty = (): boolean => currentText !== savedText || ctx.doc.eol !== savedEol
+
+  function isRealFilePath(path: string): boolean {
+    return !!path && !ctx.doc.untitled && !path.startsWith('untitled:') && !path.startsWith('diff:')
+  }
+
+  // ── Lint source combining Built-in Standard Lint + Extension LSP ───────────
+
+  function computeMergedDiagnostics(state: EditorState): Diagnostic[] {
+    const path = ctx.doc.path
+    const runBuiltin = currentSettings.lintEnabled
+
+    let builtinDiags: Diagnostic[] = []
+    if (runBuiltin) {
+      if (currentSettings.lintOnType || builtinLintDirty) {
+        cachedBuiltinDiags = runStandardLint(state, path, languageId)
+        builtinLintDirty = false
+      }
+      builtinDiags = cachedBuiltinDiags
+    } else {
+      cachedBuiltinDiags = []
+    }
+
+    const lspDiags =
+      currentSettings.lspEnabled && isRealFilePath(path)
+        ? lspDiagnosticsToCodeMirror(state, getLspDiagnostics(path))
+        : []
+
+    let merged: Diagnostic[]
+    if (lspDiags.length === 0) {
+      merged = builtinDiags
+    } else if (builtinDiags.length === 0) {
+      merged = lspDiags
+    } else {
+      // Deduplicate: suppress generic Lezer syntax errors on lines where LSP reports diagnostics.
+      const lspErrorLines = new Set<number>()
+      const lspAllLines = new Set<number>()
+      for (const d of lspDiags) {
+        const ln = state.doc.lineAt(Math.min(d.from, state.doc.length)).number
+        lspAllLines.add(ln)
+        if (d.severity === 'error' || d.severity === 'warning') {
+          lspErrorLines.add(ln)
+        }
+      }
+      const filteredBuiltin = builtinDiags.filter((d) => {
+        if (d.source === 'git') return true
+        const ln = state.doc.lineAt(Math.min(d.from, state.doc.length)).number
+        if (d.source === 'syntax' && (lspErrorLines.has(ln) || lspErrorLines.has(ln - 1) || lspErrorLines.has(ln + 1))) {
+          return false
+        }
+        if (lspAllLines.has(ln) && lspDiags.some((l) => l.message === d.message)) {
+          return false
+        }
+        return true
+      })
+      merged = [...lspDiags, ...filteredBuiltin].sort((a, b) => a.from - b.from || a.to - b.to)
+    }
+
+    let errs = 0
+    let warns = 0
+    for (const d of merged) {
+      if (d.severity === 'error') errs++
+      else if (d.severity === 'warning') warns++
+    }
+    errorCount = errs
+    warningCount = warns
+    updateProblemsBadge()
+    return merged
+  }
+
+  function buildLintExtensions(): Extension {
+    const active = currentSettings.lintEnabled || (currentSettings.lspEnabled && isLspActiveForPath(ctx.doc.path))
+    if (!active) {
+      errorCount = 0
+      warningCount = 0
+      updateProblemsBadge()
+      return []
+    }
+    return [
+      linter((v) => computeMergedDiagnostics(v.state), {
+        delay: currentSettings.lintOnType ? 420 : 1200
+      }),
+      lintGutter()
+    ]
+  }
+
+  function triggerLintNow(recomputeBuiltin = true): void {
+    if (recomputeBuiltin) builtinLintDirty = true
+    if (!view || disposed) return
+    const active = currentSettings.lintEnabled || (currentSettings.lspEnabled && isLspActiveForPath(ctx.doc.path))
+    if (active) {
+      forceLinting(view)
+    }
+  }
+
+  // ── Git Diff Gutter ────────────────────────────────────────────────────────
+
+  function refreshGitGutter(): void {
+    if (disposed || !view) return
+    if (!gitGutterEnabled || !isRealFilePath(ctx.doc.path)) {
+      view.dispatch({ effects: setGitGutterEffect.of([]) })
+      return
+    }
+    const targetPath = ctx.doc.path
+    if (typeof api?.git?.gutterDiff !== 'function') return
+    void api.git
+      .gutterDiff(targetPath)
+      .then((markers) => {
+        if (disposed || !view || ctx.doc.path !== targetPath || !gitGutterEnabled) return
+        view.dispatch({ effects: setGitGutterEffect.of(Array.isArray(markers) ? markers : []) })
+      })
+      .catch(() => {})
+  }
+
+  // ── Extension LSP Lifecycle ────────────────────────────────────────────────
+
+  function teardownLsp(): void {
+    unsubLspDiag?.()
+    unsubLspDiag = null
+    if (activeLspPath) {
+      closeLspDocument(activeLspPath)
+      activeLspPath = ''
+    }
+    activeLspServer = null
+    updateLspPill()
+  }
+
+  function syncLspSession(): void {
+    const path = ctx.doc.path
+    if (!currentSettings.lspEnabled || !isRealFilePath(path)) {
+      teardownLsp()
+      return
+    }
+    const norm = normalize(path)
+    if (activeLspPath && activeLspPath !== norm) {
+      teardownLsp()
+    }
+    if (activeLspPath === norm && activeLspServer) {
+      updateLspPill()
+      return
+    }
+
+    unsubLspDiag?.()
+    unsubLspDiag = subscribeLspDiagnostics(norm, () => {
+      if (disposed) return
+      triggerLintNow(false)
+    })
+
+    const lang = languageId
+    const text = instance.getText()
+    const root = ctx.root()
+    void openLspDocument(root, norm, lang, text, currentSettings.lspEnabled).then((server) => {
+      if (disposed || normalize(ctx.doc.path) !== norm) {
+        if (server) closeLspDocument(norm)
+        return
+      }
+      if (!server) {
+        activeLspPath = ''
+        activeLspServer = null
+        updateLspPill()
+        return
+      }
+      activeLspPath = norm
+      activeLspServer = server
+      updateLspPill()
+      // Ensure lint extension is enabled if user had lintEnabled=false but lspEnabled=true
+      if (view && !currentSettings.lintEnabled) {
+        view.dispatch({ effects: lintSlot.reconfigure(buildLintExtensions()) })
+      }
+      triggerLintNow(false)
+      if (outlineOpen) scheduleOutlineRefresh(true)
+    })
+  }
+
+  // ── Code Outline Right Rail ────────────────────────────────────────────────
+
+  function scheduleOutlineRefresh(immediate = false): void {
+    if (!outlineOpen || !slots) return
+    if (outlineTimer !== null) {
+      globalThis.clearTimeout(outlineTimer)
+      outlineTimer = null
+    }
+    if (immediate) {
+      void refreshOutlineNow()
+      return
+    }
+    outlineTimer = globalThis.setTimeout(() => {
+      outlineTimer = null
+      void refreshOutlineNow()
+    }, 240)
+  }
+
+  async function refreshOutlineNow(): Promise<void> {
+    if (disposed || !outlineOpen || !view) return
+    const state = view.state
+    const targetPath = ctx.doc.path
+
+    let syms: OutlineSymbol[] = []
+    let usedLsp = false
+
+    if (currentSettings.lspEnabled && isRealFilePath(targetPath) && isLspActiveForPath(targetPath)) {
+      const lspSyms = await requestLspDocumentSymbols(targetPath)
+      if (disposed || !outlineOpen || ctx.doc.path !== targetPath) return
+      if (lspSyms.length > 0) {
+        syms = fromLspSymbols(lspSyms)
+        usedLsp = true
+      }
+    }
+
+    if (syms.length === 0) {
+      syms = extractCodeSymbols(view?.state ?? state, languageId)
+      usedLsp = false
+    }
+
+    outlineSymbols = syms
+    outlineFromLsp = usedLsp
+    renderOutlineItems()
+    if (view) {
+      const curLine = view.state.doc.lineAt(view.state.selection.main.head).number
+      updateActiveOutlineItem(curLine)
+    }
+  }
+
+  function updateActiveOutlineItem(cursorLine: number): void {
+    if (!outlineOpen || outlineSymbols.length === 0) return
+    let active = -1
+    for (const s of outlineSymbols) {
+      if (s.line <= cursorLine) active = s.line
+      else break
+    }
+    if (active === -1) active = outlineSymbols[0].line
+    if (active === activeOutlineLine) return
+
+    const prev = outlineRowEls.get(activeOutlineLine)
+    if (prev) prev.classList.remove('is-active')
+    activeOutlineLine = active
+    const cur = outlineRowEls.get(active)
+    if (cur) {
+      cur.classList.add('is-active')
+      cur.scrollIntoView({ block: 'nearest' })
+    }
+  }
+
+  function renderOutlineItems(): void {
+    if (!outlineListEl || !outlineCountEl) return
+    outlineCountEl.textContent = String(outlineSymbols.length)
+    if (outlineSourceEl) {
+      outlineSourceEl.hidden = !outlineFromLsp
+    }
+
+    outlineListEl.replaceChildren()
+    outlineRowEls.clear()
+
+    const q = outlineFilter.trim().toLowerCase()
+    const visible = q
+      ? outlineSymbols.filter((s) => s.name.toLowerCase().includes(q))
+      : outlineSymbols
+
+    if (visible.length === 0) {
+      outlineListEl.append(
+        h(
+          'div',
+          'code-outline-empty',
+          outlineSymbols.length === 0 ? 'No symbols in file' : 'No matching symbols'
+        )
+      )
+      return
+    }
+
+    for (const sym of visible) {
+      const btn = h('button', 'code-outline-item')
+      btn.type = 'button'
+      btn.style.setProperty('--indent', String(Math.min(3, Math.max(0, sym.depth))))
+      if (sym.line === activeOutlineLine) btn.classList.add('is-active')
+      btn.title = sym.detail
+        ? `${sym.name} (${sym.detail}) — Line ${sym.line}`
+        : `${sym.name} — Line ${sym.line}`
+
+      const badge = h('span', `code-outline-kind code-outline-kind-${sym.kind}`, KIND_BADGE[sym.kind])
+      const text = h('span', 'code-outline-text', sym.name)
+      const lnEl = h('span', 'code-outline-line', String(sym.line))
+      btn.append(badge, text, lnEl)
+
+      btn.addEventListener('click', () => {
+        if (view) applyGoto(view, sym.line, sym.col)
+      })
+      if (!outlineRowEls.has(sym.line)) outlineRowEls.set(sym.line, btn)
+      outlineListEl.append(btn)
+    }
+  }
+
+  function mountOutlineRail(): void {
+    if (!slots) return
+    if (!outlineOpen) {
+      slots.rail.hidden = true
+      slots.rail.replaceChildren()
+      outlineListEl = null
+      outlineCountEl = null
+      outlineSourceEl = null
+      outlineRowEls.clear()
+      return
+    }
+
+    const panel = h('aside', 'code-outline')
+    panel.setAttribute('aria-label', 'Code Outline')
+
+    const head = h('div', 'code-outline-head')
+    const titleWrap = h('div', 'code-outline-title-wrap')
+    titleWrap.append(svgIcon('outline', 'ic-xs'), h('span', 'code-outline-title', 'Outline'))
+    outlineCountEl = h('span', 'code-outline-count', '0')
+    outlineSourceEl = h('span', 'code-outline-source', 'LSP')
+    outlineSourceEl.hidden = !outlineFromLsp
+    titleWrap.append(outlineCountEl, outlineSourceEl)
+
+    const closeBtn = h('button', 'code-outline-close')
+    closeBtn.type = 'button'
+    closeBtn.title = 'Hide Outline'
+    closeBtn.append(svgIcon('close', 'ic-xs'))
+    closeBtn.addEventListener('click', () => toggleOutline(false))
+
+    head.append(titleWrap, closeBtn)
+
+    const searchWrap = h('div', 'code-outline-search')
+    const filterInput = h('input', 'code-outline-filter')
+    filterInput.setAttribute('data-own-keys', '1')
+    filterInput.type = 'search'
+    filterInput.placeholder = 'Filter symbols…'
+    filterInput.value = outlineFilter
+    filterInput.addEventListener('input', () => {
+      outlineFilter = filterInput.value
+      renderOutlineItems()
+    })
+    searchWrap.append(svgIcon('search', 'ic-xs'), filterInput)
+
+    outlineListEl = h('div', 'code-outline-list')
+    outlineListEl.setAttribute('role', 'navigation')
+
+    panel.append(head, searchWrap, outlineListEl)
+    slots.rail.replaceChildren(panel)
+    slots.rail.hidden = false
+    scheduleOutlineRefresh(true)
+  }
+
+  function toggleOutline(force?: boolean): void {
+    const next = force !== undefined ? force : !outlineOpen
+    if (next === outlineOpen && (!slots || slots.rail.hidden === !next)) return
+    outlineOpen = next
+    outlineOverridden = true
+    if (outlineBtn) {
+      outlineBtn.setAttribute('aria-pressed', String(outlineOpen))
+      outlineBtn.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+    }
+    mountOutlineRail()
+    ctx.onCommandsChange()
+  }
+
+  // ── Commands: Format, Problems, Go to Definition ───────────────────────────
+
+  function formatDocument(silent = false): boolean {
+    if (!view) return false
+    const text = view.state.doc.toString()
+    const tabSize = Math.max(1, Math.min(8, Math.round(currentSettings.tabSize || 2)))
+    const res = formatDocumentText(text, languageId, tabSize)
+    if ('error' in res) {
+      if (!silent) ctx.notify(res.error, 'warn')
+      return false
+    }
+    if (!res.changed) {
+      if (!silent) ctx.notify('Document is already formatted', 'info')
+      return true
+    }
+    const selHead = Math.min(view.state.selection.main.head, res.formatted.length)
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: res.formatted },
+      selection: { anchor: selHead }
+    })
+    triggerLintNow(true)
+    if (outlineOpen) scheduleOutlineRefresh(true)
+    if (!silent) ctx.notify('Document formatted', 'success')
+    return true
+  }
+
+  function nextProblem(): boolean {
+    if (!view) return false
+    const moved = nextDiagnostic(view)
+    if (!moved) {
+      ctx.notify('No problems in current file', 'info')
+    }
+    view.focus()
+    return true
+  }
+
+  function toggleProblems(): boolean {
+    if (!view) return false
+    const isOpen = !!view.dom.querySelector('.cm-panel-lint')
+    if (isOpen) {
+      closeLintPanel(view)
+    } else {
+      triggerLintNow(true)
+      openLintPanel(view)
+    }
+    return true
+  }
+
+  function gotoDefinition(): boolean {
+    if (!view) return false
+    const path = ctx.doc.path
+    if (!currentSettings.lspEnabled || !isRealFilePath(path) || !isLspActiveForPath(path)) {
+      ctx.notify('Install a Language Extension with LSP to use Go to Definition', 'info')
+      return true
+    }
+    const pos = view.state.selection.main.head
+    const lineObj = view.state.doc.lineAt(pos)
+    const line = lineObj.number
+    const col = pos - lineObj.from + 1
+
+    void requestLspDefinition(path, line, col).then((locs) => {
+      if (disposed) return
+      if (locs.length === 0) {
+        ctx.notify('No definition found at cursor', 'info')
+        return
+      }
+      const target = locs[0]
+      const sameFile =
+        api.platform === 'win32'
+          ? normalize(target.path).toLowerCase() === normalize(path).toLowerCase()
+          : normalize(target.path) === normalize(path)
+      if (sameFile && view) {
+        applyGoto(view, target.line, target.col)
+      } else {
+        void ctx.openFile(target.path, { line: target.line, col: target.col, pin: true })
+      }
+    })
+    return true
+  }
+
+  // ── CodeMirror Extension Assembly ──────────────────────────────────────────
 
   function lineNumberExtensions(show: boolean): Extension {
     if (!show) return []
@@ -119,6 +790,11 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       indentOnInput(),
       bracketMatching(),
       closeBrackets(),
+      autocompletion(),
+      EditorState.languageData.of(() => [
+        { autocomplete: lspCompletionSource(() => ctx.doc.path, () => currentSettings.lspEnabled) }
+      ]),
+      lspHoverExtension(() => ctx.doc.path, () => currentSettings.lspEnabled),
       rectangularSelection(),
       crosshairCursor(),
       highlightActiveLine(),
@@ -126,11 +802,34 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       codeFolding(),
       search({ top: true }),
       flashField,
+      gitGutterSlot.of(gitGutterEnabled ? gitGutterExtension : []),
+      lintSlot.of(buildLintExtensions()),
       themeSlot.of(baseThemeExtensions(currentDark, currentSettings)),
       lineNumbersSlot.of(lineNumberExtensions(currentSettings.lineNumbers)),
       wrapSlot.of(wordWrap ? EditorView.lineWrapping : []),
       langSlot.of(loadedSupport ?? []),
       keymap.of([
+        {
+          key: 'F12',
+          run: () => gotoDefinition()
+        },
+        {
+          key: 'F8',
+          run: () => nextProblem()
+        },
+        {
+          key: 'Shift-F8',
+          run: (v) => previousDiagnostic(v)
+        },
+        {
+          key: 'Alt-Shift-f',
+          run: () => formatDocument()
+        },
+        {
+          key: 'Mod-Shift-m',
+          run: () => toggleProblems()
+        },
+        ...completionKeymap,
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
@@ -144,10 +843,18 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           currentText = u.state.doc.toString()
           ctx.doc.text = currentText
           ctx.onDirtyChange(isDirty())
+          if (currentSettings.lspEnabled && activeLspPath) {
+            changeLspDocument(activeLspPath, currentText)
+          }
+          if (outlineOpen) scheduleOutlineRefresh(false)
         }
         if (u.selectionSet || u.docChanged) {
           updateStatusBar(u.state)
           ctx.onSelectionChange()
+          if (outlineOpen) {
+            const curLine = u.state.doc.lineAt(u.state.selection.main.head).number
+            updateActiveOutlineItem(curLine)
+          }
         }
       })
     ]
@@ -164,26 +871,32 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     return stashedState
   }
 
-  function loadLanguageIfNeeded(): void {
+  function loadLanguageIfNeeded(force = false): void {
     const targetPath = ctx.doc.path
-    if (!targetPath || targetPath === loadedLangPath) return
+    if (!targetPath || (!force && targetPath === loadedLangPath)) return
     loadedLangPath = targetPath
+    languageId = detectLanguageId(targetPath)
+
     void resolveLanguageForPath(targetPath).then((res) => {
       if (disposed || ctx.doc.path !== targetPath) return
+      languageId = detectLanguageId(targetPath)
       if (!res) {
         languageName = 'Plain Text'
-        updateStatusBar(view?.state ?? stashedState ?? undefined)
-        return
-      }
-      languageName = res.name
-      loadedSupport = res.support
-      const effects = langSlot.reconfigure(res.support)
-      if (view) {
-        view.dispatch({ effects })
-      } else if (stashedState) {
-        stashedState = stashedState.update({ effects }).state
+        loadedSupport = null
+        const effects = langSlot.reconfigure([])
+        if (view) view.dispatch({ effects })
+        else if (stashedState) stashedState = stashedState.update({ effects }).state
+      } else {
+        languageName = res.name
+        loadedSupport = res.support
+        const effects = langSlot.reconfigure(res.support)
+        if (view) view.dispatch({ effects })
+        else if (stashedState) stashedState = stashedState.update({ effects }).state
       }
       updateStatusBar(view?.state ?? stashedState ?? undefined)
+      triggerLintNow(true)
+      syncLspSession()
+      if (outlineOpen) scheduleOutlineRefresh(true)
     })
   }
 
@@ -197,6 +910,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       wrapBtn.setAttribute('aria-pressed', String(wordWrap))
       wrapBtn.title = wordWrap ? 'Disable word wrap' : 'Enable word wrap'
     }
+    ctx.onCommandsChange()
   }
 
   function toggleEol(): void {
@@ -227,8 +941,32 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     )
   }
 
+  // ── Chrome: Toolbar & Status Bar ───────────────────────────────────────────
+
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
+
+    const outline = h('button', 'ed-tb-btn')
+    outline.type = 'button'
+    outline.setAttribute('aria-pressed', String(outlineOpen))
+    outline.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+    outline.append(svgIcon('outline', 'ed-tb-ic'), h('span', '', 'Outline'))
+    outline.addEventListener('click', () => {
+      toggleOutline()
+      view?.focus()
+    })
+    outlineBtn = outline
+    toolbar.append(outline)
+
+    const fmt = h('button', 'ed-tb-btn')
+    fmt.type = 'button'
+    fmt.title = 'Format Document (Alt+Shift+F)'
+    fmt.append(svgIcon('sparkle', 'ed-tb-ic'), h('span', '', 'Format'))
+    fmt.addEventListener('click', () => {
+      formatDocument()
+      view?.focus()
+    })
+    toolbar.append(fmt)
 
     const wrap = h('button', 'ed-tb-btn')
     wrap.type = 'button'
@@ -252,9 +990,62 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     }
   }
 
+  function updateProblemsBadge(): void {
+    if (!statusProblemsBtn) return
+    const lintOn = currentSettings.lintEnabled || (currentSettings.lspEnabled && isLspActiveForPath(ctx.doc.path))
+    statusProblemsBtn.hidden = !lintOn
+    if (!lintOn) return
+
+    statusProblemsBtn.replaceChildren()
+    if (errorCount === 0 && warningCount === 0) {
+      statusProblemsBtn.append(h('span', 'ed-status-prob-ok', '✓ 0'))
+      statusProblemsBtn.title = 'No problems detected — click to toggle Problems panel'
+    } else {
+      const errSpan = h('span', errorCount > 0 ? 'ed-status-prob-err' : '', `✕ ${errorCount}`)
+      const warnSpan = h('span', warningCount > 0 ? 'ed-status-prob-warn' : '', `⚠ ${warningCount}`)
+      statusProblemsBtn.append(errSpan, warnSpan)
+      statusProblemsBtn.title = `${errorCount} error(s), ${warningCount} warning(s) — click to inspect Problems`
+    }
+  }
+
+  function updateLspPill(): void {
+    if (!statusLspEl) return
+    const server = activeLspServer ?? getLspServerForPath(ctx.doc.path)
+    if (!currentSettings.lspEnabled || !server) {
+      statusLspEl.hidden = true
+      statusLspEl.replaceChildren()
+      return
+    }
+    statusLspEl.hidden = false
+    statusLspEl.replaceChildren(
+      h('span', 'ed-status-lsp-dot'),
+      h('span', '', `LSP: ${server.label}`)
+    )
+    statusLspEl.title = `Language server active (${server.command})`
+  }
+
   function renderStatusBar(status: HTMLElement, state: EditorState): void {
     status.replaceChildren()
     const wrap = h('div', 'ed-status-items')
+
+    statusProblemsBtn = h('button', 'ed-status-item ed-status-problems')
+    statusProblemsBtn.type = 'button'
+    statusProblemsBtn.addEventListener('click', () => {
+      if (!view) return
+      const isOpen = !!view.dom.querySelector('.cm-panel-lint')
+      if (!isOpen) {
+        triggerLintNow(true)
+        openLintPanel(view)
+      } else if (errorCount + warningCount > 0) {
+        nextDiagnostic(view)
+      } else {
+        closeLintPanel(view)
+      }
+      view.focus()
+    })
+
+    statusLspEl = h('span', 'ed-status-item ed-status-lsp')
+    statusLspEl.hidden = true
 
     statusPosEl = h('span', 'ed-status-item ed-status-pos')
     statusIndentEl = h('span', 'ed-status-item')
@@ -266,8 +1057,18 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     statusEncEl = h('span', 'ed-status-item')
     statusLangEl = h('span', 'ed-status-item ed-status-lang')
 
-    wrap.append(statusPosEl, statusIndentEl, statusEolBtn, statusEncEl, statusLangEl)
+    wrap.append(
+      statusProblemsBtn,
+      statusLspEl,
+      statusPosEl,
+      statusIndentEl,
+      statusEolBtn,
+      statusEncEl,
+      statusLangEl
+    )
     status.append(wrap)
+    updateProblemsBadge()
+    updateLspPill()
     updateStatusBar(state)
   }
 
@@ -308,6 +1109,24 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     v.focus()
   }
 
+  // Subscribe to global grammar / LSP / git gutter updates
+  unsubGrammars = onExtensionGrammarsChanged(() => {
+    if (!disposed) loadLanguageIfNeeded(true)
+  })
+  unsubLspStatus = onLspStatusChanged(() => {
+    if (!disposed) syncLspSession()
+  })
+  unsubGitGutter = subscribeGitGutterSetting((enabled) => {
+    if (disposed) return
+    const effects = gitGutterSlot.reconfigure(enabled ? gitGutterExtension : [])
+    if (view) {
+      view.dispatch({ effects })
+      if (enabled) refreshGitGutter()
+    } else if (stashedState) {
+      stashedState = stashedState.update({ effects }).state
+    }
+  })
+
   const instance: EditorModeInstance = {
     modeId: 'code',
 
@@ -330,7 +1149,11 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
       renderToolbar(nextSlots.toolbar)
       renderStatusBar(nextSlots.status, view.state)
+      mountOutlineRail()
       loadLanguageIfNeeded()
+      syncLspSession()
+      refreshGitGutter()
+      triggerLintNow(true)
 
       if (pendingGoto) {
         const target = pendingGoto
@@ -348,6 +1171,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     unmount(): void {
+      if (outlineTimer !== null) {
+        globalThis.clearTimeout(outlineTimer)
+        outlineTimer = null
+      }
       if (view) {
         clearFlashTimer(view)
         scrollTop = view.scrollDOM.scrollTop
@@ -369,6 +1196,13 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         slots = null
       }
       wrapBtn = null
+      outlineBtn = null
+      outlineListEl = null
+      outlineCountEl = null
+      outlineSourceEl = null
+      outlineRowEls.clear()
+      statusProblemsBtn = null
+      statusLspEl = null
       statusPosEl = null
       statusIndentEl = null
       statusEolBtn = null
@@ -388,6 +1222,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         scrollLeft,
         wordWrap,
         wordWrapOverridden,
+        outlineOpen,
+        outlineOverridden,
         languageName
       } satisfies StashedCodeState
     },
@@ -404,6 +1240,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       if (typeof s.scrollLeft === 'number') scrollLeft = s.scrollLeft
       if (typeof s.wordWrap === 'boolean') wordWrap = s.wordWrap
       if (typeof s.wordWrapOverridden === 'boolean') wordWrapOverridden = s.wordWrapOverridden
+      if (typeof s.outlineOpen === 'boolean') outlineOpen = s.outlineOpen
+      if (typeof s.outlineOverridden === 'boolean') outlineOverridden = s.outlineOverridden
       if (typeof s.languageName === 'string') languageName = s.languageName
       if (view) {
         const targetTop = scrollTop
@@ -413,6 +1251,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           view.scrollDOM.scrollTop = targetTop
           view.scrollDOM.scrollLeft = targetLeft
         })
+        mountOutlineRail()
         updateStatusBar(view.state)
       }
     },
@@ -437,8 +1276,14 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
         }
         updateStatusBar(view.state)
+        triggerLintNow(true)
+        refreshGitGutter()
+        if (outlineOpen) scheduleOutlineRefresh(true)
       } else if (stashedState) {
         stashedState = applyMinimalDiffToState(stashedState, text)
+      }
+      if (currentSettings.lspEnabled && activeLspPath) {
+        changeLspDocument(activeLspPath, text)
       }
       ctx.onDirtyChange(false)
     },
@@ -447,12 +1292,21 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       savedText = text
       savedEol = ctx.doc.eol
       ctx.doc.savedText = text
-      // Re-check language and toolbar actions (e.g. Open in IDE) after Save As.
+      // Re-check language, LSP session, and toolbar actions (e.g. Open in IDE) after Save As.
       loadLanguageIfNeeded()
       if (slots) renderToolbar(slots.toolbar)
       currentText = instance.getText()
       ctx.onDirtyChange(isDirty())
       updateStatusBar(view?.state ?? stashedState ?? undefined)
+      triggerLintNow(true)
+      refreshGitGutter()
+      const normPath = normalize(ctx.doc.path)
+      if (currentSettings.lspEnabled && activeLspPath && activeLspPath === normPath) {
+        void saveLspDocument(activeLspPath, currentText)
+      } else {
+        syncLspSession()
+      }
+      if (outlineOpen) scheduleOutlineRefresh(true)
     },
 
     focus(): void {
@@ -488,6 +1342,48 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     getCommands(): ModeCommand[] {
       const cmds: ModeCommand[] = [
+        {
+          id: 'code.formatDocument',
+          label: 'Format Document',
+          category: 'Editor',
+          shortcut: 'Alt+Shift+F',
+          run: () => {
+            formatDocument()
+          }
+        },
+        {
+          id: 'code.nextProblem',
+          label: 'Go to Next Problem',
+          category: 'Editor',
+          shortcut: 'F8',
+          run: () => {
+            nextProblem()
+          }
+        },
+        {
+          id: 'code.toggleProblems',
+          label: 'Toggle Problems Panel',
+          category: 'Editor',
+          shortcut: 'Mod+Shift+M',
+          run: () => {
+            toggleProblems()
+          }
+        },
+        {
+          id: 'code.toggleOutline',
+          label: outlineOpen ? 'Hide Code Outline' : 'Show Code Outline',
+          category: 'Editor',
+          run: () => toggleOutline()
+        },
+        {
+          id: 'code.gotoDefinition',
+          label: 'Go to Definition',
+          category: 'Editor',
+          shortcut: 'F12',
+          run: () => {
+            gotoDefinition()
+          }
+        },
         {
           id: 'code.toggleWrap',
           label: wordWrap ? 'Disable Word Wrap' : 'Enable Word Wrap',
@@ -542,23 +1438,58 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     configure(settings: EditorSettings, dark: boolean): void {
       const prevWrapSetting = currentSettings.wordWrap
+      const prevOutlineSetting = currentSettings.codeOutline
+      const prevLintEnabled = currentSettings.lintEnabled
+      const prevLintOnType = currentSettings.lintOnType
+      const prevLspEnabled = currentSettings.lspEnabled
+
       currentSettings = settings
       currentDark = dark
+
       if (!wordWrapOverridden || prevWrapSetting !== settings.wordWrap) {
         wordWrap = settings.wordWrap
         wordWrapOverridden = false
       }
+      if (!outlineOverridden || prevOutlineSetting !== settings.codeOutline) {
+        outlineOpen = !!settings.codeOutline
+        outlineOverridden = false
+      }
+
       const effects = [
         themeSlot.reconfigure(baseThemeExtensions(dark, settings)),
         lineNumbersSlot.reconfigure(lineNumberExtensions(settings.lineNumbers)),
         wrapSlot.reconfigure(wordWrap ? EditorView.lineWrapping : [])
       ]
+
+      if (
+        prevLintEnabled !== settings.lintEnabled ||
+        prevLintOnType !== settings.lintOnType ||
+        prevLspEnabled !== settings.lspEnabled
+      ) {
+        effects.push(lintSlot.reconfigure(buildLintExtensions()))
+      }
+
       if (view) view.dispatch({ effects })
       else if (stashedState) stashedState = stashedState.update({ effects }).state
+
+      if (prevLspEnabled !== settings.lspEnabled) {
+        syncLspSession()
+      }
+      if (prevLintEnabled !== settings.lintEnabled || prevLintOnType !== settings.lintOnType) {
+        triggerLintNow(true)
+      }
+
       if (wrapBtn) {
         wrapBtn.setAttribute('aria-pressed', String(wordWrap))
         wrapBtn.title = wordWrap ? 'Disable word wrap' : 'Enable word wrap'
       }
+      if (outlineBtn) {
+        outlineBtn.setAttribute('aria-pressed', String(outlineOpen))
+        outlineBtn.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+      }
+      mountOutlineRail()
+      updateProblemsBadge()
+      updateLspPill()
       updateStatusBar(view?.state ?? stashedState ?? undefined)
     },
 
@@ -571,12 +1502,35 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         toggleWrap()
         return true
       }
+      if (actionId === 'editor.format') {
+        return formatDocument(false)
+      }
+      if (actionId === 'editor.formatSilent') {
+        return formatDocument(true)
+      }
+      if (actionId === 'editor.nextProblem') {
+        return nextProblem()
+      }
+      if (actionId === 'editor.toggleOutline') {
+        toggleOutline()
+        return true
+      }
+      if (actionId === 'editor.gotoDefinition') {
+        return gotoDefinition()
+      }
       return false
     },
 
     dispose(): void {
       if (disposed) return
       disposed = true
+      unsubGrammars?.()
+      unsubGrammars = null
+      unsubLspStatus?.()
+      unsubLspStatus = null
+      unsubGitGutter?.()
+      unsubGitGutter = null
+      teardownLsp()
       instance.unmount()
       stashedState = null
       loadedSupport = null
@@ -591,6 +1545,6 @@ export const codeMode: EditorModeContribution = {
   label: 'Source Code',
   kind: 'text',
   priority: 0,
-  matches: () => true,
+  matches: (_path, _ext, doc) => doc?.kind !== 'binary',
   load: async () => createCodeMode
 }

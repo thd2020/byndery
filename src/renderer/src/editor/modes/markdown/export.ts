@@ -766,6 +766,7 @@ export async function buildStandaloneHtml(
   --text-2: ${dark ? '#aaa49b' : '#5f5a53'};
   --line: ${dark ? '#2b2926' : '#e2ddd5'};
   --accent: ${dark ? '#3dbf98' : '#1f8a6d'};
+  --accent-fg: #0c1412;
 }
 * { box-sizing: border-box; }
 body {
@@ -801,7 +802,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
 mark { background: rgba(245, 197, 66, 0.32); color: inherit; padding: 0 2px; border-radius: 3px; }
 kbd { font-family: ui-monospace, monospace; font-size: 0.82em; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; box-shadow: inset 0 -1px 0 var(--line); }
 .md-preview-check { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; border-radius: 3px; border: 1.5px solid var(--line); font-size: 10px; font-weight: 700; line-height: 1; }
-.md-preview-check.is-checked { background: var(--accent); border-color: var(--accent); color: #fff; }
+.md-preview-check.is-checked { background: var(--accent); border-color: var(--accent); color: var(--accent-fg, #0c1412); }
 .md-pv-callout { margin: 1.1em 0; padding: 12px 16px; border-radius: 8px; border-left: 3.5px solid var(--accent); background: var(--surface); }
 .md-pv-callout-title { font-weight: 650; margin-bottom: 4px; }
 .md-pv-callout-warning { border-left-color: #d99b26; }
