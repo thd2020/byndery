@@ -1,10 +1,10 @@
 // Editor Mode Registry contract.
 //
-// Markdown WYSIWYG is the flagship first editor mode; CodeMirror 6 Source Code
-// is the universal fallback; Diff Review handles Agent Changes, --diff, and
-// Claude Code openDiff. Future modes (CSV, JSON visual, Image, PDF) implement
-// this same contract without changing the host.
+// Hosts Markdown WYSIWYG, CodeMirror 6 Source Code (with built-in lint + LSP),
+// Diff Review, and in-place binary/media/structured preview modes under one
+// priority-ordered registry contract.
 
+import type { DetectedFileKind, FileProbe } from '../../../shared/api'
 import type { EditorSettings } from '../../../shared/settings'
 
 export type FileKind = 'text' | 'binary'
@@ -27,6 +27,10 @@ export interface EditorDocument {
   bom: boolean
   eol: '\n' | '\r\n' | '\r'
   mtime: number
+  size?: number
+  mime?: string
+  detectedKind?: DetectedFileKind
+  probe?: FileProbe | null
   conflict?: string
   unreadable?: 'binary' | 'too-large' | 'missing' | 'permission' | 'directory' | 'error'
   /** Optional diff payload when opened in diff mode. */
@@ -37,15 +41,20 @@ export interface EditorDocument {
     source: 'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict'
     filePath: string
     editable: boolean
+    staged?: boolean
+    gitRoot?: string
+    gitRelPath?: string
+    leftLabel?: string
+    rightLabel?: string
   }
 }
 
 export interface ModeChromeSlots {
   /** Compact mode controls placed on the right side of the editor tab bar. */
   toolbar: HTMLElement
-  /** Collapsible right rail inside the editor (e.g. Markdown Outline). */
+  /** Collapsible right rail inside the editor (e.g. Outline, EXIF, SQLite schema). */
   rail: HTMLElement
-  /** Compact bottom editor status strip (word count, cursor, EOL, mode). */
+  /** Compact bottom editor status strip (diagnostics, cursor, dimensions, mode). */
   status: HTMLElement
 }
 
@@ -73,16 +82,22 @@ export interface ModeHostContext {
   onCommandsChange: () => void
   /** For diff mode: notify host when user accepts or rejects a diff. */
   onDiffResolve?: (decision: 'accept' | 'reject', finalContents?: string) => void
+  /** Optional callback to refresh Git state after in-diff hunk staging/unstaging. */
+  onGitMutated?: () => void
 }
 
 export interface EditorModeInstance {
   readonly modeId: string
+  /** True for non-editable preview/inspector modes so host never writes or marks dirty. */
+  readonly readOnly?: boolean
   mount(host: HTMLElement, slots: ModeChromeSlots): void
   unmount(): void
   stashState(): unknown
   restoreState(state: unknown): void
   getText(): string
   applyExternalChange(text: string, opts?: { flash?: boolean }): void
+  /** Called by host when a binary/preview file changes on disk. */
+  reloadExternal?(doc: EditorDocument): void
   markSaved(text: string): void
   focus(): void
   goto(line: number, col?: number): void
@@ -97,7 +112,7 @@ export interface EditorModeInstance {
 export interface EditorModeContribution {
   id: string
   label: string
-  kind: FileKind
+  kind: FileKind | 'any'
   priority: number
   matches(path: string, ext: string, doc?: EditorDocument): boolean
   load(): Promise<(ctx: ModeHostContext) => EditorModeInstance>
@@ -122,16 +137,24 @@ export class EditorModeRegistry {
     const ext = extensionOf(path)
     const sorted = this.list()
     for (const m of sorted) {
+      if (doc?.kind === 'binary' && m.kind === 'text') continue
+      if (doc?.kind === 'text' && m.kind === 'binary') continue
       if (m.matches(path, ext, doc)) return m
     }
-    const fallback = this.modes.get('code')
-    if (!fallback) throw new Error('No fallback code editor mode registered')
-    return fallback
+    const fallback = doc?.kind === 'binary' ? this.modes.get('hex-preview') : this.modes.get('code')
+    if (fallback) return fallback
+    const code = this.modes.get('code')
+    if (!code) throw new Error('No fallback editor mode registered')
+    return code
   }
 
   compatibleModes(path: string, doc?: EditorDocument): EditorModeContribution[] {
     const ext = extensionOf(path)
-    return this.list().filter((m) => m.id === 'code' || m.matches(path, ext, doc))
+    return this.list().filter((m) => {
+      if (doc?.kind === 'binary' && m.kind === 'text') return false
+      if (doc?.kind === 'text' && m.kind === 'binary') return false
+      return m.matches(path, ext, doc)
+    })
   }
 }
 

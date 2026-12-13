@@ -26,6 +26,7 @@ import {
   type ModeCommand,
   type ModeHostContext
 } from './modes'
+import { PREVIEW_MODES } from './modes/preview/index'
 
 export interface OpenOptions {
   line?: number
@@ -43,6 +44,11 @@ export interface OpenDiffRequest {
   source: 'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict'
   editable?: boolean
   waitId?: string
+  staged?: boolean
+  gitRoot?: string
+  gitRelPath?: string
+  leftLabel?: string
+  rightLabel?: string
 }
 
 interface EditorTab {
@@ -82,7 +88,7 @@ function isMarkdownPath(path: string): boolean {
 function normalizeRequestedMode(
   mode?: string,
   filePath = ''
-): { modeId?: string; mdView?: 'visual' | 'split' | 'source' } {
+): { modeId?: string; mdView?: 'visual' | 'split' | 'source'; preferPreview?: boolean } {
   if (!mode || mode === 'default') return {}
   const lower = mode.toLowerCase()
   if (lower === 'code') return { modeId: 'code' }
@@ -92,6 +98,9 @@ function normalizeRequestedMode(
   if (lower === 'visual') return { modeId: 'markdown', mdView: 'visual' }
   if (lower === 'markdown') return { modeId: 'markdown' }
   if (lower === 'split') return { modeId: 'markdown', mdView: 'split' }
+  if (lower === 'hex' || lower === 'hex-preview' || lower === 'binary') return { modeId: 'hex-preview' }
+  if (lower === 'table' || lower === 'csv' || lower === 'csv-preview') return { modeId: 'csv-preview' }
+  if (lower === 'preview') return { preferPreview: true }
   return { modeId: lower }
 }
 
@@ -126,6 +135,7 @@ export class EditorArea {
   private untitledCount = 0
   private activateSeq = 0
   private readonly opening = new Map<string, Promise<void>>()
+  private readonly watchedFiles = new Set<string>()
 
   private readonly noticeEl: HTMLDivElement
   private readonly modeMountEl: HTMLDivElement
@@ -144,7 +154,8 @@ export class EditorArea {
     private readonly railEl: HTMLElement,
     private readonly statusEl: HTMLElement,
     private readonly root: () => string,
-    private readonly settings: () => Settings
+    private readonly settings: () => Settings,
+    private readonly onGitMutated?: () => void
   ) {
     this.registerBuiltinModes()
 
@@ -205,7 +216,7 @@ export class EditorArea {
       label: 'Markdown',
       kind: 'text',
       priority: 100,
-      matches: (_path, ext) => /^(md|markdown|mdx)$/i.test(ext),
+      matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(md|markdown|mdx)$/i.test(ext),
       load: async () => (await import('./modes/markdown/index')).createMarkdownMode
     }
 
@@ -214,13 +225,16 @@ export class EditorArea {
       label: 'Source Code',
       kind: 'text',
       priority: 0,
-      matches: () => true,
+      matches: (_path, _ext, doc) => doc?.kind !== 'binary',
       load: async () => (await import('./modes/code')).createCodeMode
     }
 
     this.registry.register(diffDescriptor)
     this.registry.register(markdownDescriptor)
     this.registry.register(codeDescriptor)
+    for (const previewMode of PREVIEW_MODES) {
+      this.registry.register(previewMode)
+    }
   }
 
   // ── Getters ────────────────────────────────────────────────────────────────
@@ -243,6 +257,43 @@ export class EditorArea {
 
   // ── Opening files & diffs ──────────────────────────────────────────────────
 
+  private resolveRequestedModeId(
+    normPath: string,
+    doc: EditorDocument,
+    reqMode: { modeId?: string; preferPreview?: boolean }
+  ): string {
+    if (reqMode.preferPreview) {
+      const compat = this.registry.compatibleModes(normPath, doc)
+      const nonCode = compat.find((m) => m.id !== 'code')
+      if (nonCode) return nonCode.id
+    }
+    if (reqMode.modeId) {
+      const desc = this.registry.get(reqMode.modeId)
+      if (desc && !(doc.kind === 'binary' && desc.kind === 'text')) {
+        return desc.id
+      }
+    }
+    return this.registry.resolve(normPath, doc).id
+  }
+
+  private watchExternalFileIfNeeded(normPath: string): void {
+    const wsRoot = this.root()
+    if (wsRoot && relative(wsRoot, normPath) != null) return
+    const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
+    if (this.watchedFiles.has(key)) return
+    this.watchedFiles.add(key)
+    void api.fs.watchFile(normPath).catch(() => {})
+  }
+
+  private unwatchExternalFileIfUnused(normPath: string): void {
+    const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
+    if (!this.watchedFiles.has(key)) return
+    const stillOpen = this.tabs.some((t) => !t.closed && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath))
+    if (stillOpen) return
+    this.watchedFiles.delete(key)
+    void api.fs.unwatchFile(normPath).catch(() => {})
+  }
+
   async open(path: string, opts: OpenOptions = {}): Promise<void> {
     const normPath = normalize(path)
     const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
@@ -258,15 +309,19 @@ export class EditorArea {
       if (opts.waitId) existing.waitIds.add(opts.waitId)
       if (opts.pin) this.pin(existing)
       const reqMode = normalizeRequestedMode(opts.mode, normPath)
-      if (reqMode.modeId && reqMode.modeId !== existing.modeId && this.registry.get(reqMode.modeId)) {
-        await this.switchTabMode(existing, reqMode.modeId)
+      const targetModeId =
+        reqMode.modeId || reqMode.preferPreview
+          ? this.resolveRequestedModeId(normPath, existing.doc, reqMode)
+          : undefined
+      if (targetModeId && targetModeId !== existing.modeId && this.registry.get(targetModeId)) {
+        await this.switchTabMode(existing, targetModeId)
       } else {
         await this.activate(existing)
       }
       if (reqMode.mdView && existing.modeId === 'markdown') {
         existing.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
       }
-      if (opts.line) existing.instance?.goto(opts.line, opts.col)
+      if (opts.line && existing.doc.kind !== 'binary') existing.instance?.goto(opts.line, opts.col)
       return
     }
 
@@ -280,36 +335,91 @@ export class EditorArea {
   }
 
   private async openNewFile(normPath: string, opts: OpenOptions): Promise<void> {
-    const r = await api.fs.read(normPath)
-    if (r.text != null) {
-      void api.fs.captureBaseline(normPath, r.text).catch(() => {})
-    }
+    const probe = await api.fs.probe(normPath).catch(() => null)
+    let doc: EditorDocument
 
-    const doc: EditorDocument = {
-      path: normPath,
-      kind: 'text',
-      text: r.text,
-      savedText: r.text,
-      bom: !!r.bom,
-      eol: r.eol ?? '\n',
-      mtime: r.mtime,
-      unreadable: r.text == null ? (r.reason ?? 'missing') : undefined
+    if (probe && (!probe.isText || probe.tooLargeForText)) {
+      doc = {
+        path: normPath,
+        kind: 'binary',
+        text: null,
+        savedText: null,
+        bom: false,
+        eol: '\n',
+        mtime: probe.mtime,
+        size: probe.size,
+        mime: probe.mime,
+        detectedKind: probe.kind,
+        probe,
+        unreadable: undefined
+      }
+    } else {
+      const r = await api.fs.read(normPath)
+      if (r.text != null) {
+        void api.fs.captureBaseline(normPath, r.text).catch(() => {})
+        doc = {
+          path: normPath,
+          kind: 'text',
+          text: r.text,
+          savedText: r.text,
+          bom: !!r.bom,
+          eol: r.eol ?? '\n',
+          mtime: r.mtime,
+          size: probe?.size,
+          mime: probe?.mime,
+          detectedKind: probe?.kind,
+          probe,
+          unreadable: undefined
+        }
+      } else if (r.reason === 'binary' || r.reason === 'too-large') {
+        doc = {
+          path: normPath,
+          kind: 'binary',
+          text: null,
+          savedText: null,
+          bom: false,
+          eol: '\n',
+          mtime: r.mtime || probe?.mtime || 0,
+          size: probe?.size,
+          mime: probe?.mime,
+          detectedKind: probe?.kind ?? 'binary',
+          probe,
+          unreadable: undefined
+        }
+      } else {
+        doc = {
+          path: normPath,
+          kind: 'text',
+          text: null,
+          savedText: null,
+          bom: !!r.bom,
+          eol: r.eol ?? '\n',
+          mtime: r.mtime,
+          size: probe?.size,
+          mime: probe?.mime,
+          detectedKind: probe?.kind,
+          probe,
+          unreadable: r.reason ?? 'missing'
+        }
+      }
     }
 
     const reqMode = normalizeRequestedMode(opts.mode, normPath)
-    const chosenMode =
-      (reqMode.modeId && this.registry.get(reqMode.modeId)) || this.registry.resolve(normPath, doc)
+    const chosenModeId = this.resolveRequestedModeId(normPath, doc, reqMode)
 
-    const tab = this.createTab(doc, chosenMode.id, !opts.pin && !opts.waitId)
+    const tab = this.createTab(doc, chosenModeId, !opts.pin && !opts.waitId)
     if (opts.waitId) tab.waitIds.add(opts.waitId)
 
     this.insertTab(tab)
+    if (!doc.unreadable) {
+      this.watchExternalFileIfNeeded(normPath)
+    }
     await this.activate(tab)
 
     if (reqMode.mdView && tab.modeId === 'markdown') {
       tab.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
     }
-    if (opts.line && !doc.unreadable) {
+    if (opts.line && !doc.unreadable && doc.kind !== 'binary') {
       tab.instance?.goto(opts.line, opts.col)
     }
   }
@@ -328,7 +438,12 @@ export class EditorArea {
         originalText: req.originalText,
         proposedText: req.proposedText,
         source: req.source,
-        editable: req.editable ?? true
+        editable: req.editable ?? true,
+        staged: req.staged,
+        gitRoot: req.gitRoot,
+        gitRelPath: req.gitRelPath,
+        leftLabel: req.leftLabel,
+        rightLabel: req.rightLabel
       }
       existing.doc.text = req.proposedText
       existing.doc.savedText = req.proposedText
@@ -360,7 +475,12 @@ export class EditorArea {
         originalText: req.originalText,
         proposedText: req.proposedText,
         source: req.source,
-        editable: req.editable ?? true
+        editable: req.editable ?? true,
+        staged: req.staged,
+        gitRoot: req.gitRoot,
+        gitRelPath: req.gitRelPath,
+        leftLabel: req.leftLabel,
+        rightLabel: req.rightLabel
       }
     }
 
@@ -410,7 +530,8 @@ export class EditorArea {
 
   async save(): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable) return
+    if (!tab || tab.doc.unreadable || tab.doc.kind === 'binary') return
+    if (tab.instance?.readOnly && !this.isTabDirty(tab)) return
 
     // In a diff tab: Claude/MCP/Conflict apply directly; Git/Session/CLI only write when modified!
     if (tab.doc.diff) {
@@ -432,7 +553,11 @@ export class EditorArea {
       return
     }
 
-    const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+    if (this.settings().editor.formatOnSave && tab.instance && !tab.instance.readOnly) {
+      tab.instance.handleAction?.('editor.formatSilent')
+    }
+
+    const text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     tab.reloadSeq++
     try {
       const mtime = await api.fs.write(tab.doc.path, text, {
@@ -449,7 +574,9 @@ export class EditorArea {
       tab.unreadableOnDisk = undefined
       this.clearExternalNotice(tab)
       tab.dirty = false
-      tab.instance?.markSaved(text)
+      if (!tab.instance?.readOnly) {
+        tab.instance?.markSaved(text)
+      }
       this.pin(tab)
       this.renderTab(tab)
       this.renderChrome()
@@ -461,7 +588,7 @@ export class EditorArea {
 
   async saveAs(): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.diff) return
+    if (!tab || tab.doc.unreadable || tab.doc.diff || tab.doc.kind === 'binary') return
 
     const defaultPath = tab.doc.untitled
       ? `${this.root()}/${tab.doc.untitled}`
@@ -470,7 +597,7 @@ export class EditorArea {
     if (!dest) return
 
     const normDest = normalize(dest)
-    const text = tab.instance?.getText() ?? tab.doc.text ?? ''
+    const text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     tab.reloadSeq++
     try {
       const mtime = await api.fs.write(normDest, text, {
@@ -487,6 +614,7 @@ export class EditorArea {
         await this.closeTab(dup, { force: true })
       }
 
+      const prevPath = !tab.doc.untitled ? tab.doc.path : null
       tab.doc.path = normDest
       tab.doc.untitled = undefined
       tab.doc.mtime = mtime
@@ -499,13 +627,17 @@ export class EditorArea {
       tab.dirty = false
       this.clearExternalNotice(tab)
       this.pin(tab)
+      if (prevPath && !samePath(prevPath, normDest)) {
+        this.unwatchExternalFileIfUnused(prevPath)
+      }
+      this.watchExternalFileIfNeeded(normDest)
 
       void api.fs.captureBaseline(normDest, text).catch(() => {})
 
       const resolvedMode = this.registry.resolve(normDest, tab.doc)
       if (resolvedMode.id !== tab.modeId) {
         await this.switchTabMode(tab, resolvedMode.id)
-      } else {
+      } else if (!tab.instance?.readOnly) {
         tab.instance?.markSaved(text)
       }
 
@@ -560,6 +692,9 @@ export class EditorArea {
     tab.closed = true
     this.clearExternalNotice(tab)
     this.finalizeExternalHandles(tab)
+    if (!tab.doc.diff && !tab.doc.untitled) {
+      this.unwatchExternalFileIfUnused(tab.doc.path)
+    }
 
     if (tab.instance) {
       if (tab.mounted) {
@@ -724,6 +859,50 @@ export class EditorArea {
 
   private async reconcileDiskChange(tab: EditorTab): Promise<void> {
     const seq = ++tab.reloadSeq
+
+    if (tab.doc.kind === 'binary') {
+      const probe = await api.fs.probe(tab.doc.path).catch(() => null)
+      if (tab.closed || seq !== tab.reloadSeq) return
+
+      if (!probe) {
+        tab.deletedOnDisk = false
+        tab.doc.unreadable = 'missing'
+        if (tab.instance && tab.mounted) {
+          tab.stashed = tab.instance.stashState()
+          tab.instance.unmount()
+          tab.mounted = false
+        }
+        this.renderTab(tab)
+        if (tab === this.active) {
+          this.clearModeChrome()
+          this.renderChrome()
+        }
+        return
+      }
+
+      const wasUnreadable = !!tab.doc.unreadable
+      tab.doc.unreadable = undefined
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
+      const changed = wasUnreadable || probe.mtime !== tab.doc.mtime || probe.size !== tab.doc.size
+      tab.doc.mtime = probe.mtime
+      tab.doc.size = probe.size
+      tab.doc.mime = probe.mime
+      tab.doc.detectedKind = probe.kind
+      tab.doc.probe = probe
+
+      if (changed) {
+        tab.instance?.reloadExternal?.(tab.doc)
+        this.renderTab(tab)
+        if (tab === this.active) {
+          if (wasUnreadable) await this.activate(tab)
+          else this.renderChrome()
+        }
+        this.emitTabs()
+      }
+      return
+    }
+
     const r = await api.fs.read(tab.doc.path)
     if (tab.closed || seq !== tab.reloadSeq) return
 
@@ -802,7 +981,8 @@ export class EditorArea {
       return
     }
 
-    const currentText = tab.instance ? tab.instance.getText() : (tab.doc.text ?? '')
+    const currentText =
+      tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     if (currentText === r.text) {
       tab.doc.mtime = r.mtime
       tab.doc.bom = !!r.bom
@@ -811,7 +991,9 @@ export class EditorArea {
       tab.doc.conflict = undefined
       tab.conflictMeta = undefined
       tab.dirty = false
-      tab.instance?.markSaved(r.text)
+      if (!tab.instance?.readOnly) {
+        tab.instance?.markSaved(r.text)
+      }
       this.renderTab(tab)
       if (tab === this.active) {
         if (wasUnreadable) await this.activate(tab)
@@ -841,7 +1023,11 @@ export class EditorArea {
     tab.dirty = false
 
     if (tab.instance) {
-      tab.instance.applyExternalChange(r.text, { flash: true })
+      if (tab.instance.readOnly && tab.instance.reloadExternal) {
+        tab.instance.reloadExternal(tab.doc)
+      } else {
+        tab.instance.applyExternalChange(r.text, { flash: true })
+      }
     }
     this.showExternalNotice(tab)
     this.renderTab(tab)
@@ -898,7 +1084,7 @@ export class EditorArea {
           })
         }
 
-        if (!tab.doc.untitled) {
+        if (!tab.doc.untitled && tab.doc.kind !== 'binary') {
           cmds.push({
             id: 'editor.compareGitHead',
             label: 'Compare Active File with Git HEAD',
@@ -913,12 +1099,21 @@ export class EditorArea {
           })
         }
 
-        cmds.push({
-          id: 'editor.saveAs',
-          label: 'Save File As…',
-          category: 'File',
-          run: () => void this.saveAs()
-        })
+        if (tab.doc.kind !== 'binary') {
+          cmds.push({
+            id: 'editor.saveAs',
+            label: 'Save File As…',
+            category: 'File',
+            run: () => void this.saveAs()
+          })
+        } else if (!tab.doc.untitled) {
+          cmds.push({
+            id: 'editor.openExternally',
+            label: 'Open File Externally',
+            category: 'File',
+            run: () => api.fs.openExternal(tab.doc.path)
+          })
+        }
       }
     }
     return cmds
@@ -947,6 +1142,10 @@ export class EditorArea {
       tab.instance?.dispose()
       tab.instance = null
     }
+    for (const p of this.watchedFiles) {
+      void api.fs.unwatchFile(p).catch(() => {})
+    }
+    this.watchedFiles.clear()
     this.tabs.length = 0
     this.active = null
   }
@@ -1003,6 +1202,9 @@ export class EditorArea {
     if (oldPreview) {
       this.clearExternalNotice(oldPreview)
       oldPreview.closed = true
+      if (!oldPreview.doc.diff && !oldPreview.doc.untitled) {
+        this.unwatchExternalFileIfUnused(oldPreview.doc.path)
+      }
       if (oldPreview.instance) {
         if (oldPreview.mounted) {
           oldPreview.instance.unmount()
@@ -1031,7 +1233,9 @@ export class EditorArea {
 
     if (switching && this.active?.instance && this.active.mounted) {
       this.active.stashed = this.active.instance.stashState()
-      this.active.doc.text = this.active.instance.getText()
+      if (this.active.doc.kind !== 'binary' && !this.active.instance.readOnly) {
+        this.active.doc.text = this.active.instance.getText()
+      }
       this.active.instance.unmount()
       this.active.mounted = false
     }
@@ -1064,9 +1268,10 @@ export class EditorArea {
         } catch (err) {
           if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
           showToast(`Could not load ${desc.label} mode`, 'error', { detail: String(err) })
-          if (desc.id !== 'code') {
-            tab.modeId = 'code'
-            const fallback = this.registry.get('code')
+          const fallbackId = tab.doc.kind === 'binary' ? 'hex-preview' : 'code'
+          if (desc.id !== fallbackId) {
+            tab.modeId = fallbackId
+            const fallback = this.registry.get(fallbackId)
             if (!fallback) return
             factory = await fallback.load()
           } else {
@@ -1093,9 +1298,16 @@ export class EditorArea {
   private async switchTabMode(tab: EditorTab, nextModeId: string): Promise<void> {
     const desc = this.registry.get(nextModeId)
     if (!desc || tab.modeId === nextModeId) return
+    if (tab.doc.kind === 'binary' && desc.kind === 'text') return
 
-    const currentText = tab.instance?.getText() ?? tab.doc.text ?? ''
-    const prevSel = tab.instance?.getSelectionRange()
+    const outgoingReadOnly = !!tab.instance?.readOnly
+    const currentText =
+      tab.doc.kind !== 'binary'
+        ? !outgoingReadOnly && tab.instance
+          ? tab.instance.getText()
+          : (tab.doc.text ?? '')
+        : null
+    const prevSel = tab.doc.kind !== 'binary' ? tab.instance?.getSelectionRange() : null
 
     if (tab.instance) {
       if (tab.mounted) {
@@ -1106,8 +1318,10 @@ export class EditorArea {
       tab.instance = null
     }
 
-    // Preserve unsaved edits and savedText across mode switches.
-    tab.doc.text = currentText
+    // Preserve unsaved edits and savedText across mode switches without clobbering binary docs or read-only previews.
+    if (tab.doc.kind !== 'binary') {
+      tab.doc.text = currentText
+    }
     tab.stashed = undefined
     tab.modeId = nextModeId
 
@@ -1117,7 +1331,7 @@ export class EditorArea {
     }
     await this.activate(tab)
     const mountedInstance = tab.instance as EditorModeInstance | null
-    if (prevSel && mountedInstance) {
+    if (prevSel && mountedInstance && tab.doc.kind !== 'binary') {
       mountedInstance.goto(prevSel.startLine, prevSel.startCol)
     }
     if (wasActive) this.focus()
@@ -1163,7 +1377,7 @@ export class EditorArea {
       },
       notify: (message, kind) => showToast(message, kind),
       onDirtyChange: (dirty) => {
-        if (tab.closed) return
+        if (tab.closed || tab.doc.kind === 'binary') return
         const changed = tab.dirty !== dirty
         tab.dirty = dirty
         if (dirty && tab.preview) this.pin(tab)
@@ -1182,6 +1396,9 @@ export class EditorArea {
       },
       onDiffResolve: (decision, finalContents) => {
         void this.resolveDiffTab(tab, decision, finalContents)
+      },
+      onGitMutated: () => {
+        this.onGitMutated?.()
       }
     }
   }
@@ -1392,36 +1609,44 @@ export class EditorArea {
   }
 
   private async openGitHeadDiff(tab: EditorTab): Promise<void> {
+    if (tab.doc.kind === 'binary') return
     const head = await api.git.show(tab.doc.path)
     if (head == null) {
       showToast(`No Git HEAD version found for ${this.titleOf(tab)}`, 'info')
       return
     }
-    const current = tab.instance?.getText() ?? tab.doc.text ?? ''
+    const current =
+      tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     await this.openDiff({
       tabName: `git:${tab.doc.path}`,
       filePath: tab.doc.path,
       originalText: head,
       proposedText: current,
       source: 'git',
-      editable: true
+      editable: true,
+      leftLabel: 'HEAD',
+      rightLabel: 'Working Tree'
     })
   }
 
   private async openBaselineDiff(tab: EditorTab): Promise<void> {
+    if (tab.doc.kind === 'binary') return
     const base = (await api.fs.getBaseline(tab.doc.path)) ?? tab.prevDiskText
     if (base == null) {
       showToast(`No baseline snapshot recorded for ${this.titleOf(tab)}`, 'info')
       return
     }
-    const current = tab.instance?.getText() ?? tab.doc.text ?? ''
+    const current =
+      tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     await this.openDiff({
       tabName: `baseline:${tab.doc.path}`,
       filePath: tab.doc.path,
       originalText: base,
       proposedText: current,
       source: 'session',
-      editable: true
+      editable: true,
+      leftLabel: 'Session Baseline',
+      rightLabel: 'Working Tree'
     })
   }
 
@@ -1434,13 +1659,13 @@ export class EditorArea {
   }
 
   private isTabDirty(tab: EditorTab): boolean {
-    if (tab.doc.unreadable) return false
+    if (tab.doc.unreadable || tab.doc.kind === 'binary') return false
     if (tab.dirty) return true
     if (tab.doc.diff) {
       const current = tab.instance ? tab.instance.getText() : tab.doc.text
       return current != null && current !== tab.doc.diff.proposedText
     }
-    const current = tab.instance ? tab.instance.getText() : tab.doc.text
+    const current = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : tab.doc.text
     return current !== tab.doc.savedText
   }
 
@@ -1837,6 +2062,7 @@ export class EditorArea {
 
   private async showTabContextMenu(tab: EditorTab): Promise<void> {
     const isRealFile = !tab.doc.untitled && !tab.doc.diff
+    const isBinary = tab.doc.kind === 'binary'
     const modes = !tab.doc.diff && !tab.doc.unreadable ? this.registry.compatibleModes(tab.doc.path, tab.doc) : []
     const revealLabel =
       api.platform === 'darwin'
@@ -1844,6 +2070,19 @@ export class EditorArea {
         : api.platform === 'win32'
           ? 'Reveal in File Explorer'
           : 'Show in File Manager'
+
+    const modeIcon = (modeId: string): string => {
+      if (modeId === 'markdown') return 'fileMd'
+      if (modeId === 'image-preview') return 'fileImg'
+      if (modeId === 'audio-preview') return 'fileAudio'
+      if (modeId === 'video-preview') return 'fileVideo'
+      if (modeId === 'csv-preview') return 'fileTable'
+      if (modeId === 'sqlite-preview') return 'fileDb'
+      if (modeId === 'archive-preview') return 'fileArchive'
+      if (modeId === 'pdf-preview') return 'filePdf'
+      if (modeId === 'hex-preview') return 'fileBinary'
+      return 'code'
+    }
 
     const items: MenuItem[] = [
       { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close' },
@@ -1857,15 +2096,19 @@ export class EditorArea {
               .map((m) => ({
                 id: `mode:${m.id}`,
                 label: `Reopen With ${m.label}`,
-                icon: m.id === 'markdown' ? 'fileMd' : 'code'
+                icon: modeIcon(m.id)
               }))
           ]
         : []),
       ...(isRealFile
         ? [
             { separator: true },
-            { id: 'ide', label: 'Open in External IDE', icon: 'external' },
-            { id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' },
+            ...(isBinary
+              ? [{ id: 'open-external', label: 'Open Externally', icon: 'external' }]
+              : [
+                  { id: 'ide', label: 'Open in External IDE', icon: 'external' },
+                  { id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' }
+                ]),
             { id: 'copy', label: 'Copy Path', accel: 'CmdOrCtrl+Shift+C', icon: 'copy' },
             { id: 'reveal', label: revealLabel, icon: 'folderOpen' }
           ]
@@ -1891,6 +2134,8 @@ export class EditorArea {
       }
     } else if (id.startsWith('mode:')) {
       await this.switchTabMode(tab, id.slice(5))
+    } else if (id === 'open-external') {
+      api.fs.openExternal(tab.doc.path)
     } else if (id === 'ide') {
       const sel = tab === this.active ? tab.instance?.getSelectionRange() : null
       this.onOpenInIde.emit({
