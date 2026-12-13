@@ -1,20 +1,31 @@
-import type { GitState, IntegrationStatus } from '../../shared/api'
+import type { GitOperationState, GitState, IntegrationStatus } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
 import { api, h } from './bridge'
+import { openBranchSwitcherPopover } from './git-panel'
 import { svgIcon } from './icons'
+import { showToast } from './toast'
 
 export interface StatusBarActions {
   onOpenAdminMenu?: (anchorEl: HTMLElement) => void
   onOpenChanges: () => void
+  onGitMutated?: () => void
   onOpenBridgeMenu?: (anchorEl: HTMLElement) => void
   onOpenPacksMenu?: (anchorEl: HTMLElement) => void
   onOpenSettings: (page?: string) => void
 }
 
+const OP_BADGE_LABELS: Record<GitOperationState, string> = {
+  merging: 'MERGING',
+  rebasing: 'REBASING',
+  'cherry-picking': 'CHERRY-PICKING',
+  reverting: 'REVERTING',
+  bisecting: 'BISECTING'
+}
+
 /**
- * Clean 28px bottom status bar displaying restrained Administrator status (only
- * when elevated), Git branch & change count, agent bridge state, active editor
- * slot, and installed packs summary.
+ * Clean bottom status bar displaying restrained Administrator status (only when
+ * elevated), VS Code-style Source Control pair (Branch Switcher pill + Sync pill
+ * + changes badge), agent bridge state, active editor slot, and packs summary.
  */
 export class StatusBar {
   /** Populated directly by the active Editor Mode (cursor, EOL, word count, etc.). */
@@ -22,8 +33,13 @@ export class StatusBar {
 
   private adminBtn: HTMLButtonElement
   private branchBtn: HTMLButtonElement
+  private syncBtn: HTMLButtonElement
+  private changesBtn: HTMLButtonElement
   private bridgeBtn: HTMLButtonElement
   private packsBtn: HTMLButtonElement
+
+  private lastGit: GitState | null = null
+  private syncing = false
 
   constructor(
     el: HTMLElement,
@@ -43,7 +59,17 @@ export class StatusBar {
     this.branchBtn = h('button', 'sb-item sb-branch')
     this.branchBtn.type = 'button'
     this.branchBtn.hidden = true
-    this.branchBtn.addEventListener('click', () => this.actions.onOpenChanges())
+    this.branchBtn.addEventListener('click', () => this.onBranchClick())
+
+    this.syncBtn = h('button', 'sb-item sb-sync-btn')
+    this.syncBtn.type = 'button'
+    this.syncBtn.hidden = true
+    this.syncBtn.addEventListener('click', () => void this.runSync())
+
+    this.changesBtn = h('button', 'sb-item sb-changes-btn')
+    this.changesBtn.type = 'button'
+    this.changesBtn.hidden = true
+    this.changesBtn.addEventListener('click', () => this.actions.onOpenChanges())
 
     this.bridgeBtn = h('button', 'sb-item sb-bridge')
     this.bridgeBtn.type = 'button'
@@ -54,7 +80,7 @@ export class StatusBar {
       else this.actions.onOpenSettings('integrations')
     })
 
-    left.append(this.adminBtn, this.branchBtn, this.bridgeBtn)
+    left.append(this.adminBtn, this.branchBtn, this.syncBtn, this.changesBtn, this.bridgeBtn)
 
     this.editorSlot = h('div', 'sb-editor-slot')
     this.editorSlot.id = 'sb-editor-slot'
@@ -70,6 +96,110 @@ export class StatusBar {
     el.replaceChildren(left, right)
 
     this.setPacks([])
+  }
+
+  private onBranchClick(): void {
+    const git = this.lastGit
+    if (git?.root && !git.error) {
+      openBranchSwitcherPopover({
+        anchorEl: this.branchBtn,
+        gitRoot: git.root,
+        currentBranch: git.branch,
+        preferAbove: true,
+        align: 'left',
+        onGitMutated: () => {
+          this.actions.onGitMutated?.()
+        },
+        onOpenSourceControl: () => this.actions.onOpenChanges()
+      })
+      return
+    }
+    this.actions.onOpenChanges()
+  }
+
+  private async runSync(): Promise<void> {
+    const git = this.lastGit
+    if (!git?.root || git.error || this.syncing) return
+
+    this.syncing = true
+    this.renderSyncButton()
+
+    try {
+      const ahead = git.ahead ?? 0
+      const behind = git.behind ?? 0
+      if (behind > 0 && ahead > 0) {
+        await api.git.pull(git.root, false)
+        const out = await api.git.push(git.root, !git.upstream)
+        showToast('Synced with remote (pulled & pushed)', 'success', {
+          detail: out.trim() || undefined,
+          durationMs: 2400
+        })
+      } else if (behind > 0) {
+        const out = await api.git.pull(git.root, false)
+        showToast(`Pulled ${behind} commit${behind === 1 ? '' : 's'}`, 'success', {
+          detail: out.trim() || undefined,
+          durationMs: 2400
+        })
+      } else if (ahead > 0) {
+        const out = await api.git.push(git.root, !git.upstream)
+        showToast(`Pushed ${ahead} commit${ahead === 1 ? '' : 's'}`, 'success', {
+          detail: out.trim() || undefined,
+          durationMs: 2400
+        })
+      } else {
+        const out = await api.git.fetch(git.root)
+        showToast('Fetched remote updates', 'success', {
+          detail: out.trim() || undefined,
+          durationMs: 2000
+        })
+      }
+      this.actions.onGitMutated?.()
+      window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
+    } catch (err) {
+      showToast('Git sync failed', 'error', { detail: String(err) })
+    } finally {
+      this.syncing = false
+      this.renderSyncButton()
+    }
+  }
+
+  private renderSyncButton(): void {
+    const git = this.lastGit
+    const inRepo = !!git?.root && !git?.error
+    if (!inRepo) {
+      this.syncBtn.hidden = true
+      return
+    }
+
+    this.syncBtn.hidden = false
+    const ahead = git.ahead ?? 0
+    const behind = git.behind ?? 0
+    const hasDelta = ahead > 0 || behind > 0
+
+    this.syncBtn.classList.toggle('is-spinning', this.syncing)
+    this.syncBtn.classList.toggle('has-delta', hasDelta)
+    this.syncBtn.disabled = this.syncing
+
+    const parts: string[] = []
+    if (behind > 0) parts.push(`↓${behind}`)
+    if (ahead > 0) parts.push(`↑${ahead}`)
+
+    this.syncBtn.replaceChildren(svgIcon('rotateCw', 'sb-ic'))
+    if (parts.length) {
+      this.syncBtn.append(h('span', 'sb-sync', parts.join(' ')))
+    }
+
+    const actionHint = this.syncing
+      ? 'Syncing with remote…'
+      : behind > 0 && ahead > 0
+        ? `Sync Changes (${behind}↓ ${ahead}↑ — Pull & Push)`
+        : behind > 0
+          ? `Pull ${behind} incoming commit${behind === 1 ? '' : 's'}`
+          : ahead > 0
+            ? `Push ${ahead} outgoing commit${ahead === 1 ? '' : 's'}`
+            : 'Fetch from remote'
+    this.syncBtn.title = actionHint
+    this.syncBtn.setAttribute('aria-label', actionHint)
   }
 
   setElevated(activePaneElevated: boolean, processElevated = false, activeIsWsl = false): void {
@@ -99,38 +229,65 @@ export class StatusBar {
   }
 
   setGit(git: GitState | null, changeCount = 0): void {
-    const hasBranch = !!git?.branch
-    const isDetachedGit = !hasBranch && !!git?.root
-    if (!hasBranch && !isDetachedGit && changeCount <= 0) {
+    this.lastGit = git
+
+    const inRepo = !!git?.root && !git?.error
+    if (!inRepo && changeCount <= 0) {
       this.branchBtn.hidden = true
+      this.syncBtn.hidden = true
+      this.changesBtn.hidden = true
       return
     }
 
-    this.branchBtn.hidden = false
-    if (hasBranch || isDetachedGit) {
-      const label = hasBranch ? git!.branch! : 'Detached HEAD'
-      this.branchBtn.replaceChildren(svgIcon('gitBranch', 'sb-ic'), h('span', 'sb-label sb-branch-name', label))
-      const syncParts: string[] = []
-      if (git?.ahead) syncParts.push(`↑${git.ahead}`)
-      if (git?.behind) syncParts.push(`↓${git.behind}`)
-      if (syncParts.length) {
-        this.branchBtn.append(h('span', 'sb-sync', syncParts.join(' ')))
+    if (inRepo) {
+      this.branchBtn.hidden = false
+      const branchLabel = git.branch
+        ? git.branch
+        : git.unborn
+          ? 'Unborn HEAD'
+          : git.headOid
+            ? `Detached @${git.headOid.slice(0, 7)}`
+            : 'Detached HEAD'
+
+      this.branchBtn.replaceChildren(
+        svgIcon('gitBranch', 'sb-ic'),
+        h('span', 'sb-label sb-branch-name', branchLabel)
+      )
+
+      if (git.operation) {
+        this.branchBtn.append(h('span', 'sb-op-badge', OP_BADGE_LABELS[git.operation]))
       }
+
+      const opHint = git.operation ? ` [${OP_BADGE_LABELS[git.operation]}]` : ''
+      const tip = `Checkout branch — ${branchLabel}${opHint}`
+      this.branchBtn.title = tip
+      this.branchBtn.setAttribute('aria-label', tip)
+
+      this.renderSyncButton()
+
       if (changeCount > 0) {
-        this.branchBtn.append(h('span', 'sb-count', changeCount > 99 ? '99+' : String(changeCount)))
+        this.changesBtn.hidden = false
+        this.changesBtn.replaceChildren(
+          svgIcon('diff', 'sb-ic'),
+          h('span', 'sb-count', changeCount > 99 ? '99+' : String(changeCount))
+        )
+        const changeTip = `${changeCount} changed file${changeCount === 1 ? '' : 's'} — Open Source Control`
+        this.changesBtn.title = changeTip
+        this.changesBtn.setAttribute('aria-label', changeTip)
+      } else {
+        this.changesBtn.hidden = true
       }
-      const syncDetail = syncParts.length ? ` (${syncParts.join(' ')})` : ''
-      const changeDetail = changeCount > 0 ? ` · ${changeCount} changed` : ''
-      this.branchBtn.title = hasBranch
-        ? `Git branch ${label}${syncDetail}${changeDetail}`
-        : `Git detached HEAD${changeDetail}`
       return
     }
 
-    // Non-git folder with active session changes.
+    // Non-git folder with active Agent session changes.
+    this.syncBtn.hidden = true
+    this.changesBtn.hidden = true
+    this.branchBtn.hidden = false
     const label = changeCount === 1 ? '1 change' : `${changeCount} changes`
     this.branchBtn.replaceChildren(svgIcon('diff', 'sb-ic'), h('span', 'sb-label', label))
-    this.branchBtn.title = `${label} in this session`
+    this.branchBtn.title = `${label} in this session — Open Source Control`
+    this.branchBtn.setAttribute('aria-label', `${label} in this session`)
   }
 
   setIntegrationStatus(status: IntegrationStatus | null): void {

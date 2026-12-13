@@ -1,4 +1,4 @@
-import type { DetectedIde, DirEntry, GitCode, GitState } from '../../shared/api'
+import type { DetectedIde, DirEntry, GitCode, GitFileEntry, GitState } from '../../shared/api'
 import { basename, dirname, join, normalize, relative } from '../../shared/paths'
 import { api, Emitter, h } from './bridge'
 import { popupMenu, type RichMenuItem } from './context-menu'
@@ -15,7 +15,10 @@ export interface FileTreeOptions {
   getDefaultIde?: () => string
   getCustomIdeCommand?: () => string
   getConfirmDelete?: () => boolean
+  getConfirmDiscard?: () => boolean
   getDetectedIdes?: () => Promise<DetectedIde[]>
+  onGitMutated?: () => void
+  onOpenGitDiff?: (path: string) => void
 }
 
 const OVERSCAN = 8
@@ -39,7 +42,9 @@ export class FileTree {
   private rows: Row[] = []
   private selected: string | null = null
   private cwd: string | null = null
+  private gitRoot: string | null = null
   private gitFiles = new Map<string, GitCode>()
+  private gitEntries = new Map<string, GitFileEntry>()
   private dirtyDirs = new Map<string, GitCode>()
   private ignored = new Set<string>()
   private showHidden = false
@@ -65,6 +70,10 @@ export class FileTree {
   readonly terminalHere = new Emitter<string>()
   /** A coding agent to start in a new terminal in this folder. */
   readonly agentHere = new Emitter<{ dir: string; command: string }>()
+  /** Emitted after a file-tree Git action mutates repository state. */
+  readonly gitMutated = new Emitter<void>()
+  /** Emitted when the user requests comparing a file with Git HEAD. */
+  readonly openGitDiff = new Emitter<string>()
 
   constructor(
     private el: HTMLElement,
@@ -119,7 +128,9 @@ export class FileTree {
     this.dirPaths.clear()
     this.expanded = new Set([pathKey(this.root)])
     this.selected = null
+    this.gitRoot = null
     this.gitFiles.clear()
+    this.gitEntries.clear()
     this.dirtyDirs.clear()
     this.ignored.clear()
     this.el.scrollTop = 0
@@ -477,7 +488,7 @@ export class FileTree {
     if (isSelected) cls.push('selected')
     if (isCwd) cls.push('cwd')
     if (code) cls.push(`git-${code}`)
-    if (roll) cls.push(roll === 'U' || roll === 'A' ? 'has-U' : 'has-M')
+    if (roll) cls.push(roll === 'C' ? 'has-C' : roll === 'U' || roll === 'A' ? 'has-U' : 'has-M')
     if (this.isIgnored(entry.path)) cls.push('ignored')
     if (isRenaming) cls.push('renaming')
     el.className = cls.join(' ')
@@ -623,13 +634,21 @@ export class FileTree {
   }
 
   setGit(state: GitState | null): void {
+    this.gitRoot = state?.root ? normalize(state.root) : null
     this.gitFiles.clear()
+    this.gitEntries.clear()
     this.ignored.clear()
     this.dirtyDirs.clear()
 
     if (!state) {
       this.paint()
       return
+    }
+
+    if (Array.isArray(state.entries)) {
+      for (const e of state.entries) {
+        this.gitEntries.set(pathKey(e.path), e)
+      }
     }
 
     for (const ig of state.ignored) {
@@ -833,11 +852,35 @@ export class FileTree {
       })
     }
 
+    const gitItems: RichMenuItem[] = []
+    if (entry && !entry.dir && this.gitRoot) {
+      const ek = pathKey(entry.path)
+      const code = this.gitFiles.get(ek)
+      const gitEntry = this.gitEntries.get(ek)
+      const isUntracked = gitEntry?.untracked ?? code === 'U'
+      const isStaged = gitEntry?.staged ?? code === 'A'
+      const isUnstaged = gitEntry ? gitEntry.unstaged || gitEntry.untracked || gitEntry.conflicted : !!code && code !== 'A'
+
+      if (code && !isUntracked) {
+        gitItems.push({ id: 'git:diff', label: 'Compare with Git HEAD', icon: 'diff' })
+      }
+      if (isUnstaged) {
+        gitItems.push({ id: 'git:stage', label: 'Stage File', icon: 'plus' })
+      }
+      if (isStaged) {
+        gitItems.push({ id: 'git:unstage', label: 'Unstage File', icon: 'rotateCcw' })
+      }
+      if (code || gitEntry) {
+        gitItems.push({ id: 'git:discard', label: 'Discard Changes', icon: 'undo', danger: true })
+      }
+    }
+
     const items: RichMenuItem[] = [
       ...(entry && !entry.dir ? [{ id: 'open', label: 'Open', icon: 'file' }] : []),
       ...(entry?.dir ? [{ id: 'enter', label: 'Go Into Folder', icon: 'folderOpen' }] : []),
       ...ideItems,
-      ...(entry || ideItems.length ? [{ separator: true }] : []),
+      ...(gitItems.length ? [{ separator: true }, ...gitItems] : []),
+      ...(entry || ideItems.length || gitItems.length ? [{ separator: true }] : []),
       ...(!entry && !samePath(dirname(this.root), this.root)
         ? [{ id: 'up', label: 'Go to Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
@@ -878,6 +921,37 @@ export class FileTree {
         break
       case 'enter':
         this.enter.emit(target.path)
+        break
+      case 'git:diff':
+        if (entry) {
+          this.opts.onOpenGitDiff?.(entry.path)
+          this.openGitDiff.emit(entry.path)
+        }
+        break
+      case 'git:stage':
+        if (entry) {
+          try {
+            await api.git.stageFile(entry.path)
+            showToast(`Staged ${entry.name}`, 'success', { durationMs: 1800 })
+            this.notifyGitMutated()
+          } catch (err) {
+            showToast(`Could not stage ${entry.name}`, 'error', { detail: String(err) })
+          }
+        }
+        break
+      case 'git:unstage':
+        if (entry) {
+          try {
+            await api.git.unstageFile(entry.path)
+            showToast(`Unstaged ${entry.name}`, 'info', { durationMs: 1800 })
+            this.notifyGitMutated()
+          } catch (err) {
+            showToast(`Could not unstage ${entry.name}`, 'error', { detail: String(err) })
+          }
+        }
+        break
+      case 'git:discard':
+        if (entry) void this.discardGitFile(entry)
         break
       case 'up':
         this.enter.emit(dirname(this.root))
@@ -920,6 +994,40 @@ export class FileTree {
       case 'trash':
         if (entry) void this.trash(entry)
         break
+    }
+  }
+
+  private notifyGitMutated(): void {
+    this.opts.onGitMutated?.()
+    this.gitMutated.emit()
+    window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
+  }
+
+  private async discardGitFile(entry: DirEntry): Promise<void> {
+    const ek = pathKey(entry.path)
+    const code = this.gitFiles.get(ek)
+    const gitEntry = this.gitEntries.get(ek)
+    const isUntracked = gitEntry?.untracked ?? code === 'U'
+
+    if (this.opts.getConfirmDiscard?.() !== false) {
+      const choice = await api.confirm(
+        isUntracked ? `Discard untracked file "${entry.name}"?` : `Discard changes in "${entry.name}"?`,
+        isUntracked
+          ? 'This untracked file will be moved to the system trash.'
+          : 'Unstaged changes in this file will be discarded and restored from Git.',
+        ['Discard', 'Cancel']
+      )
+      if (choice !== 0) return
+    }
+
+    try {
+      if (isUntracked) await api.fs.trash(entry.path)
+      else await api.git.revertFile(entry.path)
+      await this.changed([entry.path])
+      showToast(`Discarded ${entry.name}`, 'info', { durationMs: 2000 })
+      this.notifyGitMutated()
+    } catch (err) {
+      showToast(`Could not discard ${entry.name}`, 'error', { detail: String(err) })
     }
   }
 

@@ -1,0 +1,1726 @@
+/* IDE-grade Source Control panel, Status Bar Branch Switcher & Sync Pill,
+   File Tree conflict rollup dot, and Diff Mode hunk/context controls.
+   Uses Byndery's light/dark theme tokens exclusively for crisp WCAG AA+ contrast. */
+
+/* ==========================================================================
+   Sidebar Tab Width Ergonomics ("Source Control" stays crisp at narrow widths)
+   ========================================================================== */
+
+.sidebar-head {
+  gap: 4px;
+  padding: 0 5px;
+}
+
+.sidebar-tabs {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sb-tab {
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  gap: 4px;
+}
+
+.sb-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sidebar-actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.sidebar-actions .icon-btn .ic {
+  width: 14px;
+  height: 14px;
+}
+
+/* File Tree: conflicted parent folder rollup dot (danger red) */
+.row.has-C .dot {
+  background: var(--danger);
+}
+
+/* ==========================================================================
+   Spin Animation (shared across Source Control & Status Bar Sync)
+   ========================================================================== */
+
+@keyframes gp-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning svg,
+svg.is-spinning {
+  animation: gp-spin 0.85s linear infinite;
+}
+
+/* ==========================================================================
+   Source Control Panel Root
+   ========================================================================== */
+
+.gp-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+/* ── Repository Header Bar ──────────────────────────────────────────────── */
+
+.gp-repo-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-chrome) 80%, transparent);
+}
+
+.gp-repo-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gp-branch-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 25px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.gp-branch-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-hover);
+}
+
+.gp-branch-pill .ic {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-text);
+  flex: 0 0 auto;
+}
+
+.gp-branch-pill-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.gp-branch-pill-chev {
+  width: 12px;
+  height: 12px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.gp-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+
+.gp-head-actions .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.gp-head-actions .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.gp-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gp-sync-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 23px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.gp-sync-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.gp-sync-btn:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.gp-sync-btn.has-delta {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-raised));
+  color: var(--accent-text);
+}
+
+.gp-sync-btn .ic {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.gp-sync-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Operation Banner (Merge / Rebase / Cherry-Pick / Revert / Bisect) ──── */
+
+.gp-op-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-chrome));
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 34%, var(--line));
+}
+
+.gp-op-banner.has-conflicts {
+  background: color-mix(in srgb, var(--danger) 11%, var(--bg-chrome));
+  border-bottom-color: color-mix(in srgb, var(--danger) 32%, var(--line));
+}
+
+.gp-op-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gp-op-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+  flex: 0 0 auto;
+}
+
+.gp-op-banner.has-conflicts .gp-op-badge {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger);
+}
+
+.gp-op-desc {
+  font-size: 11.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gp-op-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.gp-mini-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.gp-mini-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--text-3);
+}
+
+.gp-mini-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #0c1412);
+}
+
+.gp-mini-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.gp-mini-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-raised));
+}
+
+.gp-mini-btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* ── Error Banner ───────────────────────────────────────────────────────── */
+
+.gp-error-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-chrome));
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+}
+
+.gp-error-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.gp-error-head .ic {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.gp-error-text {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  word-break: break-word;
+  user-select: text;
+  margin: 0;
+}
+
+/* ── Non-Git Empty State Card ───────────────────────────────────────────── */
+
+.gp-empty-repo {
+  flex: 0 0 auto;
+  margin: 10px 8px 6px;
+  padding: 16px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.gp-empty-repo-ic {
+  width: 24px;
+  height: 24px;
+  color: var(--text-3);
+}
+
+.gp-empty-repo-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gp-empty-repo-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.gp-primary-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg, #0c1412);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: filter var(--quick) var(--ease);
+}
+
+.gp-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.gp-primary-btn:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.gp-primary-btn .ic {
+  width: 13px;
+  height: 13px;
+}
+
+/* ── Commit Composer ────────────────────────────────────────────────────── */
+
+.gp-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gp-msg-box {
+  position: relative;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  transition: border-color var(--quick) var(--ease), box-shadow var(--quick) var(--ease);
+}
+
+.gp-msg-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.gp-msg-input {
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  max-height: 150px;
+  padding: 6px 8px 20px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 12.5px / 1.45 var(--font-ui);
+  resize: vertical;
+  outline: none;
+  user-select: text;
+}
+
+.gp-msg-input::placeholder {
+  color: var(--text-3);
+}
+
+.gp-msg-counter {
+  position: absolute;
+  right: 7px;
+  bottom: 4px;
+  font: 600 10.5px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.gp-msg-counter.is-warn {
+  color: var(--warn);
+}
+
+.gp-msg-counter.is-over {
+  color: var(--danger);
+}
+
+.gp-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gp-amend-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.gp-amend-toggle input[type='checkbox'] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gp-amend-toggle:hover {
+  color: var(--text);
+}
+
+.gp-commit-split {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  max-width: 156px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+}
+
+.gp-commit-main {
+  flex: 1 1 auto;
+  height: 26px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  color: var(--accent-fg, #0c1412);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-commit-main:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.gp-commit-main .ic {
+  width: 13px;
+  height: 13px;
+}
+
+.gp-commit-chev {
+  width: 24px;
+  height: 26px;
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.08);
+  border-left: 1px solid rgba(255, 255, 255, 0.22);
+  color: var(--accent-fg, #0c1412);
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-commit-chev:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.gp-commit-chev svg {
+  width: 12px;
+  height: 12px;
+}
+
+.gp-commit-split.is-busy {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.gp-commit-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 11%, var(--bg-raised));
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.gp-commit-error-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+  user-select: text;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gp-commit-error-link {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  padding: 1px 0;
+  text-decoration: underline;
+}
+
+.gp-commit-error-dismiss {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--danger);
+  opacity: 0.8;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.gp-commit-error-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.gp-commit-error-dismiss svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* ── Filter & View Mode Bar ─────────────────────────────────────────────── */
+
+.gp-filter-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gp-filter-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.gp-filter-ic {
+  position: absolute;
+  left: 7px;
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.gp-filter-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 22px 0 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: 12px var(--font-ui);
+  outline: none;
+  user-select: text;
+  transition: border-color var(--quick) var(--ease);
+}
+
+.gp-filter-input:focus {
+  border-color: var(--accent);
+}
+
+.gp-filter-input::placeholder {
+  color: var(--text-3);
+}
+
+.gp-filter-clear {
+  position: absolute;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.gp-filter-clear:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.gp-filter-clear svg {
+  width: 11px;
+  height: 11px;
+}
+
+.gp-view-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.gp-view-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ── Scrollable Accordion Container ─────────────────────────────────────── */
+
+.gp-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 16px;
+}
+
+.gp-section {
+  border-bottom: 1px solid var(--line);
+}
+
+.gp-section:last-child {
+  border-bottom: 0;
+}
+
+.gp-section-head {
+  height: 28px;
+  padding: 0 6px 0 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-section-head:hover {
+  background: var(--bg-hover);
+}
+
+.gp-section.is-conflict .gp-section-head {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.gp-section.is-conflict .gp-section-title {
+  color: var(--danger);
+}
+
+.gp-section-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+}
+
+.gp-section-chev {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+  transition: transform var(--quick) var(--ease);
+}
+
+.gp-section.is-open .gp-section-chev {
+  transform: rotate(90deg);
+}
+
+.gp-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gp-section-count {
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  flex: 0 0 auto;
+}
+
+.gp-section.is-conflict .gp-section-count {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+.gp-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.gp-section-head:hover .gp-section-actions,
+.gp-section-head:focus-within .gp-section-actions,
+.gp-section-actions.always-visible {
+  opacity: 1;
+}
+
+.gp-act-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.gp-act-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.gp-act-btn:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.gp-act-btn.danger:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.gp-act-btn.ok:hover {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.gp-act-pill {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.gp-act-pill:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.gp-section-body {
+  padding: 2px 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gp-section:not(.is-open) .gp-section-body {
+  display: none;
+}
+
+.gp-section-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-3);
+  text-align: left;
+}
+
+/* ── File & Tree Rows ───────────────────────────────────────────────────── */
+
+.gp-file-row {
+  height: 26px;
+  padding: 0 4px 0 6px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-file-row:hover {
+  background: var(--bg-hover);
+}
+
+.gp-file-row.is-active {
+  background: var(--accent-soft);
+}
+
+.gp-file-main {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gp-file-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.gp-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+
+.gp-file-row.status-D .gp-file-name {
+  text-decoration: line-through;
+  color: var(--text-2);
+}
+
+.gp-file-dir {
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 2 auto;
+  min-width: 0;
+}
+
+.gp-file-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 600 10.5px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.gp-stat-add {
+  color: var(--ok);
+}
+
+.gp-stat-del {
+  color: var(--danger);
+}
+
+.gp-status-code {
+  width: 15px;
+  text-align: center;
+  font: 700 11px var(--font-mono);
+  flex: 0 0 15px;
+  user-select: none;
+}
+
+.gp-status-M,
+.gp-status-R {
+  color: var(--warn);
+}
+
+.gp-status-A,
+.gp-status-U {
+  color: var(--ok);
+}
+
+.gp-status-D,
+.gp-status-C {
+  color: var(--danger);
+}
+
+.gp-row-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+
+.gp-file-row:hover .gp-row-actions,
+.gp-file-row:focus-within .gp-row-actions {
+  display: inline-flex;
+}
+
+.gp-file-row:hover .gp-file-stats,
+.gp-file-row:focus-within .gp-file-stats {
+  display: none;
+}
+
+/* Tree view folder header inside file sections */
+.gp-tree-dir {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 12px;
+  user-select: none;
+}
+
+.gp-tree-dir:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.gp-tree-dir .gp-tree-chev {
+  width: 11px;
+  height: 11px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+  transition: transform var(--quick) var(--ease);
+}
+
+.gp-tree-dir.is-open .gp-tree-chev {
+  transform: rotate(90deg);
+}
+
+.gp-tree-dir .gp-tree-folder-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.gp-tree-dir-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Commits History & SVG Multi-Lane Graph ─────────────────────────────── */
+
+.gp-history-filter {
+  padding: 2px 4px 6px;
+}
+
+.gp-commit-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.gp-commit-row {
+  display: flex;
+  align-items: stretch;
+  min-height: 40px;
+  padding-right: 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-commit-row:hover {
+  background: var(--bg-hover);
+}
+
+.gp-commit-row.is-expanded {
+  background: var(--bg-active);
+}
+
+.gp-graph-cell {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  overflow: visible;
+}
+
+.gp-graph-svg {
+  display: block;
+  overflow: visible;
+}
+
+.gp-commit-content {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 0 5px 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.gp-commit-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.gp-commit-refs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.gp-ref-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 3px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gp-ref-head {
+  background: var(--accent);
+  color: var(--accent-fg, #0c1412);
+}
+
+.gp-ref-local {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.gp-ref-remote {
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 26%, transparent);
+}
+
+.gp-ref-tag {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+}
+
+.gp-commit-subject {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gp-commit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  min-width: 0;
+}
+
+.gp-commit-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+
+.gp-commit-time {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.gp-commit-sha {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+/* Expanded Commit Details Drawer */
+.gp-commit-detail {
+  margin: 2px 4px 6px 10px;
+  padding: 7px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gp-commit-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gp-commit-detail-sha {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-text);
+  user-select: text;
+}
+
+.gp-commit-detail-body {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.gp-commit-detail-files {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+}
+
+.gp-load-more {
+  margin: 4px 6px 2px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.gp-load-more:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.gp-load-more:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* ── Inline Creation Input (New Branch / New Stash) ─────────────────────── */
+
+.gp-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  margin: 2px 2px 5px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: var(--bg-raised);
+}
+
+.gp-inline-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text);
+  font: 12px var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.gp-inline-input:focus {
+  border-color: var(--accent);
+}
+
+.gp-inline-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gp-inline-form-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* ── Branches & Stashes Rows ────────────────────────────────────────────── */
+
+.gp-subhead {
+  padding: 5px 8px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.gp-branch-row,
+.gp-stash-row {
+  min-height: 26px;
+  padding: 3px 4px 3px 7px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.gp-branch-row:hover,
+.gp-stash-row:hover {
+  background: var(--bg-hover);
+}
+
+.gp-branch-row.is-current {
+  background: var(--accent-soft);
+}
+
+.gp-branch-ic {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.gp-branch-row.is-current .gp-branch-ic {
+  color: var(--accent-text);
+}
+
+.gp-branch-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gp-branch-row.is-current .gp-branch-name {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.gp-branch-delta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  flex: 0 0 auto;
+}
+
+.gp-branch-row:hover .gp-row-actions,
+.gp-branch-row:focus-within .gp-row-actions,
+.gp-stash-row:hover .gp-row-actions,
+.gp-stash-row:focus-within .gp-row-actions {
+  display: inline-flex;
+}
+
+.gp-stash-text {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gp-stash-msg {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gp-stash-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.gp-stash-ref {
+  font-family: var(--font-mono);
+}
+
+/* ==========================================================================
+   Status Bar: Source Control Pair (Branch Pill + Sync Pill + Quick Switcher)
+   ========================================================================== */
+
+.sb-branch {
+  max-width: 240px;
+}
+
+.sb-op-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+  flex: 0 0 auto;
+}
+
+.sb-sync-btn {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.sb-sync-btn.has-delta {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sb-sync-btn.has-delta .sb-ic {
+  color: var(--accent-text);
+}
+
+.sb-changes-btn {
+  padding: 0 5px;
+  gap: 4px;
+}
+
+/* Quick Branch Switcher Popover (anchored above Status Bar or Branch Pill) */
+.sb-branch-popover {
+  position: fixed;
+  z-index: 140;
+  width: 296px;
+  max-width: calc(100vw - 16px);
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  color: var(--text);
+  animation: sb-pop-in 95ms var(--ease);
+}
+
+@keyframes sb-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.sb-pop-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sb-pop-search-wrap .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.sb-pop-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 12.5px var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.sb-pop-search::placeholder {
+  color: var(--text-3);
+}
+
+.sb-pop-list {
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sb-pop-group {
+  padding: 5px 8px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.sb-pop-item {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.sb-pop-item:hover,
+.sb-pop-item.is-active {
+  background: var(--bg-hover);
+}
+
+.sb-pop-item.is-current {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sb-pop-item .ic {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.sb-pop-item.is-current .ic {
+  color: var(--accent-text);
+}
+
+.sb-pop-item-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sb-pop-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-pop-item-sub {
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-pop-item-delta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  flex: 0 0 auto;
+}
+
+.sb-pop-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.sb-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-chrome);
+}
+
+.sb-pop-foot-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.sb-pop-foot-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sb-pop-foot-btn .ic {
+  width: 13px;
+  height: 13px;
+}
+
+/* ==========================================================================
+   Diff Mode Enhancements (Comparison Labels, Context Toggle, Hunk Staging)
+   ========================================================================== */
+
+.diff-compare-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff-compare-arrow {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.diff-tool-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--quick) var(--ease), color var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.diff-tool-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--text-3);
+}
+
+.diff-tool-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--accent-text);
+}
+
+.diff-tool-btn.diff-hunk-stage {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-raised));
+}
+
+.diff-tool-btn.diff-hunk-stage:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #0c1412);
+}
+
+.diff-tool-btn.diff-hunk-unstage {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-raised));
+}
+
+.diff-tool-btn.diff-hunk-unstage:hover:not(:disabled) {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: var(--warn-fg, #1a1204);
+}
+
+.diff-tool-btn:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
