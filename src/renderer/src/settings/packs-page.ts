@@ -1,3 +1,4 @@
+import type { LspServerStatus } from '../../../shared/api'
 import {
   type MirrorProbeResult,
   type PackInstalledItem,
@@ -7,7 +8,7 @@ import {
   type PackProgressEvent,
   type PackStatus
 } from '../../../shared/packs'
-import { SHELL_PLUGINS, type Profile, type PromptStyle, type SettingsState } from '../../../shared/settings'
+import type { Profile, SettingsState } from '../../../shared/settings'
 import { api, h } from '../bridge'
 import { svgIcon, type IconName } from '../icons'
 import { showToast } from '../toast'
@@ -18,6 +19,7 @@ export interface PacksPageCallbacks {
   getState: () => SettingsState
   setSetting: (path: string[], value: unknown, debounceMs?: number) => void
   resetSetting?: (path: string[]) => void
+  isModified?: (path: string[]) => boolean
   onPacksChanged: () => void
   onNavigate?: (pageId: string, settingPath?: string) => void
   onOpenNewWindow?: (profileId: string) => void
@@ -45,6 +47,7 @@ interface DetailProgressHandle {
 }
 
 const KIND_ICONS: Record<PackKind, IconName> = {
+  language: 'code',
   'shell-env': 'terminal',
   prompt: 'sparkle',
   font: 'font',
@@ -53,19 +56,21 @@ const KIND_ICONS: Record<PackKind, IconName> = {
 }
 
 const CATEGORY_ORDER: [PackKind, string][] = [
+  ['language', 'Languages'],
   ['shell-env', 'Shells'],
   ['prompt', 'Prompts'],
   ['font', 'Fonts'],
   ['cli-tools', 'Command-Line Tools'],
-  ['theme-bundle', 'Themes']
+  ['theme-bundle', 'Color Schemes']
 ]
 
 const KIND_SINGULAR: Record<PackKind, string> = {
+  language: 'Language',
   'shell-env': 'Shell',
   prompt: 'Prompt',
   font: 'Font',
   'cli-tools': 'Command-Line Tools',
-  'theme-bundle': 'Theme'
+  'theme-bundle': 'Color Scheme Bundle'
 }
 
 const ALLOWED_POST_INSTALL_STEPS = new Set(['msys2_configure', 'clink_configure'])
@@ -75,11 +80,13 @@ const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
  * Clean Master-Detail Extensions Manager:
  *   Top Bar: Extensions title + Installed (N) | Browse switch + search + compact Sources drawer
  *   Left Master List: Scannable rows grouped under non-empty categories
- *   Right Detail Inspector: Overview, Includes / Installed Items, Install Location, and Extension Configuration
+ *   Right Detail Inspector: Overview, Language Server Status, Includes / Installed Items,
+ *   Install Location, and Extension Configuration
  */
 export class PacksPage {
   readonly el = h('div', 'st-ext-page')
   private packs: PackStatus[] = []
+  private lspStatuses: LspServerStatus[] = []
   private loading = false
   private loaded = false
   private view: ExtensionsView = 'browse'
@@ -91,11 +98,12 @@ export class PacksPage {
   private customPreviewSeq = 0
   private customValidationBlocked = false
   private activeJobs = new Map<string, PackProgressEvent>()
-  private cancelling = new Set<string>()
+  private canceling = new Set<string>()
   private packErrors = new Map<string, PackErrorRecord>()
   private rowHandles = new Map<string, RowHandle>()
   private detailProgress: DetailProgressHandle | null = null
   private detailConfigHooks: ((state: SettingsState) => void)[] = []
+  private drawerModHooks: (() => void)[] = []
 
   // Topbar & Sources drawer elements
   private installedTabBtn!: HTMLButtonElement
@@ -127,6 +135,11 @@ export class PacksPage {
   /** Returns the currently loaded extensions catalog. */
   getPacks(): PackStatus[] {
     return this.packs
+  }
+
+  /** Opens the Mirrors & Sources drawer (e.g. when navigating from Search). */
+  openSourcesDrawer(): void {
+    this.setSourcesOpen(true)
   }
 
   /** Closes the Sources drawer if open (used by Settings Escape handling). */
@@ -168,7 +181,7 @@ export class PacksPage {
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
       h('h2', 'st-page-title', 'Extensions'),
-      h('p', 'st-page-sub', 'Optional shells, prompts, fonts, and command-line tools.')
+      h('p', 'st-page-sub', 'Optional language support, shells, prompts, fonts, and command-line tools.')
     )
 
     const headActions = h('div', 'st-head-actions')
@@ -269,8 +282,13 @@ export class PacksPage {
     const mirrorRow = h('div', 'st-ext-src-row')
     mirrorRow.dataset.settingPath = 'packs.mirror'
     const mirrorInfo = h('div', 'st-row-text')
+    const mirrorTitleLine = h('div', 'st-row-title-line')
+    const mirrorModDot = h('span', 'st-mod-dot')
+    mirrorModDot.title = 'Modified from default'
+    mirrorModDot.hidden = true
+    mirrorTitleLine.append(h('span', 'st-row-title', 'Download Mirror'), mirrorModDot)
     mirrorInfo.append(
-      h('div', 'st-row-title', 'Download Mirror'),
+      mirrorTitleLine,
       h('div', 'st-row-hint', 'Select Global (GitHub), China mirror, or Auto.')
     )
 
@@ -301,13 +319,34 @@ export class PacksPage {
     this.probeBtn.append(svgIcon('sync', 'st-ic-xs'), h('span', '', 'Test Mirrors'))
     this.probeBtn.addEventListener('click', () => void this.runMirrorProbe())
 
-    mirrorControls.append(seg, this.probeBtn)
+    const mirrorResetBtn = h('button', 'st-reset-btn')
+    mirrorResetBtn.type = 'button'
+    mirrorResetBtn.title = 'Reset to default (Auto)'
+    mirrorResetBtn.setAttribute('aria-label', 'Reset Download Mirror')
+    mirrorResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    mirrorResetBtn.addEventListener('click', () => {
+      this.cb.resetSetting?.(['packs', 'mirror'])
+      this.cb.resetSetting?.(['packs', 'customMirrorUrl'])
+    })
+    this.drawerModHooks.push(() => {
+      const mod = this.cb.isModified?.(['packs', 'mirror']) ?? false
+      mirrorModDot.hidden = !mod
+      mirrorResetBtn.classList.toggle('visible', mod)
+      mirrorResetBtn.disabled = !mod
+    })
+
+    mirrorControls.append(seg, this.probeBtn, mirrorResetBtn)
     mirrorRow.append(mirrorInfo, mirrorControls)
 
     this.customMirrorRow = h('div', 'st-custom-mirror-row')
     this.customMirrorRow.dataset.settingPath = 'packs.customMirrorUrl'
     this.customMirrorRow.hidden = true
     const customMirrorLine = h('div', 'st-custom-mirror-line')
+    const customMirrorLabelWrap = h('div', 'st-row-title-line')
+    const customMirrorModDot = h('span', 'st-mod-dot')
+    customMirrorModDot.title = 'Modified from default'
+    customMirrorModDot.hidden = true
+    customMirrorLabelWrap.append(h('span', 'st-field-mini-label', 'Custom Mirror URL'), customMirrorModDot)
     this.customMirrorInput = h('input', 'st-input')
     this.customMirrorInput.type = 'url'
     this.customMirrorInput.placeholder = 'https://mirror.example.com/{url}'
@@ -315,7 +354,19 @@ export class PacksPage {
     this.customMirrorInput.addEventListener('change', () => {
       this.cb.setSetting(['packs', 'customMirrorUrl'], this.customMirrorInput.value.trim(), 0)
     })
-    customMirrorLine.append(h('span', 'st-field-mini-label', 'Mirror URL'), this.customMirrorInput)
+    const customMirrorResetBtn = h('button', 'st-reset-btn')
+    customMirrorResetBtn.type = 'button'
+    customMirrorResetBtn.title = 'Reset Custom Mirror URL'
+    customMirrorResetBtn.setAttribute('aria-label', 'Reset Custom Mirror URL')
+    customMirrorResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    customMirrorResetBtn.addEventListener('click', () => this.cb.resetSetting?.(['packs', 'customMirrorUrl']))
+    this.drawerModHooks.push(() => {
+      const mod = this.cb.isModified?.(['packs', 'customMirrorUrl']) ?? false
+      customMirrorModDot.hidden = !mod
+      customMirrorResetBtn.classList.toggle('visible', mod)
+      customMirrorResetBtn.disabled = !mod
+    })
+    customMirrorLine.append(customMirrorLabelWrap, this.customMirrorInput, customMirrorResetBtn)
     this.customMirrorRow.append(
       customMirrorLine,
       h('div', 'st-row-hint', 'Supports {url}, {filename}, or an https:// base folder URL.')
@@ -325,17 +376,37 @@ export class PacksPage {
     const binsRow = h('div', 'st-ext-src-row')
     binsRow.dataset.settingPath = 'packs.addBinsToPath'
     const binsText = h('div', 'st-row-text')
-    const binsLbl = h('label', 'st-row-title', 'Add extension binaries to terminal PATH')
+    const binsTitleLine = h('div', 'st-row-title-line')
+    const binsLbl = h('label', 'st-row-title', 'Add Extension Binaries to Terminal PATH')
     binsLbl.htmlFor = 'st-packs-bins-path'
-    const binsHint = h('div', 'st-row-hint', 'Makes installed CLI binaries available in new terminal tabs.')
-    binsText.append(binsLbl, binsHint)
+    const binsModDot = h('span', 'st-mod-dot')
+    binsModDot.title = 'Modified from default'
+    binsModDot.hidden = true
+    binsTitleLine.append(binsLbl, binsModDot)
+    const binsHint = h('div', 'st-row-hint', 'Makes installed command-line binaries available in new terminal tabs.')
+    binsText.append(binsTitleLine, binsHint)
+
+    const binsRight = h('div', 'st-row-right')
     this.addBinsToggle = h('input', 'st-switch')
     this.addBinsToggle.type = 'checkbox'
     this.addBinsToggle.id = 'st-packs-bins-path'
     this.addBinsToggle.addEventListener('change', () => {
       this.cb.setSetting(['packs', 'addBinsToPath'], this.addBinsToggle.checked, 0)
     })
-    binsRow.append(binsText, this.addBinsToggle)
+    const binsResetBtn = h('button', 'st-reset-btn')
+    binsResetBtn.type = 'button'
+    binsResetBtn.title = 'Reset to default (On)'
+    binsResetBtn.setAttribute('aria-label', 'Reset Add Extension Binaries to Terminal PATH')
+    binsResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    binsResetBtn.addEventListener('click', () => this.cb.resetSetting?.(['packs', 'addBinsToPath']))
+    this.drawerModHooks.push(() => {
+      const mod = this.cb.isModified?.(['packs', 'addBinsToPath']) ?? false
+      binsModDot.hidden = !mod
+      binsResetBtn.classList.toggle('visible', mod)
+      binsResetBtn.disabled = !mod
+    })
+    binsRight.append(this.addBinsToggle, binsResetBtn)
+    binsRow.append(binsText, binsRight)
 
     // Add Custom Manifest section
     const customWrap = h('div', 'st-ext-src-custom')
@@ -402,6 +473,7 @@ export class PacksPage {
     if (document.activeElement !== this.addBinsToggle) {
       this.addBinsToggle.checked = !!p.addBinsToPath
     }
+    for (const fn of this.drawerModHooks) fn()
     for (const hook of this.detailConfigHooks) {
       hook(state)
     }
@@ -432,7 +504,12 @@ export class PacksPage {
       this.detailEl.replaceChildren()
     }
     try {
-      this.packs = await api.packs.list()
+      const [packs, lspStatuses] = await Promise.all([
+        api.packs.list(),
+        api.lsp.statuses().catch(() => [] as LspServerStatus[])
+      ])
+      this.packs = packs
+      this.lspStatuses = lspStatuses
       this.loaded = true
       this.syncViewTabs()
       this.renderMasterDetail()
@@ -444,6 +521,18 @@ export class PacksPage {
     } finally {
       this.loading = false
       this.setRefreshLoading(false)
+    }
+  }
+
+  private async refreshLspStatuses(rerenderSelected = false): Promise<void> {
+    try {
+      this.lspStatuses = await api.lsp.statuses()
+      if (rerenderSelected && this.selectedId) {
+        const cur = this.packs.find((p) => p.manifest.id === this.selectedId)
+        if (cur) this.renderDetail(cur)
+      }
+    } catch {
+      // Keep last known LSP statuses.
     }
   }
 
@@ -485,6 +574,13 @@ export class PacksPage {
         if (!this.query) return true
         const m = status.manifest
         const fontFams = (m.provides.fonts ?? []).map((f) => f.family).join(' ')
+        const grammarInfo = (m.provides.grammars ?? []).map((g) => `${g.name} ${g.extensions.join(' ')}`).join(' ')
+        const lspInfo = (m.provides.lsp ?? [])
+          .map((l) => `${l.name} ${l.command} ${l.languageIds.join(' ')} ${l.extensions.join(' ')}`)
+          .join(' ')
+        const linterInfo = (m.provides.linters ?? [])
+          .map((l) => `${l.name} ${l.command} ${l.languageIds.join(' ')}`)
+          .join(' ')
         const itemLabels = (status.installedItems ?? []).map((i) => `${i.label} ${i.detail ?? ''}`).join(' ')
         const hay = [
           m.name,
@@ -495,6 +591,9 @@ export class PacksPage {
           (m.provides.bins ?? []).join(' '),
           (m.provides.profiles ?? []).join(' '),
           fontFams,
+          grammarInfo,
+          lspInfo,
+          linterInfo,
           m.provides.prompt ?? '',
           m.provides.zshPlugins ? 'zsh plugins autosuggestions syntax highlighting completions' : '',
           itemLabels
@@ -529,8 +628,6 @@ export class PacksPage {
       return
     }
 
-    // Order visible extensions by displayed category order so default selection
-    // always starts at the very top of the visible list (never off-screen at the bottom).
     const grouped: [string, PackStatus[]][] = []
     const orderedVisible: PackStatus[] = []
     const seenIds = new Set<string>()
@@ -549,7 +646,6 @@ export class PacksPage {
       orderedVisible.push(...remainder)
     }
 
-    // Keep current selection if still visible; otherwise select first displayed item
     if (!this.selectedId || !orderedVisible.some((p) => p.manifest.id === this.selectedId)) {
       this.selectedId = orderedVisible[0].manifest.id
     }
@@ -661,7 +757,7 @@ export class PacksPage {
     if (this.view === 'installed' && !this.query) {
       empty.append(
         h('div', 'st-ext-empty-title', 'No extensions installed'),
-        h('div', 'st-row-hint', 'Browse available shells, prompts, fonts, and command-line tools.')
+        h('div', 'st-row-hint', 'Browse available language support, shells, prompts, fonts, and command-line tools.')
       )
       const browseBtn = h('button', 'st-btn st-btn-primary', 'Browse Extensions')
       browseBtn.type = 'button'
@@ -743,9 +839,9 @@ export class PacksPage {
     const cancelBtn = h('button', 'st-btn st-btn-sm', 'Cancel')
     cancelBtn.type = 'button'
     cancelBtn.addEventListener('click', () => {
-      this.cancelling.add(m.id)
+      this.canceling.add(m.id)
       cancelBtn.disabled = true
-      cancelBtn.textContent = 'Cancelling…'
+      cancelBtn.textContent = 'Canceling…'
       void api.packs.cancel(m.id)
     })
     progressRow.append(progressLabel, cancelBtn)
@@ -817,7 +913,7 @@ export class PacksPage {
       installBtn.disabled = !status.supported || busy
       installBtn.append(
         svgIcon('download', 'st-ic-sm'),
-        h('span', '', status.supported ? 'Install' : 'Unavailable on this OS')
+        h('span', '', status.supported ? 'Install' : 'Unavailable on This OS')
       )
       installBtn.addEventListener('click', () => void this.runInstallOrRepair(m.id, false))
       wrap.append(installBtn)
@@ -892,11 +988,15 @@ export class PacksPage {
     const quickBar = this.buildQuickActionsRow(status, st, items)
     if (quickBar) this.detailEl.append(quickBar)
 
-    // 2. Extension Configuration (per-extension settings — #14)
+    // 2. Live Language Server Status & Executable Overrides (for language extensions)
+    const lspSec = this.buildLspSection(status, st)
+    if (lspSec) this.detailEl.append(lspSec)
+
+    // 3. Extension Configuration & Settings Shortcuts (zero duplicate global controls)
     const cfgSec = this.buildExtensionConfigSection(status, st)
     if (cfgSec) this.detailEl.append(cfgSec)
 
-    // 3. Installed Items
+    // 4. Installed Items
     if (items.length) {
       const itemsSec = h('section', 'st-ext-section')
       itemsSec.append(h('div', 'st-ext-section-title', 'Installed Items'))
@@ -906,7 +1006,7 @@ export class PacksPage {
       this.detailEl.append(itemsSec)
     }
 
-    // 4. Install Location & Disk Metadata
+    // 5. Install Location & Disk Metadata
     if (status.installPath) {
       const locSec = h('section', 'st-ext-section')
       locSec.append(h('div', 'st-ext-section-title', 'Location'))
@@ -956,7 +1056,7 @@ export class PacksPage {
       this.detailEl.append(locSec)
     }
 
-    // 5. Health & Preserved Packages Alerts
+    // 6. Health & Preserved Packages Alerts
     if (!status.healthy && status.missing.length) {
       this.detailEl.append(
         h('div', 'st-row-hint st-warn-text', `Missing files: ${status.missing.join(', ')}`)
@@ -968,10 +1068,152 @@ export class PacksPage {
         h(
           'div',
           'st-row-hint',
-          `Preserved pacman packages on repair: ${extra.slice(0, 6).join(', ')}${extra.length > 6 ? ` +${extra.length - 6} more` : ''}`
+          `Preserved user packages on repair: ${extra.slice(0, 6).join(', ')}${extra.length > 6 ? ` +${extra.length - 6} more` : ''}`
         )
       )
     }
+  }
+
+  private buildLspSection(status: PackStatus, st: SettingsState): HTMLElement | null {
+    const specs = status.manifest.provides.lsp
+    if (!specs?.length) return null
+
+    const sec = h('section', 'st-ext-section')
+    sec.append(h('div', 'st-ext-section-title', 'Language Servers'))
+    const list = h('div', 'st-lsp-list')
+
+    for (const spec of specs) {
+      const live =
+        this.lspStatuses.find((s) => s.packId === status.manifest.id && s.command === spec.command) ??
+        this.lspStatuses.find((s) => s.command === spec.command) ??
+        this.lspStatuses.find((s) => spec.languageIds.includes(s.languageId))
+
+      const card = h('div', 'st-lsp-card')
+      const overridePath = ['packs', 'languageBinOverrides', spec.command]
+      card.dataset.settingPath = overridePath.join('.')
+
+      const top = h('div', 'st-lsp-head')
+      const titleGroup = h('div', 'st-lsp-title-group')
+      titleGroup.append(h('span', 'st-lsp-name', spec.name), h('code', 'st-code-inline', spec.command))
+
+      const pill = h('span', 'st-status-pill')
+      if (live?.available) {
+        pill.className = `st-status-pill ${live.running ? 'live' : 'ready'}`
+        pill.textContent = live.running ? 'Running' : 'Ready'
+      } else {
+        pill.className = 'st-status-pill off'
+        pill.textContent = 'Not Found'
+      }
+      top.append(titleGroup, pill)
+
+      const statusLine = h(
+        'div',
+        `st-lsp-path${live?.available ? '' : ' warn'}`,
+        live?.available
+          ? live.resolvedPath
+            ? `Ready: ${toNativePath(live.resolvedPath)}`
+            : 'Ready on PATH'
+          : live?.error
+            ? `Server binary not found on PATH — ${live.error}`
+            : 'Server binary not found on PATH'
+      )
+      card.append(top, statusLine)
+
+      const installCmd = spec.installCommand || live?.installCommand
+      if (installCmd) {
+        const instBox = h('div', 'st-lsp-install-box')
+        const cmdCode = h('code', 'st-lsp-install-cmd', installCmd)
+        const copyBtn = h('button', 'st-btn st-btn-xs')
+        copyBtn.type = 'button'
+        copyBtn.append(svgIcon('copy', 'st-ic-xs'), h('span', '', 'Copy'))
+        copyBtn.addEventListener('click', () => {
+          api.clipboard.write(installCmd)
+          const sp = copyBtn.querySelector('span')
+          if (sp) {
+            sp.textContent = 'Copied'
+            window.setTimeout(() => {
+              sp.textContent = 'Copy'
+            }, 1500)
+          }
+          showToast(`Copied install command for ${spec.name}.`, 'success')
+        })
+        instBox.append(cmdCode, copyBtn)
+        card.append(instBox)
+      }
+
+      // Optional custom binary path override (`packs.languageBinOverrides.<command>`)
+      const ovWrap = h('div', 'st-lsp-override')
+      const ovHead = h('div', 'st-row-title-line')
+      const ovId = `st-lsp-bin-${spec.command.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+      const ovLbl = h('label', 'st-field-mini-label', 'Custom Executable Path')
+      ovLbl.htmlFor = ovId
+      const ovModDot = h('span', 'st-mod-dot')
+      ovModDot.title = 'Modified from default'
+      ovModDot.hidden = true
+      ovHead.append(ovLbl, ovModDot)
+
+      const ovRow = h('div', 'st-lsp-override-row')
+      const ovInput = h('input', 'st-input')
+      ovInput.type = 'text'
+      ovInput.id = ovId
+      ovInput.placeholder = `Default (${spec.command} on PATH)`
+      ovInput.spellcheck = false
+      ovInput.value = st.effective.packs.languageBinOverrides?.[spec.command] ?? ''
+
+      const commitOverride = (raw: string) => {
+        const trimmed = raw.trim()
+        if (trimmed) {
+          this.cb.setSetting(overridePath, trimmed, 0)
+        } else {
+          this.cb.resetSetting?.(overridePath)
+        }
+        window.setTimeout(() => void this.refreshLspStatuses(true), 180)
+      }
+
+      ovInput.addEventListener('change', () => commitOverride(ovInput.value))
+      ovInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') commitOverride(ovInput.value)
+      })
+
+      const browseBtn = h('button', 'st-btn st-btn-sm', 'Browse…')
+      browseBtn.type = 'button'
+      browseBtn.addEventListener('click', async () => {
+        const picked = await api.workspace.pickFile()
+        if (!picked) return
+        ovInput.value = picked
+        commitOverride(picked)
+      })
+
+      const resetBtn = h('button', 'st-reset-btn')
+      resetBtn.type = 'button'
+      resetBtn.title = 'Reset to default (use PATH)'
+      resetBtn.setAttribute('aria-label', `Reset Custom Executable Path for ${spec.name}`)
+      resetBtn.append(svgIcon('undo', 'st-ic-xs'))
+      resetBtn.addEventListener('click', () => {
+        ovInput.value = ''
+        commitOverride('')
+      })
+
+      const syncOverride = (curSt: SettingsState) => {
+        const val = curSt.effective.packs.languageBinOverrides?.[spec.command] ?? ''
+        if (document.activeElement !== ovInput) ovInput.value = val
+        const mod = Boolean(this.cb.isModified?.(overridePath) ?? val.length > 0)
+        ovModDot.hidden = !mod
+        resetBtn.classList.toggle('visible', mod)
+        resetBtn.disabled = !mod
+      }
+      syncOverride(st)
+      this.detailConfigHooks.push(syncOverride)
+
+      ovRow.append(ovInput, browseBtn, resetBtn)
+      ovWrap.append(ovHead, ovRow)
+      card.append(ovWrap)
+
+      list.append(card)
+    }
+
+    sec.append(list)
+    return sec
   }
 
   private buildQuickActionsRow(
@@ -1068,9 +1310,9 @@ export class PacksPage {
   }
 
   /**
-   * Per-extension configuration controls (#14):
-   * Houses third-party prompt, Zsh plugin, shared shell env/aliases, and CLI PATH toggles
-   * directly inside each installed extension instead of cluttering core Profile Defaults.
+   * Per-extension settings & cross-page navigation links (zero duplicate controls):
+   * Prompt engine lives in Profile Defaults; Zsh plugins and shared aliases/env/PATH
+   * live in Shell Environment; Windows User PATH lives in Integrations.
    */
   private buildExtensionConfigSection(status: PackStatus, st: SettingsState): HTMLElement | null {
     const m = status.manifest
@@ -1078,167 +1320,82 @@ export class PacksPage {
     const isStarship = m.id === 'starship' || m.provides.prompt === 'starship'
     const isMsysZsh = m.id === 'msys2-zsh'
     const hasBins = m.kind === 'cli-tools' || (m.provides.bins?.length ?? 0) > 0
+    const isLang = m.kind === 'language' || Boolean(m.provides.lsp?.length || m.provides.linters?.length)
 
-    if (!isP10k && !isStarship && !isMsysZsh && !hasBins) return null
+    if (!isP10k && !isStarship && !isMsysZsh && !hasBins && !isLang) return null
 
     const sec = h('section', 'st-ext-section')
     sec.append(h('div', 'st-ext-section-title', 'Configuration'))
     const card = h('div', 'st-card st-ext-cfg-card')
 
-    // 1. Powerlevel10k style + 5 Zsh Plugins
-    if (isP10k) {
-      this.appendSegmentedSetting(
+    if ((isP10k || isStarship) && this.cb.onNavigate) {
+      this.appendNavigationRow(
         card,
-        ['profileDefaults', 'promptStyle'],
-        'Powerlevel10k Style',
-        'Applies to new Zsh tabs.',
-        [
-          ['rainbow', 'Rainbow'],
-          ['lean', 'Lean'],
-          ['auto', 'Auto'],
-          ['none', 'Off']
-        ],
-        st
-      )
-
-      for (const [key, rawLabel, rawHint] of SHELL_PLUGINS) {
-        const label = rawLabel.replace(/colours/gi, 'highlighting')
-        const hint = key === 'gitAliases' ? 'Short forms such as gst, gco, and gp in Zsh.' : rawHint
-        this.appendToggleSetting(card, ['shell', 'plugins', key], label, hint, st)
-      }
-    }
-
-    // 2. Starship prompt mode
-    if (isStarship) {
-      this.appendSegmentedSetting(
-        card,
-        ['profileDefaults', 'promptStyle'],
-        'Starship Prompt',
-        'Applies to new terminal tabs across supported shells.',
-        [
-          ['starship', 'Starship'],
-          ['auto', 'Auto'],
-          ['none', 'Off']
-        ],
-        st
+        'Prompt Engine',
+        'Choose Auto, Powerlevel10k, Starship, or Disabled for new terminal tabs.',
+        'Configure in Profile Defaults →',
+        () => this.cb.onNavigate?.('defaults', 'profileDefaults.promptStyle')
       )
     }
 
-    // 3. MSYS2 + Zsh shared shell aliases, env vars, and extra PATH folders
-    if (isMsysZsh) {
-      this.appendSubHeader(card, 'Shared Aliases', 'Available in new Zsh and Bash sessions.')
-      this.appendKeyValueSetting(card, ['shell', 'aliases'], {
-        keyPlaceholder: 'Alias (e.g. ll)',
-        valPlaceholder: 'Command (e.g. ls -la)',
-        validateKey: (k) => /^[\w.+-]+$/.test(k),
-        keyError: 'Alias names may contain letters, numbers, and _ . + -'
-      })
-
-      this.appendSubHeader(card, 'Shared Environment Variables', 'Injected into new terminal sessions.')
-      this.appendKeyValueSetting(card, ['shell', 'env'], {
-        keyPlaceholder: 'VARIABLE_NAME',
-        valPlaceholder: 'Value',
-        validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
-        keyError: 'Variable names must start with a letter or underscore.'
-      })
-
-      this.appendSubHeader(card, 'Extra PATH Folders', 'Appended to PATH in new sessions, one folder per line.')
-      const areaWrap = h('div', 'st-card-pad-all')
-      const area = h('textarea', 'st-textarea')
-      area.rows = 3
-      area.spellcheck = false
-      area.placeholder = api.platform === 'win32' ? 'C:\\Tools\\bin' : '/usr/local/custom/bin'
-      area.value = (st.effective.shell.path ?? []).join('\n')
-      area.addEventListener('change', () => {
-        const list = area.value
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-        this.cb.setSetting(['shell', 'path'], list, 0)
-      })
-      areaWrap.append(area)
-      card.append(areaWrap)
-      this.detailConfigHooks.push((nextSt) => {
-        if (document.activeElement !== area) {
-          area.value = (nextSt.effective.shell.path ?? []).join('\n')
-        }
-      })
+    if ((isP10k || isMsysZsh) && this.cb.onNavigate) {
+      this.appendNavigationRow(
+        card,
+        'Shell Environment',
+        'Manage Zsh interactive plugins, shared aliases, environment variables, and PATH directories.',
+        'Configure in Shell Environment →',
+        () => this.cb.onNavigate?.('shell')
+      )
     }
 
-    // 4. CLI Tools PATH toggles
+    if (isLang && this.cb.onNavigate) {
+      this.appendNavigationRow(
+        card,
+        'Editor Language Intelligence',
+        'Control built-in linting, language server diagnostics, and format-on-save behavior.',
+        'Configure in Editor →',
+        () => this.cb.onNavigate?.('editor', 'editor.lspEnabled')
+      )
+    }
+
     if (hasBins) {
       this.appendToggleSetting(
         card,
         ['packs', 'addBinsToPath'],
-        'Add binaries to terminal PATH',
-        'Exposes installed CLI tools inside new Byndery terminals.',
+        'Add Extension Binaries to Terminal PATH',
+        'Exposes installed command-line tools inside new Byndery terminals.',
         st
       )
-      if (api.platform === 'win32') {
-        this.appendToggleSetting(
+      if (api.platform === 'win32' && this.cb.onNavigate) {
+        this.appendNavigationRow(
           card,
-          ['integrations', 'toolsOnPath'],
-          'Add binaries to Windows User PATH',
-          'Also exposes installed CLI tools to external terminals.',
-          st
+          'Windows User PATH',
+          'Also expose installed extension binaries to external Windows terminals.',
+          'Configure in Integrations →',
+          () => this.cb.onNavigate?.('integrations', 'integrations.toolsOnPath')
         )
       }
     }
 
+    if (!card.childElementCount) return null
     sec.append(card)
     return sec
   }
 
-  private appendSubHeader(card: HTMLElement, title: string, desc: string): void {
-    const head = h('div', 'st-ext-cfg-subhead')
-    head.append(h('div', 'st-row-title', title), h('div', 'st-row-hint', desc))
-    card.append(head)
-  }
-
-  private appendSegmentedSetting(
+  private appendNavigationRow(
     card: HTMLElement,
-    path: string[],
     label: string,
     hint: string,
-    options: [PromptStyle, string][],
-    st: SettingsState
+    buttonText: string,
+    onClick: () => void
   ): void {
     const row = h('div', 'st-row')
-    row.dataset.settingPath = path.join('.')
     const text = h('div', 'st-row-text')
     text.append(h('div', 'st-row-title', label), h('div', 'st-row-hint', hint))
-
-    const seg = h('div', 'st-seg')
-    seg.setAttribute('role', 'radiogroup')
-    seg.setAttribute('aria-label', label)
-    const btns = new Map<PromptStyle, HTMLButtonElement>()
-    for (const [val, txt] of options) {
-      const b = h('button', 'st-seg-btn', txt)
-      b.type = 'button'
-      b.setAttribute('role', 'radio')
-      b.addEventListener('click', () => {
-        for (const [k, btn] of btns) {
-          btn.classList.toggle('active', k === val)
-          btn.setAttribute('aria-checked', String(k === val))
-        }
-        this.cb.setSetting(path, val, 0)
-      })
-      btns.set(val, b)
-      seg.append(b)
-    }
-
-    const syncFn = (curSt: SettingsState) => {
-      const cur = curSt.effective.profileDefaults.promptStyle
-      for (const [k, btn] of btns) {
-        const active = k === cur
-        btn.classList.toggle('active', active)
-        btn.setAttribute('aria-checked', String(active))
-      }
-    }
-    syncFn(st)
-    this.detailConfigHooks.push(syncFn)
-
-    row.append(text, seg)
+    const btn = h('button', 'st-btn st-btn-sm', buttonText)
+    btn.type = 'button'
+    btn.addEventListener('click', onClick)
+    row.append(text, btn)
     card.append(row)
   }
 
@@ -1253,14 +1410,27 @@ export class PacksPage {
     row.dataset.settingPath = path.join('.')
     const id = `st-ext-f-${path.join('-').replace(/[^a-zA-Z0-9_-]/g, '_')}`
     const text = h('div', 'st-row-text')
+    const titleLine = h('div', 'st-row-title-line')
     const lbl = h('label', 'st-row-title', label)
     lbl.htmlFor = id
-    text.append(lbl, h('div', 'st-row-hint', hint))
+    const modDot = h('span', 'st-mod-dot')
+    modDot.title = 'Modified from default'
+    modDot.hidden = true
+    titleLine.append(lbl, modDot)
+    text.append(titleLine, h('div', 'st-row-hint', hint))
 
+    const right = h('div', 'st-row-right')
     const input = h('input', 'st-switch')
     input.type = 'checkbox'
     input.id = id
     input.addEventListener('change', () => this.cb.setSetting(path, input.checked, 0))
+
+    const resetBtn = h('button', 'st-reset-btn')
+    resetBtn.type = 'button'
+    resetBtn.title = 'Reset to default'
+    resetBtn.setAttribute('aria-label', `Reset ${label}`)
+    resetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    resetBtn.addEventListener('click', () => this.cb.resetSetting?.(path))
 
     const readVal = (curSt: SettingsState): boolean => {
       let cur: unknown = curSt.effective
@@ -1271,101 +1441,20 @@ export class PacksPage {
       return Boolean(cur)
     }
 
-    input.checked = readVal(st)
-    this.detailConfigHooks.push((curSt) => {
+    const syncRow = (curSt: SettingsState) => {
       if (document.activeElement !== input) input.checked = readVal(curSt)
-    })
+      const mod = this.cb.isModified?.(path) ?? false
+      modDot.hidden = !mod
+      resetBtn.classList.toggle('visible', mod)
+      resetBtn.disabled = !mod
+    }
 
-    row.append(text, input)
+    syncRow(st)
+    this.detailConfigHooks.push(syncRow)
+
+    right.append(input, resetBtn)
+    row.append(text, right)
     card.append(row)
-  }
-
-  private appendKeyValueSetting(
-    card: HTMLElement,
-    path: string[],
-    opts: { keyPlaceholder: string; valPlaceholder: string; validateKey: (k: string) => boolean; keyError: string }
-  ): void {
-    const wrap = h('div', 'st-kv-wrap')
-    const rowsEl = h('div', 'st-kv-rows')
-
-    const readMap = (curSt: SettingsState): Record<string, string> => {
-      let cur: unknown = curSt.effective
-      for (const k of path) {
-        if (cur && typeof cur === 'object') cur = (cur as Record<string, unknown>)[k]
-        else return {}
-      }
-      return (cur && typeof cur === 'object' ? (cur as Record<string, string>) : {}) ?? {}
-    }
-
-    const addRow = h('div', 'st-kv-row st-kv-add')
-    const keyIn = h('input', 'st-input st-kv-key')
-    keyIn.type = 'text'
-    keyIn.placeholder = opts.keyPlaceholder
-    keyIn.spellcheck = false
-    const valIn = h('input', 'st-input st-kv-val')
-    valIn.type = 'text'
-    valIn.placeholder = opts.valPlaceholder
-    valIn.spellcheck = false
-    const addBtn = h('button', 'st-btn st-btn-sm', 'Add')
-    addBtn.type = 'button'
-
-    const commitNew = () => {
-      const k = keyIn.value.trim()
-      if (!opts.validateKey(k)) {
-        showToast(opts.keyError, 'warn')
-        keyIn.focus()
-        return
-      }
-      const next = { ...readMap(this.cb.getState()), [k]: valIn.value }
-      keyIn.value = ''
-      valIn.value = ''
-      this.cb.setSetting(path, next, 0)
-    }
-    addBtn.addEventListener('click', commitNew)
-    valIn.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') commitNew()
-    })
-    addRow.append(keyIn, valIn, addBtn)
-    wrap.append(rowsEl, addRow)
-    card.append(wrap)
-
-    let lastSig = ''
-    const syncRows = (curSt: SettingsState) => {
-      const entries = Object.entries(readMap(curSt)).sort(([a], [b]) => a.localeCompare(b))
-      const sig = entries.map(([k, v]) => `${k}=${v}`).join('\u0000')
-      if (sig === lastSig) return
-      lastSig = sig
-      rowsEl.replaceChildren()
-      if (!entries.length) {
-        rowsEl.append(h('div', 'st-kv-empty', 'No entries defined.'))
-        return
-      }
-      for (const [k, v] of entries) {
-        const row = h('div', 'st-kv-row')
-        const code = h('code', 'st-kv-name', k)
-        const edit = h('input', 'st-input st-kv-val')
-        edit.type = 'text'
-        edit.value = v
-        edit.spellcheck = false
-        edit.addEventListener('change', () => {
-          const next = { ...readMap(this.cb.getState()), [k]: edit.value }
-          this.cb.setSetting(path, next, 0)
-        })
-        const rm = h('button', 'st-icon-mini')
-        rm.type = 'button'
-        rm.title = `Remove ${k}`
-        rm.append(svgIcon('close', 'st-ic-xs'))
-        rm.addEventListener('click', () => {
-          const next = { ...readMap(this.cb.getState()) }
-          delete next[k]
-          this.cb.setSetting(path, next, 0)
-        })
-        row.append(code, edit, rm)
-        rowsEl.append(row)
-      }
-    }
-    syncRows(this.cb.getState())
-    this.detailConfigHooks.push(syncRows)
   }
 
   private renderInstalledItemsTable(container: HTMLElement, items: PackInstalledItem[], st: SettingsState): void {
@@ -1375,8 +1464,14 @@ export class PacksPage {
 
     for (const item of others) {
       const row = h('div', 'st-ext-inc-row')
+      const kindEl = h('span', 'st-ext-inc-kind')
+      if (item.kind === 'grammar' || item.kind === 'lsp' || item.kind === 'linter') {
+        kindEl.append(h('span', 'st-tag st-tag-accent', INVENTORY_KIND_LABEL[item.kind]))
+      } else {
+        kindEl.textContent = INVENTORY_KIND_LABEL[item.kind] ?? item.kind
+      }
       row.append(
-        h('span', 'st-ext-inc-kind', INVENTORY_KIND_LABEL[item.kind] ?? item.kind),
+        kindEl,
         h('span', 'st-ext-inc-val', item.detail ? `${item.label} — ${item.detail}` : item.label)
       )
       if (item.path) row.title = toNativePath(item.path)
@@ -1411,7 +1506,7 @@ export class PacksPage {
     const isUpdate = Boolean(!isRepair && existing?.installed)
 
     this.packErrors.delete(id)
-    this.cancelling.delete(id)
+    this.canceling.delete(id)
     const initial: PackProgressEvent = {
       packId: id,
       stage: 'downloading',
@@ -1431,11 +1526,12 @@ export class PacksPage {
         : await api.packs.install(id, onProg)
 
       this.activeJobs.delete(id)
-      this.cancelling.delete(id)
+      this.canceling.delete(id)
       this.packErrors.delete(id)
       const idx = this.packs.findIndex((p) => p.manifest.id === id)
       if (idx >= 0) this.packs[idx] = nextStatus
 
+      this.lspStatuses = await api.lsp.statuses().catch(() => this.lspStatuses)
       this.selectedId = id
       this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
@@ -1449,13 +1545,13 @@ export class PacksPage {
       })
     } catch (err) {
       const last = this.activeJobs.get(id)
-      const wasCancelled = this.cancelling.has(id) || last?.stage === 'cancelled' || /cancel/i.test(String(err))
+      const wasCanceled = this.canceling.has(id) || last?.stage === 'cancelled' || /cancel/i.test(String(err))
       this.activeJobs.delete(id)
-      this.cancelling.delete(id)
-      if (wasCancelled) {
+      this.canceling.delete(id)
+      if (wasCanceled) {
         this.packErrors.delete(id)
         this.renderMasterDetail()
-        showToast('Installation cancelled.', 'info')
+        showToast('Installation canceled.', 'info')
       } else {
         const msg = cleanErrorMessage(err)
         this.packErrors.set(id, { message: msg, isRepair })
@@ -1482,9 +1578,9 @@ export class PacksPage {
     handle.wrap.hidden = !active
     handle.actionsWrap.hidden = active
 
-    const isCancelling = this.cancelling.has(id)
-    handle.cancelBtn.disabled = isCancelling || ev.stage === 'configuring' || ev.stage === 'verifying'
-    handle.cancelBtn.textContent = isCancelling ? 'Cancelling…' : 'Cancel'
+    const isCanceling = this.canceling.has(id)
+    handle.cancelBtn.disabled = isCanceling || ev.stage === 'configuring' || ev.stage === 'verifying'
+    handle.cancelBtn.textContent = isCanceling ? 'Canceling…' : 'Cancel'
 
     const pct = Math.max(0, Math.min(100, Math.round((ev.fraction || 0) * 100)))
     handle.fill.style.width = `${pct}%`
@@ -1496,7 +1592,7 @@ export class PacksPage {
       configuring: 'Configuring',
       done: 'Complete',
       error: 'Error',
-      cancelled: 'Cancelled'
+      cancelled: 'Canceled'
     }
     const parts = [`${stageNames[ev.stage]} · ${pct}%`]
     if (ev.bytesDownloaded != null && ev.bytesTotal) {
@@ -1524,7 +1620,7 @@ export class PacksPage {
       }
     }
     if (m.kind === 'theme-bundle' && this.cb.onNavigate) {
-      return { label: 'View Schemes', run: () => this.cb.onNavigate?.('schemes') }
+      return { label: 'View Color Schemes', run: () => this.cb.onNavigate?.('schemes') }
     }
     if (status.installPath) {
       const target = status.installPath
@@ -1546,6 +1642,7 @@ export class PacksPage {
       this.packErrors.delete(status.manifest.id)
       const idx = this.packs.findIndex((p) => p.manifest.id === status.manifest.id)
       if (idx >= 0) this.packs[idx] = updated
+      this.lspStatuses = await api.lsp.statuses().catch(() => this.lspStatuses)
       this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
       this.cb.onPacksChanged()
@@ -1569,6 +1666,7 @@ export class PacksPage {
       await api.packs.removeCustom(status.manifest.id)
       this.packErrors.delete(status.manifest.id)
       this.packs = this.packs.filter((p) => p.manifest.id !== status.manifest.id)
+      this.lspStatuses = await api.lsp.statuses().catch(() => this.lspStatuses)
       this.renderMasterDetail()
       this.cb.onPacksLoaded?.(this.packs)
       this.cb.onPacksChanged()
@@ -1714,19 +1812,22 @@ const INVENTORY_KIND_LABEL: Record<PackInstalledItem['kind'], string> = {
   font: 'Font',
   prompt: 'Prompt',
   plugin: 'Plugin',
-  theme: 'Theme',
+  theme: 'Color Scheme',
+  grammar: 'Grammar',
+  lsp: 'Language Server',
+  linter: 'Linter',
   file: 'Files'
 }
 
 function shortRoleText(status: PackStatus): string {
   const m = status.manifest
-  if (m.id === 'msys2-zsh') return 'Unix shell with zsh, git, and pacman'
-  if (m.id === 'clink') return 'Readline editing and completions for cmd'
+  if (m.id === 'msys2-zsh') return 'Unix shell environment with Zsh and Git'
+  if (m.id === 'clink') return 'Readline editing and completions for Command Prompt'
   if (m.id === 'zsh-powerlevel10k') return 'Powerlevel10k prompt and Zsh plugins'
   if (m.id === 'starship') return 'Cross-shell prompt engine'
   if (m.id === 'nerd-symbols') return 'Fallback Nerd Font icon glyphs'
-  if (m.id === 'jetbrains-mono-nf') return 'Monospace typeface with Nerd icons'
-  if (m.id === 'maple-mono-nf-cn') return 'CJK/Latin 2:1 monospace typeface'
+  if (m.id === 'jetbrains-mono-nf') return 'Monospace typeface with Nerd Font icons'
+  if (m.id === 'maple-mono-nf-cn') return 'CJK and Latin 2:1 monospace typeface'
   if (m.id === 'cli-essentials') return 'ripgrep, fd, fzf, bat, and jq'
   return m.summary
 }
@@ -1782,6 +1883,15 @@ function isShaVerified(manifest: PackManifest): boolean {
 function buildStructuredIncludes(provides?: PackManifest['provides']): [string, string][] {
   if (!provides) return []
   const out: [string, string][] = []
+  if (provides.grammars?.length) {
+    out.push(['Syntax Grammars', provides.grammars.map((g) => g.name).join(', ')])
+  }
+  if (provides.lsp?.length) {
+    out.push(['Language Servers', provides.lsp.map((l) => `${l.name} (${l.command})`).join(', ')])
+  }
+  if (provides.linters?.length) {
+    out.push(['Linters', provides.linters.map((l) => l.name).join(', ')])
+  }
   if (provides.profiles?.length) {
     out.push(['Shell Profile', provides.profiles.join(', ')])
   }
@@ -1789,7 +1899,10 @@ function buildStructuredIncludes(provides?: PackManifest['provides']): [string, 
     out.push(['Prompt Engine', provides.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'])
   }
   if (provides.zshPlugins) {
-    out.push(['Zsh Plugins', 'Autosuggestions, syntax highlighting, completions, history search, git aliases'])
+    out.push([
+      'Zsh Plugins',
+      'Inline history suggestions, syntax highlighting, extended completions, prefix search, Git aliases'
+    ])
   }
   if (provides.bins?.length) {
     out.push(['Commands', provides.bins.join(', ')])
@@ -1828,13 +1941,42 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
   }
   const m = status.manifest
   const items: PackInstalledItem[] = []
+  if (m.provides.grammars?.length) {
+    for (const g of m.provides.grammars) {
+      items.push({
+        kind: 'grammar',
+        label: g.name,
+        detail: g.extensions.map((ext) => (ext.startsWith('.') ? ext : `.${ext}`)).join(', '),
+        active: true
+      })
+    }
+  }
+  if (m.provides.lsp?.length) {
+    for (const l of m.provides.lsp) {
+      items.push({
+        kind: 'lsp',
+        label: l.name,
+        detail: l.command,
+        active: Boolean(st.effective.editor.lspEnabled)
+      })
+    }
+  }
+  if (m.provides.linters?.length) {
+    for (const l of m.provides.linters) {
+      items.push({
+        kind: 'linter',
+        label: l.name,
+        detail: `${l.command} (CLI tool)`
+      })
+    }
+  }
   if (m.provides.profiles?.length) {
     const matched = findProfileForPack(status, st.profiles)
     for (const p of m.provides.profiles) {
       items.push({
         kind: 'profile',
         label: matched ? matched.name : p,
-        detail: m.id === 'clink' ? 'Readline & prompt integration for cmd' : 'Shell profile',
+        detail: m.id === 'clink' ? 'Readline & prompt integration for Command Prompt' : 'Shell profile',
         active: true
       })
     }
@@ -1850,11 +1992,11 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
   }
   if (m.provides.zshPlugins) {
     for (const pl of [
-      'zsh-autosuggestions',
-      'zsh-syntax-highlighting',
-      'zsh-completions',
-      'zsh-history-substring-search',
-      'git-aliases'
+      'Inline History Suggestions',
+      'Command Syntax Highlighting',
+      'Extended Tab Completions',
+      'Prefix History Search',
+      'Git Command Aliases'
     ]) {
       items.push({ kind: 'plugin', label: pl, active: true })
     }
@@ -1893,6 +2035,9 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
 function summarizeWhatWasAdded(status: PackStatus): string {
   const m = status.manifest
   const parts: string[] = []
+  if (m.provides.grammars?.length) parts.push(`Grammars: ${m.provides.grammars.map((g) => g.name).join(', ')}`)
+  if (m.provides.lsp?.length) parts.push(`Language Server: ${m.provides.lsp.map((l) => l.name).join(', ')}`)
+  if (m.provides.linters?.length) parts.push(`Linters: ${m.provides.linters.map((l) => l.name).join(', ')}`)
   if (m.provides.profiles?.length) parts.push(`Profile: ${m.provides.profiles.join(', ')}`)
   if (m.provides.bins?.length) parts.push(`Commands: ${m.provides.bins.join(', ')}`)
   if (m.provides.fonts?.length) {

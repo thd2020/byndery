@@ -23,6 +23,10 @@
   min-width: 0;
 }
 
+:root[data-translucent='1'] #term-tabs:not(.single-hidden) {
+  background: var(--titlebar-bg);
+}
+
 :root[data-density='compact'] .term-tabbar {
   padding: 0 5px;
 }
@@ -371,15 +375,15 @@
   inset: 0;
 }
 
-/* Optional unfocused-window dim applied as a non-transparent scrim on solid windows only,
-   never via CSS opacity on terminal text or translucent DWM surfaces. */
-:root:not([data-translucent='1']) .term-host-root.window-unfocused::after {
+/* Optional unfocused-window dim applied as a subtle scrim over terminal panes
+   (never via CSS opacity on terminal text). */
+.term-host-root.window-unfocused::after {
   content: '';
   position: absolute;
   inset: 0;
   z-index: 10;
   pointer-events: none;
-  background: color-mix(in srgb, var(--bg-pane) calc(var(--win-unfocused-dim, 0) * 100%), transparent);
+  background: color-mix(in srgb, var(--term-solid-bg, var(--bg-pane)) calc(var(--win-unfocused-dim, 0) * 100%), transparent);
 }
 
 .term-tab-view {
@@ -508,6 +512,10 @@
   user-select: none;
 }
 
+:root[data-translucent='1'] .term-pane-header {
+  background: var(--titlebar-bg);
+}
+
 .term-tab-view.has-splits .term-pane-header {
   display: flex;
 }
@@ -515,6 +523,10 @@
 .term-pane.focused .term-pane-header {
   background: color-mix(in srgb, var(--bg-chrome) 98%, transparent);
   box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+:root[data-translucent='1'] .term-pane.focused .term-pane-header {
+  background: color-mix(in srgb, var(--titlebar-bg), var(--text) 4%);
 }
 
 .term-pane.is-elevated.focused .term-pane-header {
@@ -619,14 +631,20 @@
   background: var(--term-solid-bg, var(--bg-pane));
 }
 
+.term-bg-gradient,
 .term-bg-image {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
   z-index: 1;
   pointer-events: none;
   user-select: none;
+}
+
+.term-bg-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
 }
 
 .term-xterm-wrap {
@@ -634,11 +652,15 @@
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
   z-index: 2;
 }
 
 /* Padding belongs on .xterm (not its wrapper) so FitAddon subtracts it cleanly. */
 .term-pane .xterm {
+  position: relative;
+  z-index: 3;
   height: 100%;
   padding: var(--term-pad, 10px) var(--term-pad, 10px) 0 var(--term-pad-left, 16px);
   background: var(--term-bg, transparent);
@@ -677,13 +699,13 @@
 }
 
 /* Gentle unfocused split pane cue without ever applying CSS opacity to terminal text. */
-:root:not([data-translucent='1']) .term-pane.unfocused-split .term-xterm-wrap::after {
+.term-pane.unfocused-split .term-xterm-wrap::after {
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 4;
   pointer-events: none;
-  background: color-mix(in srgb, var(--term-solid-bg, var(--bg-pane)) calc(var(--unfocused-dim, 0.12) * 100%), transparent);
+  background: color-mix(in srgb, var(--term-solid-bg, var(--bg-pane)) calc(var(--unfocused-dim, 0.18) * 100%), transparent);
 }
 
 /* Pointer cursor on terminal links ONLY when Ctrl/Cmd modifier is held. */
@@ -782,7 +804,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 .term-dead-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .term-dead-btn-primary:hover {
@@ -808,7 +830,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 :root[data-translucent='1'] .term-empty {
-  background: transparent;
+  background: var(--surface-bg);
 }
 
 .term-empty-card {
@@ -869,7 +891,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 .term-empty-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #0c1412);
 }
 
 .term-empty-btn-primary:hover {
@@ -1260,4 +1282,14 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   background: var(--bg-hover);
   color: var(--text);
   outline: none;
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] .term-tabbar.single-hidden,
+:root[data-translucent='1'][data-glass-sheen='1'] .term-dead-bar,
+:root[data-translucent='1'][data-glass-sheen='1'] .term-search-bar {
+  box-shadow: inset 0 1px 0 var(--glass-specular, color-mix(in srgb, #ffffff 10%, transparent)), var(--shadow-sm);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] .term-profile-popover {
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong, color-mix(in srgb, #ffffff 14%, transparent)), var(--shadow);
 }

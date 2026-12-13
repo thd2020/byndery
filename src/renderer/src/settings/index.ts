@@ -11,24 +11,32 @@ import {
   type TerminalPalette
 } from '../../../shared/schemes'
 import {
+  BACKGROUND_GRADIENTS,
   DEFAULT_SETTINGS,
+  GLASS_PRESETS,
   SHELL_PLUGINS,
   deletePath,
   getPath,
   merge,
   setPath,
   type BackgroundAlign,
+  type BackgroundMode,
   type BackgroundStretch,
+  type DiffLayoutPreference,
+  type GlassPreset,
   type Profile,
   type PromptStyle,
   type Settings,
   type SettingsState,
+  type ShellKind,
+  type UiFontMode,
   type WindowMaterial
 } from '../../../shared/settings'
 import { api, h, pickFolder } from '../bridge'
 import { svgIcon, type IconName } from '../icons'
 import { comboFromEvent, formatKey, normalizeChord, type Action, type Keymap, type Scope } from '../keymap'
 import { showToast } from '../toast'
+import { resolveBackgroundImageUrl } from '../theme'
 import { IntegrationsPage } from './integrations-page'
 import { PacksPage } from './packs-page'
 import { PaletteStudio } from './palette-studio'
@@ -51,6 +59,8 @@ interface SearchEntry {
   synonyms: string[]
   formatValue?: (v: unknown) => string
   onOpen?: () => void
+  /** Virtual action rows (e.g. Updates, Clear History) never count as user-modified settings. */
+  virtual?: boolean
 }
 
 interface PendingWrite {
@@ -100,22 +110,23 @@ const ALIGN_POINTS: [BackgroundAlign, string][] = [
   ['bottom-right', 'Bottom right']
 ]
 
-const PREVIEW_PAGES = new Set(['appearance', 'window', 'editor', 'defaults', 'schemes'])
+const PREVIEW_PAGES = new Set(['appearance', 'editor', 'defaults', 'schemes'])
 
 const PAGE_ALIASES: Record<string, string> = {
   general: 'general',
   updates: 'general',
   appearance: 'appearance',
-  window: 'window',
-  chrome: 'window',
+  window: 'appearance',
+  chrome: 'appearance',
   editor: 'editor',
   markdown: 'editor',
   files: 'files',
   history: 'files',
   memory: 'files',
+  git: 'files',
   defaults: 'defaults',
   profiles: 'defaults',
-  shell: 'defaults',
+  shell: 'shell',
   schemes: 'schemes',
   colors: 'schemes',
   palettes: 'schemes',
@@ -129,6 +140,8 @@ const PAGE_ALIASES: Record<string, string> = {
   keyboard: 'keys',
   shortcuts: 'keys'
 }
+
+const PACK_SOURCES_PATHS = new Set(['packs.mirror', 'packs.customMirrorUrl', 'packs.addBinsToPath'])
 
 const TERMINAL_SETTING_KEYS: string[] = [
   'fontFamily',
@@ -163,10 +176,12 @@ const TERMINAL_SETTING_KEYS: string[] = [
 
 const TERMINAL_SETTING_KEY_SET = new Set(TERMINAL_SETTING_KEYS)
 
+const MODIFIED_TOKEN_RE = /@modified\b/gi
+
 /**
  * 3-zone Settings interface (modal fallback + full-bleed standalone OS window):
- *   Zone 1 (Left Rail 252px): Search + @modified filter + grouped nav + Profiles + footer actions
- *   Zone 2 (Center Canvas): Clean cards, Color Schemes, Extensions Master-Detail, Integrations, Keyboard
+ *   Zone 1 (Left Rail 252px): Search + Modified filter + Scope-grouped navigation + Profiles tree + footer actions
+ *   Zone 2 (Center Canvas): Clean cards, Color Schemes, Extensions Master-Detail, Integrations, Keyboard Shortcuts
  *   Zone 3 (Sticky Right Preview 348px): Live Terminal & Visual/Split/Source Markdown Preview
  */
 export class SettingsSheet {
@@ -192,17 +207,17 @@ export class SettingsSheet {
   private preview = new SettingsPreview()
 
   private standalone = false
-  private page = 'appearance'
+  private page = 'general'
   private mountedPage = ''
   private searchQuery = ''
   private modifiedOnly = false
+  private profileFilterMode: 'all' | 'overridden' = 'all'
   private restoreFocus: HTMLElement | null = null
 
   private localState: SettingsState | null = null
   private updateState: UpdateState | null = null
   private defaultTerminal: DefaultTerminalState | null = null
   private installedPacks: PackStatus[] = []
-  private installedPacksSig = ''
   private cachedFonts: SystemFont[] | null = null
   private fontsLoading: Promise<SystemFont[]> | null = null
 
@@ -213,6 +228,7 @@ export class SettingsSheet {
   private recentlyReverted = new Map<string, RevertedRecord>()
   private activePopoverClose: (() => void) | null = null
   private activePopoverAnchor: HTMLElement | null = null
+  private lastSyncedSig = ''
 
   // Specialized full-page controllers
   private paletteStudio: PaletteStudio | null = null
@@ -258,6 +274,21 @@ export class SettingsSheet {
     return this.localState ?? this.getExternalState()
   }
 
+  private parsedSearch(): { modifiedOnly: boolean; textQuery: string; hasToken: boolean } {
+    const hasToken = /@modified\b/i.test(this.searchQuery)
+    const textQuery = this.searchQuery.replace(MODIFIED_TOKEN_RE, '').trim()
+    return {
+      modifiedOnly: this.modifiedOnly || hasToken,
+      textQuery,
+      hasToken
+    }
+  }
+
+  private isSearchOrModifiedActive(): boolean {
+    const parsed = this.parsedSearch()
+    return Boolean(parsed.textQuery || parsed.modifiedOnly)
+  }
+
   private effectiveStateWithDrafts(): SettingsState {
     const base = this.state()
     if (!this.pendingWrites.size) return base
@@ -271,7 +302,6 @@ export class SettingsSheet {
     const nextProfiles = base.profiles.map((p) => {
       const userOv = (nextUser.profiles as Record<string, unknown> | undefined)?.[p.id]
       const draftProfile = structuredClone(p) as unknown as Record<string, unknown>
-      // Reset any profileDefaults or per-profile field currently dragged back to default so preview reflects it
       for (const { path, isDefault } of this.pendingWrites.values()) {
         if (!isDefault) continue
         if (path[0] === 'profileDefaults' && path.length >= 2) {
@@ -293,7 +323,6 @@ export class SettingsSheet {
           if (defVal !== undefined) setPath(draftProfile, rest, structuredClone(defVal))
         }
       }
-      // Merge ONLY user profileDefaults (not full DEFAULT_SETTINGS.profileDefaults) so per-shell defaults stay intact
       let merged = merge(draftProfile as unknown as Profile, userDefaults) as Profile
       if (userOv) merged = merge(merged, userOv) as Profile
       return merged
@@ -342,7 +371,7 @@ export class SettingsSheet {
     titleRow.append(h('div', 'st-rail-title', 'Settings'))
     top.append(titleRow)
 
-    // Search + @modified pill
+    // Search + Modified filter pill
     const searchWrap = h('div', 'st-rail-search')
     searchWrap.append(svgIcon('search', 'st-ic-sm'))
     this.searchInput = h('input', 'st-rail-search-input')
@@ -360,6 +389,7 @@ export class SettingsSheet {
       this.searchInput.value = ''
       this.searchQuery = ''
       this.searchClearBtn.hidden = true
+      this.syncModifiedPillState()
       this.updateSearchView()
       this.searchInput.focus()
     })
@@ -367,26 +397,37 @@ export class SettingsSheet {
     this.searchInput.addEventListener('input', () => {
       this.searchQuery = this.searchInput.value.trim()
       this.searchClearBtn.hidden = !this.searchQuery
+      if (!this.parsedSearch().modifiedOnly) this.recentlyReverted.clear()
+      this.syncModifiedPillState()
       this.updateSearchView()
     })
     searchWrap.append(this.searchInput, this.searchClearBtn)
 
     const filterRow = h('div', 'st-rail-filter-row')
-    this.modifiedPill = h('button', 'st-mod-pill', '@modified')
+    this.modifiedPill = h('button', 'st-mod-pill', 'Modified')
     this.modifiedPill.type = 'button'
     this.modifiedPill.setAttribute('aria-pressed', 'false')
-    this.modifiedPill.title = 'Show settings changed from defaults'
+    this.modifiedPill.title = 'Show settings modified from defaults (or type @modified in Search)'
     this.modifiedPill.addEventListener('click', () => {
-      this.modifiedOnly = !this.modifiedOnly
-      if (!this.modifiedOnly) this.recentlyReverted.clear()
-      this.modifiedPill.classList.toggle('active', this.modifiedOnly)
-      this.modifiedPill.setAttribute('aria-pressed', String(this.modifiedOnly))
+      const parsed = this.parsedSearch()
+      if (parsed.modifiedOnly) {
+        this.modifiedOnly = false
+        if (parsed.hasToken) {
+          this.searchQuery = parsed.textQuery
+          this.searchInput.value = parsed.textQuery
+          this.searchClearBtn.hidden = !this.searchQuery
+        }
+        this.recentlyReverted.clear()
+      } else {
+        this.modifiedOnly = true
+      }
+      this.syncModifiedPillState()
       this.updateSearchView()
     })
     filterRow.append(this.modifiedPill)
     top.append(searchWrap, filterRow)
 
-    // Grouped Navigation
+    // Scope-grouped Navigation
     const addGroup = (title: string): HTMLElement => {
       const grp = h('div', 'st-nav-group')
       grp.append(h('div', 'st-nav-group-label', title))
@@ -404,15 +445,15 @@ export class SettingsSheet {
       return btn
     }
 
-    const wsGroup = addGroup('Workspace')
-    addItem(wsGroup, 'appearance', 'Appearance', 'sparkle')
-    addItem(wsGroup, 'window', 'Window & Chrome', 'layoutWorkspace')
-    addItem(wsGroup, 'editor', 'Editor & Markdown', 'fileMd')
-    addItem(wsGroup, 'files', 'Files & History', 'folder')
+    // 1. Application
+    const appGroup = addGroup('Application')
+    addItem(appGroup, 'general', 'General', 'settings')
+    addItem(appGroup, 'appearance', 'Appearance', 'sparkle')
+    addItem(appGroup, 'schemes', 'Color Schemes', 'palette')
+    addItem(appGroup, 'keys', 'Keyboard Shortcuts', 'keyboard')
 
+    // 2. Terminal
     const termGroup = addGroup('Terminal')
-    addItem(termGroup, 'defaults', 'Profile Defaults', 'sliders')
-
     this.profilesToggleBtn = h('button', 'st-nav-collapse')
     this.profilesToggleBtn.type = 'button'
     this.profilesToggleBtn.setAttribute('aria-expanded', 'true')
@@ -426,15 +467,19 @@ export class SettingsSheet {
       this.profilesToggleBtn.classList.toggle('collapsed', !this.profilesExpanded)
     })
     termGroup.append(this.profilesToggleBtn, this.profilesListEl)
-    addItem(termGroup, 'schemes', 'Color Schemes', 'palette')
+    addItem(termGroup, 'shell', 'Shell Environment', 'terminal')
 
-    const sysGroup = addGroup('Extensions & System')
-    const packsBtn = addItem(sysGroup, 'packs', 'Extensions', 'package')
+    // 3. Workspace
+    const wsGroup = addGroup('Workspace')
+    addItem(wsGroup, 'editor', 'Editor', 'fileMd')
+    addItem(wsGroup, 'files', 'Files & Source Control', 'folder')
+
+    // 4. Extensions & Integrations
+    const extGroup = addGroup('Extensions & Integrations')
+    const packsBtn = addItem(extGroup, 'packs', 'Extensions', 'package')
     this.packsNavBadge.hidden = true
     packsBtn.append(this.packsNavBadge)
-    addItem(sysGroup, 'integrations', 'Integrations', 'plug')
-    addItem(sysGroup, 'keys', 'Keyboard', 'keyboard')
-    addItem(sysGroup, 'general', 'General & Updates', 'settings')
+    addItem(extGroup, 'integrations', 'Integrations', 'plug')
 
     // Footer Actions
     const footer = h('div', 'st-rail-foot')
@@ -456,6 +501,12 @@ export class SettingsSheet {
       footer.append(wtBtn)
     }
     this.rail.append(top, this.navScroll, footer)
+  }
+
+  private syncModifiedPillState(): void {
+    const active = this.parsedSearch().modifiedOnly
+    this.modifiedPill.classList.toggle('active', active)
+    this.modifiedPill.setAttribute('aria-pressed', String(active))
   }
 
   private bindGlobalEvents(): void {
@@ -496,16 +547,10 @@ export class SettingsSheet {
           e.stopPropagation()
           return
         }
-        if (this.searchQuery || this.modifiedOnly) {
+        if (this.isSearchOrModifiedActive()) {
           e.preventDefault()
           e.stopPropagation()
-          this.searchInput.value = ''
-          this.searchQuery = ''
-          this.searchClearBtn.hidden = true
-          this.modifiedOnly = false
-          this.recentlyReverted.clear()
-          this.modifiedPill.classList.remove('active')
-          this.modifiedPill.setAttribute('aria-pressed', 'false')
+          this.clearSearchAndModified()
           this.updateSearchView()
           return
         }
@@ -561,7 +606,7 @@ export class SettingsSheet {
     api.updates.onChange((u) => {
       this.updateState = u
       if (this.isOpen && this.mountedPage === 'general') {
-        this.syncFromState()
+        this.syncFromState(true)
       }
     })
 
@@ -574,6 +619,15 @@ export class SettingsSheet {
         .then((packs) => this.applyLoadedPacks(packs))
         .catch(() => {})
     })
+  }
+
+  private clearSearchAndModified(): void {
+    this.searchInput.value = ''
+    this.searchQuery = ''
+    this.searchClearBtn.hidden = true
+    this.modifiedOnly = false
+    this.recentlyReverted.clear()
+    this.syncModifiedPillState()
   }
 
   private trapTabFocus(e: KeyboardEvent): void {
@@ -632,13 +686,7 @@ export class SettingsSheet {
       } else {
         this.page = this.resolvePageId(page)
       }
-      this.searchQuery = ''
-      this.searchInput.value = ''
-      this.searchClearBtn.hidden = true
-      this.modifiedOnly = false
-      this.recentlyReverted.clear()
-      this.modifiedPill.classList.remove('active')
-      this.modifiedPill.setAttribute('aria-pressed', 'false')
+      this.clearSearchAndModified()
     }
 
     this.backdrop.hidden = false
@@ -660,7 +708,7 @@ export class SettingsSheet {
     }
 
     // Load async status in background without blocking initial paint
-    const hadDefTerm = Boolean(this.defaultTerminal?.available)
+    const hadDefTerm = Boolean(this.defaultTerminal?.available && this.defaultTerminal?.supported)
     void Promise.all([
       api.updates.get().catch(() => null),
       api.platform === 'win32' ? api.defaultTerminal.get().catch(() => null) : Promise.resolve(null),
@@ -670,9 +718,9 @@ export class SettingsSheet {
       if (dt) this.defaultTerminal = dt
       if (packs) this.applyLoadedPacks(packs)
       if (this.isOpen && this.mountedPage === 'general') {
-        const nowDefTerm = Boolean(this.defaultTerminal?.available)
+        const nowDefTerm = Boolean(this.defaultTerminal?.available && this.defaultTerminal?.supported)
         if (nowDefTerm !== hadDefTerm) this.mountPage('general', true)
-        else this.syncFromState()
+        else this.syncFromState(true)
       }
     })
   }
@@ -701,21 +749,6 @@ export class SettingsSheet {
   private applyLoadedPacks(packs: PackStatus[]): void {
     this.installedPacks = packs
     this.syncPacksNavBadge(packs)
-    const nextSig = packs
-      .filter((p) => p.installed)
-      .map((p) => p.manifest.id)
-      .sort()
-      .join('|')
-    if (nextSig !== this.installedPacksSig) {
-      this.installedPacksSig = nextSig
-      if (this.isOpen && this.mountedPage.startsWith('profile:')) {
-        this.mountPage(this.mountedPage, true)
-      }
-    }
-  }
-
-  private isPackInstalled(id: string, predicate?: (p: PackStatus) => boolean): boolean {
-    return this.installedPacks.some((p) => p.installed && (p.manifest.id === id || (predicate ? predicate(p) : false)))
   }
 
   private resolvePageId(raw: string): string {
@@ -724,7 +757,7 @@ export class SettingsSheet {
       if (this.state().profiles.some((p) => p.id === id)) return raw
       return 'defaults'
     }
-    return PAGE_ALIASES[raw.toLowerCase()] ?? 'appearance'
+    return PAGE_ALIASES[raw.toLowerCase()] ?? 'general'
   }
 
   private navigate(pageId: string): void {
@@ -734,14 +767,8 @@ export class SettingsSheet {
     this.previewSchemeOverride = null
     this.previewPaletteOverride = null
 
-    if (this.searchQuery || this.modifiedOnly) {
-      this.searchQuery = ''
-      this.searchInput.value = ''
-      this.searchClearBtn.hidden = true
-      this.modifiedOnly = false
-      this.recentlyReverted.clear()
-      this.modifiedPill.classList.remove('active')
-      this.modifiedPill.setAttribute('aria-pressed', 'false')
+    if (this.isSearchOrModifiedActive()) {
+      this.clearSearchAndModified()
       this.searchHost.hidden = true
       this.pageHost.hidden = false
     }
@@ -752,16 +779,35 @@ export class SettingsSheet {
   }
 
   private navigateTo(pageId: string, settingPath?: string): void {
+    if (pageId === 'keys' && settingPath?.startsWith('keys.')) {
+      this.keyFilter = ''
+    }
     this.navigate(pageId)
+    if (pageId === 'keys' && settingPath?.startsWith('keys.')) {
+      if (this.keyFilterInput) this.keyFilterInput.value = ''
+      this.applyKeyFilter()
+    }
+    if (pageId === 'packs' && settingPath && PACK_SOURCES_PATHS.has(settingPath)) {
+      this.packsPage?.openSourcesDrawer()
+    }
     if (!settingPath) return
     requestAnimationFrame(() => {
-      const target = this.pageHost.querySelector<HTMLElement>(`[data-setting-path="${CSS.escape(settingPath)}"]`)
+      let target = this.pageHost.querySelector<HTMLElement>(`[data-setting-path="${CSS.escape(settingPath)}"]`)
+      if (target && target.offsetParent === null) {
+        // If navigating to a conditional background setting while Background Source is None/other, highlight Background Source.
+        const bgMatch = /^(.+\.background)\./.exec(settingPath)
+        if (bgMatch) {
+          target =
+            this.pageHost.querySelector<HTMLElement>(`[data-setting-path="${CSS.escape(`${bgMatch[1]}.mode`)}"]`) ??
+            target
+        }
+      }
       if (!target) return
       target.scrollIntoView({ behavior: 'smooth', block: 'center' })
       target.classList.remove('st-row-flash')
       void target.offsetWidth
       target.classList.add('st-row-flash')
-      window.setTimeout(() => target.classList.remove('st-row-flash'), 1700)
+      window.setTimeout(() => target?.classList.remove('st-row-flash'), 1700)
       const focusable = target.querySelector<HTMLElement>(
         'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not(.st-reset-btn)'
       )
@@ -796,7 +842,7 @@ export class SettingsSheet {
   }
 
   private syncNavActive(): void {
-    const active = this.searchQuery || this.modifiedOnly ? '' : this.page
+    const active = this.isSearchOrModifiedActive() ? '' : this.page
     for (const [id, btn] of this.navButtons) {
       btn.classList.toggle('active', id === active)
       btn.setAttribute('aria-current', id === active ? 'page' : 'false')
@@ -819,6 +865,15 @@ export class SettingsSheet {
     this.lastProfilesSig = sig
 
     this.profilesListEl.replaceChildren()
+
+    // Pinned Defaults item at top of Profiles tree
+    const defaultsBtn = h('button', 'st-nav-item st-nav-profile st-nav-profile-defaults')
+    defaultsBtn.type = 'button'
+    defaultsBtn.dataset.page = 'defaults'
+    defaultsBtn.append(svgIcon('sliders', 'st-ic-sm'), h('span', 'st-nav-label', 'Defaults'))
+    defaultsBtn.addEventListener('click', () => this.navigate('defaults'))
+    this.profilesListEl.append(defaultsBtn)
+
     for (const p of st.profiles) {
       const pid = `profile:${p.id}`
       const btn = h('button', `st-nav-item st-nav-profile${p.hidden ? ' muted' : ''}`)
@@ -845,7 +900,7 @@ export class SettingsSheet {
 
     const addBtn = h('button', 'st-nav-item st-nav-add-profile')
     addBtn.type = 'button'
-    addBtn.append(svgIcon('plus', 'st-ic-sm'), h('span', 'st-nav-label', 'New Profile'))
+    addBtn.append(svgIcon('plus', 'st-ic-sm'), h('span', 'st-nav-label', 'Add Profile'))
     addBtn.addEventListener('click', () => void this.createProfile())
     this.profilesListEl.append(addBtn)
 
@@ -885,7 +940,7 @@ export class SettingsSheet {
         this.onOpenTab(profile.id, true)
       } else {
         void api.win.openTabInMain(profile.id, { elevated: true }).catch((err) => {
-          showToast('Could not launch profile as Administrator.', 'error', { detail: String(err) })
+          showToast(`Could not launch profile as ${roleLabel}.`, 'error', { detail: String(err) })
         })
       }
     } else if (choice === 'open-window') {
@@ -935,7 +990,8 @@ export class SettingsSheet {
     const user = st.user as Record<string, unknown>
     let count = 0
 
-    for (const entry of this.allIndexedEntries(st)) {
+    for (const entry of this.searchIndex) {
+      if (entry.virtual) continue
       if (this.isValueModified(st, entry.path)) count++
     }
     for (const p of st.profiles) {
@@ -945,6 +1001,14 @@ export class SettingsSheet {
         if (this.isValueModified(st, ['profiles', p.id, ...leaf])) count++
       }
     }
+    const langOverrides = ((user.packs as Record<string, unknown> | undefined)?.languageBinOverrides ?? {}) as Record<
+      string,
+      unknown
+    >
+    for (const cmd of Object.keys(langOverrides)) {
+      if (this.isValueModified(st, ['packs', 'languageBinOverrides', cmd])) count++
+    }
+
     const userSchemes = (user.schemes ?? {}) as Record<string, unknown>
     count += Object.keys(userSchemes).length
 
@@ -958,11 +1022,36 @@ export class SettingsSheet {
 
   private syncModifiedBadge(): void {
     const count = this.countModifiedPaths()
-    this.modifiedPill.textContent = count > 0 ? `@modified (${count})` : '@modified'
+    this.modifiedPill.replaceChildren(h('span', '', 'Modified'))
+    if (count > 0) {
+      this.modifiedPill.append(h('span', 'st-mod-count', String(count)))
+    }
   }
 
-  private syncFromState(): void {
+  private computeSyncSignature(st: SettingsState): string {
+    return JSON.stringify([
+      st.user,
+      st.error ?? '',
+      st.profiles.map((p) => `${p.id}:${p.name}:${p.icon}:${p.accent}:${p.hidden ? 1 : 0}`),
+      this.mountedPage,
+      this.pendingWrites.size,
+      this.updateState
+        ? `${this.updateState.status}:${Math.round(this.updateState.progress * 100)}:${this.updateState.availableVersion ?? ''}:${this.updateState.autoEnabled ? 1 : 0}:${this.updateState.error ?? ''}`
+        : '',
+      this.defaultTerminal ? `${this.defaultTerminal.available ? 1 : 0}:${this.defaultTerminal.supported ? 1 : 0}:${this.defaultTerminal.enabled ? 1 : 0}:${this.defaultTerminal.error ?? ''}` : '',
+      this.searchQuery,
+      this.modifiedOnly ? 1 : 0,
+      this.recentlyReverted.size,
+      this.profileFilterMode
+    ])
+  }
+
+  private syncFromState(force = false): void {
     const st = this.effectiveStateWithDrafts()
+    const sig = this.computeSyncSignature(st)
+    if (!force && sig === this.lastSyncedSig) return
+    this.lastSyncedSig = sig
+
     this.syncErrorBanner()
     this.syncRailProfiles()
     this.syncModifiedBadge()
@@ -988,7 +1077,7 @@ export class SettingsSheet {
     else if (this.mountedPage === 'packs') this.packsPage?.sync(st)
     else if (this.mountedPage === 'integrations') this.integrationsPage?.sync(st)
 
-    if (this.searchQuery || this.modifiedOnly) {
+    if (this.isSearchOrModifiedActive()) {
       this.renderSearchResults()
     }
 
@@ -1005,7 +1094,6 @@ export class SettingsSheet {
     const { value: defaultVal } = this.inheritedDefaultAt(this.effectiveStateWithDrafts(), path)
     const matchesDefault = defaultVal !== undefined && deepEqual(value, defaultVal)
 
-    // If user manually edited a setting that was in recentlyReverted, drop the reverted record
     if (!matchesDefault) {
       this.inFlightResets.delete(key)
       this.recentlyReverted.delete(key)
@@ -1037,6 +1125,9 @@ export class SettingsSheet {
     for (const b of this.bindings) {
       b.sync(st)
     }
+    for (const hook of this.pageSyncHooks) {
+      hook(st)
+    }
   }
 
   private async commitSetting(path: Path, value: unknown): Promise<void> {
@@ -1061,7 +1152,7 @@ export class SettingsSheet {
     } catch (err) {
       this.inFlightResets.delete(key)
       this.recentlyReverted.delete(key)
-      if (this.isOpen && (this.searchQuery || this.modifiedOnly)) this.renderSearchResults()
+      if (this.isOpen && this.isSearchOrModifiedActive()) this.renderSearchResults()
       showToast('Could not reset setting.', 'error', { detail: String(err) })
     }
   }
@@ -1088,8 +1179,7 @@ export class SettingsSheet {
   private updatePreview(): void {
     const st = this.effectiveStateWithDrafts()
     const show =
-      !this.searchQuery &&
-      !this.modifiedOnly &&
+      !this.isSearchOrModifiedActive() &&
       (PREVIEW_PAGES.has(this.mountedPage) || this.mountedPage.startsWith('profile:'))
     this.preview.setVisible(show)
     this.dialog.classList.toggle('has-preview', show)
@@ -1099,7 +1189,7 @@ export class SettingsSheet {
     if (this.mountedPage.startsWith('profile:')) {
       const pid = this.mountedPage.slice(8)
       profile = st.profiles.find((p) => p.id === pid) ?? null
-    } else if (this.mountedPage === 'appearance' || this.mountedPage === 'window') {
+    } else if (this.mountedPage === 'appearance') {
       const activeId = this.getActiveProfileId()
       profile = st.profiles.find((p) => p.id === activeId) ?? st.profiles[0] ?? null
     }
@@ -1120,6 +1210,9 @@ export class SettingsSheet {
       this.updatePreview()
       return
     }
+    if (this.mountedPage !== pageId) {
+      this.profileFilterMode = 'all'
+    }
     this.mountedPage = pageId
     this.bindings = []
     this.pageSyncHooks = []
@@ -1131,25 +1224,26 @@ export class SettingsSheet {
     this.syncNavActive()
 
     this.preview.resetUserPin()
-    if (pageId === 'editor') this.preview.suggestMode('markdown')
-    else if (pageId === 'defaults' || pageId.startsWith('profile:') || pageId === 'schemes' || pageId === 'window') {
+    if (pageId === 'editor') {
+      this.preview.suggestMode('markdown')
+    } else if (pageId === 'appearance' || pageId === 'defaults' || pageId.startsWith('profile:') || pageId === 'schemes') {
       this.preview.suggestMode('terminal')
     }
 
-    if (pageId === 'appearance') this.buildAppearancePage()
-    else if (pageId === 'window') this.buildWindowPage()
-    else if (pageId === 'editor') this.buildEditorPage()
-    else if (pageId === 'files') this.buildFilesPage()
+    if (pageId === 'general') this.buildGeneralPage()
+    else if (pageId === 'appearance') this.buildAppearancePage()
+    else if (pageId === 'schemes') this.mountPaletteStudio()
+    else if (pageId === 'keys') this.buildKeyboardPage()
     else if (pageId === 'defaults') this.buildDefaultsPage()
     else if (pageId.startsWith('profile:')) this.buildProfilePage(pageId.slice(8))
-    else if (pageId === 'schemes') this.mountPaletteStudio()
+    else if (pageId === 'shell') this.buildShellEnvironmentPage()
+    else if (pageId === 'editor') this.buildEditorPage()
+    else if (pageId === 'files') this.buildFilesPage()
     else if (pageId === 'packs') this.mountPacksPage()
     else if (pageId === 'integrations') this.mountIntegrationsPage()
-    else if (pageId === 'keys') this.buildKeyboardPage()
-    else if (pageId === 'general') this.buildGeneralPage()
-    else this.buildAppearancePage()
+    else this.buildGeneralPage()
 
-    this.syncFromState()
+    this.syncFromState(true)
   }
 
   // ---- Specialized Subpages ----
@@ -1179,6 +1273,7 @@ export class SettingsSheet {
         getState: () => this.effectiveStateWithDrafts(),
         setSetting: (path, value, ms) => this.setSetting(path, value, ms),
         resetSetting: (path) => this.resetSetting(path),
+        isModified: (path) => this.isValueModified(this.effectiveStateWithDrafts(), path),
         onNavigate: (pageId, settingPath) => this.navigateTo(pageId, settingPath),
         onOpenNewWindow: (profileId) => this.onOpenNewWindow(profileId),
         onPacksLoaded: (packs) => this.applyLoadedPacks(packs),
@@ -1188,7 +1283,7 @@ export class SettingsSheet {
           window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
           void api.settings.get().then((s) => {
             this.localState = s
-            if (this.isOpen) this.syncFromState()
+            if (this.isOpen) this.syncFromState(true)
           })
           void api.packs
             .list()
@@ -1221,8 +1316,8 @@ export class SettingsSheet {
     try {
       const res = await api.settings.importWindowsTerminal()
       if (!res || !res.schemes.length) {
-        showToast('No Windows Terminal schemes were found on this machine.', 'info', {
-          detail: 'You can import a JSON, .itermcolors, or Ghostty theme from Color Schemes.',
+        showToast('No Windows Terminal color schemes were found on this machine.', 'info', {
+          detail: 'You can import a JSON, .itermcolors, or Ghostty color scheme from Color Schemes.',
           action: { label: 'Open Color Schemes', run: () => this.navigate('schemes') }
         })
         return
@@ -1245,7 +1340,7 @@ export class SettingsSheet {
       await this.commitSetting(['schemes'], cur)
       showToast(`Imported ${added} color scheme${added === 1 ? '' : 's'} from Windows Terminal.`, 'success', {
         detail: res.sourcePath,
-        action: { label: 'View Schemes', run: () => this.navigate('schemes') }
+        action: { label: 'View Color Schemes', run: () => this.navigate('schemes') }
       })
     } catch (err) {
       showToast('Could not import from Windows Terminal.', 'error', { detail: String(err) })
@@ -1291,20 +1386,34 @@ export class SettingsSheet {
         const userPd = (st.user.profileDefaults as Record<string, unknown> | undefined) ?? {}
         const prof = st.profiles.find((p) => p.id === profileId)
         if (rest.length === 1 && topKey === 'colorScheme' && !Object.prototype.hasOwnProperty.call(userPd, 'colorScheme') && prof) {
-          return { source: 'shell default', value: defaultSchemeForShell(prof.shellKind) }
+          const shellDef = defaultSchemeForShell(prof.shellKind)
+          const src =
+            shellDef !== st.effective.profileDefaults.colorScheme
+              ? `${shellKindDisplayName(prof.shellKind)} defaults`
+              : 'Defaults'
+          return { source: src, value: shellDef }
         }
         if (rest.length === 1 && topKey === 'cursorStyle' && !Object.prototype.hasOwnProperty.call(userPd, 'cursorStyle') && prof) {
-          return { source: 'shell default', value: defaultCursorForShell(prof.shellKind) }
+          const shellDef = defaultCursorForShell(prof.shellKind)
+          const src =
+            shellDef !== st.effective.profileDefaults.cursorStyle
+              ? `${shellKindDisplayName(prof.shellKind)} defaults`
+              : 'Defaults'
+          return { source: src, value: shellDef }
         }
         const defVal = getPath(st.effective.profileDefaults, rest)
-        if (defVal !== undefined) return { source: 'Profile Defaults', value: defVal }
+        if (defVal !== undefined) return { source: 'Defaults', value: defVal }
       }
       if (rest.length === 1) {
         if (topKey === 'command' || topKey === 'startIn') return { source: 'profile default', value: '' }
+        if (topKey === 'args') return { source: 'profile default', value: [] }
         if (topKey === 'hidden') return { source: 'profile default', value: false }
         if (topKey === 'env') return { source: 'profile default', value: {} }
       }
       return { source: 'profile default', value: undefined }
+    }
+    if (path[0] === 'packs' && path[1] === 'languageBinOverrides' && path.length === 3) {
+      return { source: 'default', value: '' }
     }
     const def = getPath(DEFAULT_SETTINGS, path)
     if (def !== undefined) return { source: 'default', value: def }
@@ -1317,6 +1426,7 @@ export class SettingsSheet {
    * and never false-positive on untouched detected per-shell defaults).
    */
   private isValueModified(st: SettingsState, path: Path): boolean {
+    if (path[0] === '_action') return false
     if (getPath(st.user, path) === undefined) return false
 
     if (path[0] === 'keys' && path.length === 2) {
@@ -1350,10 +1460,15 @@ export class SettingsSheet {
     opts?: {
       hint?: string
       showInheritedPill?: boolean
-      formatDefault?: (v: unknown) => string
+      formatDefault?: (v: unknown, st: SettingsState) => string
       onReset?: () => void
     }
-  ): { row: HTMLElement; ctrlSlot: HTMLElement; syncIndicator: (st: SettingsState) => void } {
+  ): {
+    row: HTMLElement
+    ctrlSlot: HTMLElement
+    hintEl: HTMLElement | null
+    syncIndicator: (st: SettingsState) => void
+  } {
     const row = h('div', 'st-row')
     row.dataset.settingPath = path.join('.')
     const text = h('div', 'st-row-text')
@@ -1366,12 +1481,16 @@ export class SettingsSheet {
     modDot.title = 'Modified from default'
     modDot.hidden = true
 
-    const inheritedPill = h('span', 'st-inherited-pill', 'Inherited')
+    const inheritedPill = h('span', 'st-inherited-pill', 'Inherited from Defaults')
     inheritedPill.hidden = true
 
     titleLine.append(lbl, modDot, inheritedPill)
     text.append(titleLine)
-    if (opts?.hint) text.append(h('div', 'st-row-hint', opts.hint))
+    let hintEl: HTMLElement | null = null
+    if (opts?.hint) {
+      hintEl = h('div', 'st-row-hint', opts.hint)
+      text.append(hintEl)
+    }
 
     const right = h('div', 'st-row-right')
     const ctrlSlot = h('div', 'st-row-ctrl')
@@ -1395,25 +1514,32 @@ export class SettingsSheet {
       modDot.hidden = !ov
       resetBtn.classList.toggle('visible', ov)
       resetBtn.disabled = !ov
+      const { source, value } = this.inheritedDefaultAt(st, path)
       if (opts?.showInheritedPill) {
         inheritedPill.hidden = ov
+        inheritedPill.textContent = `Inherited from ${source}`
       }
-      const { source, value } = this.inheritedDefaultAt(st, path)
-      const formatted = opts?.formatDefault ? opts.formatDefault(value) : formatValueShort(value)
+      const formatted = opts?.formatDefault ? opts.formatDefault(value, st) : formatValueShort(value)
       resetBtn.title = formatted ? `Reset to ${source} (${formatted})` : `Reset to ${source}`
     }
 
-    return { row, ctrlSlot, syncIndicator }
+    return { row, ctrlSlot, hintEl, syncIndicator }
   }
 
   private addToggle(
     parent: HTMLElement,
     path: Path,
     label: string,
-    opts?: { hint?: string; showInheritedPill?: boolean }
+    opts?: {
+      hint?: string
+      showInheritedPill?: boolean
+      disabledWhen?: (st: SettingsState) => boolean
+      disabledHint?: string
+    }
   ): void {
-    const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, {
-      ...opts,
+    const { row, ctrlSlot, hintEl, syncIndicator } = this.createFieldShell(parent, path, label, {
+      hint: opts?.hint,
+      showInheritedPill: opts?.showInheritedPill,
       formatDefault: (v) => (v ? 'On' : 'Off')
     })
     const input = h('input', 'st-switch')
@@ -1425,6 +1551,12 @@ export class SettingsSheet {
     this.bindings.push({
       path,
       sync: (st) => {
+        const disabled = opts?.disabledWhen ? opts.disabledWhen(st) : false
+        input.disabled = disabled
+        row.classList.toggle('disabled', disabled)
+        if (hintEl && opts?.disabledHint) {
+          hintEl.textContent = disabled ? opts.disabledHint : (opts.hint ?? '')
+        }
         if (document.activeElement !== input) input.checked = !!this.valueAt(st, path)
         syncIndicator(st)
       }
@@ -1436,11 +1568,12 @@ export class SettingsSheet {
     path: Path,
     label: string,
     options: [T, string][],
-    opts?: { hint?: string; showInheritedPill?: boolean }
+    opts?: { hint?: string; showInheritedPill?: boolean; onChange?: (val: T) => void }
   ): void {
     const labelMap = new Map<string, string>(options.map(([v, l]) => [String(v), l]))
     const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, {
-      ...opts,
+      hint: opts?.hint,
+      showInheritedPill: opts?.showInheritedPill,
       formatDefault: (v) => labelMap.get(String(v)) ?? String(v ?? '')
     })
     const seg = h('div', 'st-seg')
@@ -1457,7 +1590,8 @@ export class SettingsSheet {
           btn.classList.toggle('active', k === val)
           btn.setAttribute('aria-checked', String(k === val))
         }
-        this.setSetting(path, val, 0)
+        if (opts?.onChange) opts.onChange(val)
+        else this.setSetting(path, val, 0)
       })
       btns.set(val, b)
       seg.append(b)
@@ -1489,6 +1623,7 @@ export class SettingsSheet {
       format: (v: number) => string
       hint?: string
       showInheritedPill?: boolean
+      onValueChange?: (n: number, debounceMs: number) => void
     }
   ): void {
     const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, {
@@ -1515,12 +1650,14 @@ export class SettingsSheet {
     slider.addEventListener('input', () => {
       const n = Number(slider.value)
       applyVisual(n)
-      this.setSetting(path, n, 120)
+      if (spec.onValueChange) spec.onValueChange(n, 120)
+      else this.setSetting(path, n, 120)
     })
     slider.addEventListener('change', () => {
       const n = Number(slider.value)
       applyVisual(n)
-      this.setSetting(path, n, 0)
+      if (spec.onValueChange) spec.onValueChange(n, 0)
+      else this.setSetting(path, n, 0)
     })
 
     wrap.append(slider, readout)
@@ -1530,7 +1667,7 @@ export class SettingsSheet {
       path,
       sync: (st) => {
         const raw = Number(this.valueAt(st, path))
-        const n = Number.isFinite(raw) ? raw : spec.min
+        const n = Number.isFinite(raw) ? Math.max(spec.min, Math.min(spec.max, raw)) : spec.min
         if (document.activeElement !== slider) {
           slider.value = String(n)
           applyVisual(n)
@@ -1547,7 +1684,15 @@ export class SettingsSheet {
     choices: [string, string][] | ((st: SettingsState) => [string, string][]),
     opts?: { hint?: string; parse?: (s: string) => unknown; showInheritedPill?: boolean }
   ): void {
-    const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, opts)
+    const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, {
+      hint: opts?.hint,
+      showInheritedPill: opts?.showInheritedPill,
+      formatDefault: (v, st) => {
+        const list = typeof choices === 'function' ? choices(st) : choices
+        const found = list.find(([val]) => String(val) === String(v ?? ''))
+        return found ? found[1] : String(v ?? '')
+      }
+    })
     const sel = h('select', 'st-select')
     sel.id = ctrlSlot.dataset.inputId!
     sel.addEventListener('change', () => {
@@ -1688,21 +1833,33 @@ export class SettingsSheet {
     parent: HTMLElement,
     path: Path,
     label: string,
-    opts?: { hint?: string; allowEmpty?: boolean; showInheritedPill?: boolean }
+    opts?: {
+      hint?: string
+      allowEmpty?: boolean
+      showInheritedPill?: boolean
+      showPresets?: boolean
+      onValueChange?: (hex: string, debounceMs: number) => void
+    }
   ): void {
     const { ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, label, opts)
     const wrap = h('div', 'st-swatch-picker')
     const swatchBtns = new Map<string, HTMLButtonElement>()
+    const commitColor = (hex: string, debounceMs: number) => {
+      if (opts?.onValueChange) opts.onValueChange(hex, debounceMs)
+      else this.setSetting(path, hex, debounceMs)
+    }
 
-    for (const hex of ACCENT_PRESETS) {
-      const b = h('button', 'st-accent-dot')
-      b.type = 'button'
-      b.style.background = hex
-      b.title = hex
-      b.setAttribute('aria-label', `Color ${hex}`)
-      b.addEventListener('click', () => this.setSetting(path, hex, 0))
-      swatchBtns.set(hex.toLowerCase(), b)
-      wrap.append(b)
+    if (opts?.showPresets !== false) {
+      for (const hex of ACCENT_PRESETS) {
+        const b = h('button', 'st-accent-dot')
+        b.type = 'button'
+        b.style.background = hex
+        b.title = hex
+        b.setAttribute('aria-label', `Color ${hex}`)
+        b.addEventListener('click', () => commitColor(hex, 0))
+        swatchBtns.set(hex.toLowerCase(), b)
+        wrap.append(b)
+      }
     }
 
     const customLbl = h('label', 'st-accent-custom')
@@ -1714,26 +1871,26 @@ export class SettingsSheet {
 
     const hexInput = h('input', 'st-input st-input-hex')
     hexInput.type = 'text'
-    hexInput.placeholder = opts?.allowEmpty ? 'Scheme default' : '#2bb68b'
+    hexInput.placeholder = opts?.allowEmpty ? 'Default' : '#2bb68b'
     hexInput.spellcheck = false
     hexInput.setAttribute('aria-label', `${label} hex`)
 
     native.addEventListener('input', () => {
       hexInput.value = native.value
       customLbl.style.background = native.value
-      this.setSetting(path, native.value, 120)
+      commitColor(native.value, 120)
     })
     native.addEventListener('change', () => {
-      this.setSetting(path, native.value, 0)
+      commitColor(native.value, 0)
     })
     hexInput.addEventListener('change', () => {
       const v = hexInput.value.trim()
       if (!v && opts?.allowEmpty) {
-        this.setSetting(path, '', 0)
+        commitColor('', 0)
         return
       }
       if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) {
-        this.setSetting(path, v, 0)
+        commitColor(v, 0)
       } else {
         hexInput.value = String(this.valueAt(this.state(), path) ?? '')
         showToast('Enter a valid hex color like #2bb68b.', 'warn')
@@ -1826,7 +1983,7 @@ export class SettingsSheet {
         const disabled = opts?.disabledWhen ? opts.disabledWhen(st) : false
         trigger.disabled = disabled
         row.classList.toggle('disabled', disabled)
-        triggerLabel.textContent = cur || opts?.placeholder || 'System default'
+        triggerLabel.textContent = cur || opts?.placeholder || 'System Default'
         triggerLabel.style.fontFamily = cur
           ? formatFontStackCss(cur, [opts?.monospaceDefault === false ? 'var(--font-ui)' : 'var(--font-mono)'])
           : ''
@@ -1982,7 +2139,7 @@ export class SettingsSheet {
     })
   }
 
-  // ---- Fallback Font Chain Editor (Only Installed Fonts as Quick Suggestions) ----
+  // ---- Fallback Font Chain Editor ----
 
   private addFallbackFonts(parent: HTMLElement, path: Path, showInheritedPill = false): void {
     const { row, ctrlSlot, syncIndicator } = this.createFieldShell(parent, path, 'Fallback Fonts', {
@@ -2017,7 +2174,6 @@ export class SettingsSheet {
     })
     addRow.append(addIn, addBtn)
 
-    // Quick-add row populated strictly from ACTUALLY installed fonts (no hardcoded missing fonts)
     const quickRow = h('div', 'st-fallback-quick')
     quickRow.hidden = true
     const quickChips = new Map<string, HTMLButtonElement>()
@@ -2110,12 +2266,147 @@ export class SettingsSheet {
     })
   }
 
-  // ---- Background Image Controls ----
+  // ---- Background Controls (None | Gradient | Image) ----
 
   private addBackgroundControls(parent: HTMLElement, basePath: Path, showInheritedPill: boolean): void {
+    const modePath = [...basePath, 'mode']
+    this.addSegmented<BackgroundMode>(
+      parent,
+      modePath,
+      'Background Source',
+      [
+        ['none', 'None'],
+        ['gradient', 'Gradient'],
+        ['image', 'Image']
+      ],
+      {
+        hint: 'Optional gradient or image backdrop rendered behind terminal content.',
+        showInheritedPill
+      }
+    )
+
+    // --- Gradient Group ---
+    const gradGroup = h('div', 'st-cond-group')
+    gradGroup.dataset.condGroup = 'gradient'
+    parent.append(gradGroup)
+
+    const gradPresetPath = [...basePath, 'gradient']
+    const { row: gradPresetRow, ctrlSlot: gradSlot, syncIndicator: syncGradInd } = this.createFieldShell(
+      gradGroup,
+      gradPresetPath,
+      'Gradient Preset',
+      {
+        hint: 'Select a curated gradient or configure custom colors and angle below.',
+        showInheritedPill,
+        formatDefault: (v) => {
+          const id = String(v ?? '')
+          return BACKGROUND_GRADIENTS.find((g) => g.id === id)?.name ?? 'Custom'
+        }
+      }
+    )
+    gradPresetRow.classList.add('st-row-stack')
+
+    const gradGrid = h('div', 'st-grad-grid')
+    gradGrid.setAttribute('role', 'radiogroup')
+    gradGrid.setAttribute('aria-label', 'Gradient Preset')
+    const gradCards = new Map<string, HTMLButtonElement>()
+
+    for (const preset of BACKGROUND_GRADIENTS) {
+      const btn = h('button', 'st-grad-card')
+      btn.type = 'button'
+      btn.setAttribute('role', 'radio')
+      const swatch = h('div', 'st-grad-preview')
+      const stops = preset.via ? `${preset.from}, ${preset.via}, ${preset.to}` : `${preset.from}, ${preset.to}`
+      swatch.style.backgroundImage = `linear-gradient(${preset.angle}deg, ${stops})`
+      btn.append(swatch, h('span', 'st-grad-label', preset.name))
+      btn.addEventListener('click', () => {
+        this.setSetting(gradPresetPath, preset.id, 0)
+        this.resetSetting([...basePath, 'gradientFrom'])
+        this.resetSetting([...basePath, 'gradientTo'])
+        this.resetSetting([...basePath, 'gradientAngle'])
+      })
+      gradCards.set(preset.id, btn)
+      gradGrid.append(btn)
+    }
+
+    const customBtn = h('button', 'st-grad-card st-grad-card-custom')
+    customBtn.type = 'button'
+    customBtn.setAttribute('role', 'radio')
+    const customSwatch = h('div', 'st-grad-preview')
+    customBtn.append(customSwatch, h('span', 'st-grad-label', 'Custom'))
+    customBtn.addEventListener('click', () => {
+      this.setSetting(gradPresetPath, '', 0)
+    })
+    gradCards.set('', customBtn)
+    gradGrid.append(customBtn)
+    gradSlot.append(gradGrid)
+
+    this.bindings.push({
+      path: gradPresetPath,
+      sync: (st) => {
+        const curId = String(this.valueAt(st, gradPresetPath) ?? '')
+        const from = String(this.valueAt(st, [...basePath, 'gradientFrom']) ?? '#141b2d')
+        const to = String(this.valueAt(st, [...basePath, 'gradientTo']) ?? '#1b2a38')
+        const angle = Number(this.valueAt(st, [...basePath, 'gradientAngle']) ?? 135)
+        customSwatch.style.backgroundImage = `linear-gradient(${angle}deg, ${from}, ${to})`
+        const matched = BACKGROUND_GRADIENTS.some((g) => g.id === curId) ? curId : ''
+        for (const [id, b] of gradCards) {
+          const active = id === matched
+          b.classList.toggle('active', active)
+          b.setAttribute('aria-checked', String(active))
+        }
+        syncGradInd(st)
+      }
+    })
+
+    const clearPresetOnManualEdit = () => {
+      const curPreset = String(this.valueAt(this.effectiveStateWithDrafts(), gradPresetPath) ?? '')
+      if (curPreset) this.setSetting(gradPresetPath, '', 0)
+    }
+
+    this.addColorSwatches(gradGroup, [...basePath, 'gradientFrom'], 'Start Color', {
+      showPresets: false,
+      showInheritedPill,
+      onValueChange: (hex, ms) => {
+        clearPresetOnManualEdit()
+        this.setSetting([...basePath, 'gradientFrom'], hex, ms)
+      }
+    })
+    this.addColorSwatches(gradGroup, [...basePath, 'gradientTo'], 'End Color', {
+      showPresets: false,
+      showInheritedPill,
+      onValueChange: (hex, ms) => {
+        clearPresetOnManualEdit()
+        this.setSetting([...basePath, 'gradientTo'], hex, ms)
+      }
+    })
+    this.addSlider(gradGroup, [...basePath, 'gradientAngle'], 'Angle', {
+      min: 0,
+      max: 360,
+      step: 5,
+      format: (v) => `${Math.round(v)}°`,
+      showInheritedPill,
+      onValueChange: (n, ms) => {
+        clearPresetOnManualEdit()
+        this.setSetting([...basePath, 'gradientAngle'], n, ms)
+      }
+    })
+    this.addSlider(gradGroup, [...basePath, 'gradientOpacity'], 'Gradient Opacity', {
+      min: 0.1,
+      max: 1.0,
+      step: 0.02,
+      format: (v) => `${Math.round(v * 100)}%`,
+      showInheritedPill
+    })
+
+    // --- Image Group ---
+    const imgGroup = h('div', 'st-cond-group')
+    imgGroup.dataset.condGroup = 'image'
+    parent.append(imgGroup)
+
     const imgPath = [...basePath, 'image']
-    const { ctrlSlot: imgSlot, syncIndicator: syncImgInd } = this.createFieldShell(parent, imgPath, 'Background Image', {
-      hint: 'PNG, JPEG, WebP, GIF, or SVG displayed behind terminal text.',
+    const { ctrlSlot: imgSlot, syncIndicator: syncImgInd } = this.createFieldShell(imgGroup, imgPath, 'Background Image', {
+      hint: 'PNG, JPEG, WebP, AVIF, GIF, or SVG displayed behind terminal content.',
       showInheritedPill
     })
 
@@ -2123,6 +2414,9 @@ export class SettingsSheet {
     const thumb = h('img', 'st-bg-thumb')
     thumb.alt = ''
     thumb.hidden = true
+    thumb.addEventListener('error', () => {
+      thumb.hidden = true
+    })
 
     const imgInput = h('input', 'st-input')
     imgInput.type = 'text'
@@ -2134,7 +2428,7 @@ export class SettingsSheet {
     browseBtn.type = 'button'
     browseBtn.addEventListener('click', async () => {
       const picked = await api.workspace.pickFile([
-        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'] }
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg'] }
       ])
       if (!picked) return
       imgInput.value = picked
@@ -2157,56 +2451,49 @@ export class SettingsSheet {
         const val = String(this.valueAt(st, imgPath) ?? '')
         if (document.activeElement !== imgInput) imgInput.value = val
         clearBtn.hidden = !val
-        if (val) {
-          const url = val.startsWith('data:') || /^https?:/i.test(val) ? val : api.fileUrl(val)
+        const url = val ? resolveBackgroundImageUrl(val) : null
+        if (url) {
           if (thumb.dataset.src !== url) {
             thumb.dataset.src = url
+            thumb.hidden = false
             thumb.src = url
           }
-          thumb.hidden = false
         } else {
+          thumb.dataset.src = ''
           thumb.hidden = true
         }
         syncImgInd(st)
       }
     })
 
-    this.addSlider(parent, [...basePath, 'opacity'], 'Image Opacity', {
-      min: 0,
-      max: 1,
-      step: 0.02,
-      format: (v) => `${Math.round(v * 100)}%`,
-      showInheritedPill
-    })
-
-    this.addSlider(parent, [...basePath, 'blur'], 'Image Blur', {
-      min: 0,
-      max: 32,
-      step: 1,
-      format: (v) => `${Math.round(v)} px`,
-      showInheritedPill
-    })
-
-    this.addSegmented<BackgroundStretch>(
-      parent,
+    this.addSelect(
+      imgGroup,
       [...basePath, 'stretch'],
-      'Image Stretch',
+      'Fit Mode',
       [
         ['cover', 'Cover'],
         ['contain', 'Contain'],
         ['fill', 'Fill'],
+        ['tile', 'Tile'],
+        ['center', 'Center'],
         ['none', 'None']
-      ],
+      ] as [BackgroundStretch, string][],
       { showInheritedPill }
     )
 
     const alignPath = [...basePath, 'align']
-    const { ctrlSlot: alignSlot, syncIndicator: syncAlignInd } = this.createFieldShell(parent, alignPath, 'Image Alignment', {
-      showInheritedPill
-    })
+    const { ctrlSlot: alignSlot, syncIndicator: syncAlignInd } = this.createFieldShell(
+      imgGroup,
+      alignPath,
+      'Image Alignment',
+      {
+        showInheritedPill,
+        formatDefault: (v) => ALIGN_POINTS.find(([k]) => k === v)?.[1] ?? String(v ?? '')
+      }
+    )
     const grid = h('div', 'st-align-grid')
     grid.setAttribute('role', 'radiogroup')
-    grid.setAttribute('aria-label', 'Background alignment')
+    grid.setAttribute('aria-label', 'Image Alignment')
     const alignBtns = new Map<BackgroundAlign, HTMLButtonElement>()
     for (const [val, label] of ALIGN_POINTS) {
       const cell = h('button', 'st-align-cell')
@@ -2239,16 +2526,97 @@ export class SettingsSheet {
         syncAlignInd(st)
       }
     })
+
+    this.addSlider(imgGroup, [...basePath, 'opacity'], 'Image Opacity', {
+      min: 0,
+      max: 1,
+      step: 0.02,
+      format: (v) => `${Math.round(v * 100)}%`,
+      showInheritedPill
+    })
+
+    this.addSlider(imgGroup, [...basePath, 'blur'], 'Image Blur', {
+      min: 0,
+      max: 32,
+      step: 1,
+      format: (v) => `${Math.round(v)} px`,
+      showInheritedPill
+    })
+
+    this.addSlider(imgGroup, [...basePath, 'brightness'], 'Brightness', {
+      min: 0.2,
+      max: 1.5,
+      step: 0.05,
+      format: (v) => `${Math.round(v * 100)}%`,
+      showInheritedPill
+    })
+
+    this.addSlider(imgGroup, [...basePath, 'saturation'], 'Saturation', {
+      min: 0,
+      max: 1.5,
+      step: 0.05,
+      format: (v) => `${Math.round(v * 100)}%`,
+      showInheritedPill
+    })
+
+    this.addSlider(imgGroup, [...basePath, 'scrim'], 'Contrast Scrim', {
+      min: 0,
+      max: 0.85,
+      step: 0.05,
+      format: (v) => (v <= 0 ? 'Off' : `${Math.round(v * 100)}%`),
+      hint: 'Tints the background image with the active color scheme to preserve text legibility.',
+      showInheritedPill
+    })
+
+    this.pageSyncHooks.push((st) => {
+      const mode = String(this.valueAt(st, modePath) ?? 'none') as BackgroundMode
+      gradGroup.hidden = mode !== 'gradient'
+      imgGroup.hidden = mode !== 'image'
+    })
   }
 
-  // ---- Key-Value Editor ----
+  // ---- Key-Value Editor (with Modified Dot & Reset Support) ----
 
   private addKeyValueEditor(
     parent: HTMLElement,
     path: Path,
-    opts: { keyPlaceholder: string; valPlaceholder: string; validateKey: (k: string) => boolean; keyError: string }
-  ): void {
-    parent.dataset.settingPath = path.join('.')
+    opts: {
+      title?: string
+      hint?: string
+      keyPlaceholder: string
+      valPlaceholder: string
+      validateKey: (k: string) => boolean
+      keyError: string
+    }
+  ): HTMLElement {
+    const block = h('div', 'st-kv-block')
+    block.dataset.settingPath = path.join('.')
+
+    let modDot: HTMLElement | null = null
+    let resetBtn: HTMLButtonElement | null = null
+
+    if (opts.title) {
+      const subHead = h('div', 'st-sub-head')
+      const left = h('div', 'st-row-text')
+      const titleLine = h('div', 'st-row-title-line')
+      modDot = h('span', 'st-mod-dot')
+      modDot.title = 'Modified from default'
+      modDot.hidden = true
+      titleLine.append(h('span', 'st-row-title', opts.title), modDot)
+      left.append(titleLine)
+      if (opts.hint) left.append(h('div', 'st-row-hint', opts.hint))
+
+      resetBtn = h('button', 'st-reset-btn')
+      resetBtn.type = 'button'
+      resetBtn.title = `Reset ${opts.title}`
+      resetBtn.setAttribute('aria-label', `Reset ${opts.title}`)
+      resetBtn.append(svgIcon('undo', 'st-ic-xs'))
+      resetBtn.addEventListener('click', () => this.resetSetting(path))
+
+      subHead.append(left, resetBtn)
+      block.append(subHead)
+    }
+
     const wrap = h('div', 'st-kv-wrap')
     const rowsEl = h('div', 'st-kv-rows')
 
@@ -2284,12 +2652,19 @@ export class SettingsSheet {
     addRow.append(keyIn, valIn, addBtn)
 
     wrap.append(rowsEl, addRow)
-    parent.append(wrap)
+    block.append(wrap)
+    parent.append(block)
 
     let lastSig = ''
     this.bindings.push({
       path,
       sync: (st) => {
+        if (modDot && resetBtn) {
+          const ov = this.isValueModified(st, path)
+          modDot.hidden = !ov
+          resetBtn.classList.toggle('visible', ov)
+          resetBtn.disabled = !ov
+        }
         const obj = (this.valueAt(st, path) as Record<string, string> | undefined) ?? {}
         const entries = Object.entries(obj).sort(([a], [b]) => a.localeCompare(b))
         const sig = entries.map(([k, v]) => `${k}=${v}`).join('\u0000')
@@ -2325,46 +2700,23 @@ export class SettingsSheet {
         }
       }
     })
+    return block
   }
 
-  // ---- Individual Pages ----
+  // ---- Page 1: General (Default Landing Page) ----
 
-  private buildAppearancePage(): void {
-    this.pageHeader('Appearance', 'Theme, accent color, interface font, and default layout.')
+  private buildGeneralPage(): void {
+    this.pageHeader(
+      'General',
+      api.platform === 'win32'
+        ? 'Startup behavior, Windows default terminal integration, and application updates.'
+        : 'Startup behavior, session preferences, and application updates.'
+    )
 
-    const themeCard = this.card('Theme & Accent')
-    this.addSegmented(themeCard, ['general', 'theme'], 'Color Theme', [
-      ['system', 'System'],
-      ['light', 'Light'],
-      ['dark', 'Dark']
-    ])
-    this.addColorSwatches(themeCard, ['general', 'accentColor'], 'Accent Color')
-    this.addFontPicker(themeCard, ['general', 'uiFontFamily'], 'Interface Font', {
-      monospaceDefault: false,
-      placeholder: 'System default',
-      hint: 'Used for menus, sidebars, and dialogs.',
-      onSelectValue: (val) => {
-        const trimmed = val.trim()
-        this.setSetting(['general', 'uiFontFamily'], trimmed, 0)
-        this.setSetting(['general', 'uiFont'], trimmed ? 'custom' : 'sans', 0)
-      },
-      onReset: () => {
-        this.resetSetting(['general', 'uiFontFamily'])
-        this.resetSetting(['general', 'uiFont'])
-      }
-    })
-
-    const wsCard = this.card('Workspace & Tabs')
-    this.addSegmented(wsCard, ['general', 'defaultLayout'], 'Default Layout', [
-      ['workspace', 'Workspace'],
-      ['terminal', 'Terminal'],
-      ['reader', 'Reader']
-    ])
-    this.addToggle(wsCard, ['general', 'singleTabBarHide'], 'Hide tab bar with a single tab')
-
-    const shellCard = this.card(api.platform === 'win32' ? 'Default Shell & Handoff' : 'Default Shell')
+    // Card 1: Startup & Session
+    const startupCard = this.card('Startup & Session')
     this.addSelect(
-      shellCard,
+      startupCard,
       ['general', 'defaultProfile'],
       'Default Shell Profile',
       (st) => {
@@ -2374,35 +2726,324 @@ export class SettingsSheet {
           ...visible.map((p): [string, string] => [p.id, p.name])
         ]
       },
-      { hint: 'Used when opening a new terminal tab or window.' }
+      { hint: 'Shell profile opened for new terminal tabs and windows.' }
     )
-    if (api.platform === 'win32') {
+    this.addSegmented(
+      startupCard,
+      ['general', 'defaultLayout'],
+      'Default Workspace Layout',
+      [
+        ['workspace', 'Workspace'],
+        ['terminal', 'Terminal'],
+        ['reader', 'Reader']
+      ],
+      { hint: 'Initial pane layout when opening a new window.' }
+    )
+    this.addToggle(startupCard, ['general', 'restoreSession'], 'Restore Previous Session', {
+      hint: 'Reopens your previous workspace folders and tabs on startup.'
+    })
+    this.addToggle(startupCard, ['general', 'confirmClose'], 'Confirm Before Closing Active Terminals', {
+      hint: 'Prompts before closing a window or tab with an active process.'
+    })
+
+    // Card 2: Windows Default Terminal (Win11 22H2+ only — both halves united!)
+    const dt = this.defaultTerminal
+    if (api.platform === 'win32' && dt?.available && dt.supported) {
+      const dtCard = this.card('Windows Default Terminal')
+      const row = h('div', 'st-row')
+      row.dataset.settingPath = '_action.defaultTerminal'
+      const text = h('div', 'st-row-text')
+      const lbl = h('label', 'st-row-title', 'Set as Default Terminal Application')
+      lbl.htmlFor = 'st-default-terminal'
+      const hint = dt.terminalProxy
+        ? 'Opens console applications launched from Start, Run, or shortcuts in Byndery.'
+        : 'Opens console applications launched from Start, Run, or shortcuts in Byndery. Requires Windows Terminal to be installed for OS delegation.'
+      text.append(lbl, h('div', 'st-row-hint', hint))
+
+      const sw = h('input', 'st-switch')
+      sw.type = 'checkbox'
+      sw.id = 'st-default-terminal'
+      sw.checked = dt.enabled
+      sw.addEventListener('change', () => {
+        const prev = this.defaultTerminal?.enabled ?? !sw.checked
+        sw.disabled = true
+        void api.defaultTerminal.set(sw.checked).then(
+          (next) => {
+            this.defaultTerminal = next
+            sw.checked = next.enabled
+            sw.disabled = !next.supported
+            if (next.error) showToast(next.error, 'error')
+            else showToast(next.enabled ? 'Default terminal enabled.' : 'Default terminal disabled.', 'success')
+          },
+          (err) => {
+            sw.checked = prev
+            sw.disabled = !(this.defaultTerminal?.supported ?? true)
+            showToast('Could not update Windows Default Terminal setting.', 'error', { detail: String(err) })
+          }
+        )
+      })
+      row.append(text, sw)
+      dtCard.append(row)
+      if (dt.error) dtCard.append(h('div', 'st-row-hint st-warn-text st-card-pad', dt.error))
+
       this.addSegmented(
-        shellCard,
+        dtCard,
         ['general', 'handoffWindowing'],
-        'Console Handoff Behavior',
+        'Console Launch Behavior',
         [
-          ['newWindow', 'New Window'],
-          ['reuseSameShell', 'Reuse Window']
+          ['newWindow', 'Open New Window'],
+          ['reuseSameShell', 'Reuse Existing Window']
         ],
-        { hint: 'Controls whether external console launches open a new window or reuse an existing one.' }
+        { hint: 'Controls whether externally launched console applications open a new window or reuse an existing window.' }
       )
     }
+
+    // Card 3: Application Updates
+    const upCard = this.card('Application Updates')
+    upCard.dataset.settingPath = '_action.updates'
+    const upHost = h('div', 'st-updates-host')
+    upCard.append(upHost)
+
+    let lastUpSig = ''
+    const renderUpdatesInner = () => {
+      const u = this.updateState
+      const sig = u
+        ? `${u.currentVersion}|${u.availableVersion}|${u.status}|${Math.round(u.progress * 100)}|${u.autoEnabled}|${u.error}`
+        : 'none'
+      if (sig === lastUpSig) return
+      lastUpSig = sig
+      upHost.replaceChildren()
+      if (!u) {
+        upHost.append(h('div', 'st-row-hint st-card-pad-all', 'Checking version…'))
+        return
+      }
+
+      if (u.supportsAutoUpdate) {
+        const autoRow = h('div', 'st-row')
+        const text = h('div', 'st-row-text')
+        const lbl = h('label', 'st-row-title', 'Automatic Updates')
+        lbl.htmlFor = 'st-auto-update'
+        text.append(lbl, h('div', 'st-row-hint', 'Downloads updates in the background and installs them on exit.'))
+        const sw = h('input', 'st-switch')
+        sw.type = 'checkbox'
+        sw.id = 'st-auto-update'
+        sw.checked = u.autoEnabled
+        sw.addEventListener('change', () => {
+          const prev = this.updateState?.autoEnabled ?? !sw.checked
+          void api.updates
+            .setEnabled(sw.checked)
+            .then((next) => {
+              this.updateState = next
+              renderUpdatesInner()
+            })
+            .catch((err) => {
+              sw.checked = prev
+              showToast('Could not update automatic updates preference.', 'error', { detail: String(err) })
+            })
+        })
+        autoRow.append(text, sw)
+        upHost.append(autoRow)
+      }
+
+      let statusText = `Byndery v${u.currentVersion} is up to date.`
+      if (u.status === 'checking') statusText = 'Checking for updates…'
+      else if (u.status === 'downloading') statusText = `Downloading v${u.availableVersion ?? ''} (${Math.round(u.progress * 100)}%)…`
+      else if (u.status === 'ready') statusText = `Version ${u.availableVersion} is ready to install.`
+      else if (u.status === 'error') statusText = `Update check failed: ${u.error ?? 'Unknown error'}`
+      else if (u.availableVersion) statusText = `Version ${u.availableVersion} is available.`
+
+      const statusRow = h('div', 'st-update-status-row')
+      statusRow.append(
+        h('span', 'st-tag', `v${u.currentVersion}`),
+        h('span', `st-update-msg${u.status === 'error' ? ' st-warn-text' : ''}`, statusText)
+      )
+      upHost.append(statusRow)
+
+      if (u.status === 'downloading') {
+        const track = h('div', 'st-progress-track')
+        const fill = h('div', 'st-progress-fill')
+        fill.style.width = `${Math.round(u.progress * 100)}%`
+        track.append(fill)
+        upHost.append(track)
+      }
+
+      const actions = h('div', 'st-update-actions')
+      if (u.canCheck) {
+        const checkBtn = h('button', 'st-btn', 'Check for Updates')
+        checkBtn.type = 'button'
+        checkBtn.disabled = u.status === 'checking' || u.status === 'downloading'
+        checkBtn.addEventListener('click', () => {
+          checkBtn.disabled = true
+          void api.updates
+            .check()
+            .then((next) => {
+              this.updateState = next
+              renderUpdatesInner()
+            })
+            .catch((err) => {
+              checkBtn.disabled = false
+              showToast('Could not check for updates.', 'error', { detail: String(err) })
+            })
+        })
+        actions.append(checkBtn)
+      } else {
+        actions.append(h('span', 'st-row-hint', 'Update checks are available in installed builds.'))
+      }
+
+      if (u.availableVersion && (u.installSupported || u.releasePage)) {
+        const instBtn = h(
+          'button',
+          'st-btn st-btn-primary',
+          u.installSupported ? (u.canInstall ? 'Install and Restart' : 'Download Update') : 'Open Release Page'
+        )
+        instBtn.type = 'button'
+        instBtn.disabled = u.status === 'checking' || u.status === 'downloading'
+        instBtn.addEventListener('click', () => {
+          instBtn.disabled = true
+          void api.updates
+            .install()
+            .then((next) => {
+              this.updateState = next
+              renderUpdatesInner()
+            })
+            .catch((err) => {
+              instBtn.disabled = false
+              showToast('Could not install update.', 'error', { detail: String(err) })
+            })
+        })
+        actions.append(instBtn)
+      }
+      upHost.append(actions)
+    }
+
+    renderUpdatesInner()
+    this.pageSyncHooks.push(() => renderUpdatesInner())
   }
 
-  private buildWindowPage(): void {
-    this.pageHeader('Window & Chrome', 'Window backdrop, translucency, tab density, and window behavior.')
+  // ---- Page 2: Appearance (Unified Appearance + Window Surface & Layout) ----
 
-    const surfCard = this.card('Surface & Translucency')
+  private buildAppearancePage(): void {
+    this.pageHeader('Appearance', 'Color mode, interface typography, window translucency, and tab bar layout.')
 
+    // Card 1: Theme & Interface Typography
+    const themeCard = this.card('Theme & Interface Typography')
+    this.addSegmented(themeCard, ['general', 'theme'], 'Color Mode', [
+      ['system', 'System'],
+      ['light', 'Light'],
+      ['dark', 'Dark']
+    ])
+    this.addColorSwatches(themeCard, ['general', 'accentColor'], 'Accent Color')
+    this.addSegmented<UiFontMode>(
+      themeCard,
+      ['general', 'uiFont'],
+      'Interface Font Style',
+      [
+        ['sans', 'System Sans'],
+        ['serif', 'Serif'],
+        ['mono', 'Monospace'],
+        ['custom', 'Custom']
+      ],
+      { hint: 'Typeface style used for menus, sidebars, and dialogs.' }
+    )
+    this.addFontPicker(themeCard, ['general', 'uiFontFamily'], 'Custom Interface Font', {
+      monospaceDefault: false,
+      placeholder: 'Select a custom font…',
+      hint: 'Applied when Interface Font Style is set to Custom. Choosing a font switches to Custom automatically.',
+      onSelectValue: (val) => {
+        const trimmed = val.trim()
+        this.setSetting(['general', 'uiFontFamily'], trimmed, 0)
+        if (trimmed) {
+          this.setSetting(['general', 'uiFont'], 'custom', 0)
+        } else if (this.state().effective.general.uiFont === 'custom') {
+          this.setSetting(['general', 'uiFont'], 'sans', 0)
+        }
+      },
+      onReset: () => {
+        this.resetSetting(['general', 'uiFontFamily'])
+        if (this.state().effective.general.uiFont === 'custom') {
+          this.resetSetting(['general', 'uiFont'])
+        }
+      }
+    })
+
+    // Card 2: Window Surface & Translucency
+    const surfCard = this.card('Window Surface & Translucency')
+
+    const isWin = api.platform === 'win32'
+    const isMac = api.platform === 'darwin'
     const isWin10 =
-      api.platform === 'win32' &&
+      isWin &&
       typeof api.sys.windowsBuild === 'number' &&
       api.sys.windowsBuild > 0 &&
       api.sys.windowsBuild < 22000
 
-    const platformMaterials: [WindowMaterial, string][] =
-      api.platform === 'win32'
+    if (isWin || isMac) {
+      // Glass Preset Quick Selector
+      const presetRow = h('div', 'st-row st-row-stack')
+      presetRow.dataset.settingPath = 'window.glassPreset'
+      const presetText = h('div', 'st-row-text')
+      presetText.append(
+        h('div', 'st-row-title', 'Glass Preset'),
+        h('div', 'st-row-hint', 'Applies coordinated window material, surface opacity, and edge highlight settings.')
+      )
+
+      const presetGrid = h('div', 'st-glass-grid')
+      presetGrid.setAttribute('role', 'radiogroup')
+      presetGrid.setAttribute('aria-label', 'Glass Preset')
+      const presetBtns = new Map<GlassPreset['id'], HTMLButtonElement>()
+
+      const resolvePresetMaterial = (preset: GlassPreset): WindowMaterial => {
+        if (preset.id === 'solid') return 'solid'
+        if (isMac) return 'vibrancy'
+        return 'acrylic'
+      }
+
+      for (const preset of GLASS_PRESETS) {
+        const btn = h('button', `st-glass-card preset-${preset.id}`)
+        btn.type = 'button'
+        btn.setAttribute('role', 'radio')
+        btn.title = preset.description
+
+        const swatch = h('div', 'st-glass-swatch')
+        const layer = h('div', 'st-glass-swatch-surface')
+        swatch.append(layer)
+
+        const topLine = h('div', 'st-glass-top')
+        topLine.append(
+          h('span', 'st-glass-name', preset.name),
+          h('span', 'st-glass-meta', `${Math.round(preset.opacity * 100)}%`)
+        )
+        btn.append(swatch, topLine)
+        btn.addEventListener('click', () => {
+          this.setSetting(['window', 'material'], resolvePresetMaterial(preset), 0)
+          this.setSetting(['window', 'opacity'], preset.opacity, 0)
+          this.setSetting(['window', 'glassSheen'], preset.glassSheen, 0)
+        })
+        presetBtns.set(preset.id, btn)
+        presetGrid.append(btn)
+      }
+
+      presetRow.append(presetText, presetGrid)
+      surfCard.append(presetRow)
+
+      this.pageSyncHooks.push((st) => {
+        const win = st.effective.window
+        const isSolid = win.material === 'solid' && win.opacity >= 0.99
+        for (const preset of GLASS_PRESETS) {
+          const btn = presetBtns.get(preset.id)
+          if (!btn) continue
+          const active =
+            preset.id === 'solid'
+              ? isSolid
+              : win.material !== 'solid' &&
+                Math.abs(win.opacity - preset.opacity) <= 0.03 &&
+                Boolean(win.glassSheen) === preset.glassSheen
+          btn.classList.toggle('active', active)
+          btn.setAttribute('aria-checked', String(active))
+        }
+      })
+
+      const platformMaterials: [WindowMaterial, string][] = isWin
         ? isWin10
           ? [
               ['solid', 'Solid'],
@@ -2411,134 +3052,227 @@ export class SettingsSheet {
           : [
               ['solid', 'Solid'],
               ['mica', 'Mica'],
-              ['tabbed', 'Tabbed'],
+              ['tabbed', 'Mica Alt'],
               ['acrylic', 'Acrylic']
             ]
-        : api.platform === 'darwin'
-          ? [
-              ['solid', 'Solid'],
-              ['vibrancy', 'Vibrancy']
-            ]
-          : []
+        : [
+            ['solid', 'Solid'],
+            ['vibrancy', 'Vibrancy']
+          ]
 
-    if (platformMaterials.length > 0) {
-      this.addSegmented(surfCard, ['window', 'material'], 'Window Material', platformMaterials)
+      this.addSegmented(surfCard, ['window', 'material'], 'Window Material', platformMaterials, {
+        hint: 'Native desktop backdrop rendered behind translucent window surfaces.'
+      })
+
+      this.addSlider(surfCard, ['window', 'opacity'], 'Surface Opacity', {
+        min: 0.4,
+        max: 1.0,
+        step: 0.02,
+        format: (v) => `${Math.round(v * 100)}%`,
+        hint: 'Adjusts window surface translucency while keeping text and controls opaque.'
+      })
+
+      this.addToggle(surfCard, ['window', 'glassSheen'], 'Glass Edge Highlight', {
+        hint: 'Adds a subtle top-edge highlight and layered depth to translucent surfaces.'
+      })
+    } else {
+      const noteRow = h('div', 'st-row')
+      const note = h('div', 'st-platform-note')
+      note.append(
+        svgIcon('info', 'st-ic-sm'),
+        h(
+          'div',
+          'st-row-hint',
+          'Native window backdrop materials and surface opacity are available on Windows and macOS. On Linux, window transparency is managed by your desktop compositor.'
+        )
+      )
+      noteRow.append(note)
+      surfCard.append(noteRow)
     }
 
-    this.addSlider(surfCard, ['window', 'opacity'], 'Background Opacity', {
-      min: 0.4,
-      max: 1.0,
-      step: 0.02,
-      format: (v) => `${Math.round(v * 100)}%`,
-      hint: 'Adjusts surface translucency while keeping text and menus opaque.'
-    })
     this.addSlider(surfCard, ['window', 'unfocusedDim'], 'Unfocused Window Dimming', {
       min: 0,
-      max: 0.5,
-      step: 0.02,
-      format: (v) => (v <= 0 ? 'Off' : `${Math.round(v * 100)}%`)
+      max: 0.35,
+      step: 0.01,
+      format: (v) => (v <= 0 ? 'Off' : `${Math.round(v * 100)}%`),
+      hint: 'Subtly dims the window when it does not have input focus.'
     })
-    this.addToggle(surfCard, ['window', 'opaqueInAltScreen'], 'Solid background in full-screen terminal apps', {
-      hint: 'Keeps Vim, htop, and full-screen TUIs opaque when translucency is enabled.'
+    this.addToggle(surfCard, ['window', 'opaqueInAltScreen'], 'Opaque Full-Screen Terminal Applications', {
+      hint: 'Uses an opaque background for full-screen terminal applications such as Vim and htop.'
     })
 
-    const chromeCard = this.card('Chrome & Positioning')
-    this.addSegmented(chromeCard, ['window', 'tabBarDensity'], 'Tab Bar Density', [
+    // Card 3: Window Layout & Tab Bar
+    const layoutCard = this.card('Window Layout & Tab Bar')
+    this.addSegmented(layoutCard, ['window', 'tabBarDensity'], 'Tab Bar Density', [
       ['compact', 'Compact'],
       ['comfortable', 'Comfortable']
     ])
-    this.addToggle(chromeCard, ['window', 'alwaysOnTop'], 'Always on Top', {
-      hint: 'Keeps the window above other windows.'
+    this.addToggle(layoutCard, ['general', 'singleTabBarHide'], 'Hide Tab Bar With Single Tab', {
+      hint: 'Hides the tab bar when only one terminal tab is open.'
+    })
+    this.addToggle(layoutCard, ['window', 'alwaysOnTop'], 'Always on Top', {
+      hint: 'Keeps the window above other application windows.'
     })
   }
 
-  private buildEditorPage(): void {
-    this.pageHeader('Editor & Markdown', 'Code editor typography and Markdown viewing preferences.')
+  // ---- Page: Editor ----
 
-    const codeCard = this.card('Code Editor')
-    this.addFontPicker(codeCard, ['editor', 'fontFamily'], 'Code Font', { monospaceDefault: true })
-    this.addSlider(codeCard, ['editor', 'fontSize'], 'Code Font Size', {
+  private buildEditorPage(): void {
+    this.pageHeader('Editor', 'Code editor typography, syntax linting, language servers, and Markdown preferences.')
+
+    // Card 1: Code & Text
+    const codeCard = this.card('Code & Text')
+    this.addFontPicker(codeCard, ['editor', 'fontFamily'], 'Editor Font Family', { monospaceDefault: true })
+    this.addSlider(codeCard, ['editor', 'fontSize'], 'Editor Font Size', {
       min: 10,
       max: 26,
       step: 1,
       format: (v) => `${Math.round(v)} px`
     })
     this.addSegmented(codeCard, ['editor', 'tabSize'], 'Tab Size', [
-      [2, '2 spaces'],
-      [4, '4 spaces'],
-      [8, '8 spaces']
+      [2, '2 Spaces'],
+      [4, '4 Spaces'],
+      [8, '8 Spaces']
     ])
-    this.addToggle(codeCard, ['editor', 'wordWrap'], 'Wrap Long Lines')
-    this.addToggle(codeCard, ['editor', 'lineNumbers'], 'Show Line Numbers')
-    this.addToggle(codeCard, ['editor', 'autoReloadFollow'], 'Follow External File Edits', {
+    this.addToggle(codeCard, ['editor', 'wordWrap'], 'Word Wrap')
+    this.addToggle(codeCard, ['editor', 'lineNumbers'], 'Line Numbers')
+    this.addToggle(codeCard, ['editor', 'lintEnabled'], 'Built-in Syntax & Format Linting', {
+      hint: 'Validates syntax and structure locally for code and configuration formats without external tools.'
+    })
+    this.addToggle(codeCard, ['editor', 'lintOnType'], 'Validate While Typing', {
+      hint: 'Updates syntax diagnostics continuously while editing instead of waiting for save.',
+      disabledWhen: (st) => !st.effective.editor.lintEnabled,
+      disabledHint: 'Enable Built-in Syntax & Format Linting above to validate while typing.'
+    })
+    this.addToggle(codeCard, ['editor', 'lspEnabled'], 'Language Server Extensions', {
+      hint: 'Enables cross-file diagnostics, hover documentation, completions, and go-to-definition from installed language extensions.'
+    })
+    this.addToggle(codeCard, ['editor', 'formatOnSave'], 'Format Supported Files on Save', {
+      hint: 'Automatically formats supported source and configuration files when saving.'
+    })
+    this.addToggle(codeCard, ['editor', 'codeOutline'], 'Show Code Outline by Default', {
+      hint: 'Opens the symbol outline panel automatically for code files.'
+    })
+    this.addToggle(codeCard, ['editor', 'autoReloadFollow'], 'Follow External File Modifications', {
       hint: 'Scrolls to updated lines when an external tool modifies an open file.'
     })
 
-    const mdCard = this.card('Markdown Prose & Layout')
-    this.addSegmented(mdCard, ['editor', 'defaultMarkdownView'], 'Default Markdown View', [
+    // Card 2: Markdown
+    const mdCard = this.card('Markdown')
+    this.addSegmented(mdCard, ['editor', 'defaultMarkdownView'], 'Default View Mode', [
       ['visual', 'Visual'],
       ['split', 'Split'],
       ['source', 'Source']
     ])
-    this.addSegmented(mdCard, ['editor', 'proseFont'], 'Prose Font Style', [
+    this.addSegmented(mdCard, ['editor', 'proseFont'], 'Document Font Style', [
       ['serif', 'Serif'],
       ['sans', 'Sans'],
-      ['mono', 'Mono']
+      ['mono', 'Monospace']
     ])
-    this.addFontPicker(mdCard, ['editor', 'proseFontFamily'], 'Custom Prose Font', {
+    this.addFontPicker(mdCard, ['editor', 'proseFontFamily'], 'Custom Document Font', {
       monospaceDefault: false,
-      placeholder: 'Use Prose Font Style above'
+      placeholder: 'Use Document Font Style above'
     })
-    this.addSlider(mdCard, ['editor', 'proseFontSize'], 'Prose Font Size', {
+    this.addSlider(mdCard, ['editor', 'proseFontSize'], 'Document Font Size', {
       min: 12,
       max: 24,
       step: 1,
       format: (v) => `${Math.round(v)} px`
     })
-    this.addSlider(mdCard, ['editor', 'proseLineHeight'], 'Prose Line Height', {
+    this.addSlider(mdCard, ['editor', 'proseLineHeight'], 'Document Line Height', {
       min: 1.2,
       max: 2.2,
       step: 0.04,
       format: (v) => v.toFixed(2)
     })
-    this.addSegmented(mdCard, ['editor', 'proseMaxWidth'], 'Reading Measure', [
+    this.addSegmented(mdCard, ['editor', 'proseMaxWidth'], 'Maximum Content Width', [
       [680, '680 px'],
       [820, '820 px'],
       [1040, '1040 px'],
       [0, 'Full']
     ])
-    this.addText(mdCard, ['editor', 'markdownAssetDir'], 'Pasted Asset Folder', {
+    this.addText(mdCard, ['editor', 'markdownAssetDir'], 'Pasted Image Directory', {
       placeholder: './${doc}.assets',
-      hint: 'Relative path for pasted images. ${doc} expands to the document name.'
+      hint: 'Relative directory for pasted images. ${doc} expands to the document name.'
     })
-
-    const modesCard = this.card('Markdown Reading & Focus')
-    this.addToggle(modesCard, ['editor', 'markdownTypewriter'], 'Typewriter Scrolling', {
+    this.addToggle(mdCard, ['editor', 'markdownTypewriter'], 'Typewriter Scrolling', {
       hint: 'Keeps the active line vertically centered while typing.'
     })
-    this.addToggle(modesCard, ['editor', 'markdownFocus'], 'Focus Mode', {
+    this.addToggle(mdCard, ['editor', 'markdownFocus'], 'Focus Mode', {
       hint: 'Dims surrounding paragraphs while editing the active block.'
     })
-    this.addToggle(modesCard, ['editor', 'markdownOutline'], 'Show Document Outline')
-    this.addToggle(modesCard, ['editor', 'markdownAlwaysDarkCode'], 'Always Render Code Blocks Dark')
+    this.addToggle(mdCard, ['editor', 'markdownOutline'], 'Show Document Outline', {
+      hint: 'Displays the heading outline panel when opening Markdown documents.'
+    })
+    this.addToggle(mdCard, ['editor', 'markdownAlwaysDarkCode'], 'Always Use Dark Code Blocks', {
+      hint: 'Renders fenced code blocks with a dark surface even in light color mode.'
+    })
   }
 
+  // ---- Page: Files & Source Control ----
+
   private buildFilesPage(): void {
-    this.pageHeader('Files & History', 'File explorer behavior and local command history storage.')
+    this.pageHeader(
+      'Files & Source Control',
+      'File Explorer behavior, Git source control integration, and local command history.'
+    )
 
+    // Card 1: File Explorer
     const filesCard = this.card('File Explorer')
-    this.addToggle(filesCard, ['files', 'sync'], 'Follow Terminal Folder', {
-      hint: 'Automatically reveals the active terminal’s folder in the file tree when you cd.'
+    this.addToggle(filesCard, ['files', 'sync'], 'Follow Active Terminal Directory', {
+      hint: "Automatically reveals the active terminal's working directory in the File Explorer."
     })
-    this.addToggle(filesCard, ['files', 'showHidden'], 'Show Hidden Files')
-    this.addToggle(filesCard, ['files', 'confirmDelete'], 'Confirm Before Trashing Files')
+    this.addToggle(filesCard, ['files', 'showHidden'], 'Show Hidden Files', {
+      hint: 'Displays dotfiles and hidden directories in the File Explorer.'
+    })
+    this.addToggle(filesCard, ['files', 'confirmDelete'], 'Confirm Before Deleting Files', {
+      hint:
+        api.platform === 'win32'
+          ? 'Prompts for confirmation before moving files or folders to the Recycle Bin.'
+          : 'Prompts for confirmation before moving files or folders to the Trash.'
+    })
 
+    // Card 2: Source Control (Git)
+    const gitCard = this.card('Source Control (Git)')
+    this.addSegmented(
+      gitCard,
+      ['git', 'autoFetchIntervalMinutes'],
+      'Automatic Background Fetch',
+      [
+        [0, 'Off'],
+        [5, 'Every 5 min'],
+        [15, 'Every 15 min'],
+        [30, 'Every 30 min']
+      ],
+      { hint: 'Periodically fetches remote changes for open Git repositories in the background.' }
+    )
+    this.addToggle(gitCard, ['git', 'confirmDiscard'], 'Confirm Before Discarding Changes', {
+      hint: 'Prompts for confirmation before discarding unstaged modifications in Source Control.'
+    })
+    this.addSegmented<DiffLayoutPreference>(
+      gitCard,
+      ['git', 'defaultDiffLayout'],
+      'Default Diff Layout',
+      [
+        ['auto', 'Automatic'],
+        ['side-by-side', 'Side by Side'],
+        ['unified', 'Inline']
+      ],
+      { hint: 'Preferred layout when opening file diffs from Source Control.' }
+    )
+    this.addToggle(gitCard, ['git', 'showGutterIndicators'], 'Show Git Gutter Indicators', {
+      hint: 'Highlights added, modified, and removed lines in the editor gutter.'
+    })
+
+    // Card 3: Command History
     const memCard = this.card('Command History')
-    this.addToggle(memCard, ['history', 'enabled'], 'Record Commands', {
+    this.addToggle(memCard, ['history', 'enabled'], 'Record Command History', {
       hint: 'Stores commands, exit codes, and durations locally for search.'
     })
-    this.addToggle(memCard, ['history', 'captureOutput'], 'Capture Command Output')
-    this.addSlider(memCard, ['history', 'maxOutputMb'], 'Maximum Output Cache', {
+    this.addToggle(memCard, ['history', 'captureOutput'], 'Capture Command Output', {
+      hint: 'Stores recent command output alongside command history entries.'
+    })
+    this.addSlider(memCard, ['history', 'maxOutputMb'], 'Maximum Output Storage', {
       min: 64,
       max: 2048,
       step: 64,
@@ -2546,17 +3280,18 @@ export class SettingsSheet {
     })
 
     const clearRow = h('div', 'st-row')
+    clearRow.dataset.settingPath = '_action.clearHistory'
     const clearText = h('div', 'st-row-text')
     clearText.append(
-      h('div', 'st-row-title', 'Clear Saved Command History'),
-      h('div', 'st-row-hint', 'Permanently removes recorded commands and captured outputs from this device.')
+      h('div', 'st-row-title', 'Clear Command History'),
+      h('div', 'st-row-hint', 'Permanently deletes recorded commands and captured output from this device.')
     )
     const clearBtn = h('button', 'st-btn st-btn-danger', 'Clear History…')
     clearBtn.type = 'button'
     clearBtn.addEventListener('click', async () => {
       const choice = await api.confirm(
         'Clear all command history?',
-        'All recorded commands and captured outputs will be permanently deleted.',
+        'All recorded commands and captured output will be permanently deleted.',
         ['Clear History', 'Cancel']
       )
       if (choice !== 0) return
@@ -2567,9 +3302,12 @@ export class SettingsSheet {
     memCard.append(clearRow)
   }
 
+  // ---- Terminal Shared Fields (Defaults & Per-Profile Overrides) ----
+
   private buildTerminalFields(prefix: Path, isProfileOverride: boolean): void {
     const p = (k: string): Path => [...prefix, k]
 
+    // Card 1: Typography
     const typoCard = this.card('Typography')
     this.addFontPicker(typoCard, p('fontFamily'), 'Font Family', {
       monospaceDefault: true,
@@ -2625,6 +3363,7 @@ export class SettingsSheet {
       showInheritedPill: isProfileOverride
     })
 
+    // Card 2: Colors & Cursor
     const colorCard = this.card('Colors & Cursor')
     const schemeChoices = (st: SettingsState): [string, string][] =>
       allSchemes(st.effective.schemes).map((s) => [s.id, s.name])
@@ -2632,15 +3371,15 @@ export class SettingsSheet {
     this.addSelect(
       colorCard,
       p('lightColorScheme'),
-      'Light Mode Scheme',
-      (st) => [['', 'Same as Color Scheme'], ...schemeChoices(st)],
+      'Light Mode Override',
+      (st) => [['', 'Use Color Scheme Above'], ...schemeChoices(st)],
       { showInheritedPill: isProfileOverride }
     )
     this.addSelect(
       colorCard,
       p('darkColorScheme'),
-      'Dark Mode Scheme',
-      (st) => [['', 'Same as Color Scheme'], ...schemeChoices(st)],
+      'Dark Mode Override',
+      (st) => [['', 'Use Color Scheme Above'], ...schemeChoices(st)],
       { showInheritedPill: isProfileOverride }
     )
 
@@ -2664,70 +3403,69 @@ export class SettingsSheet {
       { showInheritedPill: isProfileOverride }
     )
     this.addToggle(colorCard, p('cursorBlink'), 'Cursor Blink', { showInheritedPill: isProfileOverride })
-    this.addColorSwatches(colorCard, p('cursorColor'), 'Cursor Color Override', {
+    this.addColorSwatches(colorCard, p('cursorColor'), 'Cursor Color', {
       allowEmpty: true,
       hint: 'Leave blank to use the active color scheme cursor color.',
       showInheritedPill: isProfileOverride
     })
 
+    // Card 3: Background
     const bgCard = this.card('Background')
     this.addBackgroundControls(bgCard, p('background'), isProfileOverride)
 
-    const clipCard = this.card('Clipboard & Paste')
-    this.addToggle(clipCard, p('trimTrailingNewlineOnPaste'), 'Strip trailing newline on paste', {
-      hint: 'Prevents pasted commands from running immediately before you press Enter.',
+    // Card 4: Interaction & Clipboard
+    const clipCard = this.card('Interaction & Clipboard')
+    this.addToggle(clipCard, p('trimTrailingNewlineOnPaste'), 'Strip Trailing Newline on Paste', {
+      hint: 'Prevents pasted commands from running before you press Enter.',
       showInheritedPill: isProfileOverride
     })
     this.addToggle(clipCard, p('confirmMultilinePaste'), 'Confirm Multi-Line Paste', {
+      hint: 'Prompts before pasting text that spans multiple lines.',
       showInheritedPill: isProfileOverride
     })
-    this.addToggle(clipCard, p('copyOnSelect'), 'Copy on Select', { showInheritedPill: isProfileOverride })
-    this.addToggle(clipCard, p('rightClickPastes'), 'Right-Click Pastes', {
-      hint: 'Hold Shift and right-click to open the context menu.',
+    this.addToggle(clipCard, p('copyOnSelect'), 'Copy on Selection', {
+      hint: 'Automatically copies selected terminal text to the clipboard.',
+      showInheritedPill: isProfileOverride
+    })
+    this.addToggle(clipCard, p('rightClickPastes'), 'Right-Click to Paste', {
+      hint: 'Pastes clipboard text on right-click; hold Shift and right-click for the context menu.',
       showInheritedPill: isProfileOverride
     })
     this.addToggle(clipCard, p('trimTrailingWhitespace'), 'Trim Trailing Whitespace on Copy', {
+      hint: 'Removes trailing spaces at the end of each copied line.',
       showInheritedPill: isProfileOverride
     })
     this.addSegmented(
       clipCard,
       p('osc52Clipboard'),
-      'OSC 52 Clipboard Access',
+      'Terminal Clipboard Protocol',
       [
         ['write', 'Write Only'],
         ['both', 'Read & Write'],
-        ['off', 'Off']
+        ['off', 'Disabled']
       ],
-      { hint: 'Allows remote tmux and SSH sessions to access the local clipboard.', showInheritedPill: isProfileOverride }
+      {
+        hint: 'Controls whether remote sessions (such as tmux or SSH via OSC 52) may read or write the local clipboard.',
+        showInheritedPill: isProfileOverride
+      }
     )
 
-    const behCard = this.card('Behavior & Splits')
-    this.addSlider(behCard, p('padding'), 'Terminal Padding', {
-      min: 0,
-      max: 28,
-      step: 2,
-      format: (v) => `${Math.round(v)} px`,
-      showInheritedPill: isProfileOverride
-    })
-    this.addSlider(behCard, p('unfocusedPaneDim'), 'Unfocused Split Dimming', {
-      min: 0,
-      max: 0.5,
-      step: 0.02,
-      format: (v) => (v <= 0 ? 'Off' : `${Math.round(v * 100)}%`),
-      showInheritedPill: isProfileOverride
-    })
-    this.addNumber(behCard, p('scrollback'), 'Scrollback Buffer', {
+    // Card 5: Terminal Behavior
+    const behCard = this.card('Terminal Behavior')
+    this.addNumber(behCard, p('scrollback'), 'Scrollback Buffer Size', {
       min: 1000,
       max: 200000,
       step: 1000,
       suffix: 'lines',
       showInheritedPill: isProfileOverride
     })
-    this.addToggle(behCard, p('scrollOnInput'), 'Scroll to Bottom on Input', { showInheritedPill: isProfileOverride })
+    this.addToggle(behCard, p('scrollOnInput'), 'Scroll to Bottom on Input', {
+      showInheritedPill: isProfileOverride
+    })
     this.addSegmented(
       behCard,
       p('bellStyle'),
-      'Terminal Bell',
+      'Bell Notification',
       [
         ['none', 'None'],
         ['visual', 'Visual'],
@@ -2736,15 +3474,49 @@ export class SettingsSheet {
       ],
       { showInheritedPill: isProfileOverride }
     )
+    this.addSlider(behCard, p('padding'), 'Terminal Padding', {
+      min: 0,
+      max: 28,
+      step: 2,
+      format: (v) => `${Math.round(v)} px`,
+      showInheritedPill: isProfileOverride
+    })
+    this.addSlider(behCard, p('unfocusedPaneDim'), 'Inactive Split Pane Dimming', {
+      min: 0,
+      max: 0.35,
+      step: 0.01,
+      format: (v) => (v <= 0 ? 'Off' : `${Math.round(v * 100)}%`),
+      showInheritedPill: isProfileOverride
+    })
+    this.addSelect(
+      behCard,
+      p('promptStyle'),
+      'Prompt Engine',
+      [
+        ['auto', 'Auto'],
+        ['rainbow', 'Powerlevel10k Rainbow'],
+        ['lean', 'Powerlevel10k Lean'],
+        ['starship', 'Starship'],
+        ['none', 'Disabled']
+      ] as [PromptStyle, string][],
+      {
+        hint: 'Prompt style applied to new terminal tabs when the corresponding extension is installed.',
+        showInheritedPill: isProfileOverride
+      }
+    )
   }
+
+  // ---- Page: Profile Defaults ----
 
   private buildDefaultsPage(): void {
     this.pageHeader(
       'Profile Defaults',
-      'Shared typography, color scheme, background, clipboard, and terminal behavior inherited by all profiles.'
+      'Shared typography, colors, background, clipboard, and terminal settings inherited by all profiles.'
     )
     this.buildTerminalFields(['profileDefaults'], false)
   }
+
+  // ---- Page: Individual Profile ----
 
   private buildProfilePage(id: string): void {
     const profile = this.state().profiles.find((x) => x.id === id)
@@ -2813,6 +3585,45 @@ export class SettingsSheet {
     head.append(headLeft, actions)
     this.pageHost.append(head)
 
+    // Crisp top filter bar: All Settings | Overridden (N)
+    const filterBar = h('div', 'st-profile-filter-bar')
+    const filterSeg = h('div', 'st-seg')
+    filterSeg.setAttribute('role', 'tablist')
+    filterSeg.setAttribute('aria-label', 'Profile settings filter')
+
+    const allBtn = h('button', `st-seg-btn${this.profileFilterMode === 'all' ? ' active' : ''}`, 'All Settings')
+    allBtn.type = 'button'
+    allBtn.setAttribute('role', 'tab')
+    const ovBtn = h('button', `st-seg-btn${this.profileFilterMode === 'overridden' ? ' active' : ''}`, 'Overridden (0)')
+    ovBtn.type = 'button'
+    ovBtn.setAttribute('role', 'tab')
+
+    const setFilterMode = (mode: 'all' | 'overridden') => {
+      this.profileFilterMode = mode
+      allBtn.classList.toggle('active', mode === 'all')
+      allBtn.setAttribute('aria-selected', String(mode === 'all'))
+      ovBtn.classList.toggle('active', mode === 'overridden')
+      ovBtn.setAttribute('aria-selected', String(mode === 'overridden'))
+      this.syncFromState(true)
+    }
+    allBtn.addEventListener('click', () => setFilterMode('all'))
+    ovBtn.addEventListener('click', () => setFilterMode('overridden'))
+    filterSeg.append(allBtn, ovBtn)
+    filterBar.append(filterSeg)
+    this.pageHost.append(filterBar)
+
+    const emptyOverrides = h('div', 'st-card st-profile-empty-overrides')
+    emptyOverrides.hidden = true
+    const emptyInner = h('div', 'st-empty-state')
+    emptyInner.append(h('div', '', 'No settings are overridden for this profile.'))
+    const showAllBtn = h('button', 'st-btn st-btn-sm', 'Show All Settings')
+    showAllBtn.type = 'button'
+    showAllBtn.style.marginTop = '12px'
+    showAllBtn.addEventListener('click', () => setFilterMode('all'))
+    emptyInner.append(showAllBtn)
+    emptyOverrides.append(emptyInner)
+    this.pageHost.append(emptyOverrides)
+
     let lastHeadIcon = profileIconName(profile.icon, profile.shellKind)
     this.pageSyncHooks.push((st) => {
       const cur = st.profiles.find((x) => x.id === id)
@@ -2871,119 +3682,168 @@ export class SettingsSheet {
       format: (v) => (Array.isArray(v) ? formatQuotedArgs(v.map(String)) : ''),
       parse: (s) => parseQuotedArgs(s)
     })
-    this.addText(idCard, base('startIn'), 'Start Folder', {
-      placeholder: 'Active workspace folder',
-      hint: 'Leave blank for the workspace folder, or use ~ for your home folder.',
+    this.addText(idCard, base('startIn'), 'Starting Directory', {
+      placeholder: 'Active workspace directory',
+      hint: 'Leave blank for the workspace directory, or use ~ for your home directory.',
       browseFolder: true
     })
-    this.addToggle(idCard, base('hidden'), 'Hide from Profile Menu')
+    this.addToggle(idCard, base('hidden'), 'Hide From Profile Menu')
 
     const envCard = this.card('Environment Variables', 'Passed only to terminals launched with this profile.')
     this.addKeyValueEditor(envCard, base('env'), {
+      title: 'Profile Environment Variables',
       keyPlaceholder: 'VARIABLE_NAME',
       valPlaceholder: 'Value',
       validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
       keyError: 'Variable names must start with a letter or underscore.'
     })
 
-    // Per-profile terminal overrides
+    // Per-profile terminal overrides (strictly per-profile; global shell.* lives on Shell Environment)
     this.buildTerminalFields(['profiles', id], true)
 
-    // Dynamic "Installed Extensions" section ONLY when compatible extensions are installed (#14)
-    this.buildProfileExtensionsSection(profile)
+    // Register override filter pass AFTER conditional group hooks so visibility stays accurate
+    this.pageSyncHooks.push((st) => {
+      const settingNodes = this.pageHost.querySelectorAll<HTMLElement>('[data-setting-path]')
+      let overrideCount = 0
+      const onlyOverridden = this.profileFilterMode === 'overridden'
+
+      for (const node of settingNodes) {
+        const rawPath = node.dataset.settingPath
+        if (!rawPath) continue
+        const pathParts = rawPath.split('.')
+        const mod = this.isValueModified(st, pathParts)
+        if (mod) overrideCount++
+        node.classList.toggle('st-filter-hidden', onlyOverridden && !mod)
+      }
+
+      // If filtering to overridden settings, unhide a conditional background group if any child inside it is overridden
+      for (const grp of this.pageHost.querySelectorAll<HTMLElement>('.st-cond-group')) {
+        if (onlyOverridden) {
+          const hasModChild = grp.querySelector('[data-setting-path]:not(.st-filter-hidden)') !== null
+          grp.hidden = !hasModChild
+        }
+      }
+
+      // Hide cards that have no visible setting rows when in Overridden mode
+      for (const cardEl of this.pageHost.querySelectorAll<HTMLElement>('section.st-card')) {
+        if (cardEl === emptyOverrides) continue
+        if (!onlyOverridden) {
+          cardEl.hidden = false
+          for (const linkRow of cardEl.querySelectorAll<HTMLElement>('.st-inline-link-row')) {
+            linkRow.hidden = false
+          }
+          continue
+        }
+        const hasVisibleRow = [...cardEl.querySelectorAll<HTMLElement>('[data-setting-path]')].some(
+          (el) => !el.classList.contains('st-filter-hidden') && !el.closest('[hidden]')
+        )
+        cardEl.hidden = !hasVisibleRow
+        for (const linkRow of cardEl.querySelectorAll<HTMLElement>('.st-inline-link-row')) {
+          linkRow.hidden = true
+        }
+      }
+
+      ovBtn.textContent = `Overridden (${overrideCount})`
+      emptyOverrides.hidden = !(onlyOverridden && overrideCount === 0)
+    })
   }
 
-  private buildProfileExtensionsSection(profile: Profile): void {
-    const hasP10k = this.isPackInstalled('zsh-powerlevel10k', (p) => p.manifest.provides.prompt === 'p10k')
-    const hasZshPlugins = this.isPackInstalled('zsh-powerlevel10k', (p) => Boolean(p.manifest.provides.zshPlugins))
-    const hasStarship = this.isPackInstalled('starship', (p) => p.manifest.provides.prompt === 'starship')
-    const hasMsys2 = this.isPackInstalled('msys2-zsh')
+  // ---- Page: Shell Environment (All Platforms) ----
 
-    const canP10k = hasP10k && profile.shellKind === 'zsh'
-    const canZshPlugins = hasZshPlugins && profile.shellKind === 'zsh'
-    const canStarship =
-      hasStarship && ['zsh', 'bash', 'pwsh', 'powershell', 'fish', 'cmd'].includes(profile.shellKind)
-    const isPosix = profile.shellKind === 'zsh' || profile.shellKind === 'bash'
+  private buildShellEnvironmentPage(): void {
+    this.pageHeader(
+      'Shell Environment',
+      'Zsh interactive plugins and shared aliases, environment variables, and PATH directories applied across shell sessions.'
+    )
 
-    if (!canP10k && !canStarship && !canZshPlugins && !(hasMsys2 && isPosix)) return
-
-    if (canP10k || canStarship || canZshPlugins) {
-      const extCard = this.card('Installed Extensions', 'Options provided by extensions installed for this shell.')
-
-      if (canP10k || canStarship) {
-        const promptOptions: [PromptStyle, string][] = [['auto', 'Auto']]
-        if (canStarship) promptOptions.push(['starship', 'Starship'])
-        if (canP10k) {
-          promptOptions.push(['rainbow', 'P10k Rainbow'], ['lean', 'P10k Lean'])
-        }
-        promptOptions.push(['none', 'Off'])
-
-        this.addSegmented(extCard, ['profiles', profile.id, 'promptStyle'], 'Prompt Style', promptOptions, {
-          hint: 'Applies to new terminal tabs for this profile.',
-          showInheritedPill: true
-        })
-      }
-
-      if (canZshPlugins) {
-        const pluginRow = h('div', 'st-row')
-        const text = h('div', 'st-row-text')
-        text.append(
-          h('div', 'st-row-title', 'Powerlevel10k & Zsh Plugins'),
-          h('div', 'st-row-hint', 'Manage autosuggestions, syntax highlighting, completions, and aliases.')
-        )
-        const openBtn = h('button', 'st-btn st-btn-sm', 'Configure in Extensions')
-        openBtn.type = 'button'
-        openBtn.addEventListener('click', () => {
-          this.navigate('packs')
-          this.packsPage?.focusPack('zsh-powerlevel10k')
-        })
-        pluginRow.append(text, openBtn)
-        extCard.append(pluginRow)
-      }
+    // Card 1: Zsh Interactive Plugins
+    const pluginsCard = this.card(
+      'Zsh Interactive Plugins',
+      'Optional interactive features applied to new Zsh sessions.'
+    )
+    for (const [key, label, hint] of SHELL_PLUGINS) {
+      this.addToggle(pluginsCard, ['shell', 'plugins', key], label, { hint })
     }
 
-    if (hasMsys2 && isPosix) {
-      const aliasCard = this.card('Zsh / Bash Aliases', 'Shared aliases loaded in new Zsh and Bash tabs.')
-      this.addKeyValueEditor(aliasCard, ['shell', 'aliases'], {
-        keyPlaceholder: 'Alias (e.g. ll)',
-        valPlaceholder: 'Command (e.g. ls -la)',
-        validateKey: (k) => /^[\w.+-]+$/.test(k),
-        keyError: 'Alias names may contain letters, numbers, and _ . + -'
-      })
+    // Card 2: Shared Shell Configuration
+    const sharedCard = this.card(
+      'Shared Shell Configuration',
+      'Global aliases, environment variables, and PATH entries loaded in new interactive shell sessions.'
+    )
 
-      const envCard = this.card('Shared Shell Environment', 'Injected into new terminal tabs.')
-      this.addKeyValueEditor(envCard, ['shell', 'env'], {
-        keyPlaceholder: 'VARIABLE_NAME',
-        valPlaceholder: 'Value',
-        validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
-        keyError: 'Variable names must start with a letter or underscore.'
-      })
+    this.addKeyValueEditor(sharedCard, ['shell', 'aliases'], {
+      title: 'Shared Aliases',
+      hint: 'Available in new Zsh and Bash sessions.',
+      keyPlaceholder: 'Alias (e.g. ll)',
+      valPlaceholder: 'Command (e.g. ls -la)',
+      validateKey: (k) => /^[\w.+-]+$/.test(k),
+      keyError: 'Alias names may contain letters, numbers, and _ . + -'
+    })
 
-      const pathCard = this.card('Extra PATH Folders', 'Appended to PATH in new terminal tabs, one per line.')
-      pathCard.dataset.settingPath = 'shell.path'
-      const areaWrap = h('div', 'st-card-pad-all')
-      const area = h('textarea', 'st-textarea')
-      area.rows = 3
-      area.spellcheck = false
-      area.placeholder = api.platform === 'win32' ? 'C:\\Tools\\bin' : '/usr/local/custom/bin'
-      area.addEventListener('change', () => {
-        const list = area.value
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-        this.setSetting(['shell', 'path'], list, 0)
-      })
-      areaWrap.append(area)
-      pathCard.append(areaWrap)
-      this.bindings.push({
-        path: ['shell', 'path'],
-        sync: (st) => {
-          if (document.activeElement !== area) {
-            area.value = (st.effective.shell.path ?? []).join('\n')
-          }
+    this.addKeyValueEditor(sharedCard, ['shell', 'env'], {
+      title: 'Shared Environment Variables',
+      hint: 'Exported into new shell sessions.',
+      keyPlaceholder: 'VARIABLE_NAME',
+      valPlaceholder: 'Value',
+      validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
+      keyError: 'Variable names must start with a letter or underscore.'
+    })
+
+    // Additional PATH Directories
+    const pathBlock = h('div', 'st-kv-block')
+    pathBlock.dataset.settingPath = 'shell.path'
+    const pathHead = h('div', 'st-sub-head')
+    const pathLeft = h('div', 'st-row-text')
+    const pathTitleLine = h('div', 'st-row-title-line')
+    const pathLbl = h('label', 'st-row-title', 'Additional PATH Directories')
+    pathLbl.htmlFor = 'st-shell-extra-path'
+    const pathModDot = h('span', 'st-mod-dot')
+    pathModDot.title = 'Modified from default'
+    pathModDot.hidden = true
+    pathTitleLine.append(pathLbl, pathModDot)
+    pathLeft.append(pathTitleLine, h('div', 'st-row-hint', 'Appended to PATH in new sessions, one directory per line.'))
+
+    const pathResetBtn = h('button', 'st-reset-btn')
+    pathResetBtn.type = 'button'
+    pathResetBtn.title = 'Reset Additional PATH Directories'
+    pathResetBtn.setAttribute('aria-label', 'Reset Additional PATH Directories')
+    pathResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    pathResetBtn.addEventListener('click', () => this.resetSetting(['shell', 'path']))
+    pathHead.append(pathLeft, pathResetBtn)
+
+    const areaWrap = h('div', 'st-card-pad-all')
+    const area = h('textarea', 'st-textarea')
+    area.id = 'st-shell-extra-path'
+    area.rows = 3
+    area.spellcheck = false
+    area.placeholder = api.platform === 'win32' ? 'C:\\Tools\\bin' : '/usr/local/custom/bin'
+    area.addEventListener('change', () => {
+      const list = area.value
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+      this.setSetting(['shell', 'path'], list, 0)
+    })
+    areaWrap.append(area)
+    pathBlock.append(pathHead, areaWrap)
+    sharedCard.append(pathBlock)
+
+    this.bindings.push({
+      path: ['shell', 'path'],
+      sync: (st) => {
+        if (document.activeElement !== area) {
+          area.value = (st.effective.shell.path ?? []).join('\n')
         }
-      })
-    }
+        const ov = this.isValueModified(st, ['shell', 'path'])
+        pathModDot.hidden = !ov
+        pathResetBtn.classList.toggle('visible', ov)
+        pathResetBtn.disabled = !ov
+      }
+    })
+
+    this.addToggle(sharedCard, ['shell', 'offerInstall'], 'Suggest Missing Package Installation', {
+      hint: 'Suggests installing a matching package when an unrecognized command is entered in Zsh.'
+    })
   }
 
   private async createProfile(from?: Profile): Promise<void> {
@@ -3033,7 +3893,7 @@ export class SettingsSheet {
     showToast(from ? `Duplicated "${from.name}".` : 'Created new profile.', 'success')
   }
 
-  // ---- Keyboard Page ----
+  // ---- Page: Keyboard Shortcuts ----
 
   private buildKeyboardPage(): void {
     const head = this.pageHeader(
@@ -3075,8 +3935,8 @@ export class SettingsSheet {
     const scopeOrder: [Scope, string][] = [
       ['window', 'Window & Layout'],
       ['terminal', 'Terminal'],
-      ['editor', 'Editor & Markdown'],
-      ['tree', 'File Tree']
+      ['editor', 'Editor'],
+      ['tree', 'File Explorer']
     ]
 
     const allActions = this.keymap.all()
@@ -3210,249 +4070,10 @@ export class SettingsSheet {
     this.syncKeyRows(this.state())
   }
 
-  // ---- General & Updates + Windows Default Terminal ----
-
-  private buildGeneralPage(): void {
-    this.pageHeader('General & Updates', 'Session behavior, default terminal handoff, and updates.')
-
-    const sessCard = this.card('Session')
-    this.addToggle(sessCard, ['general', 'confirmClose'], 'Confirm Before Closing Running Terminals', {
-      hint: 'Prompts before closing a window or tab with an active process.'
-    })
-    this.addToggle(sessCard, ['general', 'restoreSession'], 'Restore Previous Workspace on Launch')
-
-    const dt = this.defaultTerminal
-    if (dt?.available) {
-      const dtCard = this.card('Windows Default Terminal')
-      const row = h('div', 'st-row')
-      const text = h('div', 'st-row-text')
-      const lbl = h('label', 'st-row-title', 'Open Console Programs in Byndery')
-      lbl.htmlFor = 'st-default-terminal'
-      let hint = 'Routes console programs launched from Start or Run into Byndery.'
-      if (!dt.supported) hint = 'Requires Windows 11 22H2 or later.'
-      else if (!dt.terminalProxy) hint += ' Requires Windows Terminal to be installed for OS handoff.'
-      text.append(lbl, h('div', 'st-row-hint', hint))
-
-      const sw = h('input', 'st-switch')
-      sw.type = 'checkbox'
-      sw.id = 'st-default-terminal'
-      sw.checked = dt.enabled
-      sw.disabled = !dt.supported
-      sw.addEventListener('change', () => {
-        const prev = this.defaultTerminal?.enabled ?? !sw.checked
-        sw.disabled = true
-        void api.defaultTerminal.set(sw.checked).then(
-          (next) => {
-            this.defaultTerminal = next
-            sw.checked = next.enabled
-            sw.disabled = !next.supported
-            if (next.error) showToast(next.error, 'error')
-            else showToast(next.enabled ? 'Default terminal enabled.' : 'Default terminal disabled.', 'success')
-          },
-          (err) => {
-            sw.checked = prev
-            sw.disabled = !(this.defaultTerminal?.supported ?? true)
-            showToast('Could not update Default Terminal setting.', 'error', { detail: String(err) })
-          }
-        )
-      })
-      row.append(text, sw)
-      dtCard.append(row)
-      if (dt.error) dtCard.append(h('div', 'st-row-hint st-warn-text st-card-pad', dt.error))
-    }
-
-    const upCard = this.card('Updates')
-    const upHost = h('div', 'st-updates-host')
-    upCard.append(upHost)
-
-    let lastUpSig = ''
-    const renderUpdatesInner = () => {
-      const u = this.updateState
-      const sig = u
-        ? `${u.currentVersion}|${u.availableVersion}|${u.status}|${Math.round(u.progress * 100)}|${u.autoEnabled}|${u.error}`
-        : 'none'
-      if (sig === lastUpSig) return
-      lastUpSig = sig
-      upHost.replaceChildren()
-      if (!u) {
-        upHost.append(h('div', 'st-row-hint st-card-pad-all', 'Checking version…'))
-        return
-      }
-
-      if (u.supportsAutoUpdate) {
-        const autoRow = h('div', 'st-row')
-        const text = h('div', 'st-row-text')
-        const lbl = h('label', 'st-row-title', 'Automatically Install Updates')
-        lbl.htmlFor = 'st-auto-update'
-        text.append(lbl, h('div', 'st-row-hint', 'Downloads updates in the background and applies them on exit.'))
-        const sw = h('input', 'st-switch')
-        sw.type = 'checkbox'
-        sw.id = 'st-auto-update'
-        sw.checked = u.autoEnabled
-        sw.addEventListener('change', () => {
-          const prev = this.updateState?.autoEnabled ?? !sw.checked
-          void api.updates
-            .setEnabled(sw.checked)
-            .then((next) => {
-              this.updateState = next
-              renderUpdatesInner()
-            })
-            .catch((err) => {
-              sw.checked = prev
-              showToast('Could not update auto-update preference.', 'error', { detail: String(err) })
-            })
-        })
-        autoRow.append(text, sw)
-        upHost.append(autoRow)
-      }
-
-      let statusText = `Byndery v${u.currentVersion} is up to date.`
-      if (u.status === 'checking') statusText = 'Checking for updates…'
-      else if (u.status === 'downloading') statusText = `Downloading v${u.availableVersion ?? ''} (${Math.round(u.progress * 100)}%)…`
-      else if (u.status === 'ready') statusText = `Version ${u.availableVersion} is ready to install.`
-      else if (u.status === 'error') statusText = `Update check failed: ${u.error ?? 'Unknown error'}`
-      else if (u.availableVersion) statusText = `Version ${u.availableVersion} is available.`
-
-      const statusRow = h('div', 'st-update-status-row')
-      statusRow.append(
-        h('span', 'st-tag', `v${u.currentVersion}`),
-        h('span', `st-update-msg${u.status === 'error' ? ' st-warn-text' : ''}`, statusText)
-      )
-      upHost.append(statusRow)
-
-      if (u.status === 'downloading') {
-        const track = h('div', 'st-progress-track')
-        const fill = h('div', 'st-progress-fill')
-        fill.style.width = `${Math.round(u.progress * 100)}%`
-        track.append(fill)
-        upHost.append(track)
-      }
-
-      const actions = h('div', 'st-update-actions')
-      if (u.canCheck) {
-        const checkBtn = h('button', 'st-btn', 'Check for Updates')
-        checkBtn.type = 'button'
-        checkBtn.disabled = u.status === 'checking' || u.status === 'downloading'
-        checkBtn.addEventListener('click', () => {
-          checkBtn.disabled = true
-          void api.updates
-            .check()
-            .then((next) => {
-              this.updateState = next
-              renderUpdatesInner()
-            })
-            .catch((err) => {
-              checkBtn.disabled = false
-              showToast('Could not check for updates.', 'error', { detail: String(err) })
-            })
-        })
-        actions.append(checkBtn)
-      } else {
-        actions.append(h('span', 'st-row-hint', 'Update checks are available in installed builds.'))
-      }
-
-      if (u.availableVersion && (u.installSupported || u.releasePage)) {
-        const instBtn = h(
-          'button',
-          'st-btn st-btn-primary',
-          u.installSupported ? (u.canInstall ? 'Install & Restart' : 'Download Update') : 'Open Release Page'
-        )
-        instBtn.type = 'button'
-        instBtn.disabled = u.status === 'checking' || u.status === 'downloading'
-        instBtn.addEventListener('click', () => {
-          instBtn.disabled = true
-          void api.updates
-            .install()
-            .then((next) => {
-              this.updateState = next
-              renderUpdatesInner()
-            })
-            .catch((err) => {
-              instBtn.disabled = false
-              showToast('Could not install update.', 'error', { detail: String(err) })
-            })
-        })
-        actions.append(instBtn)
-      }
-      upHost.append(actions)
-    }
-
-    renderUpdatesInner()
-    this.pageSyncHooks.push(() => renderUpdatesInner())
-  }
-
-  // ---- Dynamic Search Index & @modified View (with Lingering Reverted Rows + Undo) ----
-
-  private allIndexedEntries(st: SettingsState): SearchEntry[] {
-    const entries: SearchEntry[] = [...this.searchIndex]
-
-    const hasP10k = this.isPackInstalled('zsh-powerlevel10k', (p) => p.manifest.provides.prompt === 'p10k' || Boolean(p.manifest.provides.zshPlugins))
-    const hasStarship = this.isPackInstalled('starship', (p) => p.manifest.provides.prompt === 'starship')
-    const hasMsys2 = this.isPackInstalled('msys2-zsh')
-
-    // Only surface add-on settings in search when installed OR when modified by the user (#14)
-    if (hasP10k || hasStarship || this.isValueModified(st, ['profileDefaults', 'promptStyle'])) {
-      const targetPack = hasStarship && !hasP10k ? 'starship' : 'zsh-powerlevel10k'
-      entries.push({
-        pageId: 'packs',
-        pageLabel: 'Extensions',
-        section: hasP10k ? 'Powerlevel10k' : 'Starship',
-        label: 'Prompt Style',
-        path: ['profileDefaults', 'promptStyle'],
-        synonyms: ['starship', 'p10k', 'powerlevel10k', 'rainbow', 'lean'],
-        onOpen: () => {
-          this.navigate('packs')
-          this.packsPage?.focusPack(targetPack)
-        }
-      })
-    }
-
-    for (const [key, rawLabel, hint] of SHELL_PLUGINS) {
-      const p: Path = ['shell', 'plugins', key]
-      if (hasP10k || this.isValueModified(st, p)) {
-        entries.push({
-          pageId: 'packs',
-          pageLabel: 'Extensions',
-          section: 'Powerlevel10k & Zsh Plugins',
-          label: rawLabel.replace(/colours/gi, 'highlighting'),
-          hint,
-          path: p,
-          synonyms: ['zsh', 'plugin', key],
-          onOpen: () => {
-            this.navigate('packs')
-            this.packsPage?.focusPack('zsh-powerlevel10k')
-          }
-        })
-      }
-    }
-
-    const shellEnvEntries: [string, Path, string[]][] = [
-      ['Shared Aliases', ['shell', 'aliases'], ['zsh', 'bash', 'aliases']],
-      ['Shared Environment Variables', ['shell', 'env'], ['env', 'export', 'variables']],
-      ['Extra PATH Folders', ['shell', 'path'], ['path', 'bin', 'folders']]
-    ]
-    for (const [label, path, synonyms] of shellEnvEntries) {
-      if (hasMsys2 || this.isValueModified(st, path)) {
-        entries.push({
-          pageId: 'packs',
-          pageLabel: 'Extensions',
-          section: 'MSYS2 + Zsh',
-          label,
-          path,
-          synonyms,
-          onOpen: () => {
-            this.navigate('packs')
-            this.packsPage?.focusPack('msys2-zsh')
-          }
-        })
-      }
-    }
-
-    return entries
-  }
+  // ---- Dynamic Search & Modified View (with Lingering Reverted Rows + Undo) ----
 
   private updateSearchView(): void {
-    const active = Boolean(this.searchQuery || this.modifiedOnly)
+    const active = this.isSearchOrModifiedActive()
     this.pageHost.hidden = active
     this.searchHost.hidden = !active
     this.syncNavActive()
@@ -3462,7 +4083,7 @@ export class SettingsSheet {
 
   private renderSearchResults(): void {
     const st = this.effectiveStateWithDrafts()
-    const q = this.searchQuery
+    const { modifiedOnly, textQuery: q } = this.parsedSearch()
     this.searchHost.replaceChildren()
 
     // Drop any reverted records that became modified again (skip in-flight resets awaiting IPC)
@@ -3475,7 +4096,7 @@ export class SettingsSheet {
 
     const head = h('div', 'st-page-head')
     const headText = h('div', 'st-page-head-text')
-    const title = this.modifiedOnly
+    const title = modifiedOnly
       ? q
         ? `Modified settings matching "${q}"`
         : 'Modified Settings'
@@ -3483,7 +4104,7 @@ export class SettingsSheet {
     headText.append(h('h2', 'st-page-title', title))
     head.append(headText)
 
-    if (this.modifiedOnly && this.recentlyReverted.size > 0) {
+    if (modifiedOnly && this.recentlyReverted.size > 0) {
       const actions = h('div', 'st-head-actions')
       const clearRevBtn = h('button', 'st-btn st-btn-sm', 'Clear Reverted')
       clearRevBtn.type = 'button'
@@ -3497,22 +4118,63 @@ export class SettingsSheet {
 
     this.searchHost.append(head)
 
-    // Gather dynamic entries (indexed + profile overrides)
-    const entries: SearchEntry[] = [...this.allIndexedEntries(st)]
+    // Gather static index + dynamic profile entries + language bin overrides
+    const entries: SearchEntry[] = [...this.searchIndex]
+    const userProfiles = (st.user.profiles ?? {}) as Record<string, Record<string, unknown>>
     for (const p of st.profiles) {
-      const userProf = (st.user.profiles as Record<string, Record<string, unknown>> | undefined)?.[p.id]
+      const userProf = userProfiles[p.id]
+      const addedLeafs = new Set<string>()
       if (userProf) {
         for (const leaf of flattenLeafPaths(userProf)) {
+          const leafKey = leaf.join('.')
+          addedLeafs.add(leafKey)
           entries.push({
             pageId: `profile:${p.id}`,
             pageLabel: `Profile · ${p.name}`,
             section: 'Profile Override',
-            label: humanizeKey(leaf.join('.')),
+            label: humanizeKey(leafKey),
             path: ['profiles', p.id, ...leaf],
-            synonyms: [p.name, p.id, leaf.join('.')]
+            synonyms: [p.name, p.id, leafKey]
           })
         }
       }
+      // During free-text search, also surface per-profile launch settings so searching profile names/commands works directly
+      if (!modifiedOnly && q) {
+        const launchFields: [string, string, string[]][] = [
+          ['command', `${p.name} Command`, [p.name, p.program, 'shell', 'executable', 'launch']],
+          ['args', `${p.name} Arguments`, [p.name, 'flags', 'arguments', 'launch']],
+          ['startIn', `${p.name} Starting Directory`, [p.name, 'cwd', 'folder', 'directory', 'start']],
+          ['env', `${p.name} Environment Variables`, [p.name, 'env', 'variables']]
+        ]
+        for (const [field, label, synonyms] of launchFields) {
+          if (addedLeafs.has(field)) continue
+          entries.push({
+            pageId: `profile:${p.id}`,
+            pageLabel: `Profile · ${p.name}`,
+            section: field === 'env' ? 'Environment Variables' : 'Identity & Launch',
+            label,
+            path: ['profiles', p.id, field],
+            synonyms
+          })
+        }
+      }
+    }
+
+    const userLangBins = (st.user.packs?.languageBinOverrides ?? {}) as Record<string, string>
+    for (const cmd of Object.keys(userLangBins)) {
+      const ownerPack = this.installedPacks.find((pk) => pk.manifest.provides.lsp?.some((l) => l.command === cmd))
+      entries.push({
+        pageId: 'packs',
+        pageLabel: 'Extensions',
+        section: 'Language Servers',
+        label: `Custom Executable Path (${cmd})`,
+        path: ['packs', 'languageBinOverrides', cmd],
+        synonyms: ['lsp', 'language server', cmd, ownerPack?.manifest.name ?? ''],
+        onOpen: () => {
+          this.navigateTo('packs', `packs.languageBinOverrides.${cmd}`)
+          if (ownerPack) this.packsPage?.focusPack(ownerPack.manifest.id)
+        }
+      })
     }
 
     type MatchItem = {
@@ -3527,13 +4189,14 @@ export class SettingsSheet {
 
     const scoreQuery = (entry: SearchEntry): { score: number; hits: number[] } | null => {
       if (!q) return { score: 1, hits: [] }
-      const keyStr = entry.path.join('.')
+      const keyStr = entry.virtual ? '' : entry.path.join('.')
       const labelMatch = fuzzyScore(q, entry.label)
-      const keyMatch = fuzzyScore(q, keyStr)
+      const keyMatch = keyStr ? fuzzyScore(q, keyStr) : null
       const hintMatch = entry.hint ? fuzzyScore(q, entry.hint) : null
       const pageMatch = fuzzyScore(q, `${entry.pageLabel} ${entry.section}`)
       let synBest = -Infinity
       for (const s of entry.synonyms) {
+        if (!s) continue
         const r = fuzzyScore(q, s)
         if (r && r.score > synBest) synBest = r.score
       }
@@ -3549,19 +4212,64 @@ export class SettingsSheet {
 
     for (const entry of entries) {
       const k = pathKey(entry.path)
-      const rev = this.modifiedOnly ? this.recentlyReverted.get(k) : undefined
+      const rev = modifiedOnly ? this.recentlyReverted.get(k) : undefined
       const isPendingRev = Boolean(rev && (rev.pending || this.inFlightResets.has(k)))
-      const modified = !isPendingRev && this.isValueModified(st, entry.path)
-      if (this.modifiedOnly && !modified && !rev) continue
+      const modified = !entry.virtual && !isPendingRev && this.isValueModified(st, entry.path)
+      if (modifiedOnly && !modified && !rev) continue
 
       const scored = scoreQuery(entry)
       if (!scored) continue
       seenKeys.add(k)
-      matches.push({ entry, score: scored.score, labelHits: scored.hits, onOpen: entry.onOpen, reverted: modified ? undefined : rev })
+      matches.push({
+        entry,
+        score: scored.score,
+        labelHits: scored.hits,
+        onOpen: entry.onOpen,
+        reverted: modified ? undefined : rev
+      })
     }
 
-    // Include matching Color Schemes & Keyboard Shortcuts during free-text search
-    if (!this.modifiedOnly && q) {
+    // Include matching Extensions, Color Schemes & Keyboard Shortcuts during free-text search
+    if (!modifiedOnly && q) {
+      for (const pk of this.installedPacks) {
+        const m = pk.manifest
+        const hay = [
+          m.name,
+          m.id,
+          m.summary,
+          ...(m.provides.bins ?? []),
+          ...(m.provides.lsp ?? []).map((l) => `${l.name} ${l.command}`),
+          ...(m.provides.grammars ?? []).map((g) => g.name)
+        ]
+        const nameMatch = fuzzyScore(q, m.name)
+        let bestScore = nameMatch ? nameMatch.score + 16 : -Infinity
+        for (const token of hay) {
+          const r = fuzzyScore(q, token)
+          if (r && r.score + 8 > bestScore) bestScore = r.score + 8
+        }
+        if (bestScore > -Infinity) {
+          matches.push({
+            entry: {
+              pageId: 'packs',
+              pageLabel: 'Extensions',
+              section: pk.installed ? 'Installed Extension' : 'Available Extension',
+              label: m.name,
+              hint: m.summary,
+              path: ['_action', 'pack', m.id],
+              synonyms: [],
+              virtual: true,
+              formatValue: () => (pk.installed ? 'Installed' : 'Available')
+            },
+            score: bestScore,
+            labelHits: nameMatch?.hits ?? [],
+            onOpen: () => {
+              this.navigate('packs')
+              this.packsPage?.focusPack(m.id)
+            }
+          })
+        }
+      }
+
       for (const sc of allSchemes(st.effective.schemes)) {
         const m = fuzzyScore(q, sc.name)
         if (m) {
@@ -3569,7 +4277,7 @@ export class SettingsSheet {
             entry: {
               pageId: 'schemes',
               pageLabel: 'Color Schemes',
-              section: sc.builtIn ? 'Built-in Scheme' : 'Custom Scheme',
+              section: sc.builtIn ? 'Built-in Color Scheme' : 'Custom Color Scheme',
               label: sc.name,
               path: ['schemes', sc.id],
               synonyms: [],
@@ -3584,6 +4292,7 @@ export class SettingsSheet {
           })
         }
       }
+
       for (const act of this.keymap.all()) {
         const m = fuzzyScore(q, act.label)
         if (m) {
@@ -3591,7 +4300,7 @@ export class SettingsSheet {
           matches.push({
             entry: {
               pageId: 'keys',
-              pageLabel: 'Keyboard',
+              pageLabel: 'Keyboard Shortcuts',
               section: 'Shortcut',
               label: act.label,
               path: ['keys', act.id],
@@ -3611,15 +4320,15 @@ export class SettingsSheet {
       }
     }
 
-    // Include modified custom schemes & keybindings in @modified
-    if (this.modifiedOnly) {
+    // Include modified custom schemes & keybindings in Modified view
+    if (modifiedOnly) {
       const userSchemes = (st.user.schemes ?? {}) as Record<string, ColorScheme>
       for (const [id, sc] of Object.entries(userSchemes)) {
         if (this.inFlightResets.has(pathKey(['schemes', id]))) continue
         const entry: SearchEntry = {
           pageId: 'schemes',
           pageLabel: 'Color Schemes',
-          section: 'Custom Scheme',
+          section: 'Custom Color Scheme',
           label: sc.name,
           path: ['schemes', id],
           synonyms: []
@@ -3636,6 +4345,7 @@ export class SettingsSheet {
           }
         })
       }
+
       const userKeys = (st.user.keys ?? {}) as Record<string, string[]>
       for (const [id, keys] of Object.entries(userKeys)) {
         if (this.inFlightResets.has(pathKey(['keys', id]))) continue
@@ -3643,7 +4353,7 @@ export class SettingsSheet {
         const act = this.keymap.get(id)
         const entry: SearchEntry = {
           pageId: 'keys',
-          pageLabel: 'Keyboard',
+          pageLabel: 'Keyboard Shortcuts',
           section: 'Shortcut Override',
           label: act?.label ?? id,
           path: ['keys', id],
@@ -3652,10 +4362,20 @@ export class SettingsSheet {
         }
         if (!scoreQuery(entry)) continue
         seenKeys.add(pathKey(entry.path))
-        matches.push({ entry, score: 1, labelHits: [] })
+        matches.push({
+          entry,
+          score: 1,
+          labelHits: [],
+          onOpen: () => {
+            this.keyFilter = ''
+            this.navigateTo('keys', `keys.${id}`)
+            if (this.keyFilterInput) this.keyFilterInput.value = ''
+            this.applyKeyFilter()
+          }
+        })
       }
 
-      // Append any remaining lingering reverted items (e.g. reverted profile overrides, custom schemes, or keys)
+      // Append any remaining lingering reverted items
       for (const [k, rec] of this.recentlyReverted) {
         if (seenKeys.has(k)) continue
         const scored = scoreQuery(rec.entry)
@@ -3678,7 +4398,7 @@ export class SettingsSheet {
         h(
           'div',
           'st-empty-state',
-          this.modifiedOnly ? 'No settings have been modified from defaults.' : 'No matching settings.'
+          modifiedOnly ? 'No settings have been modified from defaults.' : 'No matching settings.'
         )
       )
       return
@@ -3692,7 +4412,7 @@ export class SettingsSheet {
       const crumb = h('div', 'st-search-crumb', `${entry.pageLabel} › ${entry.section}`)
       const title = h('div', 'st-search-label')
       appendHighlighted(title, entry.label, labelHits)
-      title.title = entry.path.join('.')
+      if (!entry.virtual) title.title = entry.path.join('.')
 
       const titleLine = h('div', 'st-row-title-line')
       titleLine.append(title)
@@ -3724,11 +4444,11 @@ export class SettingsSheet {
         })
         right.append(undoBtn)
       } else {
-        const val = this.valueAt(st, entry.path)
+        const val = entry.virtual ? undefined : this.valueAt(st, entry.path)
         const valText = entry.formatValue ? entry.formatValue(val) : formatValueShort(val)
         if (valText) right.append(h('span', 'st-search-val', valText))
 
-        if (this.isValueModified(st, entry.path)) {
+        if (!entry.virtual && this.isValueModified(st, entry.path)) {
           const resetBtn = h('button', 'st-reset-btn visible')
           resetBtn.type = 'button'
           resetBtn.title = 'Reset to default'
@@ -3736,7 +4456,7 @@ export class SettingsSheet {
           resetBtn.append(svgIcon('undo', 'st-ic-xs'))
           resetBtn.addEventListener('click', (e) => {
             e.stopPropagation()
-            if (this.modifiedOnly) {
+            if (modifiedOnly) {
               this.revertModifiedEntry(st, entry, onOpen)
             } else {
               this.resetSetting(entry.path)
@@ -3795,12 +4515,33 @@ export class SettingsSheet {
       pending: true
     })
     this.resetSetting(entry.path)
-    // Immediate optimistic update so row settles cleanly without flashing away
     this.renderSearchResults()
   }
 }
 
 // ---- Pure Helpers ----
+
+function shellKindDisplayName(kind: ShellKind): string {
+  switch (kind) {
+    case 'pwsh':
+    case 'powershell':
+      return 'PowerShell'
+    case 'zsh':
+      return 'Zsh'
+    case 'bash':
+      return 'Bash'
+    case 'cmd':
+      return 'Command Prompt'
+    case 'wsl':
+      return 'WSL'
+    case 'fish':
+      return 'Fish'
+    case 'nu':
+      return 'Nushell'
+    default:
+      return 'Shell'
+  }
+}
 
 function pathKey(path: Path): string {
   return path.join('\u0001')
@@ -3838,7 +4579,7 @@ function formatRestoredValue(entry: SearchEntry, restoredValue: unknown): string
   if (entry.path[0] === 'keys' && Array.isArray(restoredValue)) {
     return restoredValue.length ? restoredValue.map((k) => formatKey(String(k))).join(', ') : 'Unbound'
   }
-  if (entry.path[0] === 'schemes') return 'Removed custom scheme'
+  if (entry.path[0] === 'schemes') return 'Removed custom color scheme'
   if (entry.formatValue && restoredValue !== undefined) return entry.formatValue(restoredValue)
   if (restoredValue === '') return 'None'
   return formatValueShort(restoredValue)
@@ -3967,111 +4708,193 @@ function buildSearchIndex(): SearchEntry[] {
     api.sys.windowsBuild < 22000
 
   const entries: SearchEntry[] = [
-    // Appearance
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Accent', label: 'Color Theme', path: ['general', 'theme'], synonyms: ['dark', 'light', 'system', 'mode'] },
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Accent', label: 'Accent Color', path: ['general', 'accentColor'], synonyms: ['brand', 'highlight', 'tint'] },
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Accent', label: 'Interface Font', path: ['general', 'uiFontFamily'], synonyms: ['ui font', 'font family'] },
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Workspace & Tabs', label: 'Default Layout', path: ['general', 'defaultLayout'], synonyms: ['workspace', 'terminal', 'reader'] },
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Workspace & Tabs', label: 'Hide tab bar with a single tab', path: ['general', 'singleTabBarHide'], synonyms: ['single tab', 'minimal'] },
-    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Default Shell', label: 'Default Shell Profile', path: ['general', 'defaultProfile'], synonyms: ['zsh', 'pwsh', 'bash', 'cmd', 'profile'] },
+    // Application — General
+    { pageId: 'general', pageLabel: 'General', section: 'Startup & Session', label: 'Default Shell Profile', path: ['general', 'defaultProfile'], synonyms: ['zsh', 'pwsh', 'bash', 'cmd', 'profile', 'startup'] },
+    { pageId: 'general', pageLabel: 'General', section: 'Startup & Session', label: 'Default Workspace Layout', path: ['general', 'defaultLayout'], synonyms: ['workspace', 'terminal', 'reader', 'layout'] },
+    { pageId: 'general', pageLabel: 'General', section: 'Startup & Session', label: 'Restore Previous Session', path: ['general', 'restoreSession'], synonyms: ['startup', 'session', 'reopen'] },
+    { pageId: 'general', pageLabel: 'General', section: 'Startup & Session', label: 'Confirm Before Closing Active Terminals', path: ['general', 'confirmClose'], synonyms: ['quit', 'exit', 'close', 'prompt'] },
+    { pageId: 'general', pageLabel: 'General', section: 'Application Updates', label: 'Application Updates', path: ['_action', 'updates'], synonyms: ['update', 'updates', 'version', 'check for updates', 'automatic updates', 'upgrade'], virtual: true },
 
-    // Window & Chrome
-    { pageId: 'window', pageLabel: 'Window & Chrome', section: 'Surface & Translucency', label: 'Background Opacity', path: ['window', 'opacity'], synonyms: ['window opacity', 'transparent', 'transparency', 'alpha'] },
-    { pageId: 'window', pageLabel: 'Window & Chrome', section: 'Surface & Translucency', label: 'Unfocused Window Dimming', path: ['window', 'unfocusedDim'], synonyms: ['dim', 'inactive'] },
-    { pageId: 'window', pageLabel: 'Window & Chrome', section: 'Surface & Translucency', label: 'Solid background in full-screen terminal apps', path: ['window', 'opaqueInAltScreen'], synonyms: ['tui', 'vim', 'htop', 'alt screen', 'opaque'] },
-    { pageId: 'window', pageLabel: 'Window & Chrome', section: 'Chrome & Positioning', label: 'Tab Bar Density', path: ['window', 'tabBarDensity'], synonyms: ['compact', 'comfortable', 'tabs'] },
-    { pageId: 'window', pageLabel: 'Window & Chrome', section: 'Chrome & Positioning', label: 'Always on Top', path: ['window', 'alwaysOnTop'], synonyms: ['pin', 'float'] },
+    // Application — Appearance
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Interface Typography', label: 'Color Mode', path: ['general', 'theme'], synonyms: ['dark', 'light', 'system', 'theme'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Interface Typography', label: 'Accent Color', path: ['general', 'accentColor'], synonyms: ['brand', 'highlight', 'tint'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Interface Typography', label: 'Interface Font Style', path: ['general', 'uiFont'], synonyms: ['ui font', 'sans', 'serif', 'monospace'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Theme & Interface Typography', label: 'Custom Interface Font', path: ['general', 'uiFontFamily'], synonyms: ['ui font family', 'font family'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Window Surface & Translucency', label: 'Unfocused Window Dimming', path: ['window', 'unfocusedDim'], synonyms: ['dim', 'inactive'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Window Surface & Translucency', label: 'Opaque Full-Screen Terminal Applications', path: ['window', 'opaqueInAltScreen'], synonyms: ['vim', 'htop', 'alt screen', 'opaque', 'full screen'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Window Layout & Tab Bar', label: 'Tab Bar Density', path: ['window', 'tabBarDensity'], synonyms: ['compact', 'comfortable', 'tabs'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Window Layout & Tab Bar', label: 'Hide Tab Bar With Single Tab', path: ['general', 'singleTabBarHide'], synonyms: ['single tab', 'minimal', 'tab bar'] },
+    { pageId: 'appearance', pageLabel: 'Appearance', section: 'Window Layout & Tab Bar', label: 'Always on Top', path: ['window', 'alwaysOnTop'], synonyms: ['pin', 'float', 'window'] },
 
-    // Editor & Markdown
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Code Font', path: ['editor', 'fontFamily'], synonyms: ['monospace', 'editor font'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Code Font Size', path: ['editor', 'fontSize'], synonyms: ['text size'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Tab Size', path: ['editor', 'tabSize'], synonyms: ['indent', 'spaces'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Wrap Long Lines', path: ['editor', 'wordWrap'], synonyms: ['soft wrap'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Show Line Numbers', path: ['editor', 'lineNumbers'], synonyms: ['gutter'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Code Editor', label: 'Follow External File Edits', path: ['editor', 'autoReloadFollow'], synonyms: ['reload', 'agent', 'watch'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Default Markdown View', path: ['editor', 'defaultMarkdownView'], synonyms: ['wysiwyg', 'visual', 'split', 'source', 'preview'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Prose Font Style', path: ['editor', 'proseFont'], synonyms: ['serif', 'reading font'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Custom Prose Font', path: ['editor', 'proseFontFamily'], synonyms: ['prose font family', 'markdown font'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Prose Font Size', path: ['editor', 'proseFontSize'], synonyms: ['markdown size'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Prose Line Height', path: ['editor', 'proseLineHeight'], synonyms: ['leading'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Reading Measure', path: ['editor', 'proseMaxWidth'], synonyms: ['column width', 'max width'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Pasted Asset Folder', path: ['editor', 'markdownAssetDir'], synonyms: ['image folder', 'assets', 'paste image'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Typewriter Scrolling', path: ['editor', 'markdownTypewriter'], synonyms: ['center cursor'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Focus Mode', path: ['editor', 'markdownFocus'], synonyms: ['dim paragraphs'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Show Document Outline', path: ['editor', 'markdownOutline'], synonyms: ['headings', 'toc'] },
-    { pageId: 'editor', pageLabel: 'Editor & Markdown', section: 'Markdown', label: 'Always Render Code Blocks Dark', path: ['editor', 'markdownAlwaysDarkCode'], synonyms: ['fenced code'] },
-
-    // Files & History
-    { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Follow Terminal Folder', path: ['files', 'sync'], synonyms: ['cd', 'cwd', 'explorer', 'sync'] },
-    { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Show Hidden Files', path: ['files', 'showHidden'], synonyms: ['dotfiles'] },
-    { pageId: 'files', pageLabel: 'Files & History', section: 'File Explorer', label: 'Confirm Before Trashing Files', path: ['files', 'confirmDelete'], synonyms: ['delete'] },
-    { pageId: 'files', pageLabel: 'Files & History', section: 'Command History', label: 'Record Commands', path: ['history', 'enabled'], synonyms: ['history', 'memory'] },
-    { pageId: 'files', pageLabel: 'Files & History', section: 'Command History', label: 'Capture Command Output', path: ['history', 'captureOutput'], synonyms: ['logs', 'stdout'] },
-    { pageId: 'files', pageLabel: 'Files & History', section: 'Command History', label: 'Maximum Output Cache', path: ['history', 'maxOutputMb'], synonyms: ['storage', 'mb', 'disk'] },
-
-    // Profile Defaults
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Terminal Font Family', path: ['profileDefaults', 'fontFamily'], synonyms: ['nerd font', 'meslo', 'jetbrains', 'cascadia'] },
+    // Terminal — Profile Defaults
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Font Family', path: ['profileDefaults', 'fontFamily'], synonyms: ['terminal font', 'nerd font', 'meslo', 'jetbrains', 'cascadia'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Fallback Fonts', path: ['profileDefaults', 'fallbackFonts'], synonyms: ['symbols', 'cjk', 'glyphs'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Terminal Font Size', path: ['profileDefaults', 'fontSize'], synonyms: ['zoom'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Terminal Line Height', path: ['profileDefaults', 'lineHeight'], synonyms: ['spacing'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Font Size', path: ['profileDefaults', 'fontSize'], synonyms: ['terminal font size', 'zoom'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Line Height', path: ['profileDefaults', 'lineHeight'], synonyms: ['terminal line height', 'spacing'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Letter Spacing', path: ['profileDefaults', 'letterSpacing'], synonyms: ['tracking'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Font Weight', path: ['profileDefaults', 'fontWeight'], synonyms: ['regular', 'medium', 'light'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Bold Weight', path: ['profileDefaults', 'fontWeightBold'], synonyms: ['bold', 'heavy'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Typography', label: 'Font Ligatures', path: ['profileDefaults', 'ligatures'], synonyms: ['arrows', 'fira'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Color Scheme', path: ['profileDefaults', 'colorScheme'], synonyms: ['palette', 'theme', 'catppuccin', 'tokyo night', 'dracula', 'nord'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Light Mode Scheme', path: ['profileDefaults', 'lightColorScheme'], synonyms: ['light palette'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Dark Mode Scheme', path: ['profileDefaults', 'darkColorScheme'], synonyms: ['dark palette'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Color Scheme', path: ['profileDefaults', 'colorScheme'], synonyms: ['palette', 'catppuccin', 'tokyo night', 'dracula', 'nord'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Light Mode Override', path: ['profileDefaults', 'lightColorScheme'], synonyms: ['light palette', 'light scheme'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Dark Mode Override', path: ['profileDefaults', 'darkColorScheme'], synonyms: ['dark palette', 'dark scheme'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Cursor Shape', path: ['profileDefaults', 'cursorStyle'], synonyms: ['bar', 'block', 'underline'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Cursor Blink', path: ['profileDefaults', 'cursorBlink'], synonyms: ['caret'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Cursor Color Override', path: ['profileDefaults', 'cursorColor'], synonyms: ['caret color'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Colors & Cursor', label: 'Cursor Color', path: ['profileDefaults', 'cursorColor'], synonyms: ['caret color'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Background Source', path: ['profileDefaults', 'background', 'mode'], synonyms: ['wallpaper', 'gradient', 'image', 'backdrop'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Gradient Preset', path: ['profileDefaults', 'background', 'gradient'], synonyms: ['aurora', 'ember', 'gradient', 'backdrop'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Start Color', path: ['profileDefaults', 'background', 'gradientFrom'], synonyms: ['gradient start', 'gradient color'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'End Color', path: ['profileDefaults', 'background', 'gradientTo'], synonyms: ['gradient end', 'gradient color'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Angle', path: ['profileDefaults', 'background', 'gradientAngle'], synonyms: ['gradient angle', 'degrees'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Gradient Opacity', path: ['profileDefaults', 'background', 'gradientOpacity'], synonyms: ['gradient transparency'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Background Image', path: ['profileDefaults', 'background', 'image'], synonyms: ['wallpaper', 'photo'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Fit Mode', path: ['profileDefaults', 'background', 'stretch'], synonyms: ['cover', 'contain', 'fill', 'tile', 'center', 'stretch'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Image Alignment', path: ['profileDefaults', 'background', 'align'], synonyms: ['position', 'anchor'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Image Opacity', path: ['profileDefaults', 'background', 'opacity'], synonyms: ['wallpaper opacity'] },
     { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Image Blur', path: ['profileDefaults', 'background', 'blur'], synonyms: ['wallpaper blur'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Image Stretch', path: ['profileDefaults', 'background', 'stretch'], synonyms: ['cover', 'contain', 'fill'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Image Alignment', path: ['profileDefaults', 'background', 'align'], synonyms: ['position', 'anchor'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'Strip trailing newline on paste', path: ['profileDefaults', 'trimTrailingNewlineOnPaste'], synonyms: ['enter', 'newline', 'paste', 'auto execute', 'trim'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'Confirm Multi-Line Paste', path: ['profileDefaults', 'confirmMultilinePaste'], synonyms: ['paste safety', 'multiline'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'Copy on Select', path: ['profileDefaults', 'copyOnSelect'], synonyms: ['clipboard'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'Right-Click Pastes', path: ['profileDefaults', 'rightClickPastes'], synonyms: ['paste'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'Trim Trailing Whitespace on Copy', path: ['profileDefaults', 'trimTrailingWhitespace'], synonyms: ['copy', 'spaces'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Clipboard & Paste', label: 'OSC 52 Clipboard Access', path: ['profileDefaults', 'osc52Clipboard'], synonyms: ['ssh', 'tmux'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Behavior & Splits', label: 'Terminal Padding', path: ['profileDefaults', 'padding'], synonyms: ['margin', 'spacing'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Behavior & Splits', label: 'Unfocused Split Dimming', path: ['profileDefaults', 'unfocusedPaneDim'], synonyms: ['dim', 'inactive pane', 'split'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Behavior & Splits', label: 'Scrollback Buffer', path: ['profileDefaults', 'scrollback'], synonyms: ['lines'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Behavior & Splits', label: 'Scroll to Bottom on Input', path: ['profileDefaults', 'scrollOnInput'], synonyms: ['typing', 'auto scroll'] },
-    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Behavior & Splits', label: 'Terminal Bell', path: ['profileDefaults', 'bellStyle'], synonyms: ['alert', 'sound', 'badge'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Brightness', path: ['profileDefaults', 'background', 'brightness'], synonyms: ['image brightness', 'darken'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Saturation', path: ['profileDefaults', 'background', 'saturation'], synonyms: ['image saturation', 'vibrance'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Background', label: 'Contrast Scrim', path: ['profileDefaults', 'background', 'scrim'], synonyms: ['tint', 'readability', 'overlay', 'scrim'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Strip Trailing Newline on Paste', path: ['profileDefaults', 'trimTrailingNewlineOnPaste'], synonyms: ['enter', 'newline', 'paste', 'auto execute', 'trim'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Confirm Multi-Line Paste', path: ['profileDefaults', 'confirmMultilinePaste'], synonyms: ['paste safety', 'multiline'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Copy on Selection', path: ['profileDefaults', 'copyOnSelect'], synonyms: ['clipboard', 'select'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Right-Click to Paste', path: ['profileDefaults', 'rightClickPastes'], synonyms: ['paste', 'mouse'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Trim Trailing Whitespace on Copy', path: ['profileDefaults', 'trimTrailingWhitespace'], synonyms: ['copy', 'spaces'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Interaction & Clipboard', label: 'Terminal Clipboard Protocol', path: ['profileDefaults', 'osc52Clipboard'], synonyms: ['osc 52', 'ssh', 'tmux', 'clipboard'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Scrollback Buffer Size', path: ['profileDefaults', 'scrollback'], synonyms: ['lines', 'history'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Scroll to Bottom on Input', path: ['profileDefaults', 'scrollOnInput'], synonyms: ['typing', 'auto scroll'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Bell Notification', path: ['profileDefaults', 'bellStyle'], synonyms: ['alert', 'sound', 'badge', 'bell'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Terminal Padding', path: ['profileDefaults', 'padding'], synonyms: ['margin', 'spacing'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Inactive Split Pane Dimming', path: ['profileDefaults', 'unfocusedPaneDim'], synonyms: ['dim', 'inactive pane', 'split'] },
+    { pageId: 'defaults', pageLabel: 'Profile Defaults', section: 'Terminal Behavior', label: 'Prompt Engine', path: ['profileDefaults', 'promptStyle'], synonyms: ['prompt', 'powerlevel10k', 'p10k', 'starship', 'rainbow', 'lean'] },
 
-    // Extensions, Integrations & General
-    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Download Mirror', path: ['packs', 'mirror'], synonyms: ['packs', 'optional packs', 'extensions', 'msys2', 'zsh', 'starship', 'clink', 'nerd font', 'china', 'mirror', 'ripgrep', 'fzf'] },
-    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Custom Mirror URL', path: ['packs', 'customMirrorUrl'], synonyms: ['mirror url', 'proxy'] },
-    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Add Extension Binaries to Terminal PATH', path: ['packs', 'addBinsToPath'], synonyms: ['cli', 'bins', 'path'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'External Editor', label: 'Default External Editor', path: ['integrations', 'defaultIde'], synonyms: ['vscode', 'cursor', 'zed', 'ide', 'editor'] },
+    // Terminal — Shell Environment
+    ...SHELL_PLUGINS.map(([key, label, hint]): SearchEntry => ({
+      pageId: 'shell',
+      pageLabel: 'Shell Environment',
+      section: 'Zsh Interactive Plugins',
+      label,
+      hint,
+      path: ['shell', 'plugins', key],
+      synonyms: ['zsh', 'plugin', 'shell', key]
+    })),
+    { pageId: 'shell', pageLabel: 'Shell Environment', section: 'Shared Shell Configuration', label: 'Shared Aliases', path: ['shell', 'aliases'], synonyms: ['zsh', 'bash', 'aliases', 'shell'] },
+    { pageId: 'shell', pageLabel: 'Shell Environment', section: 'Shared Shell Configuration', label: 'Shared Environment Variables', path: ['shell', 'env'], synonyms: ['env', 'export', 'variables', 'shell'] },
+    { pageId: 'shell', pageLabel: 'Shell Environment', section: 'Shared Shell Configuration', label: 'Additional PATH Directories', path: ['shell', 'path'], synonyms: ['path', 'bin', 'directories', 'folders'] },
+    { pageId: 'shell', pageLabel: 'Shell Environment', section: 'Shared Shell Configuration', label: 'Suggest Missing Package Installation', path: ['shell', 'offerInstall'], synonyms: ['missing command', 'package', 'install', 'zsh'] },
+
+    // Workspace — Editor
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Editor Font Family', path: ['editor', 'fontFamily'], synonyms: ['monospace', 'code font'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Editor Font Size', path: ['editor', 'fontSize'], synonyms: ['code font size', 'text size'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Tab Size', path: ['editor', 'tabSize'], synonyms: ['indent', 'spaces'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Word Wrap', path: ['editor', 'wordWrap'], synonyms: ['soft wrap', 'wrap lines'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Line Numbers', path: ['editor', 'lineNumbers'], synonyms: ['gutter'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Built-in Syntax & Format Linting', path: ['editor', 'lintEnabled'], synonyms: ['lint', 'linter', 'diagnostics', 'errors', 'syntax'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Validate While Typing', path: ['editor', 'lintOnType'], synonyms: ['live lint', 'diagnostics', 'typing'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Language Server Extensions', path: ['editor', 'lspEnabled'], synonyms: ['lsp', 'intellisense', 'hover', 'completions', 'definition'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Format Supported Files on Save', path: ['editor', 'formatOnSave'], synonyms: ['prettier', 'format', 'save'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Show Code Outline by Default', path: ['editor', 'codeOutline'], synonyms: ['symbols', 'outline', 'functions'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Code & Text', label: 'Follow External File Modifications', path: ['editor', 'autoReloadFollow'], synonyms: ['reload', 'agent', 'watch'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Default View Mode', path: ['editor', 'defaultMarkdownView'], synonyms: ['wysiwyg', 'visual', 'split', 'source', 'markdown', 'preview'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Document Font Style', path: ['editor', 'proseFont'], synonyms: ['serif', 'prose', 'reading font'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Custom Document Font', path: ['editor', 'proseFontFamily'], synonyms: ['prose font family', 'markdown font'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Document Font Size', path: ['editor', 'proseFontSize'], synonyms: ['markdown size', 'prose size'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Document Line Height', path: ['editor', 'proseLineHeight'], synonyms: ['leading', 'prose'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Maximum Content Width', path: ['editor', 'proseMaxWidth'], synonyms: ['column width', 'max width', 'measure'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Pasted Image Directory', path: ['editor', 'markdownAssetDir'], synonyms: ['image folder', 'assets', 'paste image'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Typewriter Scrolling', path: ['editor', 'markdownTypewriter'], synonyms: ['center cursor'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Focus Mode', path: ['editor', 'markdownFocus'], synonyms: ['dim paragraphs'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Show Document Outline', path: ['editor', 'markdownOutline'], synonyms: ['headings', 'toc'] },
+    { pageId: 'editor', pageLabel: 'Editor', section: 'Markdown', label: 'Always Use Dark Code Blocks', path: ['editor', 'markdownAlwaysDarkCode'], synonyms: ['fenced code', 'dark code'] },
+
+    // Workspace — Files & Source Control
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'File Explorer', label: 'Follow Active Terminal Directory', path: ['files', 'sync'], synonyms: ['cwd', 'explorer', 'sync', 'folder'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'File Explorer', label: 'Show Hidden Files', path: ['files', 'showHidden'], synonyms: ['dotfiles'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'File Explorer', label: 'Confirm Before Deleting Files', path: ['files', 'confirmDelete'], synonyms: ['delete', 'trash', 'recycle bin'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Source Control (Git)', label: 'Automatic Background Fetch', path: ['git', 'autoFetchIntervalMinutes'], synonyms: ['git fetch', 'remote', 'pull'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Source Control (Git)', label: 'Confirm Before Discarding Changes', path: ['git', 'confirmDiscard'], synonyms: ['git discard', 'revert', 'checkout'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Source Control (Git)', label: 'Default Diff Layout', path: ['git', 'defaultDiffLayout'], synonyms: ['git diff', 'side by side', 'inline', 'unified'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Source Control (Git)', label: 'Show Git Gutter Indicators', path: ['git', 'showGutterIndicators'], synonyms: ['git gutter', 'diff markers', 'blame'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Command History', label: 'Record Command History', path: ['history', 'enabled'], synonyms: ['history', 'memory'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Command History', label: 'Capture Command Output', path: ['history', 'captureOutput'], synonyms: ['logs', 'stdout'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Command History', label: 'Maximum Output Storage', path: ['history', 'maxOutputMb'], synonyms: ['storage', 'mb', 'disk', 'cache'] },
+    { pageId: 'files', pageLabel: 'Files & Source Control', section: 'Command History', label: 'Clear Command History', path: ['_action', 'clearHistory'], synonyms: ['delete history', 'wipe', 'clear'], virtual: true },
+
+    // Extensions & Integrations
+    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Download Mirror', path: ['packs', 'mirror'], synonyms: ['mirror', 'china', 'global', 'github', 'sources'] },
+    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Custom Mirror URL', path: ['packs', 'customMirrorUrl'], synonyms: ['mirror url', 'proxy', 'sources'] },
+    { pageId: 'packs', pageLabel: 'Extensions', section: 'Sources', label: 'Add Extension Binaries to Terminal PATH', path: ['packs', 'addBinsToPath'], synonyms: ['cli', 'bins', 'path', 'sources'] },
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'External Editor', label: 'External Editor', path: ['integrations', 'defaultIde'], synonyms: ['vscode', 'cursor', 'zed', 'ide', 'editor'] },
     { pageId: 'integrations', pageLabel: 'Integrations', section: 'External Editor', label: 'Custom Command Template', path: ['integrations', 'customIdeCommand'], synonyms: ['ide command', 'custom editor'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Claude Code', label: 'Claude Code IDE Bridge', path: ['integrations', 'claudeIdeBridge'], synonyms: ['claude', 'diff', 'websocket', 'bridge'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Claude Code', label: 'Focus window on incoming files and diffs', path: ['integrations', 'claudeRespectFocus'], synonyms: ['claude focus'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'MCP Server', label: 'Local MCP Server', path: ['integrations', 'mcpServer'], synonyms: ['mcp', 'codex', 'gemini', 'antigravity', 'cursor', 'agent'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Notifications', label: 'Agent & Terminal Notifications', path: ['integrations', 'agentNotifications'], synonyms: ['osc99', 'toast'] },
-    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Notifications', label: 'Long-Running Command Threshold', path: ['integrations', 'longCommandNotifySeconds'], synonyms: ['timer', 'notify'] },
-    { pageId: 'general', pageLabel: 'General & Updates', section: 'Session', label: 'Confirm Before Closing Running Terminals', path: ['general', 'confirmClose'], synonyms: ['quit', 'exit', 'default terminal', 'updates'] },
-    { pageId: 'general', pageLabel: 'General & Updates', section: 'Session', label: 'Restore Previous Workspace on Launch', path: ['general', 'restoreSession'], synonyms: ['startup', 'session'] }
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Claude Code IDE Bridge', label: 'Enable Claude Code IDE Bridge', path: ['integrations', 'claudeIdeBridge'], synonyms: ['claude', 'diff', 'websocket', 'bridge'] },
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Claude Code IDE Bridge', label: 'Focus Window on Incoming Files and Diffs', path: ['integrations', 'claudeRespectFocus'], synonyms: ['claude focus'] },
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Local MCP Server', label: 'Enable Local MCP Server', path: ['integrations', 'mcpServer'], synonyms: ['mcp', 'codex', 'gemini', 'antigravity', 'cursor', 'agent'] },
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Command & Agent Notifications', label: 'Show Agent and Terminal Notifications', path: ['integrations', 'agentNotifications'], synonyms: ['notifications', 'toast', 'alert'] },
+    { pageId: 'integrations', pageLabel: 'Integrations', section: 'Command & Agent Notifications', label: 'Long-Running Command Threshold', path: ['integrations', 'longCommandNotifySeconds'], synonyms: ['timer', 'notify'] }
   ]
 
   if (isWin || isMac) {
-    entries.push({
-      pageId: 'window',
-      pageLabel: 'Window & Chrome',
-      section: 'Surface & Translucency',
-      label: 'Window Material',
-      path: ['window', 'material'],
-      synonyms: isWin10 ? ['acrylic', 'blur', 'translucent'] : ['acrylic', 'mica', 'tabbed', 'vibrancy', 'blur', 'translucent']
-    })
+    entries.push(
+      {
+        pageId: 'appearance',
+        pageLabel: 'Appearance',
+        section: 'Window Surface & Translucency',
+        label: 'Glass Preset',
+        path: ['window', 'glassPreset'],
+        synonyms: ['solid', 'tinted', 'frosted', 'clear', 'glass', 'translucent'],
+        virtual: true
+      },
+      {
+        pageId: 'appearance',
+        pageLabel: 'Appearance',
+        section: 'Window Surface & Translucency',
+        label: 'Window Material',
+        path: ['window', 'material'],
+        synonyms: isWin10
+          ? ['acrylic', 'blur', 'translucent']
+          : ['acrylic', 'mica', 'mica alt', 'tabbed', 'vibrancy', 'blur', 'translucent']
+      },
+      {
+        pageId: 'appearance',
+        pageLabel: 'Appearance',
+        section: 'Window Surface & Translucency',
+        label: 'Surface Opacity',
+        path: ['window', 'opacity'],
+        synonyms: ['window opacity', 'transparent', 'transparency', 'alpha']
+      },
+      {
+        pageId: 'appearance',
+        pageLabel: 'Appearance',
+        section: 'Window Surface & Translucency',
+        label: 'Glass Edge Highlight',
+        path: ['window', 'glassSheen'],
+        synonyms: ['sheen', 'glass', 'border', 'highlight']
+      }
+    )
   }
+
   if (isWin) {
     entries.push(
-      { pageId: 'appearance', pageLabel: 'Appearance', section: 'Default Shell', label: 'Console Handoff Behavior', path: ['general', 'handoffWindowing'], synonyms: ['default terminal', 'windowing', 'reuse'] },
-      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open in Byndery" for folders', path: ['integrations', 'explorerMenu'], synonyms: ['windows', 'right click', 'explorer', 'folder'] },
-      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open with Byndery" for files', path: ['integrations', 'explorerFileMenu'], synonyms: ['windows', 'right click', 'explorer', 'open with', 'file'] },
-      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: 'Export Git Bash path for Claude Code', path: ['integrations', 'gitBashForApps'], synonyms: ['bash', 'msys2'] },
+      {
+        pageId: 'general',
+        pageLabel: 'General',
+        section: 'Windows Default Terminal',
+        label: 'Set as Default Terminal Application',
+        path: ['_action', 'defaultTerminal'],
+        synonyms: ['default terminal', 'console', 'windows terminal'],
+        virtual: true
+      },
+      {
+        pageId: 'general',
+        pageLabel: 'General',
+        section: 'Windows Default Terminal',
+        label: 'Console Launch Behavior',
+        path: ['general', 'handoffWindowing'],
+        synonyms: ['default terminal', 'windowing', 'reuse', 'new window']
+      },
+      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open in Byndery" for Folders', path: ['integrations', 'explorerMenu'], synonyms: ['windows', 'right click', 'explorer', 'folder'] },
+      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: '"Open with Byndery" for Files', path: ['integrations', 'explorerFileMenu'], synonyms: ['windows', 'right click', 'explorer', 'open with', 'file'] },
+      { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: 'Export Git Bash Path for Claude Code', path: ['integrations', 'gitBashForApps'], synonyms: ['bash', 'msys2'] },
       { pageId: 'integrations', pageLabel: 'Integrations', section: 'Windows Integration', label: 'Add Extension Binaries to Windows User PATH', path: ['integrations', 'toolsOnPath'], synonyms: ['system path', 'user path', 'cli', 'windows'] }
     )
   }

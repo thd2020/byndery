@@ -90,14 +90,14 @@ export class PaletteStudio {
   private renderedInspectorKey = ''
   private inspectorScheme: ColorScheme | null = null
   private inspectorPalette: TerminalPalette | null = null
-  private swatchUpdaters: (() => void)[] = []
+  private swatchUpdaters: ((palOverride?: TerminalPalette) => void)[] = []
   private diagEl: HTMLElement | null = null
 
   constructor(private cb: PaletteStudioCallbacks) {
     this.build()
   }
 
-  /** Closes the paste theme drawer if open (used by Settings Escape handling). */
+  /** Closes the paste color scheme drawer if open (used by Settings Escape handling). */
   closeOpenDrawer(): boolean {
     if (!this.pasteOpen) return false
     this.pasteOpen = false
@@ -120,13 +120,13 @@ export class PaletteStudio {
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
       h('h2', 'st-page-title', 'Color Schemes'),
-      h('p', 'st-page-sub', 'Built-in and custom terminal palettes with WCAG contrast checks.')
+      h('p', 'st-page-sub', 'Built-in and custom terminal palettes with live contrast checks.')
     )
 
     const actions = h('div', 'st-head-actions')
     const newBtn = h('button', 'st-btn st-btn-primary')
     newBtn.type = 'button'
-    newBtn.append(svgIcon('plus', 'st-ic-sm'), h('span', '', 'New Scheme'))
+    newBtn.append(svgIcon('plus', 'st-ic-sm'), h('span', '', 'New Color Scheme'))
     newBtn.addEventListener('click', () => this.createScheme())
 
     const importFileBtn = h('button', 'st-btn')
@@ -136,7 +136,7 @@ export class PaletteStudio {
 
     const pasteBtn = h('button', 'st-btn')
     pasteBtn.type = 'button'
-    pasteBtn.append(svgIcon('code', 'st-ic-sm'), h('span', '', 'Paste Theme'))
+    pasteBtn.append(svgIcon('code', 'st-ic-sm'), h('span', '', 'Paste Color Scheme'))
     pasteBtn.addEventListener('click', () => {
       this.pasteOpen = !this.pasteOpen
       this.pasteDrawer.hidden = !this.pasteOpen
@@ -147,7 +147,7 @@ export class PaletteStudio {
     if (api.platform === 'win32') {
       const wtBtn = h('button', 'st-btn')
       wtBtn.type = 'button'
-      wtBtn.append(svgIcon('terminal', 'st-ic-sm'), h('span', '', 'Windows Terminal'))
+      wtBtn.append(svgIcon('terminal', 'st-ic-sm'), h('span', '', 'Import Windows Terminal'))
       wtBtn.addEventListener('click', () => void this.cb.onImportWindowsTerminal())
       actions.append(wtBtn)
     }
@@ -163,7 +163,7 @@ export class PaletteStudio {
     searchWrap.append(svgIcon('search', 'st-ic-sm'))
     this.searchInput = h('input', 'st-inline-search-input')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Filter schemes…'
+    this.searchInput.placeholder = 'Filter color schemes…'
     this.searchInput.spellcheck = false
     this.searchInput.addEventListener('input', () => {
       this.query = this.searchInput.value.trim().toLowerCase()
@@ -201,24 +201,24 @@ export class PaletteStudio {
   }
 
   private buildPasteDrawer(): void {
-    const title = h('div', 'st-drawer-title', 'Paste Windows Terminal JSON, iTerm2 .itermcolors XML, or Ghostty theme')
+    const title = h('div', 'st-drawer-title', 'Paste Windows Terminal JSON, iTerm2 .itermcolors XML, or Ghostty color scheme')
     const nameIn = h('input', 'st-input')
     nameIn.type = 'text'
-    nameIn.placeholder = 'Scheme name (used for Ghostty or iTerm2)'
+    nameIn.placeholder = 'Color scheme name (used for Ghostty or iTerm2)'
     nameIn.spellcheck = false
 
     const area = h('textarea', 'st-textarea')
     area.rows = 6
     area.spellcheck = false
-    area.placeholder = '{\n  "name": "My Theme",\n  "background": "#16161e",\n  "foreground": "#c0caf5",\n  ...\n}'
+    area.placeholder = '{\n  "name": "My Color Scheme",\n  "background": "#16161e",\n  "foreground": "#c0caf5",\n  ...\n}'
 
     const row = h('div', 'st-drawer-actions')
-    const submit = h('button', 'st-btn st-btn-primary', 'Import Theme')
+    const submit = h('button', 'st-btn st-btn-primary', 'Import Color Scheme')
     submit.type = 'button'
     submit.addEventListener('click', () => {
       const raw = area.value.trim()
       if (!raw) return
-      const imported = this.parseRawSchemes(raw, nameIn.value.trim() || 'Imported Theme')
+      const imported = this.parseRawSchemes(raw, nameIn.value.trim() || 'Imported Color Scheme')
       if (!imported.length) {
         showToast('Could not read a color scheme from that text.', 'error', {
           detail: 'Expected Windows Terminal JSON, iTerm2 XML plist, or Ghostty palette lines.'
@@ -635,16 +635,24 @@ export class PaletteStudio {
 
     // Export Footer
     const expRow = h('div', 'st-export-row')
-    expRow.append(h('span', 'st-export-label', 'Export'))
+    const isAdaptive = scheme.appearance === 'adaptive' && Boolean(scheme.lightPalette)
+    const variantName = this.editingLightVariant ? 'Light' : 'Dark'
+    expRow.append(h('span', 'st-export-label', isAdaptive ? `Export (${variantName} Variant)` : 'Export'))
 
-    const makeExportPair = (fmtLabel: string, ext: string, buildContent: () => string) => {
+    const makeExportPair = (
+      fmtLabel: string,
+      ext: string,
+      buildContent: () => string,
+      opts?: { fileSuffix?: string; toastVariant?: string }
+    ) => {
       const grp = h('div', 'st-export-group')
       const copyBtn = h('button', 'st-btn st-btn-sm', `Copy ${fmtLabel}`)
       copyBtn.type = 'button'
       copyBtn.addEventListener('click', () => {
         const cur = this.inspectorScheme ?? scheme
         api.clipboard.write(buildContent())
-        showToast(`Copied ${cur.name} as ${fmtLabel}.`, 'success')
+        const note = opts?.toastVariant ? ` (${opts.toastVariant})` : ''
+        showToast(`Copied ${cur.name}${note} as ${fmtLabel}.`, 'success')
       })
       const saveBtn = h('button', 'st-btn st-btn-sm')
       saveBtn.type = 'button'
@@ -652,7 +660,8 @@ export class PaletteStudio {
       saveBtn.append(svgIcon('export', 'st-ic-xs'))
       saveBtn.addEventListener('click', async () => {
         const cur = this.inspectorScheme ?? scheme
-        const saved = await api.fs.exportFile(`${cur.id}${ext}`, buildContent())
+        const suffix = opts?.fileSuffix ?? ''
+        const saved = await api.fs.exportFile(`${cur.id}${suffix}${ext}`, buildContent())
         if (saved) showToast(`Exported to ${saved}`, 'success')
       })
       grp.append(copyBtn, saveBtn)
@@ -662,14 +671,53 @@ export class PaletteStudio {
     const currentForExport = (): ColorScheme => {
       const cur = this.inspectorScheme ?? scheme
       const pal = this.inspectorPalette ?? activePalette
-      return { ...cur, palette: { ...pal } }
+      const label = isAdaptive ? `${cur.name} (${variantName})` : cur.name
+      return { ...cur, name: label, palette: { ...pal } }
     }
 
+    const variantSuffix = isAdaptive ? `-${variantName.toLowerCase()}` : ''
+    const variantToast = isAdaptive ? `${variantName} variant` : undefined
+
     expRow.append(
-      makeExportPair('Windows Terminal', '.json', () => JSON.stringify(exportWindowsTerminalScheme(currentForExport()), null, 2)),
-      makeExportPair('iTerm2', '.itermcolors', () => exportItermColors(currentForExport())),
-      makeExportPair('Ghostty', '.conf', () => exportGhosttyScheme(currentForExport()))
+      makeExportPair(
+        'Windows Terminal',
+        '.json',
+        () => JSON.stringify(exportWindowsTerminalScheme(currentForExport()), null, 2),
+        { fileSuffix: variantSuffix, toastVariant: variantToast }
+      ),
+      makeExportPair('iTerm2', '.itermcolors', () => exportItermColors(currentForExport()), {
+        fileSuffix: variantSuffix,
+        toastVariant: variantToast
+      }),
+      makeExportPair('Ghostty', '.conf', () => exportGhosttyScheme(currentForExport()), {
+        fileSuffix: variantSuffix,
+        toastVariant: variantToast
+      })
     )
+
+    if (isAdaptive) {
+      expRow.append(
+        makeExportPair(
+          'Both Variants (JSON)',
+          '.json',
+          () => {
+            const cur = this.inspectorScheme ?? scheme
+            const darkExport = exportWindowsTerminalScheme({
+              ...cur,
+              name: `${cur.name} (Dark)`,
+              palette: { ...cur.palette }
+            })
+            const lightExport = exportWindowsTerminalScheme({
+              ...cur,
+              name: `${cur.name} (Light)`,
+              palette: { ...(cur.lightPalette ?? cur.palette) }
+            })
+            return JSON.stringify([darkExport, lightExport], null, 2)
+          },
+          { fileSuffix: '-all', toastVariant: 'Dark & Light variants' }
+        )
+      )
+    }
 
     this.inspectorEl.append(head, diag, coreTitle, coreGrid, ansiTitle, ansiGrid, expRow)
   }
@@ -711,7 +759,7 @@ export class PaletteStudio {
 
     const diagItems = h('div', 'st-wcag-items')
     if (fgRatio != null) {
-      const lvl = fgRatio >= 7 ? 'AAA' : fgRatio >= 4.5 ? 'AA' : 'Fails AA'
+      const lvl = fgRatio >= 7 ? 'AAA' : fgRatio >= 4.5 ? 'AA' : 'Low'
       diagItems.append(
         h('span', `st-wcag-chip ${fgRatio >= 4.5 ? 'ok' : 'warn'}`, `Text / Bg: ${fgRatio.toFixed(1)}:1 (${lvl})`)
       )
@@ -743,8 +791,8 @@ export class PaletteStudio {
     top.append(h('span', 'st-color-cell-label', label))
 
     const badge = h('span', 'st-color-cr')
-    const updateContrastBadge = () => {
-      const pal = this.inspectorPalette
+    const updateContrastBadge = (palOverride?: TerminalPalette) => {
+      const pal = palOverride ?? this.inspectorPalette
       if (!pal) return
       const val = pal[key]
       if (key === 'background' || key === 'selectionBackground') {
@@ -860,6 +908,11 @@ export class PaletteStudio {
         this.cb.onPreviewScheme(curScheme, tempPalette)
         swatch.style.background = picker.value
         this.updateDiagBar(curScheme, tempPalette)
+        if (key === 'background' || key === 'cursor') {
+          for (const fn of this.swatchUpdaters) fn(tempPalette)
+        } else {
+          updateContrastBadge(tempPalette)
+        }
       } else {
         commitColor(picker.value, 120)
       }

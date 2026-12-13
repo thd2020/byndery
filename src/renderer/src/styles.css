@@ -85,14 +85,18 @@
   --accent: #1d9470;
   --accent-rgb: 29, 148, 112;
   --accent-text: #137356;
+  --accent-fg: #0c1412;
   --accent-soft: rgba(29, 148, 112, 0.12);
   --accent-weak: var(--accent-soft);
   --selection: rgba(29, 148, 112, 0.2);
 
-  --ok: #158058;
-  --warn: #9c6006;
-  --danger: #bf392f;
-  --info: #2563eb;
+  /* Semantic tokens >= 4.9:1 on --bg-subtle (#eae6df) */
+  --ok: #116e4b;
+  --warn: #8a5304;
+  --warn-fg: #ffffff;
+  --danger: #b52f26;
+  --danger-fg: #ffffff;
+  --info: #1d56d1;
   --logo-stem: #5b3593;
 
   --shadow: 0 14px 36px rgba(24, 20, 16, 0.14), 0 2px 6px rgba(24, 20, 16, 0.06), 0 0 0 1px rgba(24, 20, 16, 0.08);
@@ -125,13 +129,16 @@
   --accent: #2bb68b;
   --accent-rgb: 43, 182, 139;
   --accent-text: #4fd6ac;
+  --accent-fg: #0c1412;
   --accent-soft: rgba(43, 182, 139, 0.16);
   --accent-weak: var(--accent-soft);
   --selection: rgba(43, 182, 139, 0.28);
 
   --ok: #3cc998;
   --warn: #e6b34c;
+  --warn-fg: #1a1204;
   --danger: #f07167;
+  --danger-fg: #1a0908;
   --info: #60a5fa;
   --logo-stem: #9b7be0;
 
@@ -162,12 +169,15 @@
     --accent: #2bb68b;
     --accent-rgb: 43, 182, 139;
     --accent-text: #4fd6ac;
+    --accent-fg: #0c1412;
     --accent-soft: rgba(43, 182, 139, 0.16);
     --accent-weak: var(--accent-soft);
     --selection: rgba(43, 182, 139, 0.28);
     --ok: #3cc998;
     --warn: #e6b34c;
+    --warn-fg: #1a1204;
     --danger: #f07167;
+    --danger-fg: #1a0908;
     --info: #60a5fa;
     --logo-stem: #9b7be0;
     color-scheme: dark;
@@ -183,7 +193,7 @@
 }
 
 /* ==========================================================================
-   Surface-Only Window Material & Translucency
+   Surface-Only Window Material & Unified Monotonic Glass Translucency
    NEVER lowers CSS opacity on containers, text, icons, menus, popovers, or dialogs!
    ========================================================================== */
 
@@ -193,9 +203,9 @@
 }
 
 :root[data-translucent='1'] {
-  --titlebar-bg: color-mix(in srgb, var(--bg-chrome) calc(var(--win-opacity, 0.9) * 88%), transparent);
-  --sidebar-bg: color-mix(in srgb, var(--bg-chrome) calc(var(--win-opacity, 0.9) * 86%), transparent);
-  --surface-bg: color-mix(in srgb, var(--bg-pane) calc(var(--win-opacity, 0.9) * 90%), transparent);
+  --titlebar-bg: color-mix(in srgb, var(--bg-chrome) calc(var(--titlebar-alpha, 0.85) * 100%), transparent);
+  --sidebar-bg: color-mix(in srgb, var(--bg-chrome) calc(var(--sidebar-alpha, 0.83) * 100%), transparent);
+  --surface-bg: color-mix(in srgb, var(--bg-pane) calc(var(--editor-alpha, 0.82) * 100%), transparent);
 }
 
 /* Let .term-bg-floor be the single surface tint layer under translucent mode (no double-alpha stacking) */
@@ -203,23 +213,92 @@
   background: transparent;
 }
 
-/* Windows 10 Acrylic frame treatment — crisp 1px perimeter without DWM bleed or border growth */
-:root[data-material='acrylic'] body:not(.maximized) {
+/* Eliminate opaque chrome pill slabs & double-alpha stacking in translucent mode */
+:root[data-translucent='1'] .tb-search,
+:root[data-translucent='1'] .tb-segment,
+:root[data-translucent='1'] .sidebar-tabs {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+:root[data-translucent='1'] .tb-search:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+:root[data-translucent='1'] .tb-search kbd,
+:root[data-translucent='1'] .sb-admin:not(.is-standard),
+:root[data-translucent='1'] .sb-count,
+:root[data-translucent='1'] .sb-badge,
+:root[data-translucent='1'] .change-pill {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+:root[data-translucent='1'] .tb-seg-btn[aria-pressed='true'],
+:root[data-translucent='1'] .sb-tab.active {
+  background: color-mix(in srgb, var(--bg-raised) 76%, transparent);
+}
+
+:root[data-translucent='1'] .editor-rail {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+/* Refined Fluent / iGlass specular sheen & luminous 1px hairline dividers */
+:root[data-translucent='1'][data-glass-sheen='1'] {
+  --glass-specular: color-mix(in srgb, #ffffff 48%, transparent);
+  --glass-specular-strong: color-mix(in srgb, #ffffff 65%, transparent);
+  --line: color-mix(in srgb, #1c1b19 11%, transparent);
+  --line-strong: color-mix(in srgb, #1c1b19 20%, transparent);
+}
+
+:root[data-theme='dark'][data-translucent='1'][data-glass-sheen='1'] {
+  --glass-specular: color-mix(in srgb, #ffffff 10%, transparent);
+  --glass-specular-strong: color-mix(in srgb, #ffffff 15%, transparent);
+  --line: color-mix(in srgb, #ffffff 9%, transparent);
+  --line-strong: color-mix(in srgb, #ffffff 16%, transparent);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1']:not([data-win10-acrylic='1']) #titlebar {
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] #statusbar {
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] .tab.active:not(.is-elevated):not(.has-attention),
+:root[data-translucent='1'][data-glass-sheen='1'] .tb-seg-btn[aria-pressed='true'],
+:root[data-translucent='1'][data-glass-sheen='1'] .sb-tab.active {
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong), 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] #palette,
+:root[data-translucent='1'][data-glass-sheen='1'] .history,
+:root[data-translucent='1'][data-glass-sheen='1'] .ctx-menu,
+:root[data-translucent='1'][data-glass-sheen='1'] .modal-dialog {
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong), var(--shadow);
+}
+
+:root[data-translucent='1'][data-glass-sheen='1'] .toast {
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--shadow-sm);
+}
+
+/* Windows 10 Acrylic frame treatment — strictly scoped to Win10 (< 22000) non-maximized windows */
+:root[data-win10-acrylic='1'] body:not(.maximized) {
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
-:root[data-material='acrylic'] #titlebar {
+:root[data-win10-acrylic='1'] body:not(.maximized) #titlebar {
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-chrome) 92%, var(--line-strong));
   border-top: 1px solid color-mix(in srgb, var(--bg-chrome) 88%, var(--line));
 }
 
-:root[data-theme='dark'][data-material='acrylic'] #titlebar {
+:root[data-theme='dark'][data-win10-acrylic='1'] body:not(.maximized) #titlebar {
   box-shadow: inset 0 1px 0 rgba(17, 17, 19, 0.96);
   border-top: 1px solid rgba(17, 17, 19, 0.96);
 }
 
-body.maximized #titlebar {
+:root[data-win10-acrylic='1'] body.maximized #titlebar {
   border-top: 0;
+  box-shadow: none;
 }
 
 /* ==========================================================================
@@ -301,8 +380,12 @@ body.settings-standalone-fallback .st-close-btn {
   display: none;
 }
 
-/* Unfocused state dims text subtly without lowering container opacity (prevents DWM alpha punch-through) */
+/* Unfocused state dims titlebar controls consistently without lowering container opacity */
 body.unfocused #titlebar .tb-item,
+body.unfocused #titlebar .tb-search,
+body.unfocused #titlebar .tb-segment,
+body.unfocused #titlebar .tb-seg-btn,
+body.unfocused #titlebar .tb-seg-btn .ic,
 body.unfocused #titlebar .tb-action,
 body.unfocused #titlebar .cap-btn {
   color: var(--text-3);
@@ -683,7 +766,7 @@ body.mac #titlebar {
 }
 
 #sidebar {
-  width: var(--sidebar-w, 264px);
+  width: var(--sidebar-w, 286px);
   min-width: 190px;
   max-width: 50vw;
   display: flex;
@@ -1325,6 +1408,10 @@ body[data-layout='reader'] #editor {
 
 .row.has-M .dot {
   background: var(--warn);
+}
+
+.row.has-C .dot {
+  background: var(--danger);
 }
 
 .row.git-D .name {
@@ -2668,7 +2755,7 @@ body.tree-dragging * {
 .modal-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg, #0c1412);
   font-weight: 600;
 }
 
@@ -2681,7 +2768,7 @@ body.tree-dragging * {
 .modal-btn-danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--danger-fg, #ffffff);
   font-weight: 600;
 }
 

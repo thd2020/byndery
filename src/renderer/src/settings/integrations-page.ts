@@ -94,16 +94,56 @@ export class IntegrationsPage {
     // 1. External Editor
     const ideCard = h('section', 'st-card')
     ideCard.dataset.settingPath = 'integrations.defaultIde'
-    const ideHead = h('div', 'st-card-head')
-    ideHead.append(
-      h('div', 'st-card-title', 'External Editor'),
-      h('div', 'st-card-desc', 'Used for "Open in Editor" actions and Alt+click on terminal file links.')
+    const ideHead = h('div', 'st-card-head st-card-head-row')
+    const ideTitleWrap = h('div')
+    const ideTitleLine = h('div', 'st-row-title-line')
+    ideTitleLine.append(h('div', 'st-card-title', 'External Editor'))
+    const ideModDot = h('span', 'st-mod-dot')
+    ideModDot.title = 'Modified from default'
+    ideModDot.hidden = true
+    ideTitleLine.append(ideModDot)
+    ideTitleWrap.append(
+      ideTitleLine,
+      h('div', 'st-card-desc', 'Used for "Open in External Editor" actions and Alt+click on terminal file links.')
     )
+    const ideResetBtn = h('button', 'st-reset-btn')
+    ideResetBtn.type = 'button'
+    ideResetBtn.title = 'Reset to default (Auto-detect)'
+    ideResetBtn.setAttribute('aria-label', 'Reset External Editor')
+    ideResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    ideResetBtn.addEventListener('click', () => this.cb.resetSetting(['integrations', 'defaultIde']))
+    this.modSyncFns.push(() => {
+      const mod = this.cb.isModified?.(['integrations', 'defaultIde']) ?? false
+      ideModDot.hidden = !mod
+      ideResetBtn.classList.toggle('visible', mod)
+      ideResetBtn.disabled = !mod
+    })
+    ideHead.append(ideTitleWrap, ideResetBtn)
 
     this.customCmdWrap = h('div', 'st-sub-field')
     this.customCmdWrap.dataset.settingPath = 'integrations.customIdeCommand'
-    const cmdLabel = h('label', 'st-field-mini-label', 'Custom command template')
+    const cmdHeadRow = h('div', 'st-sub-field-head')
+    const cmdTitleLine = h('div', 'st-row-title-line')
+    const cmdLabel = h('label', 'st-field-mini-label', 'Custom Command Template')
     cmdLabel.htmlFor = 'st-custom-ide-cmd'
+    const cmdModDot = h('span', 'st-mod-dot')
+    cmdModDot.title = 'Modified from default'
+    cmdModDot.hidden = true
+    cmdTitleLine.append(cmdLabel, cmdModDot)
+    const cmdResetBtn = h('button', 'st-reset-btn')
+    cmdResetBtn.type = 'button'
+    cmdResetBtn.title = 'Reset to default'
+    cmdResetBtn.setAttribute('aria-label', 'Reset Custom Command Template')
+    cmdResetBtn.append(svgIcon('undo', 'st-ic-xs'))
+    cmdResetBtn.addEventListener('click', () => this.cb.resetSetting(['integrations', 'customIdeCommand']))
+    this.modSyncFns.push(() => {
+      const mod = this.cb.isModified?.(['integrations', 'customIdeCommand']) ?? false
+      cmdModDot.hidden = !mod
+      cmdResetBtn.classList.toggle('visible', mod)
+      cmdResetBtn.disabled = !mod
+    })
+    cmdHeadRow.append(cmdTitleLine, cmdResetBtn)
+
     this.customCmdInput = h('input', 'st-input')
     this.customCmdInput.id = 'st-custom-ide-cmd'
     this.customCmdInput.type = 'text'
@@ -113,26 +153,27 @@ export class IntegrationsPage {
       this.cb.setSetting(['integrations', 'customIdeCommand'], this.customCmdInput.value.trim(), 0)
     })
     this.customCmdWrap.append(
-      cmdLabel,
+      cmdHeadRow,
       this.customCmdInput,
       h('div', 'st-row-hint', 'Placeholders: {file}, {line}, {col}, {workspace}.')
     )
     ideCard.append(ideHead, this.ideListEl, this.customCmdWrap)
 
     // 2. Claude Code IDE Bridge
+    const mentionShortcut = api.platform === 'darwin' ? '⌘L' : 'Ctrl+L'
     const claudeCard = h('section', 'st-card')
     const claudeHead = h('div', 'st-card-head st-card-head-row')
     const claudeTitleWrap = h('div')
     claudeTitleWrap.append(
       h('div', 'st-card-title', 'Claude Code IDE Bridge'),
-      h('div', 'st-card-desc', 'WebSocket bridge for diffs, selection context, and Ctrl+L file mentions.')
+      h('div', 'st-card-desc', `WebSocket bridge for diffs, selection context, and ${mentionShortcut} file mentions.`)
     )
     claudeHead.append(claudeTitleWrap, this.claudeBadge)
 
     this.claudeToggle = this.makeToggleRow(
       claudeCard,
       'st-int-claude',
-      'Enable Claude Code IDE bridge',
+      'Enable Claude Code IDE Bridge',
       'Exposes workspace context to Claude Code sessions started in Byndery.',
       (v) => this.cb.setSetting(['integrations', 'claudeIdeBridge'], v, 0),
       ['integrations', 'claudeIdeBridge'],
@@ -141,7 +182,7 @@ export class IntegrationsPage {
     this.claudeFocusToggle = this.makeToggleRow(
       claudeCard,
       'st-int-claude-focus',
-      'Focus window on incoming files and diffs',
+      'Focus Window on Incoming Files and Diffs',
       'Brings Byndery to the front when Claude Code opens a file or diff.',
       (v) => this.cb.setSetting(['integrations', 'claudeRespectFocus'], v, 0),
       ['integrations', 'claudeRespectFocus']
@@ -160,7 +201,7 @@ export class IntegrationsPage {
     this.mcpToggle = this.makeToggleRow(
       mcpCard,
       'st-int-mcp',
-      'Enable local MCP server',
+      'Enable Local MCP Server',
       'Listens on 127.0.0.1 with a per-session bearer token.',
       (v) => this.cb.setSetting(['integrations', 'mcpServer'], v, 0),
       ['integrations', 'mcpServer'],
@@ -169,7 +210,7 @@ export class IntegrationsPage {
 
     const snipBox = h('div', 'st-snippet-box')
     const snipHeader = h('div', 'st-snippet-head')
-    snipHeader.append(h('span', 'st-field-mini-label', 'Setup snippets'), this.snippetTabsEl)
+    snipHeader.append(h('span', 'st-field-mini-label', 'Setup Snippets'), this.snippetTabsEl)
     this.mcpDisabledNotice.hidden = true
     this.mcpDisabledNotice.append(
       svgIcon('info', 'st-ic-xs'),
@@ -188,8 +229,8 @@ export class IntegrationsPage {
     this.notifyToggle = this.makeToggleRow(
       alertCard,
       'st-int-notify',
-      'Show agent and terminal notifications',
-      'Handles OSC 9, OSC 777, OSC 99, and agent attention events.',
+      'Show Agent and Terminal Notifications',
+      'Displays desktop notifications when coding agents or terminal applications request attention.',
       (v) => this.cb.setSetting(['integrations', 'agentNotifications'], v, 0),
       ['integrations', 'agentNotifications'],
       alertHead
@@ -200,9 +241,10 @@ export class IntegrationsPage {
     this.longRow.dataset.settingPath = longPath.join('.')
     const longText = h('div', 'st-row-text')
     const longTitleLine = h('div', 'st-row-title-line')
-    const longLbl = h('label', 'st-row-title', 'Long-running command threshold')
+    const longLbl = h('label', 'st-row-title', 'Long-Running Command Threshold')
     longLbl.htmlFor = 'st-int-longcmd'
     const longModDot = h('span', 'st-mod-dot')
+    longModDot.title = 'Modified from default'
     longModDot.hidden = true
     longTitleLine.append(longLbl, longModDot)
     this.longHint = h('div', 'st-row-hint', 'Notify when an unfocused command finishes after this duration.')
@@ -231,7 +273,7 @@ export class IntegrationsPage {
     const longResetBtn = h('button', 'st-reset-btn')
     longResetBtn.type = 'button'
     longResetBtn.title = 'Reset to default (10 s)'
-    longResetBtn.setAttribute('aria-label', 'Reset long-running command threshold')
+    longResetBtn.setAttribute('aria-label', 'Reset Long-Running Command Threshold')
     longResetBtn.append(svgIcon('undo', 'st-ic-xs'))
     longResetBtn.addEventListener('click', () => this.cb.resetSetting(longPath))
 
@@ -268,7 +310,7 @@ export class IntegrationsPage {
       const folderRow = this.makeToggleRow(
         osCard,
         'st-int-explorer',
-        '"Open in Byndery" for folders',
+        '"Open in Byndery" for Folders',
         'Adds folder, drive, and background entries in File Explorer.',
         (v) => this.cb.setSetting(['integrations', 'explorerMenu'], v, 0),
         ['integrations', 'explorerMenu']
@@ -279,7 +321,7 @@ export class IntegrationsPage {
       const fileRow = this.makeToggleRow(
         osCard,
         'st-int-explorer-file',
-        '"Open with Byndery" for files',
+        '"Open with Byndery" for Files',
         'Registers File Explorer file menus, Open With entries, Win+R App Paths, and byndery:// links.',
         (v) => this.cb.setSetting(['integrations', 'explorerFileMenu'], v, 0),
         ['integrations', 'explorerFileMenu']
@@ -290,7 +332,7 @@ export class IntegrationsPage {
       const bashRow = this.makeToggleRow(
         osCard,
         'st-int-gitbash',
-        'Export Git Bash path for Claude Code',
+        'Export Git Bash Path for Claude Code',
         'Sets CLAUDE_CODE_GIT_BASH_PATH using MSYS2 or Git for Windows.',
         (v) => this.cb.setSetting(['integrations', 'gitBashForApps'], v, 0),
         ['integrations', 'gitBashForApps']
@@ -301,7 +343,7 @@ export class IntegrationsPage {
       const pathRow = this.makeToggleRow(
         osCard,
         'st-int-path',
-        'Add extension binaries to Windows User PATH',
+        'Add Extension Binaries to Windows User PATH',
         'Appends installed extension binaries to your User PATH for external shells.',
         (v) => this.cb.setSetting(['integrations', 'toolsOnPath'], v, 0),
         ['integrations', 'toolsOnPath']
@@ -323,14 +365,14 @@ export class IntegrationsPage {
     const row = h('div', 'st-row')
     const text = h('div', 'st-row-text')
     text.append(
-      h('div', 'st-row-title', 'Extension binaries on terminal PATH'),
+      h('div', 'st-row-title', 'Extension Binaries on Terminal PATH'),
       h('div', 'st-row-hint', 'Managed under Extensions → Sources.')
     )
     row.append(text)
     if (this.cb.onNavigate) {
       const goExtBtn = h('button', 'st-btn st-btn-sm', 'Open Extensions')
       goExtBtn.type = 'button'
-      goExtBtn.addEventListener('click', () => this.cb.onNavigate?.('packs'))
+      goExtBtn.addEventListener('click', () => this.cb.onNavigate?.('packs', 'packs.addBinsToPath'))
       row.append(goExtBtn)
     }
     osCard.append(row)
@@ -626,7 +668,7 @@ export class IntegrationsPage {
 
       const firstAvail = this.ides.find((i) => i.available)
       this.ideListEl.append(
-        makeOption('auto', 'Auto-detect', firstAvail ? `Uses ${firstAvail.name}` : 'First detected editor', true)
+        makeOption('auto', 'Auto-Detect', firstAvail ? `Uses ${firstAvail.name}` : 'First detected external editor', true)
       )
 
       for (const ide of this.ides) {

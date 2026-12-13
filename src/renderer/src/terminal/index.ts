@@ -7,7 +7,7 @@ import type { Profile, SettingsState } from '../../../shared/settings'
 import { normalize, shellQuote, toDialect } from '../../../shared/paths'
 import { api, Emitter, h, isMac } from '../bridge'
 import { profileIconFor, svgIcon } from '../icons'
-import { onThemeChange } from '../theme'
+import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
 import {
   MIN_PANE_HEIGHT,
@@ -65,6 +65,7 @@ export class TerminalArea {
   readonly onCwd = new Emitter<string>()
   readonly onProfileChange = new Emitter<string>()
   readonly onActivity = new Emitter<void>()
+  readonly onCommandFinished = new Emitter<void>()
   readonly onAttention = new Emitter<{
     tabId: string
     title: string
@@ -185,11 +186,15 @@ export class TerminalArea {
     this.emptyEl.hidden = true
     this.hostEl.append(this.viewsContainerEl, this.emptyEl)
 
-    this.searchBar = new TerminalSearchBar(this.hostEl, () => {
-      this.searchBtn.setAttribute('aria-pressed', 'false')
-      this.syncTabBarVisibility()
-      this.focus()
-    })
+    this.searchBar = new TerminalSearchBar(
+      this.hostEl,
+      () => {
+        this.searchBtn.setAttribute('aria-pressed', 'false')
+        this.syncTabBarVisibility()
+        this.focus()
+      },
+      () => this.activePane()?.isPaletteDark() ?? isDark()
+    )
 
     this.onDocPointerDown = (e) => {
       if (!this.profilePopover) return
@@ -237,6 +242,7 @@ export class TerminalArea {
       for (const tab of this.tabs) {
         for (const pane of tab.panes.values()) pane.applyTheme()
       }
+      this.syncHostSolidBackground()
       this.searchBar.refreshTheme()
     })
 
@@ -245,8 +251,11 @@ export class TerminalArea {
     })
     this.containerResizeObserver.observe(this.viewsContainerEl)
 
+    const initialDim = Math.max(0, Math.min(0.35, this.settings().effective.window.unfocusedDim ?? 0))
+    this.hostEl.style.setProperty('--win-unfocused-dim', String(initialDim))
     this.syncToolbarControls()
     this.syncEmptyState()
+    this.syncHostSolidBackground()
   }
 
   // ── Getters ────────────────────────────────────────────────────────────────
@@ -973,6 +982,7 @@ export class TerminalArea {
         this.syncTaskbarProgress()
       },
       onCommandFinished: () => {
+        this.onCommandFinished.emit()
         this.onActivity.emit()
       },
       onNotification: (_pane, notif) => {
@@ -1499,6 +1509,14 @@ export class TerminalArea {
         ? 'Restore pane size'
         : 'Zoom active pane'
       : 'Zoom pane (split pane first)'
+
+    this.syncHostSolidBackground()
+  }
+
+  private syncHostSolidBackground(): void {
+    const bg = this.activePane()?.solidBackground()
+    if (bg) this.hostEl.style.setProperty('--term-solid-bg', bg)
+    else this.hostEl.style.removeProperty('--term-solid-bg')
   }
 
   private syncTabBarVisibility(): void {

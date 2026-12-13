@@ -29,7 +29,8 @@ export class TerminalSearchBar {
 
   constructor(
     host: HTMLElement,
-    private onCloseCallback: () => void
+    private onCloseCallback: () => void,
+    private isPaletteDark: () => boolean = () => isDark()
   ) {
     this.el = h('div', 'term-search-bar')
     this.el.hidden = true
@@ -157,7 +158,7 @@ export class TerminalSearchBar {
   }
 
   private buildOptions(incremental: boolean): ISearchOptions {
-    const dark = isDark()
+    const dark = this.isPaletteDark()
     return {
       caseSensitive: this.caseSensitive,
       wholeWord: this.wholeWord,

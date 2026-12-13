@@ -1,8 +1,22 @@
 import { allSchemes, contrastRatio, resolveSchemePalette, type ColorScheme, type TerminalPalette } from '../../../shared/schemes'
-import type { MarkdownViewMode, Profile, Settings, SettingsState, TerminalSettings } from '../../../shared/settings'
+import type {
+  MarkdownViewMode,
+  Profile,
+  Settings,
+  SettingsState,
+  TerminalSettings
+} from '../../../shared/settings'
 import { api, h } from '../bridge'
 import { shellIconFor, svgIcon, type IconName } from '../icons'
-import { hexWithAlpha, isDark } from '../theme'
+import {
+  computeSurfaceAlpha,
+  escapeCssUrl,
+  hexWithAlpha,
+  isDark,
+  resolveBackgroundGradientCss,
+  resolveBackgroundImageUrl,
+  resolveEffectiveMaterial
+} from '../theme'
 
 export type PreviewMode = 'terminal' | 'markdown'
 
@@ -22,6 +36,11 @@ const MARKDOWN_VIEW_LABELS: Record<MarkdownViewMode, string> = {
   split: 'Split',
   source: 'Source'
 }
+
+const MIN_CURSOR_CONTRAST = 4.5
+const MAX_UNFOCUSED_DIM = 0.35
+const DEFAULT_DARK_ACCENT = '#2bb68b'
+const DEFAULT_LIGHT_ACCENT = '#1d9470'
 
 /** Formats a single font name or comma-separated CSS font stack safely. */
 export function formatFontStackCss(raw: string, fallbacks: string[] = []): string {
@@ -59,6 +78,14 @@ export function profileIconName(icon?: string, shellKind?: string): IconName {
   return shellIconFor(k || shellKind || 'terminal')
 }
 
+function resolvePreviewAccent(raw: string | undefined, dark: boolean): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed || trimmed.toLowerCase() === DEFAULT_DARK_ACCENT) {
+    return dark ? DEFAULT_DARK_ACCENT : DEFAULT_LIGHT_ACCENT
+  }
+  return trimmed
+}
+
 /**
  * Sticky right-hand Live Terminal & Markdown Specimen preview panel.
  * Updates DOM properties and CSS custom properties inside a single
@@ -83,7 +110,10 @@ export class SettingsPreview {
   private termTabIconSlot = h('span', 'st-prev-tabicon')
   private termTabTitle = h('span', 'st-prev-tabtitle')
   private termViewport = h('div', 'st-prev-term-vp')
+  private termBgGradient = h('div', 'st-prev-bg-gradient')
   private termBgImg = h('img', 'st-prev-bgimg')
+  private termBgTile = h('div', 'st-prev-bgtile')
+  private termBgScrim = h('div', 'st-prev-bg-scrim')
   private termSurface = h('div', 'st-prev-surface')
   private termPrompt = h('div', 'st-prev-line st-prev-prompt')
   private termOut1 = h('div', 'st-prev-line')
@@ -157,13 +187,22 @@ export class SettingsPreview {
     activeTab.append(this.termTabDot, this.termTabIconSlot, this.termTabTitle)
     this.termTabBar.append(dots, activeTab)
 
+    this.termBgGradient.hidden = true
     this.termBgImg.alt = ''
     this.termBgImg.hidden = true
     this.termBgImg.addEventListener('error', () => {
       this.termBgImg.hidden = true
     })
+    this.termBgTile.hidden = true
+    this.termBgScrim.hidden = true
 
-    this.termViewport.append(this.termBgImg, this.termSurface)
+    this.termViewport.append(
+      this.termBgGradient,
+      this.termBgImg,
+      this.termBgTile,
+      this.termBgScrim,
+      this.termSurface
+    )
     this.termSurface.append(
       this.termPrompt,
       this.termOut1,
@@ -185,6 +224,7 @@ export class SettingsPreview {
   }
 
   private buildMarkdownSpecimen(): void {
+    const mentionShortcut = api.platform === 'darwin' ? '⌘L' : 'Ctrl+L'
     const bar = h('div', 'st-prev-md-bar')
     bar.append(h('span', 'st-prev-md-file', 'README.md'), this.mdModeBadge, this.mdMeasureBadge)
 
@@ -201,7 +241,7 @@ export class SettingsPreview {
       ]),
       this.makeSourceLine([]),
       this.makeSourceLine([h('span', 'st-md-tok-q', '> [!TIP]')]),
-      this.makeSourceLine([h('span', 'st-md-tok-q', '> Press Ctrl+L to mention lines.')]),
+      this.makeSourceLine([h('span', 'st-md-tok-q', `> Press ${mentionShortcut} to mention lines.`)]),
       this.makeSourceLine([]),
       this.makeSourceLine([h('span', 'st-md-tok-f', '```ts')]),
       this.makeSourceLine([document.createTextNode('const fn = (a, b) => a !== b')]),
@@ -212,7 +252,7 @@ export class SettingsPreview {
     this.mdSourceCode.append(...srcLines)
     this.mdSourcePane.append(this.mdSourceNums, this.mdSourceCode)
 
-    // Rendered WYSIWYG Visual pane (used in both 'visual' and 'split' views)
+    // Rendered visual pane (used in both 'visual' and 'split' views)
     const h1 = h('div', 'st-prev-md-h1', 'Workspace Notes')
     this.mdLeadPara = h('p', 'st-prev-md-p')
     this.mdLeadPara.append(
@@ -226,7 +266,7 @@ export class SettingsPreview {
     const callout = h('div', 'st-prev-md-callout')
     callout.append(
       h('div', 'st-prev-md-callout-title', 'TIP'),
-      h('div', 'st-prev-md-callout-body', 'Press Ctrl+L to mention lines.')
+      h('div', 'st-prev-md-callout-body', `Press ${mentionShortcut} to mention lines.`)
     )
 
     this.mdCodeNums.textContent = '1\n2'
@@ -320,44 +360,118 @@ export class SettingsPreview {
     this.contextPill.textContent =
       this.mode === 'terminal' ? `${profLabel} · ${schemeLabel}` : `Markdown · ${viewLabel}`
 
-    this.renderTerminal(eff, profile, termCfg, palette)
+    this.renderTerminal(eff, profile, termCfg, palette, dark)
     this.renderMarkdown(eff, dark)
   }
 
-  private renderTerminal(eff: Settings, profile: Profile | null, cfg: TerminalSettings, p: TerminalPalette): void {
+  private renderTerminal(
+    eff: Settings,
+    profile: Profile | null,
+    cfg: TerminalSettings,
+    p: TerminalPalette,
+    dark: boolean
+  ): void {
     const win = eff.window
-    const translucent = win.opacity < 0.99 || win.material !== 'solid'
+    const effMat = resolveEffectiveMaterial(win.material)
+    const supportsTranslucency = api.platform === 'win32' || api.platform === 'darwin'
+    const bgAlpha = supportsTranslucency ? computeSurfaceAlpha(win.material, win.opacity, 'terminal') : 1
+    const tabAlpha = supportsTranslucency ? computeSurfaceAlpha(win.material, win.opacity, 'titlebar') : 1
+    const translucent = supportsTranslucency && (effMat !== 'solid' || bgAlpha < 0.99)
+    const showSheen = translucent && effMat !== 'solid' && win.glassSheen !== false
+
     this.termWindow.classList.toggle('translucent', translucent)
-    this.termWindow.dataset.material = win.material
+    this.termWindow.dataset.material = effMat
+    this.termWindow.dataset.sheen = showSheen ? '1' : '0'
     this.termWindow.dataset.density = win.tabBarDensity
 
-    const accent = profile?.accent || eff.general.accentColor || '#2bb68b'
+    const accent = resolvePreviewAccent(profile?.accent || eff.general.accentColor, dark)
     this.termWindow.style.setProperty('--accent', accent)
     this.termTabDot.style.background = accent
     this.termTabIconSlot.replaceChildren(svgIcon(profileIconName(profile?.icon, profile?.shellKind ?? 'zsh'), 'st-ic-xs'))
     this.termTabTitle.textContent = profile?.name ?? 'Terminal'
 
+    // Translucent tab bar matching runtime chrome surface alpha
+    if (translucent) {
+      const chromeBase = dark ? '#17171a' : '#f3f1ed'
+      this.termTabBar.style.background = hexWithAlpha(chromeBase, tabAlpha)
+    } else {
+      this.termTabBar.style.background = ''
+    }
+
     // Background transparency + material hint (surface only, text stays 100% opaque)
-    const bgAlpha = win.material !== 'solid' ? Math.min(win.opacity, 0.84) : win.opacity
     this.termViewport.style.background = translucent ? hexWithAlpha(p.background, bgAlpha) : p.background
     this.termViewport.style.color = p.foreground
 
-    // Background image layer
+    // Background source (None | Gradient | Image)
     const bg = cfg.background
-    if (bg.image && bg.image.trim()) {
-      const url = bg.image.startsWith('data:') || /^https?:/i.test(bg.image) ? bg.image : api.fileUrl(bg.image)
-      if (this.termBgImg.dataset.src !== url) {
-        this.termBgImg.dataset.src = url
-        this.termBgImg.hidden = false
-        this.termBgImg.src = url
+    const bgMode = bg.mode || (bg.image?.trim() ? 'image' : 'none')
+    const resolvedImgUrl = bgMode === 'image' ? resolveBackgroundImageUrl(bg.image) : null
+    if (bgMode === 'gradient') {
+      this.termBgGradient.hidden = false
+      this.termBgGradient.style.backgroundImage = resolveBackgroundGradientCss(bg)
+      const gradAlpha = Number.isFinite(bg.gradientOpacity) ? Math.max(0, Math.min(1, bg.gradientOpacity)) : 0.45
+      this.termBgGradient.style.opacity = String(gradAlpha)
+      this.termBgImg.hidden = true
+      this.termBgImg.dataset.src = ''
+      this.termBgTile.hidden = true
+      this.termBgScrim.hidden = true
+    } else if (resolvedImgUrl) {
+      this.termBgGradient.hidden = true
+      const url = resolvedImgUrl
+      const opacity = String(Math.max(0, Math.min(1, Number.isFinite(bg.opacity) ? bg.opacity : 0.25)))
+      const blur = Math.max(0, Math.min(32, Number.isFinite(bg.blur) ? bg.blur : 0))
+      const overscan = blur > 0 ? Math.ceil(blur * 2.2) : 0
+      const brightness = Math.max(0.2, Math.min(1.5, Number.isFinite(bg.brightness) ? bg.brightness : 1))
+      const saturation = Math.max(0, Math.min(2, Number.isFinite(bg.saturation) ? bg.saturation : 1))
+
+      const filterParts: string[] = []
+      if (blur > 0) filterParts.push(`blur(${blur}px)`)
+      if (Math.abs(brightness - 1) > 0.005) filterParts.push(`brightness(${brightness.toFixed(2)})`)
+      if (Math.abs(saturation - 1) > 0.005) filterParts.push(`saturate(${saturation.toFixed(2)})`)
+      const filterCss = filterParts.join(' ')
+      const insetCss = `${-overscan}px`
+      const sizeCss = overscan > 0 ? `calc(100% + ${overscan * 2}px)` : '100%'
+
+      if (bg.stretch === 'tile') {
+        this.termBgImg.hidden = true
+        this.termBgTile.hidden = false
+        this.termBgTile.style.backgroundImage = `url("${escapeCssUrl(url)}")`
+        this.termBgTile.style.backgroundRepeat = 'repeat'
+        this.termBgTile.style.backgroundPosition = alignToCss(bg.align)
+        this.termBgTile.style.opacity = opacity
+        this.termBgTile.style.filter = filterCss
+        this.termBgTile.style.inset = insetCss
+        this.termBgTile.style.width = sizeCss
+        this.termBgTile.style.height = sizeCss
+      } else {
+        this.termBgTile.hidden = true
+        if (this.termBgImg.dataset.src !== url) {
+          this.termBgImg.dataset.src = url
+          this.termBgImg.hidden = false
+          this.termBgImg.src = url
+        }
+        this.termBgImg.style.opacity = opacity
+        this.termBgImg.style.filter = filterCss
+        this.termBgImg.style.inset = insetCss
+        this.termBgImg.style.width = sizeCss
+        this.termBgImg.style.height = sizeCss
+        this.termBgImg.style.objectFit = bg.stretch === 'center' ? 'none' : bg.stretch
+        this.termBgImg.style.objectPosition = bg.stretch === 'center' ? '50% 50%' : alignToCss(bg.align)
       }
-      this.termBgImg.style.opacity = String(Math.max(0, Math.min(1, bg.opacity)))
-      this.termBgImg.style.filter = bg.blur > 0 ? `blur(${bg.blur}px)` : ''
-      this.termBgImg.style.objectFit = bg.stretch
-      this.termBgImg.style.objectPosition = alignToCss(bg.align)
+
+      const scrim = Math.max(0, Math.min(0.85, Number.isFinite(bg.scrim) ? bg.scrim : 0))
+      if (scrim > 0.005) {
+        this.termBgScrim.hidden = false
+        this.termBgScrim.style.background = hexWithAlpha(p.background, scrim)
+      } else {
+        this.termBgScrim.hidden = true
+      }
     } else {
+      this.termBgGradient.hidden = true
       this.termBgImg.dataset.src = ''
       this.termBgImg.hidden = true
+      this.termBgTile.hidden = true
+      this.termBgScrim.hidden = true
     }
 
     // Typography CSS variables
@@ -445,11 +559,11 @@ export class SettingsPreview {
     this.termOut2.append(warn, italic, err)
 
     this.termOut3.replaceChildren()
-    const dim = h('span', '', '  ligatures: ')
-    dim.style.color = p.brightBlack
+    const dimLabel = h('span', '', '  ligatures: ')
+    dimLabel.style.color = p.brightBlack
     const lig = h('span', '', '-> => !== === <= >=')
     lig.style.color = p.magenta
-    this.termOut3.append(dim, lig)
+    this.termOut3.append(dimLabel, lig)
 
     this.termSelectLine.replaceChildren()
     const pre = h('span', '', '  selected: ')
@@ -459,24 +573,30 @@ export class SettingsPreview {
     sel.style.color = p.foreground
     this.termSelectLine.append(pre, sel)
 
-    // Cursor line
+    // Cursor line with 4.5:1 contrast guard matching runtime pane.ts
     this.termCursorLine.replaceChildren()
     const p2 = h('span', '', '➜ ')
     p2.style.color = p.green
     const typed = h('span', '', 'git status ')
     typed.style.color = p.foreground
+    let effectiveCursor = cfg.cursorColor?.trim() || p.cursor
+    const curRatio = contrastRatio(effectiveCursor, p.background) ?? 0
+    if (curRatio < MIN_CURSOR_CONTRAST) {
+      effectiveCursor = p.foreground
+    }
     this.termCursorEl.className = `st-prev-cursor style-${cfg.cursorStyle}${cfg.cursorBlink ? ' blink' : ''}`
-    this.termCursorEl.style.setProperty('--cur', cfg.cursorColor?.trim() || p.cursor)
-    this.termCursorEl.style.setProperty('--cur-fg', p.cursorAccent)
+    this.termCursorEl.style.setProperty('--cur', effectiveCursor)
+    this.termCursorEl.style.setProperty('--cur-fg', p.background)
     this.termCursorEl.textContent = cfg.cursorStyle === 'block' ? ' ' : ''
     this.termCursorLine.append(p2, typed, this.termCursorEl)
 
-    // Unfocused pane dim preview strip
-    if (cfg.unfocusedPaneDim > 0.01) {
+    // Unfocused split pane dim preview strip (capped at 35% to match runtime)
+    const splitDim = Math.max(0, Math.min(MAX_UNFOCUSED_DIM, Number.isFinite(cfg.unfocusedPaneDim) ? cfg.unfocusedPaneDim : 0))
+    if (splitDim > 0.005) {
       this.termSplitDim.hidden = false
-      this.termSplitDim.style.opacity = String(Math.max(0.45, 1 - cfg.unfocusedPaneDim))
+      this.termSplitDim.style.opacity = String(1 - splitDim)
       this.termSplitDim.style.borderTopColor = hexWithAlpha(p.foreground, 0.16)
-      this.termSplitDim.textContent = `Inactive split (${Math.round(cfg.unfocusedPaneDim * 100)}% dimmed)`
+      this.termSplitDim.textContent = `Inactive split (${Math.round(splitDim * 100)}% dimmed)`
     } else {
       this.termSplitDim.hidden = true
     }
@@ -489,9 +609,9 @@ export class SettingsPreview {
     for (let i = 0; i < 16; i++) {
       this.termAnsiChips[i].style.background = ansiVals[i]
     }
-    this.termAnsiBar.style.background = p.background
+    this.termAnsiBar.style.background = translucent ? hexWithAlpha(p.background, Math.min(0.96, bgAlpha + 0.06)) : p.background
 
-    // Metadata & WCAG contrast pill
+    // Metadata & contrast ratio pill
     const ratio = contrastRatio(p.foreground, p.background)
     const grade = ratio == null ? '' : ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : 'Low'
     const gradeCls = ratio == null ? '' : ratio >= 4.5 ? 'ok' : 'warn'
@@ -502,7 +622,7 @@ export class SettingsPreview {
     )
     if (ratio != null) {
       const badge = h('span', `st-prev-wcag ${gradeCls}`, `${ratio.toFixed(1)}:1 ${grade}`)
-      badge.title = 'WCAG 2.1 contrast ratio between foreground and background'
+      badge.title = 'Contrast ratio between text foreground and background'
       this.termMeta.append(badge)
     }
   }
@@ -511,7 +631,7 @@ export class SettingsPreview {
     const ed = eff.editor
     const view: MarkdownViewMode =
       ed.defaultMarkdownView === 'split' || ed.defaultMarkdownView === 'source' ? ed.defaultMarkdownView : 'visual'
-    const accent = eff.general.accentColor || '#2bb68b'
+    const accent = resolvePreviewAccent(eff.general.accentColor, dark)
     this.mdCard.style.setProperty('--accent', accent)
     this.mdCard.style.setProperty('--accent-soft', hexWithAlpha(accent, dark ? 0.16 : 0.12))
     this.mdModeBadge.textContent = MARKDOWN_VIEW_LABELS[view].toUpperCase()
@@ -532,7 +652,7 @@ export class SettingsPreview {
     this.mdSourceCode.style.whiteSpace = ed.wordWrap ? 'pre-wrap' : 'pre'
     this.mdSourceNums.hidden = !ed.lineNumbers
 
-    // Visual prose typography & reading options
+    // Visual document typography & reading options
     let proseFallback = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
     if (ed.proseFont === 'sans') proseFallback = 'var(--font-ui)'
     else if (ed.proseFont === 'mono') proseFallback = 'var(--font-mono)'
@@ -561,8 +681,8 @@ export class SettingsPreview {
 
     this.mdMeta.replaceChildren(
       h('span', 'st-prev-stat', `${MARKDOWN_VIEW_LABELS[view]} view`),
-      h('span', 'st-prev-stat', `Prose ${ed.proseFontSize}px`),
-      h('span', 'st-prev-stat', `Code ${ed.fontSize}px · Tab ${ed.tabSize}`)
+      h('span', 'st-prev-stat', `Document ${ed.proseFontSize}px`),
+      h('span', 'st-prev-stat', `Editor ${ed.fontSize}px · Tab ${ed.tabSize}`)
     )
   }
 

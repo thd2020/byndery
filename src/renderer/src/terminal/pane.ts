@@ -25,7 +25,8 @@ import '@xterm/xterm/css/xterm.css'
 import type { MenuItem, TermInfo } from '../../../shared/api'
 import type {
   BackgroundAlign,
-  BackgroundStretch,
+  BackgroundMode,
+  BackgroundSettings,
   CursorStyle,
   Profile,
   SettingsState
@@ -54,7 +55,16 @@ import {
 } from '../../../shared/paths'
 import { api, h, isMac } from '../bridge'
 import { profileIconFor, svgIcon } from '../icons'
-import { hexWithAlpha, resolveEffectiveMaterial, resolveProfilePalette, terminalThemeForProfile } from '../theme'
+import {
+  computeSurfaceAlpha,
+  escapeCssUrl,
+  hexWithAlpha,
+  resolveBackgroundGradientCss,
+  resolveBackgroundImageUrl,
+  resolveEffectiveMaterial,
+  resolveProfilePalette,
+  terminalThemeForProfile
+} from '../theme'
 import { showToast } from '../toast'
 
 const MIN_CONTRAST_RATIO = 4.5
@@ -285,11 +295,10 @@ const ALIGN_TO_OBJECT_POS: Record<BackgroundAlign, string> = {
   'bottom-right': 'right bottom'
 }
 
-const STRETCH_TO_OBJECT_FIT: Record<BackgroundStretch, string> = {
-  cover: 'cover',
-  contain: 'contain',
-  fill: 'fill',
-  none: 'none'
+function resolveBackgroundMode(bg?: Partial<BackgroundSettings>): BackgroundMode {
+  if (!bg) return 'none'
+  if (bg.mode === 'none' || bg.mode === 'gradient' || bg.mode === 'image') return bg.mode
+  return bg.image?.trim() ? 'image' : 'none'
 }
 
 function decodeBase64Utf8(b64: string): string {
@@ -354,7 +363,12 @@ export class TerminalPane {
 
   private disposed = false
   private bgFloorEl: HTMLDivElement
-  private bgImgEl: HTMLImageElement
+  private bgGradEl: HTMLDivElement
+  private bgImgEl: HTMLDivElement
+  private bgScrimEl: HTMLDivElement
+  private bgImgSrc = ''
+  private bgImgBroken = false
+  private bgImgProbe: HTMLImageElement | null = null
   private splitHeaderEl: HTMLDivElement
   private splitHeadIconWrap: HTMLSpanElement
   private splitHeadShieldWrap: HTMLSpanElement
@@ -369,6 +383,10 @@ export class TerminalPane {
   private fitAddon = new FitAddon()
   private webglAddon: WebglAddon | null = null
   private webglLossSub: IDisposable | null = null
+  private webglCanvasEl: HTMLCanvasElement | null = null
+  private onWebglContextRestored = (): void => {
+    if (!this.disposed) this.configureWebglBlend()
+  }
   private webglRecoveryTimer = 0
   private webglRecoveryAttempts = 0
   private fontsLoaded = false
@@ -423,10 +441,12 @@ export class TerminalPane {
     this.el.classList.toggle('is-elevated', this.elevated)
 
     this.bgFloorEl = h('div', 'term-bg-floor')
-    this.bgImgEl = h('img', 'term-bg-image')
-    this.bgImgEl.alt = ''
-    this.bgImgEl.draggable = false
+    this.bgGradEl = h('div', 'term-bg-gradient')
+    this.bgGradEl.hidden = true
+    this.bgImgEl = h('div', 'term-bg-image')
     this.bgImgEl.hidden = true
+    this.bgScrimEl = h('div', 'term-bg-scrim')
+    this.bgScrimEl.hidden = true
 
     this.splitHeaderEl = h('div', 'term-pane-header')
     this.splitHeadIconWrap = h('span', 'term-pane-head-ic-wrap')
@@ -472,13 +492,12 @@ export class TerminalPane {
     this.splitHeaderEl.append(splitHeadLeft, splitHeadActions)
 
     this.xtermWrapEl = h('div', 'term-xterm-wrap term-viewport')
+    this.xtermWrapEl.append(this.bgFloorEl, this.bgGradEl, this.bgImgEl, this.bgScrimEl)
     this.elevatedBarEl = h('div', 'term-elevated-bar')
     this.elevatedBarEl.hidden = !this.elevated
     this.bellFlashEl = h('div', 'term-bell-flash')
 
     this.el.append(
-      this.bgFloorEl,
-      this.bgImgEl,
       this.elevatedBarEl,
       this.splitHeaderEl,
       this.xtermWrapEl,
@@ -806,15 +825,39 @@ export class TerminalPane {
     this.ligaturesActive = false
   }
 
+  private detachWebglCanvasListener(): void {
+    if (this.webglCanvasEl) {
+      this.webglCanvasEl.removeEventListener('webglcontextrestored', this.onWebglContextRestored)
+      this.webglCanvasEl = null
+    }
+  }
+
+  private resetBgImgProbe(): void {
+    if (this.bgImgProbe) {
+      this.bgImgProbe.onload = null
+      this.bgImgProbe.onerror = null
+      this.bgImgProbe.removeAttribute('src')
+      this.bgImgProbe = null
+    }
+  }
+
   private configureWebglBlend(): void {
-    const canvas = this.xtermWrapEl.querySelector<HTMLCanvasElement>('.xterm-screen canvas')
-    const gl = canvas?.getContext('webgl2')
-    if (gl) {
+    const canvases = this.xtermWrapEl.querySelectorAll<HTMLCanvasElement>('.xterm-screen canvas')
+    for (const canvas of canvases) {
+      if (canvas.classList.contains('xterm-link-layer')) continue
+      const gl = canvas.getContext('webgl2')
+      if (!gl) continue
       // xterm WebglAddon defaults to blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA), which squares
       // alpha on transparent canvases (a*a) and makes glyphs look ghostly on Acrylic/translucent
       // windows. Using ONE for source alpha produces exact premultiplied compositing so glyphs
       // stay 100% opaque without falling back to the wider DOM renderer.
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      if (this.webglCanvasEl !== canvas) {
+        this.detachWebglCanvasListener()
+        this.webglCanvasEl = canvas
+        canvas.addEventListener('webglcontextrestored', this.onWebglContextRestored)
+      }
+      break
     }
   }
 
@@ -826,6 +869,7 @@ export class TerminalPane {
       this.webglLossSub?.dispose()
       this.webglLossSub = gl.onContextLoss(() => {
         removeFromWebglPool(this)
+        this.detachWebglCanvasListener()
         this.webglLossSub?.dispose()
         this.webglLossSub = null
         try {
@@ -855,6 +899,7 @@ export class TerminalPane {
 
   /** Releases WebGL context while hidden (xterm seamlessly falls back to DOM renderer until restored). */
   suspendWebgl(): void {
+    this.detachWebglCanvasListener()
     if (!this.webglAddon) return
     removeFromWebglPool(this)
     this.webglLossSub?.dispose()
@@ -914,10 +959,26 @@ export class TerminalPane {
     void fontReady(family, weight, boldWeight).then(redraw)
   }
 
+  /** Returns whether this pane's active terminal scheme has a dark background. */
+  isPaletteDark(): boolean {
+    const s = this.host.getSettings()
+    const palette = this.resolveEffectivePalette(s, this.profile())
+    return !isLightHex(palette.background)
+  }
+
+  /** Returns this pane's active terminal scheme solid background hex. */
+  solidBackground(): string {
+    const s = this.host.getSettings()
+    return this.resolveEffectivePalette(s, this.profile()).background
+  }
+
   private shouldUseTransparency(s: SettingsState, p: Profile | undefined): boolean {
     if (resolveEffectiveMaterial(s.effective.window.material) !== 'solid') return true
     if (s.effective.window.opacity < 0.99) return true
-    if (p?.background?.image?.trim()) return true
+    const bg = p?.background ?? s.effective.profileDefaults.background
+    const mode = resolveBackgroundMode(bg)
+    if (mode === 'gradient') return true
+    if (mode === 'image' && resolveBackgroundImageUrl(bg?.image)) return true
     return false
   }
 
@@ -930,7 +991,7 @@ export class TerminalPane {
       darkColorScheme: '',
       customColors: {},
       cursorColor: '',
-      background: { image: '', opacity: 0.2, blur: 0, stretch: 'cover' as const, align: 'center' as const }
+      background: s.effective.profileDefaults.background
     }
     const userProfiles = s.user.profiles as Record<string, { colorScheme?: string } | undefined> | undefined
     const userDefaults = s.user.profileDefaults as { colorScheme?: string } | undefined
@@ -999,7 +1060,7 @@ export class TerminalPane {
     return theme
   }
 
-  /** Updates background color floor, per-profile image, alt-screen opacity, padding, contrast, and pane dim. */
+  /** Updates background color floor, gradient/image/scrim stack, alt-screen opacity, padding, contrast, and pane dim. */
   syncSurface(): void {
     if (this.disposed) return
     const s = this.host.getSettings()
@@ -1009,12 +1070,11 @@ export class TerminalPane {
     const useTransparentBg = wantsTrans && !opaqueAlt
     const palette = this.resolveEffectivePalette(s, p)
 
-    // Keep WebGL2 active on translucent/Acrylic surfaces with corrected premultiplied
-    // alpha blending (configureWebglBlend) so switching Solid <-> Acrylic never swaps to
-    // the wider DOM renderer or shifts terminal font/cell sizing.
-    const alphaChanged = Boolean(this.xterm.options.allowTransparency) !== wantsTrans
+    // Bind allowTransparency directly to useTransparentBg so opaque alt-screen apps
+    // keep crisp subpixel LCD antialiasing and zero hole-punching.
+    const alphaChanged = Boolean(this.xterm.options.allowTransparency) !== useTransparentBg
     if (alphaChanged) {
-      this.xterm.options.allowTransparency = wantsTrans
+      this.xterm.options.allowTransparency = useTransparentBg
       if (this.webglAddon) this.reactivateWebgl()
     }
 
@@ -1038,41 +1098,137 @@ export class TerminalPane {
     this.el.style.setProperty('--term-bg', useTransparentBg ? 'transparent' : palette.background)
     this.el.style.setProperty('--term-solid-bg', palette.background)
 
-    const pad = Math.max(0, p?.padding ?? s.effective.window.padding ?? 10)
+    const pad = Math.max(0, p?.padding ?? s.effective.profileDefaults.padding ?? 10)
     this.el.style.setProperty('--term-pad', `${pad}px`)
     this.el.style.setProperty('--term-pad-left', `${Math.max(14, pad)}px`)
 
-    // Floor color behind background image & xterm canvas (alpha applies ONLY to background, never text).
-    const isTranslucentWin = resolveEffectiveMaterial(s.effective.window.material) !== 'solid' || s.effective.window.opacity < 0.99
+    // Unified monotonic floor alpha behind gradient/image & xterm canvas (never dims text).
+    const termAlpha = computeSurfaceAlpha(s.effective.window.material, s.effective.window.opacity, 'terminal')
     if (!useTransparentBg) {
       this.bgFloorEl.style.background = palette.background
-    } else if (isTranslucentWin) {
-      const alpha = s.effective.window.opacity < 0.99 ? Math.max(0.4, Math.min(1, s.effective.window.opacity)) : 0.82
-      this.bgFloorEl.style.background = hexWithAlpha(palette.background, alpha)
+    } else if (termAlpha < 0.999) {
+      this.bgFloorEl.style.background = hexWithAlpha(palette.background, termAlpha)
     } else {
-      // Solid window with background image: solid scheme backdrop behind the blended image.
+      // Solid window with background gradient or image: solid scheme backdrop behind the blended layer.
       this.bgFloorEl.style.background = palette.background
     }
 
-    // Per-profile background image.
-    const imgPath = p?.background?.image?.trim() ?? ''
-    if (imgPath && !opaqueAlt) {
-      const src = /^https?:|^data:|^blob:/i.test(imgPath) ? imgPath : api.fileUrl(imgPath)
-      if (this.bgImgEl.getAttribute('src') !== src) this.bgImgEl.src = src
-      const bg = p!.background
-      this.bgImgEl.hidden = false
-      this.bgImgEl.style.opacity = String(Math.max(0, Math.min(1, bg.opacity)))
-      const blur = Math.max(0, bg.blur || 0)
-      this.bgImgEl.style.filter = blur > 0 ? `blur(${blur}px)` : ''
-      this.bgImgEl.style.transform = blur > 0 ? 'scale(1.04)' : ''
-      this.bgImgEl.style.objectFit = STRETCH_TO_OBJECT_FIT[bg.stretch] ?? 'cover'
-      this.bgImgEl.style.objectPosition = ALIGN_TO_OBJECT_POS[bg.align] ?? 'center center'
+    const bg = p?.background ?? s.effective.profileDefaults.background
+    const bgMode = resolveBackgroundMode(bg)
+
+    // Layer 1A: Built-in or custom linear gradient background.
+    if (bgMode === 'gradient' && !opaqueAlt) {
+      const gradCss = resolveBackgroundGradientCss(bg)
+      const gradOp = Math.max(0, Math.min(1, Number.isFinite(bg.gradientOpacity) ? bg.gradientOpacity : 0.45))
+      if (gradCss && gradOp > 0) {
+        this.bgGradEl.hidden = false
+        this.bgGradEl.style.backgroundImage = gradCss
+        this.bgGradEl.style.opacity = String(gradOp)
+      } else {
+        this.bgGradEl.hidden = true
+      }
     } else {
-      this.bgImgEl.hidden = true
+      this.bgGradEl.hidden = true
     }
 
-    // Gentle unfocused split scrim factor (never applied as CSS opacity on text).
-    const dim = Math.max(0, Math.min(0.22, p?.unfocusedPaneDim ?? 0.12))
+    // Layer 1B & Layer 2: Background image (with HSB filters + dynamic blur overscan) and readability scrim.
+    const imgUrl = bgMode === 'image' && !opaqueAlt ? resolveBackgroundImageUrl(bg.image) : null
+    if (imgUrl) {
+      if (this.bgImgSrc !== imgUrl) {
+        this.resetBgImgProbe()
+        this.bgImgSrc = imgUrl
+        this.bgImgBroken = false
+        const probe = new Image()
+        this.bgImgProbe = probe
+        probe.onload = () => {
+          if (this.disposed || this.bgImgSrc !== imgUrl) return
+          this.bgImgBroken = false
+        }
+        probe.onerror = () => {
+          if (this.disposed || this.bgImgSrc !== imgUrl) return
+          this.bgImgBroken = true
+          this.bgImgEl.hidden = true
+          this.bgScrimEl.hidden = true
+        }
+        probe.src = imgUrl
+        this.bgImgEl.style.backgroundImage = `url("${escapeCssUrl(imgUrl)}")`
+      }
+
+      if (!this.bgImgBroken) {
+        this.bgImgEl.hidden = false
+        const imgOpacity = Math.max(0, Math.min(1, Number.isFinite(bg.opacity) ? bg.opacity : 0.25))
+        this.bgImgEl.style.opacity = String(imgOpacity)
+
+        const blur = Math.max(0, Math.min(48, Number.isFinite(bg.blur) ? bg.blur : 0))
+        const overscan = blur > 0 ? Math.ceil(blur * 2.2) : 0
+        const brightness = Math.max(0.2, Math.min(2, Number.isFinite(bg.brightness) ? bg.brightness : 1))
+        const saturation = Math.max(0, Math.min(2, Number.isFinite(bg.saturation) ? bg.saturation : 1))
+
+        const filters: string[] = []
+        if (blur > 0) filters.push(`blur(${blur}px)`)
+        if (Math.abs(brightness - 1) > 0.001) filters.push(`brightness(${brightness})`)
+        if (Math.abs(saturation - 1) > 0.001) filters.push(`saturate(${saturation})`)
+        this.bgImgEl.style.filter = filters.join(' ')
+        this.bgImgEl.style.transform = ''
+        this.bgImgEl.style.inset = overscan > 0 ? `-${overscan}px` : '0'
+        this.bgImgEl.style.padding = overscan > 0 ? `${overscan}px` : '0'
+
+        const alignPos = ALIGN_TO_OBJECT_POS[bg.align] ?? 'center center'
+        const stretch = bg.stretch ?? 'cover'
+        if (stretch === 'tile') {
+          this.bgImgEl.style.backgroundSize = 'auto'
+          this.bgImgEl.style.backgroundRepeat = 'repeat'
+          this.bgImgEl.style.backgroundOrigin = 'content-box'
+          this.bgImgEl.style.backgroundPosition = alignPos
+        } else if (stretch === 'fill') {
+          this.bgImgEl.style.backgroundSize = '100% 100%'
+          this.bgImgEl.style.backgroundRepeat = 'no-repeat'
+          this.bgImgEl.style.backgroundOrigin = 'border-box'
+          this.bgImgEl.style.backgroundPosition = 'center center'
+        } else if (stretch === 'cover') {
+          this.bgImgEl.style.backgroundSize = 'cover'
+          this.bgImgEl.style.backgroundRepeat = 'no-repeat'
+          this.bgImgEl.style.backgroundOrigin = 'border-box'
+          this.bgImgEl.style.backgroundPosition = alignPos
+        } else if (stretch === 'contain') {
+          this.bgImgEl.style.backgroundSize = 'contain'
+          this.bgImgEl.style.backgroundRepeat = 'no-repeat'
+          this.bgImgEl.style.backgroundOrigin = 'content-box'
+          this.bgImgEl.style.backgroundPosition = alignPos
+        } else if (stretch === 'center') {
+          this.bgImgEl.style.backgroundSize = 'auto'
+          this.bgImgEl.style.backgroundRepeat = 'no-repeat'
+          this.bgImgEl.style.backgroundOrigin = 'content-box'
+          this.bgImgEl.style.backgroundPosition = 'center center'
+        } else {
+          this.bgImgEl.style.backgroundSize = 'auto'
+          this.bgImgEl.style.backgroundRepeat = 'no-repeat'
+          this.bgImgEl.style.backgroundOrigin = 'content-box'
+          this.bgImgEl.style.backgroundPosition = alignPos
+        }
+
+        const scrimAlpha = Math.max(0, Math.min(0.95, Number.isFinite(bg.scrim) ? bg.scrim : 0.35))
+        if (scrimAlpha > 0.001) {
+          this.bgScrimEl.hidden = false
+          this.bgScrimEl.style.background = hexWithAlpha(palette.background, scrimAlpha)
+        } else {
+          this.bgScrimEl.hidden = true
+        }
+      } else {
+        this.bgImgEl.hidden = true
+        this.bgScrimEl.hidden = true
+      }
+    } else {
+      this.resetBgImgProbe()
+      this.bgImgSrc = ''
+      this.bgImgBroken = false
+      this.bgImgEl.style.backgroundImage = ''
+      this.bgImgEl.hidden = true
+      this.bgScrimEl.hidden = true
+    }
+
+    // Unfocused split scrim factor (matches Settings slider max 35%, works in solid & translucent modes).
+    const dim = Math.max(0, Math.min(0.35, p?.unfocusedPaneDim ?? s.effective.profileDefaults.unfocusedPaneDim ?? 0.18))
     this.el.style.setProperty('--unfocused-dim', String(dim))
   }
 
@@ -2352,6 +2508,7 @@ export class TerminalPane {
     for (const d of this.disposables) d.dispose()
     this.disposables = []
 
+    this.resetBgImgProbe()
     this.disableLigatures()
     this.suspendWebgl()
 

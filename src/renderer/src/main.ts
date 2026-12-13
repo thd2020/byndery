@@ -11,6 +11,7 @@ import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } f
 import { api, h, isMac, setCustomConfirmRenderer, setCustomMenuRenderer } from './bridge'
 import { anchorFromElement, popupMenu, showContextMenu, type RichMenuItem } from './context-menu'
 import { EditorArea, type OpenDiffRequest, type OpenOptions } from './editor/host'
+import { refreshExtensionGrammars } from './editor/languages'
 import { HistoryPanel } from './history-panel'
 import { profileIconFor, svgIcon, type IconName } from './icons'
 import { chordOf, focusScope, formatKey, Keymap, normalizeChord, type Action, type Scope } from './keymap'
@@ -233,7 +234,7 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
 
   // Sidebar & Tree
   { id: 'tree.focus', label: 'Focus File Tree', category: 'Sidebar', keys: ['Mod+Shift+E'], scope: 'window' },
-  { id: 'sidebar.changes', label: 'Show Changes & Agent Review', category: 'Sidebar', keys: ['Mod+Shift+G'], scope: 'window' },
+  { id: 'sidebar.changes', label: 'Show Source Control', category: 'Sidebar', keys: ['Mod+Shift+G'], scope: 'window' },
   { id: 'tree.toggle', label: 'Toggle Sidebar', category: 'Sidebar', keys: ['Mod+B'], scope: 'window' },
   { id: 'tree.follow', label: 'Follow Terminal Folder in File Tree', category: 'Sidebar', keys: [], scope: 'window' },
   { id: 'tree.collapse', label: 'Collapse All Folders', category: 'Sidebar', keys: [], scope: 'window' },
@@ -243,8 +244,8 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'tree.editPath', label: 'Edit Folder Path', category: 'Sidebar', keys: ['Mod+Shift+L'], scope: 'tree' },
 
   // Editor
-  { id: 'editor.new', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+N'], scope: 'window' },
-  { id: 'editor.newInPane', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+T'], scope: 'editor', hidden: true },
+  { id: 'editor.new', label: 'New Note', category: 'Editor', keys: ['Mod+N'], scope: 'window' },
+  { id: 'editor.newInPane', label: 'New Note in Editor', category: 'Editor', keys: ['Mod+T'], scope: 'editor', hidden: true },
   { id: 'editor.save', label: 'Save File', category: 'Editor', keys: ['Mod+S'], scope: 'window' },
   { id: 'editor.saveAs', label: 'Save File As…', category: 'Editor', keys: ['Mod+Shift+S'], scope: 'editor' },
   { id: 'editor.close', label: 'Close Editor Tab', category: 'Editor', keys: ['Mod+W'], scope: 'editor' },
@@ -254,6 +255,10 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'editor.hide', label: 'Hide Editor', category: 'Editor', keys: [], scope: 'window' },
   { id: 'editor.toggleMarkdown', label: 'Toggle Markdown Visual / Source', category: 'Editor', keys: ['Mod+E'], scope: 'editor' },
   { id: 'editor.toggleSplit', label: 'Toggle Markdown Split Preview', category: 'Editor', keys: ['Mod+Backslash'], scope: 'editor' },
+  { id: 'editor.format', label: 'Format Document', category: 'Editor', keys: ['Alt+Shift+F'], scope: 'editor' },
+  { id: 'editor.nextProblem', label: 'Go to Next Problem', category: 'Editor', keys: ['F8'], scope: 'editor' },
+  { id: 'editor.toggleOutline', label: 'Toggle Document Outline', category: 'Editor', keys: ['Alt+Shift+O'], scope: 'editor' },
+  { id: 'editor.gotoDefinition', label: 'Go to Definition', category: 'Editor', keys: ['F12'], scope: 'editor' },
   { id: 'editor.send', label: 'Send Selection to Claude / Terminal', category: 'Editor', keys: ['Mod+L'], scope: 'editor' },
   { id: 'editor.gotoLine', label: 'Go to Line', category: 'Editor', keys: ['Mod+G'], scope: 'editor' },
   { id: 'editor.reveal', label: 'Reveal Active File in Tree', category: 'Editor', keys: [], scope: 'window' },
@@ -264,6 +269,8 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'zoom.in', label: 'Increase Font Size', category: 'View', keys: ['Mod+='], scope: 'window' },
   { id: 'zoom.out', label: 'Decrease Font Size', category: 'View', keys: ['Mod+-'], scope: 'window' },
   { id: 'zoom.reset', label: 'Reset Font Size', category: 'View', keys: ['Mod+0'], scope: 'window' },
+  { id: 'window.opacityUp', label: 'Increase Surface Opacity', category: 'View', keys: [], scope: 'window' },
+  { id: 'window.opacityDown', label: 'Decrease Surface Opacity', category: 'View', keys: [], scope: 'window' },
   { id: 'window.reload', label: 'Reload Window', category: 'Developer', keys: [], scope: 'window' },
   { id: 'window.devtools', label: 'Toggle Developer Tools', category: 'Developer', keys: [], scope: 'window' }
 ]
@@ -301,11 +308,17 @@ async function bootSettingsWindow(): Promise<void> {
   keymap.define(APP_ACTION_DESCRIPTORS.map((d) => ({ ...d, run: () => {} })))
 
   let sheet: SettingsSheet | null = null
+  let applyingSettingsTheme = false
 
   const applySettingsTheme = (next: SettingsState): void => {
     currentState = next
     // Native Settings OS window stays solid & opaque while live preview reflects translucency.
-    applyAppAppearance(next.effective, { forceSolid: true })
+    applyingSettingsTheme = true
+    try {
+      applyAppAppearance(next.effective, { forceSolid: true })
+    } finally {
+      applyingSettingsTheme = false
+    }
     api.win.setTheme(next.effective.general.theme)
     keymap.setOverrides(next.effective.keys)
     void api.win.setEffects('solid', isDark())
@@ -313,7 +326,9 @@ async function bootSettingsWindow(): Promise<void> {
   }
 
   onThemeChange(() => {
+    if (applyingSettingsTheme) return
     void api.win.setEffects('solid', isDark())
+    sheet?.refresh()
   })
 
   api.settings.onChange(applySettingsTheme)
@@ -352,8 +367,8 @@ async function bootSettingsWindow(): Promise<void> {
 
     api.win.onSettingsNavigate((page) => {
       const target = page?.trim()
-      if (!target) return
-      instance.open(target)
+      if (target) instance.open(target)
+      else instance.refresh()
     })
   } catch (err) {
     showToast('Could not load Settings', 'error', { detail: String(err) })
@@ -500,6 +515,7 @@ function bootWorkspaceWindow(): void {
   const statusBar = new StatusBar($('#statusbar'), {
     onOpenAdminMenu: (anchorEl) => void openAdminMenu(anchorEl, true),
     onOpenChanges: () => openSidebarChanges(),
+    onGitMutated: () => void refreshGit(),
     onOpenBridgeMenu: (anchorEl) => void openBridgeMenu(anchorEl),
     onOpenPacksMenu: (anchorEl) => void openPacksMenu(anchorEl),
     onOpenSettings: (page) => void openSettings(page)
@@ -509,10 +525,13 @@ function bootWorkspaceWindow(): void {
     getDefaultIde: () => state.effective.integrations.defaultIde,
     getCustomIdeCommand: () => state.effective.integrations.customIdeCommand,
     getConfirmDelete: () => state.effective.files.confirmDelete,
+    getConfirmDiscard: () => state.effective.git.confirmDiscard,
     getDetectedIdes: async () => {
       if (!detectedIdes.length) detectedIdes = await api.editors.detect().catch(() => [])
       return detectedIdes
-    }
+    },
+    onGitMutated: () => void refreshGit(),
+    onOpenFile: (p, pin) => void openFileInApp(p, { pin })
   })
   const tree = sidebar.tree
   const pathBar = sidebar.pathBar
@@ -534,7 +553,8 @@ function bootWorkspaceWindow(): void {
     $('#editor-rail'),
     statusBar.editorSlot,
     () => root,
-    () => state.effective
+    () => state.effective,
+    () => void refreshGit()
   )
 
   const historyPanel = new HistoryPanel({
@@ -576,7 +596,7 @@ function bootWorkspaceWindow(): void {
     historyPanel.close(false)
     if (typeof api.win.openSettings === 'function') {
       try {
-        await api.win.openSettings(page)
+        await api.win.openSettings(page, effectiveActiveProfileId() || undefined)
         return
       } catch (err) {
         showToast('Could not open Settings', 'error', { detail: String(err) })
@@ -666,6 +686,8 @@ function bootWorkspaceWindow(): void {
 
   // ---- Titlebar Chrome & Window Controls ----
 
+  let suppressThemeEffects = false
+
   function isWindowTranslucent(): boolean {
     const mat = resolveEffectiveMaterial(state.effective.window.material, api.sys.windowsBuild)
     return mat !== 'solid' || state.effective.window.opacity < 0.99
@@ -680,6 +702,7 @@ function bootWorkspaceWindow(): void {
   }
 
   onThemeChange(() => {
+    if (suppressThemeEffects) return
     syncChrome()
     const mat = resolveEffectiveMaterial(state.effective.window.material, api.sys.windowsBuild)
     void api.win.setEffects(mat, isDark())
@@ -950,7 +973,7 @@ function bootWorkspaceWindow(): void {
     const totalW = layoutEl.getBoundingClientRect().width
     if (totalW <= 0) return desired
     const sbHidden = layoutMode === 'terminal' || prefs.sidebarHiddenByMode[layoutMode] === true
-    const sbW = sbHidden ? 0 : (prefs.sidebarByMode[layoutMode] ?? 264)
+    const sbW = sbHidden ? 0 : (prefs.sidebarByMode[layoutMode] ?? 286)
     const minTermW = 220
     const maxEditor = Math.max(260, totalW - sbW - minTermW - 4)
     return Math.max(260, Math.min(desired, maxEditor))
@@ -1377,7 +1400,14 @@ function bootWorkspaceWindow(): void {
       api.win.close()
       return
     }
+  })
+
+  terms.onCommandFinished.on(() => {
     scheduleGit()
+  })
+
+  window.addEventListener('byndery:git-mutated', () => {
+    void refreshGit()
   })
 
   terms.onOpen.on(({ path, line, col }) => {
@@ -1470,6 +1500,7 @@ function bootWorkspaceWindow(): void {
   editor.onTabsChange.on((tabs) => {
     api.integrations.reportEditors(tabs)
     const active = tabs.find((t) => t.isActive)
+    sidebar.setActivePath(active?.path ?? null)
     if (active?.path && root && relative(root, active.path) != null) {
       void tree.reveal(active.path, false)
     }
@@ -1479,7 +1510,10 @@ function bootWorkspaceWindow(): void {
     windowFocused = focused
     document.body.classList.toggle('unfocused', !focused)
     terms.setWindowFocused(focused)
-    if (focused) syncAdminStatus()
+    if (focused) {
+      syncAdminStatus()
+      scheduleGit()
+    }
   })
 
   const IMAGE_DROP_RE = /\.(?:png|jpe?g|gif|webp|svg|avif)$/i
@@ -1657,6 +1691,7 @@ function bootWorkspaceWindow(): void {
       lastPacks = packs
       statusBar.setPacks(packs)
       await loadInstalledPackFonts(packs)
+      void refreshExtensionGrammars().catch(() => {})
     } catch {
       // Pack catalog temporarily unavailable.
     }
@@ -1669,6 +1704,32 @@ function bootWorkspaceWindow(): void {
   api.packs.onChanged(() => {
     void refreshPacksAndFonts()
   })
+
+  // ---- Git Auto-Fetch Background Timer ----
+
+  let autoFetchTimer = 0
+  let autoFetchIntervalMin = 0
+
+  function syncAutoFetchTimer(minutes: number): void {
+    const clamped = Number.isFinite(minutes) ? Math.max(0, Math.min(240, Math.round(minutes))) : 0
+    if (clamped === autoFetchIntervalMin && (clamped === 0 ? autoFetchTimer === 0 : autoFetchTimer !== 0)) {
+      return
+    }
+    autoFetchIntervalMin = clamped
+    window.clearInterval(autoFetchTimer)
+    autoFetchTimer = 0
+    if (clamped <= 0) return
+    autoFetchTimer = window.setInterval(() => {
+      const repoRoot = lastGit?.root
+      if (!repoRoot || lastGit?.error) return
+      void api.git
+        .fetch(repoRoot)
+        .then(() => {
+          if (lastGit?.root === repoRoot) void refreshGit()
+        })
+        .catch(() => {})
+    }, clamped * 60_000)
+  }
 
   // ---- Zoom & Settings Synchronization ----
 
@@ -1692,6 +1753,14 @@ function bootWorkspaceWindow(): void {
     prefs.zoom = zoomBy
     savePrefs()
     applyZoom()
+  }
+
+  function adjustOpacity(delta: number): void {
+    const cur = state.effective.window.opacity ?? 1
+    const next = Math.max(0.55, Math.min(1, Math.round((cur + delta) * 20) / 20))
+    if (Math.abs(next - cur) < 0.001) return
+    void api.settings.set(['window', 'opacity'], next)
+    showToast(`Surface opacity: ${Math.round(next * 100)}%`, 'info', { durationMs: 1400 })
   }
 
   function toggleFollow(): void {
@@ -1725,7 +1794,12 @@ function bootWorkspaceWindow(): void {
       windowProfileLocked = true
     }
 
-    applyAppAppearance(next.effective)
+    suppressThemeEffects = true
+    try {
+      applyAppAppearance(next.effective)
+    } finally {
+      suppressThemeEffects = false
+    }
     api.win.setTheme(next.effective.general.theme)
     syncChrome()
     const mat = resolveEffectiveMaterial(next.effective.window.material, api.sys.windowsBuild)
@@ -1734,6 +1808,8 @@ function bootWorkspaceWindow(): void {
     if (!prev || prev.effective.window.alwaysOnTop !== next.effective.window.alwaysOnTop) {
       setPinned(next.effective.window.alwaysOnTop, false)
     }
+
+    syncAutoFetchTimer(next.effective.git.autoFetchIntervalMinutes)
 
     keymap.setOverrides(next.effective.keys)
     tree.setShowHidden(next.effective.files.showHidden)
@@ -1920,6 +1996,18 @@ function bootWorkspaceWindow(): void {
     'editor.toggleSplit': () => {
       editor.handleAction('editor.toggleSplit')
     },
+    'editor.format': () => {
+      editor.handleAction('editor.format')
+    },
+    'editor.nextProblem': () => {
+      editor.handleAction('editor.nextProblem')
+    },
+    'editor.toggleOutline': () => {
+      editor.handleAction('editor.toggleOutline')
+    },
+    'editor.gotoDefinition': () => {
+      editor.handleAction('editor.gotoDefinition')
+    },
     'editor.send': () => void sendSelectionToAgentOrTerminal(),
     'editor.gotoLine': () => openPalette(':'),
     'editor.reveal': () => {
@@ -1939,6 +2027,8 @@ function bootWorkspaceWindow(): void {
     'zoom.in': () => zoom(1),
     'zoom.out': () => zoom(-1),
     'zoom.reset': () => zoom(0),
+    'window.opacityUp': () => adjustOpacity(0.05),
+    'window.opacityDown': () => adjustOpacity(-0.05),
     'window.reload': () => location.reload(),
     'window.devtools': () => api.devtools()
   }
@@ -1964,7 +2054,12 @@ function bootWorkspaceWindow(): void {
   const DUPLICATE_MODE_CMD_IDS = new Set([
     'editor.saveAs',
     'markdown.toggleView',
-    'markdown.toggleSplit'
+    'markdown.toggleSplit',
+    'markdown.toggleOutline',
+    'code.formatDocument',
+    'code.nextProblem',
+    'code.toggleOutline',
+    'code.gotoDefinition'
   ])
 
   function buildPaletteCommands(): Command[] {
@@ -2171,6 +2266,8 @@ function bootWorkspaceWindow(): void {
   })
 
   window.addEventListener('beforeunload', () => {
+    window.clearInterval(autoFetchTimer)
+    sidebar.gitPanel.dispose()
     terms.dispose()
   })
 
