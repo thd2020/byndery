@@ -188,6 +188,10 @@ export function clearTerminalFontCache(): void {
 }
 
 // Conservative WebGL2 context pool so hidden tabs never exhaust WebView2's context limit.
+// On macOS, Byndery uses a transparent overlay WKWebView; xterm's WebGL2 canvas can composite
+// completely blank on macOS WebKit (notably macOS Tahoe / Intel Metal drivers) while hiding DOM
+// text rows, so macOS stays on xterm's built-in DOM renderer.
+const USE_WEBGL = !isMac
 const MAX_WEBGL_CONTEXTS = 6
 const activeWebglPanes: TerminalPane[] = []
 
@@ -862,7 +866,7 @@ export class TerminalPane {
   }
 
   private enableWebgl(): void {
-    if (this.webglAddon || this.disposed) return
+    if (!USE_WEBGL || this.webglAddon || this.disposed) return
     evictHiddenWebglContexts(MAX_WEBGL_CONTEXTS - 1)
     try {
       const gl = new WebglAddon()

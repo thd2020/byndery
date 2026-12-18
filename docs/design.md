@@ -1,5 +1,7 @@
 # Byndery design route
 
+2026-12-18: macOS builds now keep xterm's built-in DOM terminal renderer instead of loading `@xterm/addon-webgl`, preventing blank terminal panes in transparent macOS `WKWebView` windows (such as macOS Tahoe on Intel Metal drivers) while Windows and Linux keep WebGL2 rendering.
+
 2026-12-13: `v0.2.0` expands Byndery across five pillars while keeping the core binary lean and dependency-light:
 1. **Multi-format editor, built-in standard lint, and Language Extensions.** Built-in CodeMirror language support covers 30+ common code and config formats with zero-process standard syntax/structural linting (`src/renderer/src/editor/lint.ts`), safe local formatting (`Alt+Shift+F`, optional `editor.formatOnSave`), and live Code Outline (`Alt+Shift+O`). Heavy cross-file intelligence (LSP via `src-tauri/src/lsp.rs` and `src/renderer/src/editor/lsp-client.ts`) and declarative niche grammars (`src/renderer/src/editor/languages.ts` with ReDoS guards) live in optional per-language extensions under **Settings → Extensions → Languages**, keeping core installs fast while matching VS Code's built-in vs. extension split.
 2. **Standardized Settings architecture and textbook wording.** Settings is grouped into four macro sections (**Application**, **Terminal**, **Workspace**, **Extensions & Integrations**), with **Profile Defaults** nested inside **Terminal → Profiles**, **Files & Source Control** consolidated under **Workspace**, live active-profile forwarding into the standalone Settings OS window, and consistent textbook US English copy throughout.
@@ -76,7 +78,7 @@ The research pass looked at Warp, Wave, Zed, Ghostty, cmux, Conductor, Nimbalyst
 | The prompt and line editor replaced by the app's own | Warp | Raw pty bytes in both directions. Integration only adds escape sequences. |
 | The file tree hidden or reset by layout changes | Cursor 3, Codex app | The tree is always there unless you hide it, and the layout persists. |
 | Markdown shown raw; relative images resolved against the wrong folder | Claude Code desktop, Codex app | Rendered when you want it; images resolve against the file's own folder. |
-| Electron terminals that feel slow and heavy | Hyper, Wave | Tauri with the system's web view, a Rust backend, WebGL renderer, batched and flow-controlled pty output, a virtualised tree, no UI framework. |
+| Electron terminals that feel slow and heavy | Hyper, Wave | Tauri with the system's web view, a Rust backend, WebGL2 renderer (DOM renderer on macOS), batched and flow-controlled pty output, a virtualised tree, no UI framework. |
 | Output repeated after a resize on Windows | VS Code, Zed | ConPTY build number passed to xterm.js; resizes debounced. |
 | Git Bash not found | Claude Code, Cursor | Byndery brings its own shell environment, and finds Git Bash the way VS Code does as a fallback. |
 | Background events stealing focus | VS Code with agents | Nothing but your own action moves focus. |
@@ -86,7 +88,7 @@ The research pass looked at Warp, Wave, Zed, Ghostty, cmux, Conductor, Nimbalyst
 
 On macOS the window keeps the system's traffic lights over Byndery's title bar. On Windows and Linux Byndery draws its own caption buttons at the right of the title bar, which moves the window and maximises on double-click. Context menus are custom themed menus with icons, shortcut labels, and keyboard navigation. The interface follows the system's light or dark setting.
 
-The renderer is plain TypeScript with no UI framework. The terminal draws with WebGL. Pty output crosses IPC in batches every five milliseconds, and the pty pauses while the renderer has more than 512 KB unparsed, which is the watermark scheme from the xterm.js flow-control guide. Only the visible rows of the tree exist in the DOM. Editor languages load on first use. The prompt runs without forking except for git, because each fork costs tens of milliseconds under MSYS2.
+The renderer is plain TypeScript with no UI framework. The terminal draws with WebGL2 on Windows and Linux and xterm's DOM renderer on macOS. Pty output crosses IPC in batches every five milliseconds, and the pty pauses while the renderer has more than 512 KB unparsed, which is the watermark scheme from the xterm.js flow-control guide. Only the visible rows of the tree exist in the DOM. Editor languages load on first use. The prompt runs without forking except for git, because each fork costs tens of milliseconds under MSYS2.
 
 ## Type and colour
 

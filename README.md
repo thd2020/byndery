@@ -49,7 +49,7 @@
 
 ## Overview
 
-Byndery brings a native multi-shell terminal, a synced file explorer, an IDE-grade Git Source Control panel, a lossless WYSIWYG Markdown and multi-format code editor, and in-place binary/media/data previews into one desktop window. It runs on Tauri v2 with a Rust backend, the operating system's native web view, and a WebGL2 terminal renderer. There is no account requirement, no telemetry, and no built-in AI lock-in: you run whatever shells, editors, and coding agents you already use.
+Byndery brings a native multi-shell terminal, a synced file explorer, an IDE-grade Git Source Control panel, a lossless WYSIWYG Markdown and multi-format code editor, and in-place binary/media/data previews into one desktop window. It runs on Tauri v2 with a Rust backend, the operating system's native web view, and an xterm.js terminal renderer (WebGL2 on Windows and Linux, DOM on macOS). There is no account requirement, no telemetry, and no built-in AI lock-in: you run whatever shells, editors, and coding agents you already use.
 
 The name comes from a *bindery*, the workshop where loose sheets are sewn into one book. Any folder opens as it is, while Byndery keeps its own settings and history outside your projects.
 
@@ -58,7 +58,7 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 ### Multi-shell native terminal
 
 - **Side-by-side shells in one window.** Run tabs and binary-tree split panes across PowerShell 7, Windows PowerShell 5.1, Zsh, Git Bash, Command Prompt, and WSL without switching apps.
-- **Fast binary I/O and rich terminal protocols.** PTY output streams over binary Tauri channels with async Rust I/O, WebGL2 rendering, ligatures, floating regex search (`Ctrl+F`), and support for OSC 0, 2, 7, 8, 9, 52, 99, 133, 633, 777 and DECSET 1004.
+- **Fast binary I/O and rich terminal protocols.** PTY output streams over binary Tauri channels with async Rust I/O, WebGL2 rendering on Windows/Linux (DOM renderer on macOS for WKWebView reliability), ligatures, floating regex search (`Ctrl+F`), and support for OSC 0, 2, 7, 8, 9, 52, 99, 133, 633, 777 and DECSET 1004.
 - **In-place privilege control.** Open Administrator or root tabs inside a standard window (`Alt+Shift+T`, `Ctrl+click`, or the shield button), or open standard-privilege tabs inside an elevated Windows window through an authenticated ConPTY broker.
 - **Windows 11 Default Terminal.** On Windows 11 22H2 and later, console programs started from Start, File Explorer, or Run can open directly in Byndery.
 
