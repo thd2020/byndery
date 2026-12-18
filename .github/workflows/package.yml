@@ -13,45 +13,56 @@ on:
         required: false
         type: string
         default: ''
+      targets:
+        description: Comma-separated target labels to build (empty builds all six)
+        required: false
+        type: string
+        default: ''
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.filter.outputs.include }}
+    steps:
+      - name: Select build targets
+        id: filter
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          node --input-type=commonjs - <<'EOF'
+          const fs = require('node:fs')
+          const all = [
+            { runner: 'windows-latest', label: 'windows-x64', rust: 'x86_64-pc-windows-msvc', attest: 'dist/*.exe' },
+            { runner: 'windows-11-arm', label: 'windows-arm64', rust: 'aarch64-pc-windows-msvc', attest: 'dist/*.exe' },
+            { runner: 'macos-15-intel', label: 'macos-x64', rust: 'x86_64-apple-darwin', attest: 'dist/*.dmg' },
+            { runner: 'macos-latest', label: 'macos-arm64', rust: 'aarch64-apple-darwin', attest: 'dist/*.dmg' },
+            { runner: 'ubuntu-22.04', label: 'linux-x64', rust: 'x86_64-unknown-linux-gnu', attest: 'dist/*.AppImage\ndist/*.deb\ndist/*.rpm' },
+            { runner: 'ubuntu-22.04-arm', label: 'linux-arm64', rust: 'aarch64-unknown-linux-gnu', attest: 'dist/*.AppImage\ndist/*.deb\ndist/*.rpm' },
+          ]
+          const raw = (process.env.TARGETS || '').trim()
+          let selected = all
+          if (raw) {
+            const want = new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))
+            const known = new Set(all.map((m) => m.label))
+            const unknown = [...want].filter((l) => !known.has(l))
+            if (unknown.length) {
+              console.error(`Unknown target(s): ${unknown.join(', ')}. Valid: ${[...known].join(', ')}`)
+              process.exit(1)
+            }
+            selected = all.filter((m) => want.has(m.label))
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `include=${JSON.stringify(selected)}\n`)
+          EOF
+
   build:
+    needs: select
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-latest
-            label: windows-x64
-            rust: x86_64-pc-windows-msvc
-            attest: dist/*.exe
-          - runner: windows-11-arm
-            label: windows-arm64
-            rust: aarch64-pc-windows-msvc
-            attest: dist/*.exe
-          - runner: macos-15-intel
-            label: macos-x64
-            rust: x86_64-apple-darwin
-            attest: dist/*.dmg
-          - runner: macos-latest
-            label: macos-arm64
-            rust: aarch64-apple-darwin
-            attest: dist/*.dmg
-          - runner: ubuntu-22.04
-            label: linux-x64
-            rust: x86_64-unknown-linux-gnu
-            attest: |
-              dist/*.AppImage
-              dist/*.deb
-              dist/*.rpm
-          - runner: ubuntu-22.04-arm
-            label: linux-arm64
-            rust: aarch64-unknown-linux-gnu
-            attest: |
-              dist/*.AppImage
-              dist/*.deb
-              dist/*.rpm
+        include: ${{ fromJson(needs.select.outputs.include) }}
     env:
       # linuxdeploy (AppImage) runs without FUSE and leaves libraries unstripped.
       APPIMAGE_EXTRACT_AND_RUN: '1'

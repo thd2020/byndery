@@ -18,6 +18,11 @@ on:
         description: Existing release tag to build or rebuild
         required: true
         type: string
+      targets:
+        description: Comma-separated target labels to rebuild (empty builds all six)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -63,10 +68,11 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       tag: ${{ needs.prepare-release.outputs.tag }}
+      targets: ${{ inputs.targets }}
 
   publish-release:
     needs: [prepare-release, build]
-    if: needs.prepare-release.outputs.draft == 'true'
+    if: needs.prepare-release.outputs.draft == 'true' && inputs.targets == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write

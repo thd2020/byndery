@@ -1,5 +1,7 @@
 # Installers and updates
 
+2026-12-18: macOS builds now use xterm's built-in DOM terminal renderer instead of WebGL2 to avoid blank terminal panes on transparent macOS `WKWebView` windows, and `release.yml` accepts an optional comma-separated `targets` input (`macos-x64,macos-arm64`, etc.) to rebuild and replace only specific platform installers on an existing release.
+
 2026-12-13: `v0.2.0` adds 30+ built-in code/config formats with standard linting, 7 optional Language Extensions (declarative niche grammars + LSP integration) in **Settings → Extensions**, 9 built-in in-place preview modes (Images/SVG, Audio, Video, CSV/TSV, SQLite, Archives, Fonts, PDF, Hex/Binary Headers) with zero new external runtime dependencies, an IDE-grade Source Control panel, reorganized Settings (`Application`, `Terminal`, `Workspace`, `Extensions & Integrations`), and refined Glass Presets, Background Gradients, and Image tuning.
 
 2026-12-11: Brand name capitalized to **Byndery** across window titles, macOS `.app` bundle (`Byndery.app`), Linux desktop entry (`Name=Byndery`), Windows installer/Explorer menus (`C:\Program Files\Byndery` on fresh installs, `Open in Byndery`, `Open with Byndery`, Add/Remove Programs `Byndery`), color scheme names, and docs. Binary names (`byndery`, `byndery-cli`), release asset filenames (`byndery-<version>-...`), config folders, and `byndery://` links stay lowercase for backward-compatible upgrades.
@@ -60,7 +62,7 @@ Keep `package.json` `version`, the `CHANGELOG.md` heading and the tag in sync. A
 
 The six builds live in `package.yml`, which runs on native Windows x64 and ARM64, macOS Intel and Apple Silicon, and Linux x64 and ARM64 runners. `ci.yml` runs it on every pull request and keeps the installers as workflow artifacts for a week, so a release is never the first time they build. If a build fails on a pull request, the end of its log is posted to the pull request. In `release.yml` each job uploads its installers and SHA-256 sidecars to a draft GitHub Release and attests them; the release is published only after all six succeed.
 
-To rebuild an existing release from `main` and replace its files, as phevere does, commit a change to `.github/release-request.json` with the tag (`{"tag": "v0.0.1", "reason": "..."}`); `tag-release.yml` starts `release.yml` for it, and a release that is still a draft is published when the builds succeed. Actions → release with the tag under `attach_tag` does the same by hand.
+To rebuild an existing release from `main` and replace its files, as phevere does, commit a change to `.github/release-request.json` with the tag (`{"tag": "v0.0.1", "reason": "..."}`); `tag-release.yml` starts `release.yml` for it, and a release that is still a draft is published when the builds succeed. Actions → release with the tag under `attach_tag` does the same by hand, and accepts an optional comma-separated `targets` list (such as `macos-x64,macos-arm64`) to rebuild and replace only the affected installers.
 
 ## Local build
 
