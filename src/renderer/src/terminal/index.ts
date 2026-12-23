@@ -285,6 +285,16 @@ export class TerminalArea {
     return !!this.activePane()?.elevated
   }
 
+  /** True when a live, shell-integrated active pane is confirmed to be in `dir`. */
+  isActiveIntegratedAt(dir: string): boolean {
+    if (!dir) return false
+    const pane = this.activePane()
+    if (!pane?.info || pane.status === 'exited' || !pane.info.integrated || !pane.cwd) return false
+    const a = normalize(dir)
+    const b = normalize(pane.cwd)
+    return api.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  }
+
   hasElevated(): boolean {
     for (const tab of this.tabs) {
       for (const pane of tab.panes.values()) {
@@ -526,6 +536,7 @@ export class TerminalArea {
         this.syncTaskbarProgress()
         this.syncTabBarVisibility()
         this.syncEmptyState()
+        this.onCwd.emit('')
         this.emitProfileIfChanged()
         this.onActivity.emit()
       }
@@ -661,8 +672,13 @@ export class TerminalArea {
   }
 
   async cd(dir: string): Promise<void> {
+    const target = normalize(dir)
+    if (!target) return
     const pane = this.activePane()
-    if (!pane?.info || pane.status === 'exited') return
+    if (!pane?.info || pane.status === 'exited') {
+      await this.open(target)
+      return
+    }
     if (pane.isInAltScreen || pane.status === 'busy' || pane.status === 'attention') {
       showToast('Terminal is running a command', 'info', {
         detail: 'Wait until the shell prompt is idle before switching folders.',
@@ -670,12 +686,14 @@ export class TerminalArea {
       })
       return
     }
-    const target = normalize(dir)
     const same =
       api.platform === 'win32'
         ? target.toLowerCase() === normalize(pane.cwd).toLowerCase()
         : target === normalize(pane.cwd)
-    if (same) return
+    if (same && pane.info.integrated) {
+      pane.focus()
+      return
+    }
 
     const dialected = toDialect(target, pane.dialect)
     if (pane.supportsSilentCd) {

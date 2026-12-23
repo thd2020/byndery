@@ -19,6 +19,7 @@ export interface FileTreeOptions {
   getDetectedIdes?: () => Promise<DetectedIde[]>
   onGitMutated?: () => void
   onOpenGitDiff?: (path: string) => void
+  isTerminalAt?: (dir: string) => boolean
 }
 
 const OVERSCAN = 8
@@ -473,7 +474,9 @@ export class FileTree {
     const ek = pathKey(entry.path)
     const isOpen = entry.dir && this.expanded.has(ek)
     const isSelected = !!this.selected && samePath(entry.path, this.selected)
-    const isCwd = !!this.cwd && samePath(entry.path, this.cwd)
+    const isCwd = this.opts.isTerminalAt
+      ? entry.dir && this.opts.isTerminalAt(entry.path)
+      : !!this.cwd && samePath(entry.path, this.cwd)
     const isRenaming = !!this.renaming && samePath(entry.path, this.renaming)
 
     el.id = `tree-row-${i}`
@@ -884,9 +887,12 @@ export class FileTree {
       ...(!entry && !samePath(dirname(this.root), this.root)
         ? [{ id: 'up', label: 'Go to Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
-      ...(!this.cwd || !samePath(dir, this.cwd)
-        ? [{ id: 'cd-here', label: 'Go to Folder in Terminal', icon: 'terminal' }]
-        : []),
+      {
+        id: 'cd-here',
+        label: 'Go to Folder in Terminal',
+        icon: 'terminal',
+        enabled: !(this.opts.isTerminalAt ? this.opts.isTerminalAt(dir) : !!this.cwd && samePath(dir, this.cwd))
+      },
       { id: 'terminal', label: 'Open New Terminal Here', icon: 'terminal' },
       { id: 'agent:claude', label: 'Run Claude Code Here', icon: 'sparkle' },
       { id: 'agent:codex', label: 'Run Codex Here', icon: 'sparkle' },

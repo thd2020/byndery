@@ -239,6 +239,7 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'tree.follow', label: 'Follow Terminal Folder in File Tree', category: 'Sidebar', keys: [], scope: 'window' },
   { id: 'tree.collapse', label: 'Collapse All Folders', category: 'Sidebar', keys: [], scope: 'window' },
   { id: 'tree.up', label: 'Go to Parent Folder', category: 'Sidebar', keys: ['Alt+Up'], scope: 'tree' },
+  { id: 'tree.cdRoot', label: 'Go to Displayed Folder in Terminal', category: 'Sidebar', keys: ['Alt+Shift+G'], scope: 'window' },
   { id: 'tree.back', label: 'Go Back', category: 'Sidebar', keys: ['Alt+Left'], scope: 'tree' },
   { id: 'tree.forward', label: 'Go Forward', category: 'Sidebar', keys: ['Alt+Right'], scope: 'tree' },
   { id: 'tree.editPath', label: 'Edit Folder Path', category: 'Sidebar', keys: ['Mod+Shift+L'], scope: 'tree' },
@@ -531,7 +532,8 @@ function bootWorkspaceWindow(): void {
       return detectedIdes
     },
     onGitMutated: () => void refreshGit(),
-    onOpenFile: (p, pin) => void openFileInApp(p, { pin })
+    onOpenFile: (p, pin) => void openFileInApp(p, { pin }),
+    isTerminalAt: (dir) => terms.isActiveIntegratedAt(dir)
   })
   const tree = sidebar.tree
   const pathBar = sidebar.pathBar
@@ -728,6 +730,7 @@ function bootWorkspaceWindow(): void {
   $('#pin-button').append(svgIcon('pin', 'ic'))
   $('#sidebar-toggle').append(svgIcon('sidebar', 'ic'))
   $('#settings-button').append(svgIcon('settings', 'ic'))
+  $('#tree-cd').append(svgIcon('terminal', 'ic'))
 
   if (!isMac) {
     $('#caption').hidden = false
@@ -959,6 +962,27 @@ function bootWorkspaceWindow(): void {
 
     const upKey = keymap.keysOf('tree.up')[0]
     $('#tree-up').title = upKey ? `Parent folder (${formatKey(upKey)})` : 'Parent folder'
+    syncTreeCdButton()
+  }
+
+  function syncTreeCdButton(): void {
+    const cdBtn = $<HTMLButtonElement>('#tree-cd')
+    const atRoot = !!root && terms.isActiveIntegratedAt(root)
+    cdBtn.disabled = !root || atRoot
+    if (!root) {
+      cdBtn.title = 'Go to folder in terminal'
+    } else if (atRoot) {
+      cdBtn.title = 'Terminal is already in this folder'
+    } else {
+      const cdKey = keymap.keysOf('tree.cdRoot')[0]
+      cdBtn.title = cdKey ? `Go to folder in terminal (${formatKey(cdKey)})` : 'Go to folder in terminal'
+    }
+  }
+
+  function cdToDisplayedFolder(): void {
+    if (!root) return
+    ensureTerminalVisible()
+    void terms.cd(root)
   }
 
   // ---- 3-Mode Layout Engine (Workspace / Terminal / Reader) ----
@@ -1151,6 +1175,7 @@ function bootWorkspaceWindow(): void {
     syncWindowTitle()
     syncShortcutLabels()
     syncUpButton()
+    syncTreeCdButton()
     statusBar.setGit(null, 0)
     await sidebar.setRoot(root)
     if (!/^([A-Z]:)?\/$/.test(root)) void api.fs.watch(root)
@@ -1384,7 +1409,11 @@ function bootWorkspaceWindow(): void {
   terms.onCwd.on((cwd) => {
     syncAdminStatus()
     syncWindowTitle()
-    if (!cwd) return
+    syncTreeCdButton()
+    if (!cwd) {
+      void tree.setCwd(null, false)
+      return
+    }
     if (follow && relative(root, cwd) == null) {
       void navigate(cwd, { fromTerminal: true })
       return
@@ -1395,6 +1424,7 @@ function bootWorkspaceWindow(): void {
   terms.onActivity.on(() => {
     syncAdminStatus()
     syncWindowTitle()
+    syncTreeCdButton()
     if (terms.count > 0) hadTerminal = true
     else if (hadTerminal && api.sys.handoff) {
       api.win.close()
@@ -1479,7 +1509,15 @@ function bootWorkspaceWindow(): void {
     void openFileInApp(path, { pin: true })
   })
   tree.openInIde.on(({ path, ideId }) => void openPathInIde(ideId, path))
+  pathBar.setTerminalAtChecker((dir) => terms.isActiveIntegratedAt(dir))
   pathBar.navigate.on((dir) => void navigate(dir))
+  pathBar.cdToFolder.on((dir) => {
+    ensureTerminalVisible()
+    void terms.cd(dir)
+  })
+  pathBar.terminalHere.on((dir) => {
+    void openTerminalTab(dir)
+  })
 
   editor.onVisibility.on(() => {
     syncEditorStatusVisibility()
@@ -1978,6 +2016,7 @@ function bootWorkspaceWindow(): void {
     'tree.follow': toggleFollow,
     'tree.collapse': () => tree.collapseAll(),
     'tree.up': () => void goUp(),
+    'tree.cdRoot': cdToDisplayedFolder,
     'tree.back': goBack,
     'tree.forward': goForward,
     'tree.editPath': () => pathBar.edit(),
@@ -2259,6 +2298,7 @@ function bootWorkspaceWindow(): void {
   $('#sidebar-toggle').addEventListener('click', () => toggleSidebar())
   $('#settings-button').addEventListener('click', () => void toggleSettings())
   $('#follow-button').addEventListener('click', toggleFollow)
+  $('#tree-cd').addEventListener('click', cdToDisplayedFolder)
   $('#tree-up').addEventListener('click', () => void goUp())
   $('#sidebar').addEventListener('mouseup', (e) => {
     if (e.button === 3) goBack()

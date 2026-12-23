@@ -28,12 +28,15 @@ function samePath(a: string, b: string): boolean {
  */
 export class PathBar {
   readonly navigate = new Emitter<string>()
+  readonly cdToFolder = new Emitter<string>()
+  readonly terminalHere = new Emitter<string>()
 
   private path = ''
   private editing = false
   private editSeq = 0
   private clickTimer = 0
   private resizeObserver: ResizeObserver
+  private isTerminalAt: ((dir: string) => boolean) | null = null
 
   constructor(private el: HTMLElement) {
     el.addEventListener('click', (e) => {
@@ -65,6 +68,10 @@ export class PathBar {
     if (!this.editing) this.render()
   }
 
+  setTerminalAtChecker(fn: ((dir: string) => boolean) | null): void {
+    this.isTerminalAt = fn
+  }
+
   private clearClickTimer(): void {
     if (this.clickTimer) {
       window.clearTimeout(this.clickTimer)
@@ -82,7 +89,19 @@ export class PathBar {
 
   private async showMenu(targetPath: string): Promise<void> {
     if (!targetPath) return
+    const normTarget = normalize(targetPath)
+    const isAncestor = !samePath(normTarget, this.path)
+    const alreadyInTerm = this.isTerminalAt?.(normTarget) ?? false
     const items: RichMenuItem[] = [
+      ...(isAncestor ? [{ id: 'enter', label: 'Go Into Folder', icon: 'folderOpen' } satisfies RichMenuItem] : []),
+      {
+        id: 'cd-here',
+        label: 'Go to Folder in Terminal',
+        icon: 'terminal',
+        enabled: !alreadyInTerm
+      },
+      { id: 'terminal', label: 'Open New Terminal Here', icon: 'terminal' },
+      { separator: true },
       { id: 'copy', label: 'Copy Path', icon: 'copy', accel: 'Mod+Shift+C' },
       { id: 'edit', label: 'Edit Path', icon: 'edit', accel: 'Mod+Shift+L' },
       { separator: true },
@@ -91,8 +110,17 @@ export class PathBar {
     const id = await popupMenu(items)
     if (!id) return
     switch (id) {
+      case 'enter':
+        this.navigate.emit(normTarget)
+        break
+      case 'cd-here':
+        this.cdToFolder.emit(normTarget)
+        break
+      case 'terminal':
+        this.terminalHere.emit(normTarget)
+        break
       case 'copy': {
-        const osPath = toOsPath(targetPath)
+        const osPath = toOsPath(normTarget)
         api.clipboard.write(osPath)
         showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
         break
@@ -101,7 +129,7 @@ export class PathBar {
         this.edit()
         break
       case 'reveal':
-        api.fs.reveal(targetPath)
+        api.fs.reveal(normTarget)
         break
     }
   }
