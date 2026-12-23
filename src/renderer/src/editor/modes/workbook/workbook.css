@@ -1,0 +1,1522 @@
+/* Modern, Humanized Workbook & Delimited Data Editor Mode for byndery.
+   Inherits warm neutral & mint design tokens from styles.css / editor.css,
+   supporting Adaptive Dark/Light & Paper White grid themes, 4-quadrant frozen panes,
+   28px collapsible formula & quick-format bar, color-coded formula reference borders,
+   filter & color popovers, right rail column inspector, and quick SVG chart drawer. */
+
+/* ── Root Container & Grid Theme Tokens ─────────────────────────────────── */
+
+.wb-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-pane);
+  color: var(--text);
+  font-family: var(--font-ui);
+
+  --wb-grid-bg: var(--bg-raised);
+  --wb-grid-header-bg: var(--bg-chrome);
+  --wb-grid-header-hover: var(--bg-subtle);
+  --wb-grid-header-active: color-mix(in srgb, var(--accent) 16%, var(--bg-chrome));
+  --wb-grid-line: var(--line);
+  --wb-grid-line-strong: var(--line-strong);
+  --wb-grid-text: var(--text);
+  --wb-grid-text-muted: var(--text-3);
+  --wb-freeze-line: color-mix(in srgb, var(--accent) 52%, var(--line-strong));
+  --wb-split-left: 50%;
+}
+
+/* Paper White override (crisp white sheet even while app chrome is dark) */
+.wb-root[data-grid-theme='paper'] {
+  --wb-grid-bg: #ffffff;
+  --wb-grid-header-bg: #f4f2ee;
+  --wb-grid-header-hover: #eae6df;
+  --wb-grid-header-active: #dff2ec;
+  --wb-grid-line: #e3dfd7;
+  --wb-grid-line-strong: #cbc4b8;
+  --wb-grid-text: #1c1b19;
+  --wb-grid-text-muted: #65615a;
+  --wb-freeze-line: #76b8a2;
+}
+
+.wb-root[data-gridlines='0'] {
+  --wb-grid-line: transparent;
+}
+
+/* ── Top Tab-Bar Chrome Controls (`slots.toolbar`) ──────────────────────── */
+
+.wb-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wb-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  border: 1px solid var(--line);
+  gap: 1px;
+}
+
+.wb-seg-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.wb-seg-btn:hover {
+  color: var(--text);
+}
+
+.wb-seg-btn.is-active {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wb-aa-btn {
+  font-family: 'Source Serif 4 Variable', Georgia, serif;
+  font-weight: 650;
+  font-size: 12.5px !important;
+  letter-spacing: -0.02em;
+}
+
+/* ── Legacy .xls / .xlsb Non-Intrusive Top Banner ───────────────────────── */
+
+.wb-legacy-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--warn) 9%, var(--bg-chrome));
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.wb-legacy-banner .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+  flex: 0 0 auto;
+}
+
+.wb-legacy-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-legacy-save-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.wb-legacy-save-btn:hover {
+  filter: brightness(1.07);
+}
+
+/* ── 28px Formula & Quick-Format Bar ────────────────────────────────────── */
+
+.wb-formula-strip {
+  flex: 0 0 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--line);
+  position: relative;
+  z-index: 8;
+}
+
+.wb-name-box {
+  width: 72px;
+  height: 21px;
+  flex: 0 0 72px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: 600 11.5px var(--font-mono);
+  text-align: center;
+  outline: none;
+}
+
+.wb-name-box:focus {
+  border-color: var(--accent);
+  text-align: left;
+}
+
+.wb-fx-badge {
+  width: 22px;
+  height: 21px;
+  flex: 0 0 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.wb-fx-badge .ic {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.wb-fx-badge:hover,
+.wb-fx-badge.is-active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.wb-formula-input-wrap {
+  flex: 1 1 160px;
+  min-width: 110px;
+  height: 21px;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.wb-formula-input {
+  width: 100%;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: 12px var(--font-mono);
+  outline: none;
+}
+
+.wb-formula-input:focus {
+  border-color: var(--accent);
+}
+
+.wb-strip-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+  flex: 0 0 1px;
+}
+
+.wb-quick-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-quick-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-fmt-btn {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+  position: relative;
+  transition: background var(--quick, 110ms) var(--ease, ease), color var(--quick, 110ms) var(--ease, ease);
+}
+
+.wb-fmt-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-fmt-btn.is-active,
+.wb-fmt-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.wb-fmt-btn .ic {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.wb-fmt-num-btn {
+  padding: 0 6px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  max-width: 92px;
+}
+
+.wb-fmt-num-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-color-bar {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 2px;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+.wb-fmt-text-glyph {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+
+/* ── Formula Function Autocomplete Dropdown ─────────────────────────────── */
+
+.wb-fn-suggest {
+  position: fixed;
+  z-index: 980;
+  width: 340px;
+  max-height: 236px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wb-fn-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-fn-item:hover,
+.wb-fn-item.is-active {
+  background: var(--accent-soft);
+}
+
+.wb-fn-sig {
+  font: 600 11.5px var(--font-mono);
+  color: var(--accent-text);
+}
+
+.wb-fn-desc {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* ── Main Split / Grid / Source Workspace Body ──────────────────────────── */
+
+.wb-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+  overflow: hidden;
+}
+
+.wb-source-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wb-root[data-view='split'] .wb-source-pane {
+  flex: 0 0 var(--wb-split-left);
+}
+
+.wb-source-pane > .cm-editor {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.wb-split-sash {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--line);
+  z-index: 5;
+  transition: background var(--quick, 110ms) var(--ease, ease);
+}
+
+.wb-split-sash:hover,
+.wb-split-sash.is-dragging {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.wb-grid-column {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+/* ── Virtualized 60fps 4-Quadrant Spreadsheet Grid ──────────────────────── */
+
+.wb-grid-host {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--wb-grid-bg);
+  color: var(--wb-grid-text);
+  outline: none;
+}
+
+.wb-scroller {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.wb-sticky-viewport {
+  position: sticky;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  z-index: 2;
+  user-select: none;
+}
+
+.wb-scroll-sizer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Corner Select-All Button */
+.wb-corner-all {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--wb-grid-header-bg);
+  border-right: 1px solid var(--wb-grid-line-strong);
+  border-bottom: 1px solid var(--wb-grid-line-strong);
+  z-index: 12;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 3px;
+}
+
+.wb-corner-all::after {
+  content: '';
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 0 8px 8px;
+  border-color: transparent transparent var(--wb-grid-text-muted) transparent;
+  opacity: 0.65;
+}
+
+.wb-corner-all:hover {
+  background: var(--wb-grid-header-hover);
+}
+
+.wb-corner-all.is-active::after {
+  border-color: transparent transparent var(--accent) transparent;
+  opacity: 1;
+}
+
+/* Header Strips */
+.wb-col-hdr-pane,
+.wb-row-hdr-pane,
+.wb-quad {
+  position: absolute;
+  overflow: hidden;
+}
+
+.wb-col-hdr-pane {
+  top: 0;
+  background: var(--wb-grid-header-bg);
+  border-bottom: 1px solid var(--wb-grid-line-strong);
+  z-index: 9;
+}
+
+.wb-row-hdr-pane {
+  left: 0;
+  background: var(--wb-grid-header-bg);
+  border-right: 1px solid var(--wb-grid-line-strong);
+  z-index: 9;
+}
+
+.wb-col-hdr {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--wb-grid-line);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--wb-grid-text-muted);
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.wb-col-hdr:hover {
+  background: var(--wb-grid-header-hover);
+  color: var(--wb-grid-text);
+}
+
+.wb-col-hdr.is-selected {
+  background: var(--wb-grid-header-active);
+  color: var(--accent-text);
+  font-weight: 650;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.wb-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  bottom: 0;
+  cursor: col-resize;
+  z-index: 3;
+}
+
+.wb-col-resizer:hover::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--accent);
+}
+
+.wb-filter-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  color: var(--wb-grid-text-muted);
+  background: color-mix(in srgb, var(--wb-grid-bg) 75%, transparent);
+  border: 1px solid var(--wb-grid-line);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.wb-filter-btn .ic {
+  width: 10px;
+  height: 10px;
+}
+
+.wb-filter-btn:hover {
+  color: var(--wb-grid-text);
+  border-color: var(--wb-grid-line-strong);
+}
+
+.wb-filter-btn.is-filtered {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.wb-row-hdr {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--wb-grid-line);
+  font: 500 11px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-grid-text-muted);
+  cursor: pointer;
+}
+
+.wb-row-hdr:hover {
+  background: var(--wb-grid-header-hover);
+  color: var(--wb-grid-text);
+}
+
+.wb-row-hdr.is-selected {
+  background: var(--wb-grid-header-active);
+  color: var(--accent-text);
+  font-weight: 650;
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+
+.wb-row-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -3px;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 3;
+}
+
+.wb-row-resizer:hover::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  right: 2px;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* Freeze Divider Lines */
+.wb-freeze-line-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--wb-freeze-line);
+  pointer-events: none;
+  z-index: 11;
+}
+
+.wb-freeze-line-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--wb-freeze-line);
+  pointer-events: none;
+  z-index: 11;
+}
+
+/* Cells inside Quadrants */
+.wb-cell {
+  position: absolute;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--wb-grid-line);
+  border-bottom: 1px solid var(--wb-grid-line);
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--wb-grid-text);
+  background: var(--wb-grid-bg);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  cursor: cell;
+}
+
+.wb-cell.is-merged {
+  z-index: 2;
+}
+
+.wb-cell.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.wb-cell.is-error {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.wb-cell.is-formula-mode {
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.wb-cell.is-search-match {
+  box-shadow: inset 0 0 0 1.5px rgba(230, 162, 36, 0.85);
+  background: color-mix(in srgb, #e6a224 18%, var(--wb-grid-bg));
+}
+
+.wb-cell.is-search-current {
+  box-shadow: inset 0 0 0 2px #d9820b;
+  background: color-mix(in srgb, #e6a224 32%, var(--wb-grid-bg));
+}
+
+/* Cell Note Corner Triangle */
+.wb-cell-note-flag {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 7px 7px 0;
+  border-color: transparent #e69f24 transparent transparent;
+  pointer-events: none;
+}
+
+/* Selection, Active Cell, Drag-Fill Handle & Formula Ref Highlights */
+.wb-sel-rect {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border: 1.5px solid var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.wb-active-rect {
+  position: absolute;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--wb-grid-bg) 80%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.wb-fill-preview-rect {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.wb-fill-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  background: var(--accent);
+  border: 1.5px solid var(--wb-grid-bg);
+  border-radius: 1.5px;
+  cursor: crosshair;
+  z-index: 8;
+}
+
+.wb-fill-handle:hover {
+  transform: scale(1.25);
+}
+
+.wb-formula-ref-rect {
+  position: absolute;
+  border: 1.75px dashed var(--ref-color, #3b82f6);
+  background: color-mix(in srgb, var(--ref-color, #3b82f6) 11%, transparent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* In-Cell Floating Editor */
+.wb-cell-editor {
+  position: absolute;
+  z-index: 15;
+  padding: 2px 6px;
+  border: 2px solid var(--accent);
+  border-radius: 2px;
+  background: var(--wb-grid-bg);
+  color: var(--wb-grid-text);
+  font: 12.5px / 1.38 var(--font-ui);
+  box-shadow: var(--shadow-sm);
+  resize: none;
+  outline: none;
+  overflow: hidden;
+}
+
+.wb-cell-editor.is-formula {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/*Resize Guide Line*/
+.wb-resize-guide {
+  position: absolute;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 18;
+}
+
+/* ── Floating Top-Right Find & Replace Bar (`Mod+F`) ────────────────────── */
+
+.wb-find-bar {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 25;
+  width: 348px;
+  max-width: calc(100% - 24px);
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-find-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wb-find-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg-pane);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.wb-find-input:focus {
+  border-color: var(--accent);
+}
+
+.wb-find-count {
+  font: 500 11px var(--font-mono);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 3px;
+}
+
+.wb-icon-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.wb-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-icon-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.wb-mini-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-chrome);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-mini-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+/* ── Bottom Multi-Sheet Tab Strip ───────────────────────────────────────── */
+
+.wb-sheet-bar {
+  flex: 0 0 27px;
+  height: 27px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+  z-index: 7;
+}
+
+.wb-sheet-add-btn {
+  width: 21px;
+  height: 21px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  cursor: pointer;
+  flex: 0 0 21px;
+}
+
+.wb-sheet-add-btn .ic {
+  width: 13px;
+  height: 13px;
+}
+
+.wb-sheet-add-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-sheet-tabs {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-sheet-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-sheet-tab {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.wb-sheet-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-sheet-tab.is-active {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.wb-sheet-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+}
+
+.wb-sheet-rename-input {
+  width: 96px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: var(--bg-pane);
+  color: var(--text);
+  font: 600 11.5px var(--font-ui);
+  outline: none;
+}
+
+/* ── Quick Chart Preview Drawer ─────────────────────────────────────────── */
+
+.wb-chart-drawer {
+  flex: 0 0 268px;
+  height: 268px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--line-strong);
+  z-index: 10;
+}
+
+.wb-chart-head {
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wb-chart-title-wrap,
+.wb-chart-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-chart-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.wb-chart-range-pill {
+  font: 500 11px var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+}
+
+.wb-chart-body {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-chart-body > svg {
+  fill: currentColor;
+  stroke: none;
+  stroke-width: 0;
+}
+
+/* ── Right Rail: Sheets & Active Column Inspector (`slots.rail`) ────────── */
+
+.wb-rail {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+  font-family: var(--font-ui);
+  overflow-y: auto;
+}
+
+.wb-rail-sec {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wb-rail-title {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.wb-rail-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-rail-sheet-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-rail-sheet-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-rail-sheet-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.wb-rail-sheet-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-rail-sheet-dim {
+  font: 500 10.5px var(--font-mono);
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.wb-col-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-col-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: 650 11px var(--font-mono);
+}
+
+.wb-col-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-type-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+}
+
+.wb-type-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.wb-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.wb-stat-card {
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--bg-pane);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wb-stat-lbl {
+  font-size: 10px;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.wb-stat-val {
+  font: 600 12px var(--font-mono);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-top-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-top-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  overflow: hidden;
+  background: var(--bg-pane);
+}
+
+.wb-top-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.wb-top-val {
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.wb-top-cnt {
+  position: relative;
+  font: 500 10.5px var(--font-mono);
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+/* ── Popovers: `Aa` View/Export, Color Swatches, Filter Dropdown, Notes ─── */
+
+.wb-popover {
+  position: fixed;
+  z-index: 975;
+  padding: 11px;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-family: var(--font-ui);
+}
+
+.wb-aa-popover {
+  width: 268px;
+}
+
+.wb-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wb-pop-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wb-pop-seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+
+.wb-pop-seg-btn {
+  height: 23px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.wb-pop-seg-btn.is-active {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wb-pop-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.wb-pop-switch {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.wb-pop-sep {
+  height: 1px;
+  background: var(--line);
+}
+
+.wb-pop-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-pop-act-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-pop-act-btn:hover {
+  background: var(--bg-hover);
+}
+
+/* Color Swatch Picker Popover */
+.wb-color-popover {
+  width: 196px;
+}
+
+.wb-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+}
+
+.wb-swatch-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+
+.wb-swatch-btn:hover {
+  transform: scale(1.12);
+  border-color: var(--text);
+}
+
+/* Auto-Filter Dropdown Popover */
+.wb-filter-popover {
+  width: 238px;
+  max-height: 340px;
+}
+
+.wb-filter-list {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.wb-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.wb-filter-row:hover {
+  background: var(--bg-hover);
+}
+
+.wb-filter-val {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-filter-cnt {
+  font: 500 10.5px var(--font-mono);
+  color: var(--text-3);
+}
+
+/* Cell Note Tooltip & Inline Note Editor */
+.wb-note-tooltip {
+  position: fixed;
+  z-index: 985;
+  max-width: 260px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-raised);
+  border: 1px solid #e69f24;
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  pointer-events: none;
+}
+
+.wb-note-popover {
+  width: 250px;
+}
+
+.wb-note-textarea {
+  width: 100%;
+  min-height: 74px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-pane);
+  color: var(--text);
+  font: 12px / 1.4 var(--font-ui);
+  resize: vertical;
+  outline: none;
+}
+
+.wb-note-textarea:focus {
+  border-color: var(--accent);
+}
+
+/* ── Bottom Status Bar (`slots.status`) ─────────────────────────────────── */
+
+.wb-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-status-left,
+.wb-status-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-status-agg {
+  padding: 1px 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wb-status-agg:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.wb-status-cell {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wb-status-badge {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* ── Print PDF Surface ──────────────────────────────────────────────────── */
+
+#wb-print-surface {
+  display: none;
+}
+
+@media print {
+  body.wb-printing > *:not(#wb-print-surface) {
+    display: none !important;
+  }
+
+  body.wb-printing > #wb-print-surface {
+    display: block !important;
+    padding: 10mm !important;
+    background: #fff !important;
+    color: #111 !important;
+  }
+}

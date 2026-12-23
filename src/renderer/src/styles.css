@@ -423,6 +423,12 @@ svg {
   stroke-linejoin: round;
 }
 
+svg text,
+svg tspan {
+  stroke: none;
+  stroke-width: 0;
+}
+
 .ic {
   width: 16px;
   height: 16px;
@@ -1311,6 +1317,22 @@ body[data-layout='reader'] #editor {
 
 .ic-fileImage {
   color: var(--logo-stem);
+}
+
+.ic-fileSheet {
+  color: var(--ok);
+}
+
+.ic-fileDoc {
+  color: var(--info);
+}
+
+.ic-fileSlide {
+  color: var(--warn);
+}
+
+.ic-filePdf {
+  color: var(--danger);
 }
 
 .row .name {

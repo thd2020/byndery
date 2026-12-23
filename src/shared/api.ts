@@ -327,6 +327,70 @@ export interface LspServerStatus {
   error?: string | null
 }
 
+export interface BinaryFileMeta {
+  exists: boolean
+  dir: boolean
+  size: number
+  mtime: number
+  readonly: boolean
+  writeLocked: boolean
+  lockedBy?: string
+  reason?: 'too-large' | 'missing' | 'permission' | 'directory' | 'error'
+}
+
+export interface ParsedCell {
+  r: number
+  c: number
+  value: string
+  kind: 'string' | 'number' | 'boolean' | 'datetime' | 'error' | 'formula'
+  num?: number
+  formula?: string
+}
+
+export interface ParsedMerge {
+  startRow: number
+  startCol: number
+  endRow: number
+  endCol: number
+}
+
+export interface ParsedSheet {
+  name: string
+  rows: number
+  cols: number
+  cells: ParsedCell[]
+  merges: ParsedMerge[]
+}
+
+export interface ParsedWorkbook {
+  sheets: ParsedSheet[]
+}
+
+export type LegacyDocBlock =
+  | { type: 'paragraph'; text: string; heading?: number }
+  | { type: 'table'; rows: string[][] }
+  | { type: 'image'; dataUrl: string }
+  | { type: 'pageBreak' }
+
+export interface LegacyDocPayload {
+  blocks: LegacyDocBlock[]
+  warnings: string[]
+}
+
+export interface LegacyPptSlide {
+  title: string
+  bullets: string[]
+  notes: string
+  imageDataUrl?: string
+}
+
+export interface LegacyPptPayload {
+  widthPt: number
+  heightPt: number
+  slides: LegacyPptSlide[]
+  warnings: string[]
+}
+
 export interface SystemFont {
   family: string
   monospaced: boolean
@@ -510,7 +574,7 @@ export interface Bridge {
     initial(): Promise<string>
     pick(): Promise<string | null>
     pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>
-    saveAs(defaultPath: string): Promise<string | null>
+    saveAs(defaultPath: string, filters?: { name: string; extensions: string[] }[]): Promise<string | null>
   }
   term: {
     /** Starts a terminal using the requested profile (or active window/default profile). */
@@ -543,6 +607,14 @@ export interface Bridge {
     querySqlite(path: string, sql: string, limit?: number, offset?: number): Promise<SqliteQueryResult>
     inspectFont(path: string): Promise<FontOverview>
     write(path: string, text: string, opts?: { bom?: boolean; eol?: '\n' | '\r\n' | '\r' }): Promise<number>
+    inspectBinary(path: string): Promise<BinaryFileMeta>
+    readBytes(path: string): Promise<Uint8Array>
+    writeBytes(path: string, bytes: Uint8Array, opts?: { createParents?: boolean }): Promise<number>
+    exportBytes(
+      defaultPath: string,
+      bytes: Uint8Array,
+      filters?: { name: string; extensions: string[] }[]
+    ): Promise<string | null>
     saveAsset(docPath: string, bytes: Uint8Array, suggestedName: string, assetDirPattern: string): Promise<string>
     exportFile(defaultPath: string, content: string): Promise<string | null>
     stat(path: string): Promise<{ dir: boolean; size: number; mtime: number } | null>
@@ -563,6 +635,11 @@ export interface Bridge {
     getBaseline(path: string): Promise<string | null>
     listSessionChanges(root: string): Promise<SessionChange[]>
     resetBaselines(root: string): Promise<void>
+  }
+  office: {
+    parseSpreadsheet(path: string): Promise<ParsedWorkbook>
+    parseLegacyDoc(path: string): Promise<LegacyDocPayload>
+    parseLegacyPpt(path: string): Promise<LegacyPptPayload>
   }
   git: {
     status(root: string): Promise<GitState>

@@ -21,10 +21,13 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const SUPPORTED_FILE_TYPES: &[&str] = &[
     ".md", ".markdown", ".mdx", ".txt", ".log", ".json", ".jsonc", ".yaml", ".yml", ".toml",
-    ".ini", ".cfg", ".conf", ".env", ".xml", ".csv", ".tsv", ".ts", ".tsx", ".js", ".jsx",
-    ".mjs", ".cjs", ".rs", ".py", ".go", ".java", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs",
-    ".rb", ".php", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".lua", ".sql",
-    ".html", ".htm", ".css", ".scss", ".less", ".vue", ".svelte", ".gitignore", ".editorconfig",
+    ".ini", ".cfg", ".conf", ".env", ".xml", ".csv", ".tsv", ".psv", ".tab", ".xlsx", ".xlsm",
+    ".xlsb", ".xls", ".ods", ".docx", ".docm", ".dotx", ".dotm", ".doc", ".odt", ".rtf", ".pptx",
+    ".pptm", ".ppsx", ".potx", ".ppt", ".odp", ".pdf", ".ts", ".tsx", ".js", ".jsx", ".mjs",
+    ".cjs", ".rs", ".py", ".go", ".java", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb",
+    ".php", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".lua", ".sql", ".html",
+    ".htm", ".css", ".scss", ".less", ".vue", ".svelte", ".diff", ".patch", ".dockerfile",
+    ".gitignore", ".editorconfig",
 ];
 
 /// Builds the ordered Windows candidate list for locating `bash.exe`:

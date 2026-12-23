@@ -15,6 +15,7 @@ mod inspect;
 mod integrate;
 mod lsp;
 mod mcp_server;
+mod office;
 mod packs;
 mod paths;
 mod pty;
@@ -2156,6 +2157,75 @@ async fn fs_save_asset(
 #[tauri::command]
 async fn fs_export_file(path: String, content: String) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || files::export_file(&path, &content))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_inspect_binary(path: String) -> R<office::BinaryFileMeta> {
+    tauri::async_runtime::spawn_blocking(move || office::inspect_binary(&path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fs_read_bytes(path: String) -> R<Response> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || office::read_bytes(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+async fn fs_write_bytes(request: tauri::ipc::Request<'_>) -> R<f64> {
+    let raw_path = request
+        .headers()
+        .get("x-byndery-path")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "Missing x-byndery-path header".to_string())?;
+    let create_parents = request
+        .headers()
+        .get("x-create-parents")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    let payload: Vec<u8> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        tauri::ipc::InvokeBody::Json(val) => {
+            if let Some(arr) = val.get("bytes").and_then(|b| b.as_array()) {
+                arr.iter()
+                    .map(|n| n.as_u64().unwrap_or(0) as u8)
+                    .collect()
+            } else {
+                return Err("Expected raw binary payload for fs_write_bytes".into());
+            }
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || office::write_bytes(&raw_path, &payload, create_parents))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_parse_spreadsheet(path: String) -> R<office::ParsedWorkbook> {
+    tauri::async_runtime::spawn_blocking(move || office::parse_spreadsheet(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_parse_legacy_doc(path: String) -> R<office::LegacyDocPayload> {
+    tauri::async_runtime::spawn_blocking(move || office::parse_legacy_doc(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_parse_legacy_ppt(path: String) -> R<office::LegacyPptPayload> {
+    tauri::async_runtime::spawn_blocking(move || office::parse_legacy_ppt(&path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -4332,6 +4402,12 @@ pub fn run() {
             fs_write,
             fs_save_asset,
             fs_export_file,
+            fs_inspect_binary,
+            fs_read_bytes,
+            fs_write_bytes,
+            office_parse_spreadsheet,
+            office_parse_legacy_doc,
+            office_parse_legacy_ppt,
             fs_stat,
             fs_watch,
             fs_unwatch,

@@ -172,6 +172,7 @@ export function createBrowserPreviewBridge(): Bridge {
     ['/workspace/data/metrics.csv', SAMPLE_CSV],
     ['/workspace/assets/badge.svg', SAMPLE_SVG]
   ])
+  const binaryFiles = new Map<string, Uint8Array>()
   const baselines = new Map<string, string>([
     [
       '/workspace/src/terminal.ts',
@@ -827,6 +828,20 @@ export function createBrowserPreviewBridge(): Bridge {
         files.set(path, text)
         return Date.now()
       },
+      inspectBinary: async (path) => {
+        const bin = binaryFiles.get(path)
+        if (bin) {
+          return { exists: true, dir: false, size: bin.byteLength, mtime: Date.now(), readonly: false, writeLocked: false }
+        }
+        const txt = files.get(path)
+        if (txt != null) {
+          return { exists: true, dir: false, size: txt.length, mtime: Date.now(), readonly: false, writeLocked: false }
+        }
+        return { exists: false, dir: false, size: 0, mtime: 0, readonly: false, writeLocked: false, reason: 'missing' }
+      },
+      readBytes: async (path) => binaryFiles.get(path) ?? enc.encode(files.get(path) ?? ''),
+      writeBytes: async (path, bytes) => { binaryFiles.set(path, new Uint8Array(bytes)); return Date.now() },
+      exportBytes: async (p, bytes) => { binaryFiles.set(p, new Uint8Array(bytes)); return p },
       saveAsset: async (_docPath, _bytes, name) => `./README.assets/${name}`,
       exportFile: async (p) => p,
       stat: async (path) =>
@@ -866,6 +881,11 @@ export function createBrowserPreviewBridge(): Bridge {
       resetBaselines: async () => {
         baselines.clear()
       }
+    },
+    office: {
+      parseSpreadsheet: async () => ({ sheets: [] }),
+      parseLegacyDoc: async () => ({ blocks: [], warnings: [] }),
+      parseLegacyPpt: async () => ({ widthPt: 960, heightPt: 540, slides: [], warnings: [] })
     },
     git: {
       status: async () => buildGitState(),

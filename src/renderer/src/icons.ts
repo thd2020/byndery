@@ -36,10 +36,16 @@ export const SVG_ICONS = {
     '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>',
   fileBinary:
     '<rect x="4" y="4" width="6" height="7" rx="1"/><rect x="14" y="13" width="6" height="7" rx="1"/><path d="M14 4h4v7M15 11h4M6 13h4v7M5 20h4"/>',
-  filePdf:
-    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 15h8M8 18h5"/>',
   fileTable:
     '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="20"/><line x1="15" y1="9" x2="15" y2="20"/>',
+  fileSheet:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><rect x="8" y="12" width="8" height="6" rx="1"/><line x1="8" y1="15" x2="16" y2="15"/><line x1="12" y1="12" x2="12" y2="18"/>',
+  fileDoc:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><line x1="8" y1="12.5" x2="16" y2="12.5"/><line x1="8" y1="15.5" x2="16" y2="15.5"/><line x1="8" y1="18.5" x2="13" y2="18.5"/>',
+  fileSlide:
+    '<rect x="3" y="4" width="18" height="13" rx="2"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/><path d="M7.5 13V9.5M11.5 13V8M15.5 13v-2.5"/>',
+  filePdf:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 17c1.5-2.5 3-5.5 3-6.5 0-.8-.7-1-.9-.2-.3 1.4 1.2 4.8 4.4 5.9.8.3 1.2-.5.4-.9-1.8-.9-5.8-.3-6.9 1.7Z"/>',
   gitCommit:
     '<circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/>',
   gitPull:
@@ -144,6 +150,36 @@ export const SVG_ICONS = {
   italic: '<line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>',
   strike:
     '<path d="M16 4H9a3 3 0 0 0-2.83 4M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>',
+  underline:
+    '<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" y1="20" x2="20" y2="20"/>',
+  alignLeft:
+    '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="15" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/>',
+  alignCenter:
+    '<line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="5" y1="18" x2="19" y2="18"/>',
+  alignRight:
+    '<line x1="4" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="6" y1="18" x2="20" y2="18"/>',
+  highlighter:
+    '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  pen:
+    '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/>',
+  stamp:
+    '<path d="M5 22h14"/><path d="M19.27 13.73A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.66-.26-1.3-.73-1.77Z"/><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"/>',
+  filter:
+    '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+  freeze:
+    '<line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="3" x2="9" y2="21"/><rect x="3" y="3" width="18" height="18" rx="2"/>',
+  fx:
+    '<path d="M9 4c-2 0-3 1.2-3.4 3.2L4.2 17c-.3 1.8-1 3-2.2 3"/><line x1="3" y1="10" x2="9" y2="10"/><line x1="13" y1="10" x2="20" y2="18"/><line x1="20" y1="10" x2="13" y2="18"/>',
+  comment:
+    '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  pageBreak:
+    '<path d="M6 3v5h12V3M6 21v-5h12v5"/><line x1="3" y1="12" x2="7" y2="12"/><line x1="10" y1="12" x2="14" y2="12"/><line x1="17" y1="12" x2="21" y2="12"/>',
+  chart:
+    '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/>',
+  shapes:
+    '<polygon points="8.5 3 14 12 3 12 8.5 3"/><rect x="13" y="13" width="8" height="8" rx="1.2"/><circle cx="7" cy="17.5" r="3.5"/>',
+  printer:
+    '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
   link:
     '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   table:
@@ -201,6 +237,10 @@ export function fileIconFor(name: string, isDir: boolean, isOpen = false): IconN
   const lower = name.toLowerCase()
   const ext = lower.includes('.') ? lower.split('.').pop() ?? '' : ''
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'fileMd'
+  if (['xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'csv', 'tsv', 'psv', 'tab'].includes(ext)) return 'fileSheet'
+  if (['docx', 'docm', 'dotx', 'dotm', 'doc', 'odt', 'rtf'].includes(ext)) return 'fileDoc'
+  if (['pptx', 'pptm', 'ppsx', 'potx', 'ppt', 'odp'].includes(ext)) return 'fileSlide'
+  if (ext === 'pdf') return 'filePdf'
   if (ext === 'json' || ext === 'jsonc' || ext === 'toml' || ext === 'yaml' || ext === 'yml') return 'fileJson'
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'avif', 'bmp'].includes(ext)) return 'fileImage'
   if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus'].includes(ext)) return 'fileAudio'

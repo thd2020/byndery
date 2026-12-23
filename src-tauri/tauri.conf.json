@@ -13,7 +13,7 @@
     "windows": [],
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: byndery-file: http://byndery-file.localhost; media-src 'self' blob: byndery-file: http://byndery-file.localhost; font-src 'self' data: byndery-file: http://byndery-file.localhost; frame-src 'self' blob: byndery-file: http://byndery-file.localhost; connect-src 'self' blob: byndery-file: http://byndery-file.localhost ipc: http://ipc.localhost ws://localhost:5173"
+      "csp": "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: byndery-file: http://byndery-file.localhost; media-src 'self' blob: byndery-file: http://byndery-file.localhost; font-src 'self' data: byndery-file: http://byndery-file.localhost; frame-src 'self' blob: byndery-file: http://byndery-file.localhost; connect-src 'self' data: blob: byndery-file: http://byndery-file.localhost ipc: http://ipc.localhost ws://localhost:5173"
     }
   },
   "bundle": {

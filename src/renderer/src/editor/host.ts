@@ -14,6 +14,7 @@ import type { Settings } from '../../../shared/settings'
 import { api, Emitter, h } from '../bridge'
 import { anchorFromElement } from '../context-menu'
 import { fileIconFor, svgIcon } from '../icons'
+import { revealInOsLabel } from '../pathbar'
 import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
 import {
@@ -65,6 +66,7 @@ interface EditorTab {
   waitIds: Set<string>
   diffResolved: boolean
   prevDiskText: string | null
+  lastSavedSig?: string
   reloadSeq: number
   deletedOnDisk: boolean
   unreadableOnDisk?: 'binary' | 'too-large' | 'permission' | 'directory' | 'error'
@@ -74,6 +76,95 @@ interface EditorTab {
 }
 
 const EXTERNAL_NOTICE_MS = 6500
+const EDITABLE_BINARY_MODES = new Set(['workbook', 'document', 'presentation', 'pdf'])
+
+function byteSignature(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  const len = bytes.byteLength
+  // Sample every byte up to 2 MB, or strided across huge files so hashing 100 MB takes <0.5 ms.
+  const step = len > 2 * 1024 * 1024 ? Math.max(1, Math.floor(len / (1024 * 1024))) : 1
+  for (let i = 0; i < len; i += step) {
+    const b = bytes[i]
+    h1 ^= b
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= b + (i & 0xff)
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  return `${len}:${h1 >>> 0}:${h2 >>> 0}`
+}
+
+function replaceExtension(filePath: string, newExt: string): string {
+  const cleanExt = newExt.replace(/^\./, '')
+  const slash = filePath.lastIndexOf('/')
+  const dot = filePath.lastIndexOf('.')
+  if (dot > slash + 1) return `${filePath.slice(0, dot)}.${cleanExt}`
+  return `${filePath}.${cleanExt}`
+}
+
+function isLockFileTouchFor(changedPath: string, targetPath: string): boolean {
+  if (dirname(changedPath) !== dirname(targetPath)) return false
+  const changedBase = basename(changedPath)
+  if (!changedBase.startsWith('~$') && !changedBase.startsWith('.~lock.')) return false
+  const targetBase = basename(targetPath).toLowerCase()
+  const lowerChanged = changedBase.toLowerCase()
+  if (lowerChanged === `~$${targetBase}` || lowerChanged === `.~lock.${targetBase}#`) return true
+  const dot = targetBase.lastIndexOf('.')
+  const stem = dot > 0 ? targetBase.slice(0, dot) : targetBase
+  const ext = dot > 0 ? targetBase.slice(dot) : ''
+  if (stem.length >= 8 && lowerChanged === `~$${stem.slice(2)}${ext}`) return true
+  if (stem.length === 7 && lowerChanged === `~$${stem.slice(1)}${ext}`) return true
+  return false
+}
+
+function isDelimitedPath(path: string): boolean {
+  return /^(csv|tsv|psv|tab)$/i.test(extensionOf(path))
+}
+
+function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[] | undefined {
+  switch (ext.toLowerCase()) {
+    case 'xlsx':
+    case 'xlsm':
+      return [
+        { name: 'Excel Workbook', extensions: ['xlsx'] },
+        { name: 'OpenDocument Spreadsheet', extensions: ['ods'] },
+        { name: 'CSV', extensions: ['csv'] }
+      ]
+    case 'ods':
+      return [
+        { name: 'OpenDocument Spreadsheet', extensions: ['ods'] },
+        { name: 'Excel Workbook', extensions: ['xlsx'] }
+      ]
+    case 'docx':
+    case 'dotx':
+      return [
+        { name: 'Word Document', extensions: ['docx'] },
+        { name: 'OpenDocument Text', extensions: ['odt'] },
+        { name: 'Rich Text Format', extensions: ['rtf'] },
+        { name: 'Markdown', extensions: ['md'] }
+      ]
+    case 'odt':
+      return [
+        { name: 'OpenDocument Text', extensions: ['odt'] },
+        { name: 'Word Document', extensions: ['docx'] }
+      ]
+    case 'pptx':
+    case 'ppsx':
+      return [
+        { name: 'PowerPoint Presentation', extensions: ['pptx'] },
+        { name: 'OpenDocument Presentation', extensions: ['odp'] }
+      ]
+    case 'odp':
+      return [
+        { name: 'OpenDocument Presentation', extensions: ['odp'] },
+        { name: 'PowerPoint Presentation', extensions: ['pptx'] }
+      ]
+    case 'pdf':
+      return [{ name: 'PDF Document', extensions: ['pdf'] }]
+    default:
+      return undefined
+  }
+}
 
 function samePath(a: string, b: string): boolean {
   const na = normalize(a)
@@ -88,24 +179,41 @@ function isMarkdownPath(path: string): boolean {
 function normalizeRequestedMode(
   mode?: string,
   filePath = ''
-): { modeId?: string; mdView?: 'visual' | 'split' | 'source'; preferPreview?: boolean } {
+): {
+  modeId?: string
+  mdView?: 'visual' | 'split' | 'source'
+  wbView?: 'grid' | 'split' | 'source'
+  preferPreview?: boolean
+} {
   if (!mode || mode === 'default') return {}
   const lower = mode.toLowerCase()
   if (lower === 'code') return { modeId: 'code' }
   if (lower === 'source') {
-    return isMarkdownPath(filePath) ? { modeId: 'markdown', mdView: 'source' } : { modeId: 'code' }
+    if (isMarkdownPath(filePath)) return { modeId: 'markdown', mdView: 'source' }
+    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'source' }
+    return { modeId: 'code' }
   }
-  if (lower === 'visual') return { modeId: 'markdown', mdView: 'visual' }
+  if (lower === 'visual' || lower === 'grid') {
+    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'grid' }
+    return { modeId: 'markdown', mdView: 'visual' }
+  }
   if (lower === 'markdown') return { modeId: 'markdown' }
-  if (lower === 'split') return { modeId: 'markdown', mdView: 'split' }
+  if (lower === 'split') {
+    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'split' }
+    return { modeId: 'markdown', mdView: 'split' }
+  }
   if (lower === 'hex' || lower === 'hex-preview' || lower === 'binary') return { modeId: 'hex-preview' }
-  if (lower === 'table' || lower === 'csv' || lower === 'csv-preview') return { modeId: 'csv-preview' }
+  if (lower === 'csv-preview') return { modeId: 'csv-preview' }
+  if (lower === 'table' || lower === 'csv') return { modeId: 'workbook', wbView: 'grid' }
   if (lower === 'preview') return { preferPreview: true }
   return { modeId: lower }
 }
 
 function guessLanguageId(path: string, modeId: string): string | undefined {
   if (modeId === 'diff') return 'diff'
+  if (modeId === 'workbook' || modeId === 'document' || modeId === 'presentation' || modeId === 'pdf') {
+    return extensionOf(path) || modeId
+  }
   const ext = extensionOf(path)
   if (!ext) return undefined
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'markdown'
@@ -211,6 +319,44 @@ export class EditorArea {
       load: async () => (await import('./modes/diff')).createDiffMode
     }
 
+    const workbookDescriptor: EditorModeContribution = {
+      id: 'workbook',
+      label: 'Workbook',
+      kind: 'binary',
+      priority: 120,
+      matches: (_path, ext) => /^(xlsx|xlsm|xlsb|xls|ods|csv|tsv|psv|tab)$/i.test(ext),
+      fileKindFor: (_path, ext) => (/^(csv|tsv|psv|tab)$/i.test(ext) ? 'text' : 'binary'),
+      load: async () => (await import('./modes/workbook/index')).createWorkbookMode
+    }
+
+    const documentDescriptor: EditorModeContribution = {
+      id: 'document',
+      label: 'Document',
+      kind: 'binary',
+      priority: 120,
+      matches: (_path, ext) => /^(docx|docm|dotx|dotm|doc|odt|rtf)$/i.test(ext),
+      fileKindFor: (_path, ext) => (ext.toLowerCase() === 'rtf' ? 'text' : 'binary'),
+      load: async () => (await import('./modes/document/index')).createDocumentMode
+    }
+
+    const presentationDescriptor: EditorModeContribution = {
+      id: 'presentation',
+      label: 'Presentation',
+      kind: 'binary',
+      priority: 120,
+      matches: (_path, ext) => /^(pptx|pptm|ppsx|potx|ppt|odp)$/i.test(ext),
+      load: async () => (await import('./modes/presentation/index')).createPresentationMode
+    }
+
+    const pdfDescriptor: EditorModeContribution = {
+      id: 'pdf',
+      label: 'PDF',
+      kind: 'binary',
+      priority: 120,
+      matches: (_path, ext) => ext.toLowerCase() === 'pdf',
+      load: async () => (await import('./modes/pdf/index')).createPdfMode
+    }
+
     const markdownDescriptor: EditorModeContribution = {
       id: 'markdown',
       label: 'Markdown',
@@ -230,6 +376,10 @@ export class EditorArea {
     }
 
     this.registry.register(diffDescriptor)
+    this.registry.register(workbookDescriptor)
+    this.registry.register(documentDescriptor)
+    this.registry.register(presentationDescriptor)
+    this.registry.register(pdfDescriptor)
     this.registry.register(markdownDescriptor)
     this.registry.register(codeDescriptor)
     for (const previewMode of PREVIEW_MODES) {
@@ -321,7 +471,12 @@ export class EditorArea {
       if (reqMode.mdView && existing.modeId === 'markdown') {
         existing.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
       }
-      if (opts.line && existing.doc.kind !== 'binary') existing.instance?.goto(opts.line, opts.col)
+      if (reqMode.wbView && existing.modeId === 'workbook') {
+        existing.instance?.handleAction?.(`workbook.view.${reqMode.wbView}`)
+      }
+      if (opts.line && (existing.doc.kind !== 'binary' || EDITABLE_BINARY_MODES.has(existing.modeId))) {
+        existing.instance?.goto(opts.line, opts.col)
+      }
       return
     }
 
@@ -335,7 +490,61 @@ export class EditorArea {
   }
 
   private async openNewFile(normPath: string, opts: OpenOptions): Promise<void> {
+    const reqMode = normalizeRequestedMode(opts.mode, normPath)
+    const initialMode =
+      (reqMode.modeId && this.registry.get(reqMode.modeId)) || this.registry.resolve(normPath)
+    const initialFileKind = this.registry.resolveFileKind(initialMode, normPath)
     const probe = await api.fs.probe(normPath).catch(() => null)
+
+    if (initialFileKind === 'binary' && EDITABLE_BINARY_MODES.has(initialMode.id)) {
+      const meta = await api.fs.inspectBinary(normPath)
+      let bytes: Uint8Array | null = null
+      let unreadable = meta.reason
+      if (meta.exists && !unreadable) {
+        try {
+          bytes = await api.fs.readBytes(normPath)
+        } catch {
+          unreadable = 'error'
+        }
+      } else if (!meta.exists && !unreadable) {
+        unreadable = 'missing'
+      }
+
+      const doc: EditorDocument = {
+        path: normPath,
+        kind: 'binary',
+        text: null,
+        savedText: null,
+        bytes,
+        binaryRev: 1,
+        size: meta.size,
+        bom: false,
+        eol: '\n',
+        mtime: meta.mtime,
+        mime: probe?.mime,
+        detectedKind: probe?.kind,
+        probe,
+        lockedBy: meta.lockedBy ?? null,
+        writeLocked: !!meta.writeLocked,
+        unreadable
+      }
+
+      const tab = this.createTab(doc, initialMode.id, !opts.pin && !opts.waitId)
+      if (bytes) tab.lastSavedSig = byteSignature(bytes)
+      if (opts.waitId) tab.waitIds.add(opts.waitId)
+
+      this.insertTab(tab)
+      if (!doc.unreadable) {
+        this.watchExternalFileIfNeeded(normPath)
+      }
+      await this.activate(tab)
+
+      if (opts.line && !doc.unreadable) {
+        tab.instance?.goto(opts.line, opts.col)
+      }
+      return
+    }
+
     let doc: EditorDocument
 
     if (probe && (!probe.isText || probe.tooLargeForText)) {
@@ -404,7 +613,6 @@ export class EditorArea {
       }
     }
 
-    const reqMode = normalizeRequestedMode(opts.mode, normPath)
     const chosenModeId = this.resolveRequestedModeId(normPath, doc, reqMode)
 
     const tab = this.createTab(doc, chosenModeId, !opts.pin && !opts.waitId)
@@ -419,7 +627,10 @@ export class EditorArea {
     if (reqMode.mdView && tab.modeId === 'markdown') {
       tab.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
     }
-    if (opts.line && !doc.unreadable && doc.kind !== 'binary') {
+    if (reqMode.wbView && tab.modeId === 'workbook') {
+      tab.instance?.handleAction?.(`workbook.view.${reqMode.wbView}`)
+    }
+    if (opts.line && !doc.unreadable && (doc.kind !== 'binary' || EDITABLE_BINARY_MODES.has(tab.modeId))) {
       tab.instance?.goto(opts.line, opts.col)
     }
   }
@@ -507,30 +718,52 @@ export class EditorArea {
     const n = ++this.untitledCount
     const label = name?.trim() || `Untitled-${n}.md`
     const virtualPath = `untitled:${n}/${label}`
-    const doc: EditorDocument = {
-      path: virtualPath,
-      untitled: label,
-      kind: 'text',
-      text: content,
-      savedText: '',
-      bom: false,
-      eol: '\n',
-      mtime: 0
-    }
+    const mode = this.registry.resolve(virtualPath)
+    const kind = this.registry.resolveFileKind(mode, virtualPath)
 
-    const mode = this.registry.resolve(virtualPath, doc)
+    const doc: EditorDocument =
+      kind === 'binary'
+        ? {
+            path: virtualPath,
+            untitled: label,
+            kind: 'binary',
+            text: null,
+            savedText: null,
+            bytes: new Uint8Array(0),
+            binaryRev: 1,
+            bom: false,
+            eol: '\n',
+            mtime: 0
+          }
+        : {
+            path: virtualPath,
+            untitled: label,
+            kind: 'text',
+            text: content,
+            savedText: '',
+            bom: false,
+            eol: '\n',
+            mtime: 0
+          }
+
     const tab = this.createTab(doc, mode.id, false)
-    if (content.length > 0) tab.dirty = true
+    if (kind === 'binary' || content.length > 0) tab.dirty = true
     this.insertTab(tab)
     await this.activate(tab)
     this.focus()
+  }
+
+  async newOfficeUntitled(ext: 'xlsx' | 'docx' | 'pptx'): Promise<void> {
+    const n = this.untitledCount + 1
+    const stem = ext === 'xlsx' ? 'Workbook' : ext === 'docx' ? 'Document' : 'Presentation'
+    await this.newUntitled(`${stem}-${n}.${ext}`)
   }
 
   // ── Saving ─────────────────────────────────────────────────────────────────
 
   async save(): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.kind === 'binary') return
+    if (!tab || tab.doc.unreadable) return
     if (tab.instance?.readOnly && !this.isTabDirty(tab)) return
 
     // In a diff tab: Claude/MCP/Conflict apply directly; Git/Session/CLI only write when modified!
@@ -550,6 +783,53 @@ export class EditorArea {
 
     if (tab.doc.untitled) {
       await this.saveAs()
+      return
+    }
+
+    if (tab.instance?.readOnly) return
+
+    if (tab.doc.kind === 'binary') {
+      const prefExt = tab.instance?.preferredSaveExtension?.()?.replace(/^\./, '').toLowerCase()
+      const curExt = extensionOf(tab.doc.path)
+      if (prefExt && prefExt !== curExt) {
+        await this.saveAs(replaceExtension(tab.doc.path, prefExt))
+        return
+      }
+      if (!tab.instance?.serializeBytes) {
+        showToast('Use Save As to export a copy of this file', 'info', { durationMs: 2200 })
+        return
+      }
+
+      tab.reloadSeq++
+      try {
+        const outBytes = await tab.instance.serializeBytes(curExt)
+        const sig = byteSignature(outBytes)
+        tab.lastSavedSig = sig
+        const mtime = await api.fs.writeBytes(tab.doc.path, outBytes)
+        tab.reloadSeq++
+        tab.doc.mtime = mtime
+        tab.doc.bytes = outBytes
+        tab.doc.size = outBytes.byteLength
+        tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
+        tab.doc.binaryConflict = undefined
+        tab.doc.writeLocked = false
+        tab.deletedOnDisk = false
+        tab.unreadableOnDisk = undefined
+        this.clearExternalNotice(tab)
+        tab.dirty = false
+        tab.instance.markSaved('')
+        this.pin(tab)
+        this.renderTab(tab)
+        this.renderChrome()
+        this.emitTabs()
+      } catch (err) {
+        const msg = String(err)
+        const isLocked = /locked|being used by another process|os error 32|os error 33/i.test(msg)
+        showToast(`Could not save ${this.titleOf(tab)}`, 'error', {
+          detail: msg,
+          ...(isLocked ? { action: { label: 'Save Copy As…', run: () => void this.saveAs() } } : {})
+        })
+      }
       return
     }
 
@@ -586,24 +866,124 @@ export class EditorArea {
     }
   }
 
-  async saveAs(): Promise<void> {
+  async saveAs(suggestedOverride?: string): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.diff || tab.doc.kind === 'binary') return
+    if (!tab || tab.doc.unreadable || tab.doc.diff || tab.instance?.readOnly) return
 
-    const defaultPath = tab.doc.untitled
-      ? `${this.root()}/${tab.doc.untitled}`
-      : tab.doc.path
-    const dest = await api.workspace.saveAs(defaultPath)
+    const prefExt = tab.instance?.preferredSaveExtension?.()?.replace(/^\./, '').toLowerCase()
+    const rawDefault = suggestedOverride
+      ? suggestedOverride
+      : tab.doc.untitled
+        ? `${this.root()}/${prefExt ? replaceExtension(tab.doc.untitled, prefExt) : tab.doc.untitled}`
+        : prefExt && prefExt !== extensionOf(tab.doc.path)
+          ? replaceExtension(tab.doc.path, prefExt)
+          : tab.doc.path
+
+    const dest = await api.workspace.saveAs(rawDefault, saveFiltersForExt(extensionOf(rawDefault)))
     if (!dest) return
 
     const normDest = normalize(dest)
-    const text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
+    const destExt = extensionOf(normDest)
+    const resolvedMode = this.registry.resolve(normDest)
+    const nextKind = this.registry.resolveFileKind(resolvedMode, normDest)
+    const kindChanged = tab.doc.kind !== nextKind
+    const modeChanged = resolvedMode.id !== tab.modeId
+
+    if (nextKind === 'binary') {
+      if (!tab.instance?.serializeBytes && !tab.doc.bytes) {
+        showToast('Could not convert document to binary format', 'error')
+        return
+      }
+      tab.reloadSeq++
+      try {
+        const outBytes = tab.instance?.serializeBytes
+          ? await tab.instance.serializeBytes(destExt)
+          : (tab.doc.bytes ?? new Uint8Array(0))
+        const sig = byteSignature(outBytes)
+        tab.lastSavedSig = sig
+        const mtime = await api.fs.writeBytes(normDest, outBytes, { createParents: true })
+        tab.reloadSeq++
+
+        const dup = this.tabs.find(
+          (other) => other !== tab && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
+        )
+        if (dup) {
+          await this.closeTab(dup, { force: true })
+        }
+
+        const prevPath = !tab.doc.untitled ? tab.doc.path : null
+        tab.doc.path = normDest
+        tab.doc.untitled = undefined
+        tab.doc.kind = 'binary'
+        tab.doc.text = null
+        tab.doc.savedText = null
+        tab.doc.mtime = mtime
+        tab.doc.bytes = outBytes
+        tab.doc.size = outBytes.byteLength
+        tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
+        tab.doc.conflict = undefined
+        tab.conflictMeta = undefined
+        tab.doc.binaryConflict = undefined
+        tab.doc.lockedBy = null
+        tab.doc.writeLocked = false
+        tab.deletedOnDisk = false
+        tab.unreadableOnDisk = undefined
+        tab.dirty = false
+        this.clearExternalNotice(tab)
+        this.pin(tab)
+        if (prevPath && !samePath(prevPath, normDest)) {
+          this.unwatchExternalFileIfUnused(prevPath)
+        }
+        this.watchExternalFileIfNeeded(normDest)
+
+        if (modeChanged || kindChanged) {
+          if (tab.instance) {
+            if (tab.mounted) {
+              tab.instance.unmount()
+              tab.mounted = false
+            }
+            tab.instance.dispose()
+            tab.instance = null
+          }
+          tab.stashed = undefined
+          tab.modeId = resolvedMode.id
+          if (this.active === tab) this.active = null
+          await this.activate(tab)
+        } else {
+          tab.instance?.markSaved('')
+        }
+
+        this.renderAllTabs()
+        this.renderChrome()
+        this.emitTabs()
+        this.emitSelection()
+        showToast(`Saved ${basename(normDest)}`, 'success', { durationMs: 2000 })
+      } catch (err) {
+        showToast('Could not save file', 'error', { detail: String(err) })
+      }
+      return
+    }
+
+    let text: string
+    if (tab.doc.kind === 'binary') {
+      if (tab.instance?.serializeBytes) {
+        try {
+          const outBytes = await tab.instance.serializeBytes(destExt)
+          text = new TextDecoder('utf-8').decode(outBytes)
+        } catch {
+          text = tab.instance?.getText() ?? ''
+        }
+      } else {
+        text = tab.instance?.getText() ?? ''
+      }
+    } else {
+      text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
+    }
     tab.reloadSeq++
     try {
-      const mtime = await api.fs.write(normDest, text, {
-        bom: tab.doc.bom,
-        eol: tab.doc.eol
-      })
+      const bom = tab.doc.kind === 'text' ? tab.doc.bom : false
+      const eol = tab.doc.kind === 'text' ? tab.doc.eol : '\n'
+      const mtime = await api.fs.write(normDest, text, { bom, eol })
       tab.reloadSeq++
 
       // If another tab already had the destination path open, close it cleanly to prevent duplicates.
@@ -617,11 +997,18 @@ export class EditorArea {
       const prevPath = !tab.doc.untitled ? tab.doc.path : null
       tab.doc.path = normDest
       tab.doc.untitled = undefined
+      tab.doc.kind = 'text'
+      tab.doc.bytes = null
+      tab.doc.bom = bom
+      tab.doc.eol = eol
       tab.doc.mtime = mtime
       tab.doc.text = text
       tab.doc.savedText = text
       tab.doc.conflict = undefined
       tab.conflictMeta = undefined
+      tab.doc.binaryConflict = undefined
+      tab.doc.lockedBy = null
+      tab.doc.writeLocked = false
       tab.deletedOnDisk = false
       tab.unreadableOnDisk = undefined
       tab.dirty = false
@@ -634,9 +1021,19 @@ export class EditorArea {
 
       void api.fs.captureBaseline(normDest, text).catch(() => {})
 
-      const resolvedMode = this.registry.resolve(normDest, tab.doc)
-      if (resolvedMode.id !== tab.modeId) {
-        await this.switchTabMode(tab, resolvedMode.id)
+      if (modeChanged || kindChanged) {
+        if (tab.instance) {
+          if (tab.mounted) {
+            tab.instance.unmount()
+            tab.mounted = false
+          }
+          tab.instance.dispose()
+          tab.instance = null
+        }
+        tab.stashed = undefined
+        tab.modeId = resolvedMode.id
+        if (this.active === tab) this.active = null
+        await this.activate(tab)
       } else if (!tab.instance?.readOnly) {
         tab.instance?.markSaved(text)
       }
@@ -797,6 +1194,11 @@ export class EditorArea {
     const filePath = tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path
     if (!filePath) return
     const rel = relativeFrom(this.root(), filePath) ?? filePath
+    const customRef = tab.instance?.getAgentReference?.(rel)
+    if (customRef) {
+      this.onSend.emit(customRef)
+      return
+    }
     let ref = `@${rel.includes(' ') ? `"${rel}"` : rel}`
     const sel = tab.instance?.getSelectionRange()
     if (sel && !sel.isEmpty) {
@@ -852,9 +1254,142 @@ export class EditorArea {
     if (paths.length === 0) return
     for (const tab of this.tabs) {
       if (tab.doc.diff || tab.doc.untitled) continue
-      if (!paths.some((p) => samePath(p, tab.doc.path))) continue
-      void this.reconcileDiskChange(tab)
+      if (paths.some((p) => samePath(p, tab.doc.path))) {
+        if (tab.doc.kind === 'binary' && (tab.doc.bytes != null || EDITABLE_BINARY_MODES.has(tab.modeId))) {
+          void this.reconcileBinaryDiskChange(tab)
+        } else {
+          void this.reconcileDiskChange(tab)
+        }
+      } else if (tab.doc.kind === 'binary' && paths.some((p) => isLockFileTouchFor(p, tab.doc.path))) {
+        void this.refreshBinaryLockState(tab)
+      }
     }
+  }
+
+  private async refreshBinaryLockState(tab: EditorTab): Promise<void> {
+    if (tab.closed || tab.doc.kind !== 'binary' || tab.doc.untitled) return
+    const meta = await api.fs.inspectBinary(tab.doc.path).catch(() => null)
+    if (!meta || tab.closed) return
+    const nextLockedBy = meta.lockedBy ?? null
+    const nextWriteLocked = !!meta.writeLocked
+    if (tab.doc.lockedBy !== nextLockedBy || !!tab.doc.writeLocked !== nextWriteLocked) {
+      tab.doc.lockedBy = nextLockedBy
+      tab.doc.writeLocked = nextWriteLocked
+      if (this.active === tab) this.renderNoticeBar()
+    }
+  }
+
+  private async reconcileBinaryDiskChange(tab: EditorTab): Promise<void> {
+    const seq = ++tab.reloadSeq
+    const meta = await api.fs.inspectBinary(tab.doc.path)
+    if (tab.closed || seq !== tab.reloadSeq) return
+
+    tab.doc.lockedBy = meta.lockedBy ?? null
+    tab.doc.writeLocked = !!meta.writeLocked
+
+    if (!meta.exists || meta.reason) {
+      const reason = meta.reason ?? 'missing'
+      if (reason === 'missing') {
+        if (this.isTabDirty(tab)) {
+          tab.deletedOnDisk = true
+          tab.unreadableOnDisk = undefined
+          tab.doc.unreadable = undefined
+          tab.doc.binaryConflict = undefined
+          this.renderTab(tab)
+          if (tab === this.active) this.renderChrome()
+        } else {
+          tab.deletedOnDisk = false
+          tab.doc.unreadable = 'missing'
+          if (tab.instance && tab.mounted) {
+            tab.stashed = tab.instance.stashState()
+            tab.instance.unmount()
+            tab.mounted = false
+          }
+          this.renderTab(tab)
+          if (tab === this.active) {
+            this.clearModeChrome()
+            this.renderChrome()
+          }
+        }
+        return
+      }
+      if (this.isTabDirty(tab)) {
+        tab.unreadableOnDisk = reason
+        tab.deletedOnDisk = false
+        tab.doc.unreadable = undefined
+        this.renderTab(tab)
+        if (tab === this.active) this.renderChrome()
+      } else {
+        tab.deletedOnDisk = false
+        tab.unreadableOnDisk = undefined
+        tab.doc.unreadable = reason
+        if (tab.instance && tab.mounted) {
+          tab.stashed = tab.instance.stashState()
+          tab.instance.unmount()
+          tab.mounted = false
+        }
+        this.renderTab(tab)
+        if (tab === this.active) {
+          this.clearModeChrome()
+          this.renderChrome()
+        }
+      }
+      return
+    }
+
+    let bytes: Uint8Array
+    try {
+      bytes = await api.fs.readBytes(tab.doc.path)
+    } catch {
+      return
+    }
+    if (tab.closed || seq !== tab.reloadSeq) return
+
+    const wasUnreadable = !!tab.doc.unreadable
+    const wasDeleted = tab.deletedOnDisk || !!tab.unreadableOnDisk
+    if (wasUnreadable) tab.doc.unreadable = undefined
+    if (wasDeleted) {
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
+    }
+
+    const sig = byteSignature(bytes)
+    if (!wasUnreadable && !wasDeleted && sig === tab.lastSavedSig) {
+      tab.doc.mtime = meta.mtime
+      tab.doc.size = meta.size
+      if (tab.doc.binaryConflict) {
+        tab.doc.binaryConflict = undefined
+        this.renderTab(tab)
+      }
+      if (tab === this.active) this.renderChrome()
+      return
+    }
+
+    if (this.isTabDirty(tab)) {
+      tab.doc.binaryConflict = { mtime: meta.mtime, size: meta.size }
+      this.renderTab(tab)
+      if (tab === this.active) this.renderChrome()
+      return
+    }
+
+    tab.lastSavedSig = sig
+    tab.doc.mtime = meta.mtime
+    tab.doc.size = meta.size
+    tab.doc.bytes = bytes
+    tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
+    tab.doc.binaryConflict = undefined
+    tab.dirty = false
+
+    if (tab.instance?.applyExternalBytes) {
+      await tab.instance.applyExternalBytes(bytes, { flash: true })
+    }
+    this.showExternalNotice(tab)
+    this.renderTab(tab)
+    if (tab === this.active) {
+      if (wasUnreadable) await this.activate(tab)
+      else this.renderChrome()
+    }
+    this.emitTabs()
   }
 
   private async reconcileDiskChange(tab: EditorTab): Promise<void> {
@@ -1084,7 +1619,7 @@ export class EditorArea {
           })
         }
 
-        if (!tab.doc.untitled && tab.doc.kind !== 'binary') {
+        if (!tab.doc.untitled && tab.doc.kind === 'text') {
           cmds.push({
             id: 'editor.compareGitHead',
             label: 'Compare Active File with Git HEAD',
@@ -1099,14 +1634,15 @@ export class EditorArea {
           })
         }
 
-        if (tab.doc.kind !== 'binary') {
+        if (!tab.instance?.readOnly) {
           cmds.push({
             id: 'editor.saveAs',
             label: 'Save File As…',
             category: 'File',
             run: () => void this.saveAs()
           })
-        } else if (!tab.doc.untitled) {
+        }
+        if (tab.doc.kind === 'binary' && !tab.doc.untitled) {
           cmds.push({
             id: 'editor.openExternally',
             label: 'Open File Externally',
@@ -1233,7 +1769,7 @@ export class EditorArea {
 
     if (switching && this.active?.instance && this.active.mounted) {
       this.active.stashed = this.active.instance.stashState()
-      if (this.active.doc.kind !== 'binary' && !this.active.instance.readOnly) {
+      if (this.active.doc.kind === 'text' && !this.active.instance.readOnly) {
         this.active.doc.text = this.active.instance.getText()
       }
       this.active.instance.unmount()
@@ -1298,16 +1834,41 @@ export class EditorArea {
   private async switchTabMode(tab: EditorTab, nextModeId: string): Promise<void> {
     const desc = this.registry.get(nextModeId)
     if (!desc || tab.modeId === nextModeId) return
-    if (tab.doc.kind === 'binary' && desc.kind === 'text') return
+    const descKind = desc.fileKindFor
+      ? desc.fileKindFor(tab.doc.path, extensionOf(tab.doc.path), tab.doc)
+      : desc.kind
+    if (tab.doc.kind === 'binary' && descKind === 'text') return
+    if (tab.doc.kind === 'text' && descKind === 'binary') return
+
+    if (
+      tab.doc.kind === 'binary' &&
+      tab.doc.bytes == null &&
+      !tab.doc.untitled &&
+      EDITABLE_BINARY_MODES.has(nextModeId)
+    ) {
+      try {
+        const meta = await api.fs.inspectBinary(tab.doc.path)
+        if (meta.exists && !meta.reason) {
+          tab.doc.bytes = await api.fs.readBytes(tab.doc.path)
+          tab.doc.binaryRev = (tab.doc.binaryRev ?? 0) + 1
+          tab.doc.lockedBy = meta.lockedBy ?? null
+          tab.doc.writeLocked = !!meta.writeLocked
+          tab.lastSavedSig = byteSignature(tab.doc.bytes)
+        }
+      } catch (err) {
+        showToast(`Could not load binary file: ${String(err)}`, 'error')
+        return
+      }
+    }
 
     const outgoingReadOnly = !!tab.instance?.readOnly
     const currentText =
-      tab.doc.kind !== 'binary'
+      tab.doc.kind === 'text'
         ? !outgoingReadOnly && tab.instance
           ? tab.instance.getText()
           : (tab.doc.text ?? '')
         : null
-    const prevSel = tab.doc.kind !== 'binary' ? tab.instance?.getSelectionRange() : null
+    const prevSel = tab.doc.kind === 'text' ? tab.instance?.getSelectionRange() : null
 
     if (tab.instance) {
       if (tab.mounted) {
@@ -1319,7 +1880,7 @@ export class EditorArea {
     }
 
     // Preserve unsaved edits and savedText across mode switches without clobbering binary docs or read-only previews.
-    if (tab.doc.kind !== 'binary') {
+    if (tab.doc.kind === 'text') {
       tab.doc.text = currentText
     }
     tab.stashed = undefined
@@ -1374,6 +1935,33 @@ export class EditorArea {
           showToast('Export failed', 'error', { detail: String(err) })
           return null
         }
+      },
+      exportBytes: async (suggestedName, bytes, filters) => {
+        try {
+          const baseDir = tab.doc.untitled ? this.root() : dirname(tab.doc.path)
+          const defaultPath =
+            suggestedName.includes('/') || suggestedName.includes('\\')
+              ? suggestedName
+              : `${baseDir}/${suggestedName}`
+          const saved = await api.fs.exportBytes(defaultPath, bytes, filters)
+          if (saved) showToast(`Exported ${basename(saved)}`, 'success')
+          return saved
+        } catch (err) {
+          showToast('Export failed', 'error', { detail: String(err) })
+          return null
+        }
+      },
+      requestSave: async (opts) => {
+        if (this.active !== tab) await this.activate(tab)
+        if (opts?.saveAs || opts?.suggestedPath) {
+          await this.saveAs(opts.suggestedPath)
+        } else {
+          await this.save()
+        }
+      },
+      sendSelection: () => {
+        if (this.active !== tab) return
+        this.sendSelection()
       },
       notify: (message, kind) => showToast(message, kind),
       onDirtyChange: (dirty) => {
@@ -1659,7 +2247,8 @@ export class EditorArea {
   }
 
   private isTabDirty(tab: EditorTab): boolean {
-    if (tab.doc.unreadable || tab.doc.kind === 'binary') return false
+    if (tab.doc.unreadable || tab.instance?.readOnly) return false
+    if (tab.doc.kind === 'binary') return tab.dirty
     if (tab.dirty) return true
     if (tab.doc.diff) {
       const current = tab.instance ? tab.instance.getText() : tab.doc.text
@@ -1703,7 +2292,10 @@ export class EditorArea {
     tab.el.classList.toggle('active', isAct)
     tab.el.classList.toggle('preview', tab.preview)
     tab.el.classList.toggle('dirty', isDirty)
-    tab.el.classList.toggle('conflict', tab.doc.conflict != null || tab.deletedOnDisk || !!tab.unreadableOnDisk)
+    tab.el.classList.toggle(
+      'conflict',
+      tab.doc.conflict != null || tab.doc.binaryConflict != null || tab.deletedOnDisk || !!tab.unreadableOnDisk
+    )
     tab.el.classList.toggle('diff-tab', isDiff)
     tab.el.setAttribute('aria-selected', String(isAct))
     tab.el.tabIndex = isAct ? 0 : -1
@@ -1931,18 +2523,93 @@ export class EditorArea {
       return
     }
 
+    // Priority 1b: dirty binary conflict bar
+    if (tab.doc.binaryConflict != null) {
+      this.noticeEl.className = 'ed-notice conflict'
+      const ic = svgIcon('warning', 'ed-notice-ic')
+      const msg = h('span', 'ed-notice-msg', `${this.titleOf(tab)} changed on disk while you have unsaved edits.`)
+
+      const reloadBtn = h('button', 'ed-notice-btn', 'Use Disk Version')
+      reloadBtn.type = 'button'
+      reloadBtn.addEventListener('click', () => {
+        void (async () => {
+          try {
+            const bytes = await api.fs.readBytes(tab.doc.path)
+            const meta = await api.fs.inspectBinary(tab.doc.path)
+            tab.reloadSeq++
+            tab.lastSavedSig = byteSignature(bytes)
+            tab.doc.bytes = bytes
+            tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
+            tab.doc.mtime = meta.mtime
+            tab.doc.size = meta.size
+            tab.doc.binaryConflict = undefined
+            tab.dirty = false
+            await tab.instance?.applyExternalBytes?.(bytes, { flash: true })
+            this.renderTab(tab)
+            this.renderNoticeBar()
+            this.emitTabs()
+          } catch (err) {
+            showToast('Could not reload file from disk', 'error', { detail: String(err) })
+          }
+        })()
+      })
+
+      const saveCopyBtn = h('button', 'ed-notice-btn', 'Save Copy As…')
+      saveCopyBtn.type = 'button'
+      saveCopyBtn.addEventListener('click', () => void this.saveAs())
+
+      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Keep Mine')
+      keepBtn.type = 'button'
+      keepBtn.addEventListener('click', () => {
+        tab.doc.binaryConflict = undefined
+        tab.dirty = true
+        this.renderTab(tab)
+        this.renderNoticeBar()
+        this.emitTabs()
+      })
+
+      this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), reloadBtn, saveCopyBtn, keepBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
+    // Priority 1c: Office lock file / exclusive write lock banner
+    if (tab.doc.kind === 'binary' && (tab.doc.writeLocked || tab.doc.lockedBy)) {
+      this.noticeEl.className = 'ed-notice external'
+      const ic = svgIcon('info', 'ed-notice-ic')
+      const owner = tab.doc.lockedBy ? ` (${tab.doc.lockedBy})` : ''
+      const msg = h(
+        'span',
+        'ed-notice-msg',
+        tab.doc.writeLocked
+          ? `Open in another application${owner}. Close it there before saving, or save a copy.`
+          : `Lock file detected${owner}. Another app may have this document open.`
+      )
+      const saveCopyBtn = h('button', 'ed-notice-link', 'Save Copy As…')
+      saveCopyBtn.type = 'button'
+      saveCopyBtn.addEventListener('click', () => void this.saveAs())
+
+      this.noticeEl.replaceChildren(ic, msg, h('span', 'spacer'), saveCopyBtn)
+      this.noticeEl.hidden = false
+      return
+    }
+
     // Priority 2: subtle auto-dismissing external reload pill
     if (tab.externalNoticeVisible) {
       this.noticeEl.className = 'ed-notice external'
       const dot = h('span', 'ed-notice-dot')
       const msg = h('span', 'ed-notice-msg', 'Updated externally')
-      const viewDiffBtn = h('button', 'ed-notice-link', 'View Diff')
-      viewDiffBtn.type = 'button'
-      viewDiffBtn.addEventListener('click', () => {
-        this.clearExternalNotice(tab)
-        this.renderNoticeBar()
-        void this.openBaselineDiff(tab)
-      })
+      const children: HTMLElement[] = [dot, msg]
+      if (tab.doc.kind === 'text') {
+        const viewDiffBtn = h('button', 'ed-notice-link', 'View Diff')
+        viewDiffBtn.type = 'button'
+        viewDiffBtn.addEventListener('click', () => {
+          this.clearExternalNotice(tab)
+          this.renderNoticeBar()
+          void this.openBaselineDiff(tab)
+        })
+        children.push(viewDiffBtn)
+      }
       const dismissBtn = h('button', 'ed-notice-dismiss')
       dismissBtn.type = 'button'
       dismissBtn.setAttribute('aria-label', 'Dismiss')
@@ -1952,7 +2619,8 @@ export class EditorArea {
         this.renderNoticeBar()
       })
 
-      this.noticeEl.replaceChildren(dot, msg, viewDiffBtn, h('span', 'spacer'), dismissBtn)
+      children.push(h('span', 'spacer'), dismissBtn)
+      this.noticeEl.replaceChildren(...children)
       this.noticeEl.hidden = false
       return
     }
@@ -1975,6 +2643,21 @@ export class EditorArea {
     newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', 'New Markdown Note'))
     newNoteBtn.addEventListener('click', () => void this.newUntitled())
 
+    const newSheetBtn = h('button', 'ed-empty-btn')
+    newSheetBtn.type = 'button'
+    newSheetBtn.append(svgIcon('fileSheet', 'ed-empty-ic'), h('span', '', 'New Workbook'))
+    newSheetBtn.addEventListener('click', () => void this.newOfficeUntitled('xlsx'))
+
+    const newDocBtn = h('button', 'ed-empty-btn')
+    newDocBtn.type = 'button'
+    newDocBtn.append(svgIcon('fileDoc', 'ed-empty-ic'), h('span', '', 'New Document'))
+    newDocBtn.addEventListener('click', () => void this.newOfficeUntitled('docx'))
+
+    const newDeckBtn = h('button', 'ed-empty-btn')
+    newDeckBtn.type = 'button'
+    newDeckBtn.append(svgIcon('fileSlide', 'ed-empty-ic'), h('span', '', 'New Presentation'))
+    newDeckBtn.addEventListener('click', () => void this.newOfficeUntitled('pptx'))
+
     const openFileBtn = h('button', 'ed-empty-btn')
     openFileBtn.type = 'button'
     openFileBtn.append(svgIcon('folderOpen', 'ed-empty-ic'), h('span', '', 'Open File…'))
@@ -1983,16 +2666,7 @@ export class EditorArea {
       if (picked) await this.open(picked, { pin: true })
     })
 
-    const settingsBtn = h('button', 'ed-empty-btn')
-    settingsBtn.type = 'button'
-    settingsBtn.append(svgIcon('settings', 'ed-empty-ic'), h('span', '', 'Open Settings'))
-    settingsBtn.addEventListener('click', () => {
-      const trigger = document.getElementById('settings-button')
-      if (trigger) trigger.click()
-      else window.dispatchEvent(new CustomEvent('byndery:open-settings'))
-    })
-
-    actions.append(newNoteBtn, openFileBtn, settingsBtn)
+    actions.append(newNoteBtn, newSheetBtn, newDocBtn, newDeckBtn, openFileBtn)
     card.append(title, actions)
     this.emptyEl.replaceChildren(card)
     this.emptyEl.hidden = false
@@ -2007,7 +2681,7 @@ export class EditorArea {
       reason === 'binary'
         ? 'Binary file'
         : reason === 'too-large'
-          ? 'File exceeds 8 MB limit'
+          ? `File exceeds ${tab.doc.kind === 'binary' ? '200 MB' : '8 MB'} limit`
           : reason === 'permission'
             ? 'Permission denied'
             : reason === 'directory'
@@ -2019,7 +2693,9 @@ export class EditorArea {
       reason === 'binary'
         ? 'Open this file in its default application to view or edit it.'
         : reason === 'too-large'
-          ? 'Large files are not loaded into the text editor.'
+          ? tab.doc.kind === 'binary'
+            ? 'Open this file in an external application to view it.'
+            : 'Large files are not loaded into the text editor.'
           : reason === 'permission'
             ? 'You do not have permission to read this file.'
             : reason === 'directory'
@@ -2043,7 +2719,7 @@ export class EditorArea {
 
       const revealBtn = h('button', 'ed-empty-btn')
       revealBtn.type = 'button'
-      revealBtn.append(svgIcon('folder', 'ed-empty-ic'), h('span', '', 'Reveal'))
+      revealBtn.append(svgIcon('folder', 'ed-empty-ic'), h('span', '', revealInOsLabel()))
       revealBtn.addEventListener('click', () => api.fs.reveal(tab.doc.path))
       actions.append(openExt, revealBtn)
     } else {
@@ -2071,15 +2747,18 @@ export class EditorArea {
           ? 'Reveal in File Explorer'
           : 'Show in File Manager'
 
-    const modeIcon = (modeId: string): string => {
+    const modeIcon = (modeId: string): MenuItem['icon'] => {
       if (modeId === 'markdown') return 'fileMd'
-      if (modeId === 'image-preview') return 'fileImg'
+      if (modeId === 'workbook') return 'fileSheet'
+      if (modeId === 'document') return 'fileDoc'
+      if (modeId === 'presentation') return 'fileSlide'
+      if (modeId === 'pdf' || modeId === 'pdf-preview') return 'filePdf'
+      if (modeId === 'image-preview') return 'fileImage'
       if (modeId === 'audio-preview') return 'fileAudio'
       if (modeId === 'video-preview') return 'fileVideo'
       if (modeId === 'csv-preview') return 'fileTable'
       if (modeId === 'sqlite-preview') return 'fileDb'
       if (modeId === 'archive-preview') return 'fileArchive'
-      if (modeId === 'pdf-preview') return 'filePdf'
       if (modeId === 'hex-preview') return 'fileBinary'
       return 'code'
     }

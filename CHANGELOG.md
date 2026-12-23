@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- **Path-bar `>_` terminal jump & breadcrumb terminal actions:** Added a dedicated `>_` button (`Alt+Shift+G`) to the file tree's folder header alongside *Go to Folder in Terminal* and *Open New Terminal Here* in breadcrumb right-click menus, and hardened `terms.cd()` so unintegrated shells (`cmd.exe`) and zero-tab states jump or open cleanly.
+- **Binary editor pipeline & Windows Office lock awareness:** Extended the Editor Host and Tauri backend with zero-copy `ArrayBuffer` binary file I/O (up to 200 MB), live external binary reload and conflict handling, automatic cross-format `Save As` transitions between binary and text modes, and live sibling `~$` / `.~lock.*#` and Win32 write-lock detection.
+- **Full local Office & PDF editor suite:** Added four lazy-loaded editor modes alongside Markdown, Source Code, Diff Review, and Preview Tools—**Workbook** (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.tsv`, `.psv`, `.tab` with virtualized frozen-pane grid, 100+ Excel functions, colored formula range highlights, Auto-Filter, SVG chart preview, column inspector, live status-bar aggregations, and format-preserving CSV `Grid | Split | Source`), **Document** (`.docx`, `.dotx`, `.docm`, `.odt`, `.rtf`, `.doc` with Paginated/Pageless layout, `Edit | Suggest | Read` Word Track Changes and Comments, headers/footers, `/` slash menu, tables, images, and Markdown export), **Presentation** (`.pptx`, `.ppsx`, `.pptm`, `.potx`, `.odp`, `.ppt` with interactive vector stage, snap guides, shapes, editable SVG charts, speaker notes, and fullscreen Presenter mode), and **PDF** (`.pdf` with virtualized HiDPI pages, `Paper | Warm Sepia | Smart Dark`, link jump history, AcroForm filling, highlights/FreeText/ink/signature stamps, page surgery, and Markdown highlight export).
+
 ## [0.2.0] - 2026-12-13
 
 Multi-format code editor with built-in standard lint and optional Language/LSP extensions, standardized Settings architecture and textbook wording, 9 in-place binary/media/data preview tools, IDE-grade Source Control, and a complete glass, gradient, and terminal background visual overhaul.

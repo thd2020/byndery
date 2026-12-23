@@ -5,7 +5,7 @@
 <h1>Byndery</h1>
 
 <p>
-  <strong>A fast native terminal, file explorer, IDE-grade Source Control panel, and multi-format workspace.</strong><br>
+  <strong>A fast native terminal, file explorer, IDE-grade Source Control panel, and multi-format Markdown &amp; Office workspace.</strong><br>
   Built to replace your default terminal and work beside coding agents and IDEs.
 </p>
 
@@ -39,6 +39,8 @@
 
 </div>
 
+> **2026-12-23:** Added a direct `>_` terminal jump button (`Alt+Shift+G`) and breadcrumb terminal actions on the file tree's displayed root folder, plus a full local **Office & PDF editor suite** (**Workbook** `.xlsx`/`.xls`/`.ods`/`.csv`/`.tsv`, **Document** `.docx`/`.doc`/`.odt`/`.rtf`, **Presentation** `.pptx`/`.ppt`/`.odp`, and **PDF** `.pdf`) with Windows `~$` lock awareness, live external agent reload, cross-format `Save As`, and semantic `Ctrl+L` agent coordinates.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/design.assets/overview-dark.png">
@@ -64,7 +66,7 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 
 ### File explorer and IDE-grade Source Control
 
-- **Synced navigation without shell noise.** Click a folder to expand it, click the row's `>_` button to jump the active terminal into that directory silently (preserving half-typed commands and keeping history clean in PowerShell, Zsh, and Bash), or enable one-way *Follow Terminal Folder*.
+- **Synced navigation without shell noise.** Click a folder to expand it, click the row's `>_` button—or the path bar's own `>_` button (`Alt+Shift+G`) and breadcrumb context menu for the displayed root folder (such as `~`)—to jump the active terminal into that directory silently (preserving half-typed commands and keeping history clean in PowerShell, Zsh, and Bash), or enable one-way *Follow Terminal Folder*.
 - **Dialect-aware path handling.** Dragging or pasting paths converts them to match the active shell (`C:\x`, `/c/x`, or `/mnt/c/x`).
 - **Full Git workspace (`Ctrl+Shift+G`).** Stage or unstage individual files and diff hunks, discard working-tree edits safely without touching staged changes, compose commits with live subject-length hints, Amend, Commit & Push, and Undo Last Commit, resolve merge/rebase conflicts (`Ours`/`Theirs`), browse a multi-lane SVG commit graph with instant history search, switch/create/delete/merge branches from the panel or status bar switcher, push/pull/fetch with Ahead/Behind sync counts, manage stashes, and track Git gutter indicators right in the editor.
 - **Built-in agent review.** Inspect working-tree and Agent Session baseline changes with inline and side-by-side diffs powered by `@codemirror/merge`.
@@ -76,9 +78,10 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 - **Language Extensions for heavy analysis and niche grammars.** Install optional packs from **Settings → Extensions** to add declarative syntax grammars (`Zig`, `Nix`, `HCL/Terraform`, `Protobuf`, `GraphQL`, `Solidity`, `GLSL`, `WGSL`, `Typst`, `LaTeX`, `R`, `Julia`) or connect per-language LSP servers (`rust-analyzer`, `typescript-language-server`, `pyright`, `gopls`, `clangd`) for cross-file type checking, hover docs, autocomplete, and Go to Definition (`F12`).
 - **Focused layouts.** Switch between **Workspace**, **Terminal**, and **Reader** modes (`Ctrl+Shift+1..3`) and pin the window Always-on-Top (`Alt+Shift+P`). Terminal `path:line:col` links open directly in the editor (`Ctrl+click`), and open files reload with line highlights when edited on disk.
 
-### In-place binary, media, and data previews
+### Local Office & PDF suite and binary/media previews
 
-- **Inspect non-text files without leaving the workspace.** Open images and SVGs (pan/zoom, checkerboard backdrop, pixel/EXIF metadata, SVG source toggle), audio files (interactive canvas waveform, playback speed, loop, ID3/WAV/FLAC tags), video files, CSV/TSV tables (delimiter auto-detect, search, column sorting, summary stats), SQLite databases (schema browser, paginated tables, read-only SQL runner), ZIP/TAR/GZIP/ZSTD archives (entry tree with inline read-only file preview), fonts (live specimen waterfall, glyph grid, OpenType metrics), PDFs, and a universal Hex & Binary Inspector with structured header decoding for ELF, PE/COFF, Mach-O, WebAssembly, PNG, PDF, SQLite, and ZIP files.
+- **Full local Office and PDF editing.** Open spreadsheets (**Workbook** `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.tsv` with a virtualized frozen-pane grid, 100+ Excel functions, colored formula highlights, Auto-Filter, SVG chart preview, and CSV `Grid | Split | Source`), rich documents (**Document** `.docx`, `.dotx`, `.docm`, `.odt`, `.rtf`, `.doc` with Paginated/Pageless layout, `Edit | Suggest | Read` Word Track Changes and Comments, headers/footers, `/` slash menu, tables, images, and Markdown export), slide decks (**Presentation** `.pptx`, `.ppsx`, `.pptm`, `.potx`, `.odp`, `.ppt` with an interactive vector stage, snap guides, shapes, editable SVG charts, speaker notes, and `F5` Presenter mode), and **PDFs** (`.pdf` with virtualized HiDPI rendering, `Paper | Warm Sepia | Smart Dark`, AcroForm filling, highlights/FreeText/ink/signature stamps, and page surgery)—all backed by Windows `~$` Office lock detection, live external reload, and cross-format `Save As`.
+- **Inspect non-text files without leaving the workspace.** Open images and SVGs (pan/zoom, checkerboard backdrop, pixel/EXIF metadata, SVG source toggle), audio files (interactive canvas waveform, playback speed, loop, ID3/WAV/FLAC tags), video files, SQLite databases (schema browser, paginated tables, read-only SQL runner), ZIP/TAR/GZIP/ZSTD archives (entry tree with inline read-only file preview), fonts (live specimen waterfall, glyph grid, OpenType metrics), and a universal Hex & Binary Inspector with structured header decoding for ELF, PE/COFF, Mach-O, WebAssembly, PNG, PDF, SQLite, and ZIP files.
 
 ### Built for coding agents and IDEs
 
@@ -172,20 +175,22 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 | `Ctrl+K` | Search command memory (inside Markdown, inserts a link) |
 | `Ctrl+Up` / `Ctrl+Down` | Jump to previous or next command prompt |
 | `Ctrl+click` / `Alt+click` | Open a terminal link in Byndery (`Ctrl`) or your external IDE (`Alt`) |
+| `Alt+Shift+G` | Move the active terminal to the folder currently displayed in the file tree header |
 
-### Editor and Markdown
+### Editor, Markdown, and Office
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+S` | Save active file |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save active file / Save As (supports cross-format Office & Markdown conversion) |
 | `Alt+Shift+F` | Format active document |
 | `F8` / `Shift+F8` | Jump to next or previous problem |
 | `Ctrl+Shift+M` | Toggle Problems panel |
 | `Alt+Shift+O` | Toggle Document Outline |
 | `F12` | Go to definition (with an active Language Server extension) |
-| `Ctrl+E` / `Ctrl+\` | Toggle Markdown Visual / Source, or toggle Split preview |
-| `Ctrl+/` | Open the Markdown `/` block menu |
-| `Ctrl+L` | Send active file and selection to Claude Code or the terminal (`@path#L3-9`) |
+| `Ctrl+E` / `Ctrl+\` | Toggle Visual (or CSV Grid) / Source, or toggle Split preview |
+| `Ctrl+/` | Open the `/` block menu in Markdown or Document |
+| `F5` / `Ctrl+Enter` | Start fullscreen Presenter mode in Presentation |
+| `Ctrl+L` | Send active file and semantic selection to Claude Code or the terminal (`@path#L3-9`, `@book.xlsx#Sheet1!A1:D10`, `@deck.pptx#slide3`, `@doc.pdf#p4`) |
 | `Ctrl+Shift+O` | Open the active file in your configured external IDE |
 
 ## Building from source

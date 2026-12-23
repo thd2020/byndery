@@ -107,7 +107,7 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-fn mtime_ms(m: &std::fs::Metadata) -> f64 {
+pub(crate) fn mtime_ms(m: &std::fs::Metadata) -> f64 {
     m.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -375,7 +375,7 @@ fn resolve_save_target(target: &Path) -> PathBuf {
 
 /// Atomically writes `bytes` to `target` via a sibling temp file + `sync_all()` +
 /// ACL/symlink/read-only-safe replace.
-fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let real_target = resolve_save_target(target);
     let existing_meta = std::fs::metadata(&real_target).ok();
     if let Some(ref meta) = existing_meta {

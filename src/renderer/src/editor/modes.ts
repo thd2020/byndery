@@ -1,8 +1,8 @@
 // Editor Mode Registry contract.
 //
-// Hosts Markdown WYSIWYG, CodeMirror 6 Source Code (with built-in lint + LSP),
-// Diff Review, and in-place binary/media/structured preview modes under one
-// priority-ordered registry contract.
+// Hosts Markdown WYSIWYG, Office Suite (Workbook/CSV, Document, Presentation, PDF),
+// CodeMirror 6 Source Code (with built-in lint + LSP), Diff Review, and in-place
+// binary/media/structured preview modes under one priority-ordered registry contract.
 
 import type { DetectedFileKind, FileProbe } from '../../../shared/api'
 import type { EditorSettings } from '../../../shared/settings'
@@ -24,14 +24,24 @@ export interface EditorDocument {
   /** Canonical LF-normalized text in memory; null for binary modes. */
   text: string | null
   savedText: string | null
+  /** Raw file bytes in memory for binary modes; null/undefined for text modes. */
+  bytes?: Uint8Array | null
+  /** Monotonic revision counter bumped on load, save, and external reload for binary modes. */
+  binaryRev?: number
+  size?: number
   bom: boolean
   eol: '\n' | '\r\n' | '\r'
   mtime: number
-  size?: number
   mime?: string
   detectedKind?: DetectedFileKind
   probe?: FileProbe | null
+  /** Active MS Office / LibreOffice lock owner (`~$filename` / `.~lock.*#`) if detected. */
+  lockedBy?: string | null
+  /** True when another process currently holds an exclusive OS write lock on the file. */
+  writeLocked?: boolean
   conflict?: string
+  /** Populated when a binary file changed on disk while the tab has unsaved edits. */
+  binaryConflict?: { mtime: number; size: number }
   unreadable?: 'binary' | 'too-large' | 'missing' | 'permission' | 'directory' | 'error'
   /** Optional diff payload when opened in diff mode. */
   diff?: {
@@ -52,9 +62,9 @@ export interface EditorDocument {
 export interface ModeChromeSlots {
   /** Compact mode controls placed on the right side of the editor tab bar. */
   toolbar: HTMLElement
-  /** Collapsible right rail inside the editor (e.g. Outline, EXIF, SQLite schema). */
+  /** Collapsible right rail inside the editor (e.g. Outline, Sheets, Slides, Pages, EXIF, SQLite schema). */
   rail: HTMLElement
-  /** Compact bottom editor status strip (diagnostics, cursor, dimensions, mode). */
+  /** Compact bottom editor status strip (diagnostics, stats, aggregations, cursor/cell/page, mode). */
   status: HTMLElement
 }
 
@@ -76,6 +86,13 @@ export interface ModeHostContext {
   openExternal: (url: string) => void
   saveAsset: (bytes: Uint8Array, suggestedName: string) => Promise<string | null>
   exportHtml: (suggestedName: string, html: string) => Promise<string | null>
+  exportBytes: (
+    suggestedName: string,
+    bytes: Uint8Array,
+    filters?: { name: string; extensions: string[] }[]
+  ) => Promise<string | null>
+  requestSave: (opts?: { saveAs?: boolean; suggestedPath?: string }) => Promise<void>
+  sendSelection?: () => void
   notify: (message: string, kind?: 'info' | 'success' | 'warn' | 'error') => void
   onDirtyChange: (dirty: boolean) => void
   onSelectionChange: () => void
@@ -99,6 +116,14 @@ export interface EditorModeInstance {
   /** Called by host when a binary/preview file changes on disk. */
   reloadExternal?(doc: EditorDocument): void
   markSaved(text: string): void
+  /** For binary modes (`doc.kind === 'binary'`): serialize current state to raw file bytes. */
+  serializeBytes?(targetExt?: string): Promise<Uint8Array> | Uint8Array
+  /** Optional target extension when saving a legacy read-only format (e.g. `doc` -> `docx`, `xls` -> `xlsx`, `ppt` -> `pptx`). */
+  preferredSaveExtension?(): string | null
+  /** For binary modes: reload when the file changes on disk while clean (preserving active sheet/slide/page). */
+  applyExternalBytes?(bytes: Uint8Array, opts?: { flash?: boolean }): Promise<void> | void
+  /** Optional semantic agent reference for Ctrl+L (e.g. `@sales.xlsx#Q4!B2:F18`, `@deck.pptx#slide4`). */
+  getAgentReference?(relPath: string): string | null
   focus(): void
   goto(line: number, col?: number): void
   getSelectionRange(): SelectionRangeInfo | null
@@ -115,6 +140,8 @@ export interface EditorModeContribution {
   kind: FileKind | 'any'
   priority: number
   matches(path: string, ext: string, doc?: EditorDocument): boolean
+  /** Refines whether a specific matched file uses text or binary host I/O (e.g. `.csv` vs `.xlsx`). */
+  fileKindFor?(path: string, ext: string, doc?: EditorDocument): FileKind
   load(): Promise<(ctx: ModeHostContext) => EditorModeInstance>
 }
 
@@ -137,8 +164,9 @@ export class EditorModeRegistry {
     const ext = extensionOf(path)
     const sorted = this.list()
     for (const m of sorted) {
-      if (doc?.kind === 'binary' && m.kind === 'text') continue
-      if (doc?.kind === 'text' && m.kind === 'binary') continue
+      const mKind = m.fileKindFor ? m.fileKindFor(path, ext, doc) : m.kind
+      if (doc?.kind === 'binary' && mKind === 'text') continue
+      if (doc?.kind === 'text' && mKind === 'binary') continue
       if (m.matches(path, ext, doc)) return m
     }
     const fallback = doc?.kind === 'binary' ? this.modes.get('hex-preview') : this.modes.get('code')
@@ -148,11 +176,21 @@ export class EditorModeRegistry {
     return code
   }
 
+  resolveFileKind(mode: EditorModeContribution, path: string, doc?: EditorDocument): FileKind {
+    const ext = extensionOf(path)
+    if (mode.fileKindFor) return mode.fileKindFor(path, ext, doc)
+    if (mode.kind === 'any') return doc?.kind ?? (doc?.probe && !doc.probe.isText ? 'binary' : 'text')
+    return mode.kind
+  }
+
   compatibleModes(path: string, doc?: EditorDocument): EditorModeContribution[] {
     const ext = extensionOf(path)
+    const primary = this.resolve(path, doc)
+    const kind = doc?.kind ?? this.resolveFileKind(primary, path, doc)
     return this.list().filter((m) => {
-      if (doc?.kind === 'binary' && m.kind === 'text') return false
-      if (doc?.kind === 'text' && m.kind === 'binary') return false
+      const mKind = m.fileKindFor ? m.fileKindFor(path, ext, doc) : m.kind
+      if (kind === 'binary' && mKind === 'text') return false
+      if (kind === 'text' && mKind === 'binary') return false
       return m.matches(path, ext, doc)
     })
   }

@@ -245,7 +245,10 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'tree.editPath', label: 'Edit Folder Path', category: 'Sidebar', keys: ['Mod+Shift+L'], scope: 'tree' },
 
   // Editor
-  { id: 'editor.new', label: 'New Note', category: 'Editor', keys: ['Mod+N'], scope: 'window' },
+  { id: 'editor.new', label: 'New Markdown Note', category: 'Editor', keys: ['Mod+N'], scope: 'window' },
+  { id: 'editor.newWorkbook', label: 'New Workbook (.xlsx)', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.newDocument', label: 'New Document (.docx)', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.newPresentation', label: 'New Presentation (.pptx)', category: 'Editor', keys: [], scope: 'window' },
   { id: 'editor.newInPane', label: 'New Note in Editor', category: 'Editor', keys: ['Mod+T'], scope: 'editor', hidden: true },
   { id: 'editor.save', label: 'Save File', category: 'Editor', keys: ['Mod+S'], scope: 'window' },
   { id: 'editor.saveAs', label: 'Save File As…', category: 'Editor', keys: ['Mod+Shift+S'], scope: 'editor' },
@@ -261,6 +264,7 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'editor.toggleOutline', label: 'Toggle Document Outline', category: 'Editor', keys: ['Alt+Shift+O'], scope: 'editor' },
   { id: 'editor.gotoDefinition', label: 'Go to Definition', category: 'Editor', keys: ['F12'], scope: 'editor' },
   { id: 'editor.send', label: 'Send Selection to Claude / Terminal', category: 'Editor', keys: ['Mod+L'], scope: 'editor' },
+  { id: 'editor.find', label: 'Find in File', category: 'Editor', keys: ['Mod+F'], scope: 'editor', hidden: true },
   { id: 'editor.gotoLine', label: 'Go to Line', category: 'Editor', keys: ['Mod+G'], scope: 'editor' },
   { id: 'editor.reveal', label: 'Reveal Active File in Tree', category: 'Editor', keys: [], scope: 'window' },
   { id: 'editor.revealOs', label: `Active File: ${revealInOsLabel()}`, category: 'Editor', keys: [], scope: 'window' },
@@ -1356,17 +1360,18 @@ function bootWorkspaceWindow(): void {
   async function sendSelectionToAgentOrTerminal(preformattedRef?: string): Promise<void> {
     const sel = editor.activeSelection
     const filePath = sel?.filePath ?? editor.activePath
+    const hasCustomAnchor = !!preformattedRef && /#(?!L\d+(?:-\d+)?$).+/.test(preformattedRef)
 
     if (filePath && integrationStatus && integrationStatus.claudeClients > 0) {
       try {
         const sent = await api.integrations.sendAtMention(
           filePath,
-          sel && !sel.isEmpty ? sel.startLine : undefined,
-          sel && !sel.isEmpty ? sel.endLine : undefined
+          !hasCustomAnchor && sel && !sel.isEmpty ? sel.startLine : undefined,
+          !hasCustomAnchor && sel && !sel.isEmpty ? sel.endLine : undefined
         )
         if (sent) {
           showToast('Sent mention to Claude Code', 'success', {
-            detail: basename(filePath),
+            detail: hasCustomAnchor ? preformattedRef : basename(filePath),
             durationMs: 1800
           })
           return
@@ -1584,8 +1589,9 @@ function bootWorkspaceWindow(): void {
 
     const normalizedPaths = ev.paths.map((raw) => normalize(raw))
     const stack = document.elementsFromPoint(ev.x, ev.y)
-    const mdTarget = stack.find((el): el is HTMLElement => el instanceof HTMLElement && !!el.closest('.md-root'))
-    const mdRoot = mdTarget?.closest<HTMLElement>('.md-root') ?? null
+    const richSelector = '.md-root, .doc-root, .pres-root, .pdf-root'
+    const mdTarget = stack.find((el): el is HTMLElement => el instanceof HTMLElement && !!el.closest(richSelector))
+    const mdRoot = mdTarget?.closest<HTMLElement>(richSelector) ?? null
     if (mdRoot) {
       const imagePaths = normalizedPaths.filter((p) => IMAGE_DROP_RE.test(p))
       const otherPaths = normalizedPaths.filter((p) => !IMAGE_DROP_RE.test(p))
@@ -2021,6 +2027,18 @@ function bootWorkspaceWindow(): void {
     'tree.forward': goForward,
     'tree.editPath': () => pathBar.edit(),
     'editor.new': openNewEditorNote,
+    'editor.newWorkbook': () => {
+      if (layoutMode === 'terminal') setLayout('workspace')
+      void editor.newOfficeUntitled('xlsx')
+    },
+    'editor.newDocument': () => {
+      if (layoutMode === 'terminal') setLayout('workspace')
+      void editor.newOfficeUntitled('docx')
+    },
+    'editor.newPresentation': () => {
+      if (layoutMode === 'terminal') setLayout('workspace')
+      void editor.newOfficeUntitled('pptx')
+    },
     'editor.newInPane': openNewEditorNote,
     'editor.save': () => void editor.save(),
     'editor.saveAs': () => void editor.saveAs(),
@@ -2047,7 +2065,10 @@ function bootWorkspaceWindow(): void {
     'editor.gotoDefinition': () => {
       editor.handleAction('editor.gotoDefinition')
     },
-    'editor.send': () => void sendSelectionToAgentOrTerminal(),
+    'editor.send': () => editor.sendSelection(),
+    'editor.find': () => {
+      editor.handleAction('editor.find')
+    },
     'editor.gotoLine': () => openPalette(':'),
     'editor.reveal': () => {
       if (!editor.activePath) return
@@ -2063,9 +2084,18 @@ function bootWorkspaceWindow(): void {
       api.clipboard.write(osPath)
       showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
     },
-    'zoom.in': () => zoom(1),
-    'zoom.out': () => zoom(-1),
-    'zoom.reset': () => zoom(0),
+    'zoom.in': () => {
+      if (focusScope() === 'editor' && editor.handleAction('zoom.in')) return
+      zoom(1)
+    },
+    'zoom.out': () => {
+      if (focusScope() === 'editor' && editor.handleAction('zoom.out')) return
+      zoom(-1)
+    },
+    'zoom.reset': () => {
+      if (focusScope() === 'editor' && editor.handleAction('zoom.reset')) return
+      zoom(0)
+    },
     'window.opacityUp': () => adjustOpacity(0.05),
     'window.opacityDown': () => adjustOpacity(-0.05),
     'window.reload': () => location.reload(),
@@ -2268,18 +2298,50 @@ function bootWorkspaceWindow(): void {
         }
       }
 
-      if (active?.closest('[data-own-keys]')) return
       const scope = focusScope()
+      if (active?.closest('[data-own-keys]')) {
+        const urgent = keymap.match(e, scope)
+        if (
+          urgent &&
+          (urgent.id === 'editor.save' ||
+            urgent.id === 'editor.saveAs' ||
+            urgent.id === 'palette.files' ||
+            urgent.id === 'palette.commands')
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          urgent.run()
+        }
+        return
+      }
       if (scope === 'terminal' && terms.claimsKey(e)) return
 
       const action = keymap.match(e, scope)
       if (!action) return
 
-      if (scope === 'editor' && active?.closest('.md-root .cm-content, .md-root .cm-editor')) {
+      if (scope === 'editor') {
         const chord = chordOf(e)
-        if (chord === 'Mod+B' || chord === 'Mod+K' || chord === 'Mod+0') {
-          const userOverridden = state.effective.keys[action.id]?.some((k) => normalizeChord(k) === chord)
-          if (!userOverridden) return
+        const userOverridden = state.effective.keys[action.id]?.some((k) => normalizeChord(k) === chord)
+        if (!userOverridden) {
+          if (
+            (chord === 'Mod+B' || chord === 'Mod+K') &&
+            active?.closest('.md-root .cm-content, .md-root .cm-editor, .doc-root .ProseMirror, .wb-root')
+          ) {
+            return
+          }
+          if (
+            chord === 'Mod+0' &&
+            active?.closest('.md-root .cm-content, .md-root .cm-editor, .doc-root .ProseMirror')
+          ) {
+            return
+          }
+          if ((chord === 'Mod+G' || chord === 'Mod+Shift+G') && active?.closest('.pres-root')) {
+            return
+          }
+          if (action.id === 'editor.find' && active?.closest('.cm-content, .cm-editor')) {
+            // Let CodeMirror's own Mod+F search panel handle Source/Markdown editors directly.
+            return
+          }
         }
       }
 

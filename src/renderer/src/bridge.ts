@@ -129,8 +129,8 @@ function createTauriBridge(): Bridge {
         const p = await open({ multiple: false, filters })
         return typeof p === 'string' ? p.replace(/\\/g, '/') : null
       },
-      saveAs: async (defaultPath) => {
-        const p = await save({ defaultPath: native(defaultPath) })
+      saveAs: async (defaultPath, filters) => {
+        const p = await save({ defaultPath: native(defaultPath), filters })
         return p ? p.replace(/\\/g, '/') : null
       }
     },
@@ -181,6 +181,27 @@ function createTauriBridge(): Bridge {
         invoke('fs_query_sqlite', { path, sql, limit: limit ?? 200, offset: offset ?? 0 }),
       inspectFont: (path) => invoke('fs_inspect_font', { path }),
       write: (path, text, opts) => invoke('fs_write', { path, text, bom: opts?.bom ?? null, eol: opts?.eol ?? null }),
+      inspectBinary: (path) => invoke('fs_inspect_binary', { path }),
+      readBytes: async (path) => toUint8(await invoke('fs_read_bytes', { path })),
+      writeBytes: (path, bytes, opts) =>
+        invoke('fs_write_bytes', bytes, {
+          headers: {
+            'x-byndery-path': encodeURIComponent(path),
+            'x-create-parents': opts?.createParents ? '1' : '0'
+          }
+        }),
+      exportBytes: async (defaultPath, bytes, filters) => {
+        const p = await save({ defaultPath: native(defaultPath), filters })
+        if (!p) return null
+        const norm = p.replace(/\\/g, '/')
+        await invoke('fs_write_bytes', bytes, {
+          headers: {
+            'x-byndery-path': encodeURIComponent(norm),
+            'x-create-parents': '1'
+          }
+        })
+        return norm
+      },
       saveAsset: (docPath, bytes, suggestedName, assetDirPattern) =>
         invoke('fs_save_asset', { docPath, bytes: Array.from(bytes), suggestedName, assetDirPattern }),
       exportFile: async (defaultPath, content) => {
@@ -210,6 +231,11 @@ function createTauriBridge(): Bridge {
       getBaseline: (path) => invoke('fs_get_baseline', { path }),
       listSessionChanges: (root) => invoke('fs_list_session_changes', { root }),
       resetBaselines: (root) => invoke('fs_reset_baselines', { root })
+    },
+    office: {
+      parseSpreadsheet: (path) => invoke('office_parse_spreadsheet', { path }),
+      parseLegacyDoc: (path) => invoke('office_parse_legacy_doc', { path }),
+      parseLegacyPpt: (path) => invoke('office_parse_legacy_ppt', { path })
     },
     git: {
       status: (root) => invoke('git_status', { root }),
