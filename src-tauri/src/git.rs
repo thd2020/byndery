@@ -638,7 +638,11 @@ fn existing_dir_for(path: &str) -> String {
 
 fn is_not_a_repo_error(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
-    lower.contains("not a git repository")
+    // Broken `.git` gitdir pointers emit `fatal: not a git repository: <target>` (without
+    // `(or any`), which is a real corrupt-worktree/submodule error rather than an ordinary non-repo folder.
+    let plain_not_repo =
+        lower.contains("not a git repository") && (!lower.contains("not a git repository:") || lower.contains("(or any"));
+    plain_not_repo
         || lower.contains("must be run in a work tree")
         || lower.contains("not in a git directory")
 }
@@ -3053,6 +3057,7 @@ diff --git a/code.txt b/code.txt
             .output()
             .unwrap();
         assert!(clone_out.status.success());
+        run_git_in(&dir_b, &["config", "core.autocrlf", "false"]);
         run_git_in(&dir_b, &["config", "user.email", "b@byndery.local"]);
         run_git_in(&dir_b, &["config", "user.name", "Repo B"]);
 
