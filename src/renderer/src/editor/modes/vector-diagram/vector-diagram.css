@@ -1,0 +1,423 @@
+/* Live Split SVG & Mermaid Studio (`vector-diagram` mode).
+   Inherits Byndery warm neutral & mint tokens; translucent-surface safe. */
+
+.vd-root {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-pane);
+  color: var(--text);
+  font-family: var(--font-ui);
+  --vd-split-left: 46%;
+}
+
+:root[data-translucent='1'] .vd-root,
+:root[data-translucent='1'] .vd-stage-pane,
+:root[data-translucent='1'] .vd-editor-pane {
+  background: transparent;
+}
+
+.vd-editor-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.vd-root[data-view='split'] .vd-editor-pane {
+  flex: 0 0 var(--vd-split-left);
+}
+
+.vd-root[data-view='visual'] .vd-editor-pane,
+.vd-root[data-view='visual'] .vd-sash,
+.vd-root[data-view='source'] .vd-stage-pane,
+.vd-root[data-view='source'] .vd-sash {
+  display: none;
+}
+
+.vd-editor-pane > .cm-editor {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.vd-sash {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--line);
+  position: relative;
+  z-index: 4;
+  transition: background var(--quick, 110ms) var(--ease, ease);
+}
+
+.vd-sash:hover,
+.vd-sash.is-dragging {
+  background: var(--accent-soft, rgba(31, 138, 109, 0.2));
+  border-left-color: var(--accent);
+}
+
+.vd-stage-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-pane);
+}
+
+/* ── Error / Warning Strip (preserves previous valid render below) ──────── */
+
+.vd-error-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 12px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--bg-chrome));
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+  flex: 0 0 auto;
+  user-select: text;
+}
+
+.vd-error-strip svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.vd-error-msg {
+  flex: 1 1 0;
+  min-width: 0;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+/* ── Interactive Pan / Zoom Stage ───────────────────────────────────────── */
+
+.vd-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  outline: none;
+}
+
+.vd-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.vd-stage[data-bg='checker'] {
+  background-color: var(--bg-subtle);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--text) 7%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--text) 7%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--text) 7%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--text) 7%, transparent) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.vd-stage[data-bg='dark'] {
+  background: #141413;
+}
+
+.vd-stage[data-bg='light'] {
+  background: #faf9f6;
+}
+
+.vd-img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  transform-origin: center center;
+  will-change: transform;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.1));
+}
+
+.vd-stage-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--text-2);
+  max-width: 360px;
+}
+
+.vd-stage-empty svg {
+  width: 26px;
+  height: 26px;
+  color: var(--text-3);
+}
+
+.vd-stage-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.vd-stage-empty-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+/* Floating bottom-right zoom HUD */
+.vd-stage-hud {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-md, var(--radius, 6px));
+  background: color-mix(in srgb, var(--bg-chrome) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.14));
+  z-index: 3;
+}
+
+.vd-hud-btn {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-2);
+  font: 500 11.5px / 1 var(--font-ui);
+  cursor: pointer;
+}
+
+.vd-hud-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.vd-hud-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.vd-hud-readout {
+  min-width: 38px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Inspector Right Rail ───────────────────────────────────────────────── */
+
+.vd-rail {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.vd-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px 7px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.vd-rail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vd-rail-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vd-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vd-rail-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vd-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vd-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.vd-kv-key {
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.vd-kv-val {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: right;
+  word-break: break-all;
+}
+
+.vd-kv-copyable {
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.vd-kv-copyable:hover {
+  background: var(--bg-hover);
+  color: var(--accent-text);
+}
+
+.vd-eyedrop-card {
+  padding: 8px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.vd-eyedrop-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vd-eyedrop-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  flex: 0 0 auto;
+}
+
+.vd-eyedrop-hex {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.vd-eyedrop-sub,
+.vd-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+.vd-palette-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vd-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: 11px / 1 var(--font-mono);
+  cursor: pointer;
+}
+
+.vd-swatch-btn:hover {
+  border-color: var(--accent);
+}
+
+.vd-swatch-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+  flex: 0 0 auto;
+}
+
+.vd-warn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vd-warn-item {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-subtle));
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--line));
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.vd-export-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
