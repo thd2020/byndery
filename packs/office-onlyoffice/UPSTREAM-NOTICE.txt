@@ -1,0 +1,96 @@
+Byndery Optional Extension Pack: ONLYOFFICE Suite (`office-onlyoffice`)
+=======================================================================
+
+Upstream Engine: ONLYOFFICE Web Editors (sdkjs, web-apps) v9.3.0.133 (build:1)
+Upstream Repositories:
+  - https://github.com/ONLYOFFICE/sdkjs
+  - https://github.com/ONLYOFFICE/web-apps
+  - https://github.com/ONLYOFFICE/core (x2t converter)
+  - https://github.com/cryptpad/onlyoffice-x2t-wasm (x2t WebAssembly build)
+  - https://github.com/ranuts/document (pinned offline build commit:
+    f4ed85418ea6c40c2587dc6190a06f4f5fa51e28)
+
+License: GNU Affero General Public License v3.0 (AGPL-3.0-only) with
+Section 7 Additional Terms
+
+The full verbatim text of the GNU Affero General Public License v3.0 is
+distributed alongside this notice in the file `LICENSE`.
+
+1. Upstream ONLYOFFICE Copyright & Section 7 Notice (reproduced verbatim)
+-------------------------------------------------------------------------
+    (c) Copyright Ascensio System SIA 2010-2024
+
+    This program is a free software product. You can redistribute it and/or
+    modify it under the terms of the GNU Affero General Public License (AGPL)
+    version 3 as published by the Free Software Foundation. In accordance with
+    Section 7(a) of the GNU AGPL its Section 15 shall be amended to the effect
+    that Ascensio System SIA expressly excludes the warranty of non-infringement
+    of any third-party rights.
+
+    This program is distributed WITHOUT ANY WARRANTY; without even the implied
+    warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. For
+    details, see the GNU AGPL at: http://www.gnu.org/licenses/agpl-3.0.html
+
+    You can contact Ascensio System SIA at 20A-6 Ernesta Birznieka-Upish
+    street, Riga, Latvia, EU, LV-1050.
+
+    The interactive user interfaces in modified source and object code versions
+    of the Program must display Appropriate Legal Notices, as required under
+    Section 5 of the GNU AGPL version 3.
+
+    Pursuant to Section 7(b) of the License you must retain the original Product
+    logo when distributing the program. Pursuant to Section 7(e) we decline to
+    grant you any rights under trademark law for use of our trademarks.
+
+    All the Product's GUI elements, including illustrations and icon sets, as
+    well as technical writing content are licensed under the terms of the
+    Creative Commons Attribution-ShareAlike 4.0 International. See the License
+    terms at http://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+2. Intact ONLYOFFICE Branding & Trademark Attribution (Section 7(b) / 7(e))
+---------------------------------------------------------------------------
+Byndery distributes this optional extension pack with ONLYOFFICE's original
+product logos, header marks, About panel, copyright notices, and version
+information preserved intact (removing the downstream logo-hiding stylesheet
+injected by `ranuts/document`).
+
+ONLYOFFICE and the ONLYOFFICE logo are trademarks of Ascensio System SIA.
+Byndery is an independent open-source workspace and is not affiliated with,
+sponsored by, or endorsed by Ascensio System SIA.
+
+3. Notice of Packaging & Integration Changes (GNU AGPL-3.0 Sections 5(a) & 13)
+------------------------------------------------------------------------------
+This standalone optional extension pack is assembled reproducibly from the
+pinned `ranuts/document` offline distribution of ONLYOFFICE 9.3.0.133 with
+the following outer integration and offline packaging adjustments:
+
+1. Added Byndery's outer host bridge (`index.html`, `overlay/src/protocol.ts`,
+   `overlay/src/file-types.ts`, `overlay/src/guards.ts`, `overlay/src/bridge.ts`,
+   `overlay/src/main.ts`, `overlay/src/styles.css`) implementing the
+   `BynderyOfficeBridge` v1 `postMessage` contract (same-origin loopback file
+   loading, x2t-wasm worker conversion, `onlyoffice-file-stream` save/export
+   routing, live light/dark UI theme sync via `Common.UI.Themes.setTheme`,
+   selection/page/sheet/slide reporting for `Ctrl+L`, host shortcut bridging,
+   and clean disposal).
+2. Restored ONLYOFFICE product branding by removing `ranuts/document`'s
+   `<style id="neutral-product-presentation">` rules from the editor entry
+   HTML shells.
+3. Externalized inline `<script>` blocks and stylesheet `onload` attributes in
+   ONLYOFFICE's entry HTML shells into adjacent `.js` files so the pack runs
+   strictly under Byndery's offline Content-Security-Policy (no `'unsafe-inline'`
+   scripts, zero external network origins).
+4. Decompressed `sdkjs/common/wasm/x2t/x2t.wasm.br` to plain `x2t.wasm` for
+   direct `application/wasm` streaming over local loopback HTTP, and extended
+   `x2t_helper.js` `DOCUMENT_TYPE_MAP` to accept macro/template OOXML
+   extensions (`docm`, `dotx`, `dotm`, `xlsm`, `xlsb`, `xltx`, `xltm`, `pptm`,
+   `ppsx`, `potx`, `potm`).
+5. Omitted bundled `public/fonts/`, pre-baked static font-name thumbnail
+   sprites (`fonts_thumbnail*`), PDF editor, Monaco editor, mobile/embed
+   shells, offline help GIFs, and non-English/Chinese locale tables; local OS
+   fonts are served dynamically at runtime via Byndery's loopback font registry
+   (`/s/<token>/office-onlyoffice/sdkjs/common/AllFonts.js` and `/fonts/sys_<N>`)
+   and rendered dynamically in the font picker dropdown.
+
+Corresponding source code for Byndery's wrapper, overlay, and reproducible
+build script (`build.mjs` and `overlay/`) is available in the Byndery source
+repository under `packs/office-onlyoffice/`.

@@ -1,0 +1,60 @@
+:root {
+  --byndery-bg: #141518;
+  --byndery-surface: #1b1d21;
+  --byndery-border: #2d3139;
+  --byndery-text: #e8e9ec;
+  --byndery-muted: #9a9fa8;
+  --byndery-accent: #2bb68b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--byndery-bg);
+  color: var(--byndery-text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+#oo-root,
+#oo-editor {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--byndery-bg);
+}
+
+#oo-root iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--byndery-bg);
+}
+
+#oo-root.is-reload-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  box-shadow: inset 0 0 0 3px var(--byndery-accent);
+  animation: byndery-oo-flash 450ms ease-out forwards;
+}
+
+@keyframes byndery-oo-flash {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}

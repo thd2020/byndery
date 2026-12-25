@@ -1,9 +1,9 @@
 // Builds distributable optional pack archives (`msys2-zsh`, `zsh-powerlevel10k`,
-// `office-univer-sheets`, `office-umo-editor`, `office-pptist`), writes
-// `.sha256` sidecars, and generates `dist/packs/catalog.json` for GitHub
+// `office-univer-sheets`, `office-umo-editor`, `office-pptist`, `office-onlyoffice`),
+// writes `.sha256` sidecars, and generates `dist/packs/catalog.json` for GitHub
 // Releases hosting. Never writes into `vendor/` so core app installers stay tiny.
 //
-//   node scripts/build-packs.mjs [--pack all|msys2-zsh|zsh-powerlevel10k|office-all|office-univer-sheets|office-umo-editor|office-pptist]
+//   node scripts/build-packs.mjs [--pack all|msys2-zsh|zsh-powerlevel10k|office-all|office-univer-sheets|office-umo-editor|office-pptist|office-onlyoffice]
 //                                [--mirror official|tuna|ustc]
 //                                [--release-tag packs-v1]
 //                                [--version <ver>]
@@ -96,6 +96,47 @@ const OFFICE_PACKS = [
       entryHtml: 'index.html',
       licenseNotice:
         'PPTist is licensed under GNU AGPL-3.0-only. It installs as an optional standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.'
+    },
+    healthCheck: ['index.html', 'LICENSE'],
+    buildKind: 'script'
+  },
+  {
+    id: 'office-onlyoffice',
+    name: 'ONLYOFFICE Suite',
+    version: OFFICE_PACK_VERSION,
+    summary:
+      'Full-fidelity 3-in-1 MS Office suite (Word, Excel, PowerPoint, ODF, RTF) powered by unmodified ONLYOFFICE Web Editors + local x2t-wasm.',
+    description:
+      "Installs the unmodified offline ONLYOFFICE 3-in-1 editor suite into Byndery's local data directory. Handles massive multi-section Word documents, complex tables, Track Changes, Excel charts/formulas, PowerPoint decks, and local system fonts with lossless OOXML round-trip.",
+    license: 'AGPL-3.0-only',
+    homepage: 'https://www.onlyoffice.com/',
+    editorEngine: {
+      id: 'onlyoffice',
+      name: 'ONLYOFFICE Suite',
+      family: 'suite',
+      extensions: [
+        'docx',
+        'docm',
+        'dotx',
+        'dotm',
+        'doc',
+        'odt',
+        'rtf',
+        'xlsx',
+        'xlsm',
+        'xlsb',
+        'xls',
+        'ods',
+        'pptx',
+        'pptm',
+        'ppsx',
+        'potx',
+        'ppt',
+        'odp'
+      ],
+      entryHtml: 'index.html',
+      licenseNotice:
+        'ONLYOFFICE Desktop/Web Editors are licensed under GNU AGPL-3.0-only with Section 7 additional terms (preserving ONLYOFFICE branding and notices). It installs as an optional unmodified standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.'
     },
     healthCheck: ['index.html', 'LICENSE'],
     buildKind: 'script'
