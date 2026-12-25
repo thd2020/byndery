@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1] - 2026-12-25
+
+Optional offline MS Office extensions (`Univer Sheets`, `Umo Editor`, `PPTist`) served over an authenticated local loopback runtime, Rust `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip, keep-alive Office tabs & binary dirty-state fix, built-in PDF Studio & Delimited mode, Google Workspace cloud shortcuts, Live Split SVG & Mermaid Studio, native Jupyter Notebook editor, and path-bar `>_` terminal actions.
 
 - **Optional offline MS Office extensions (`Settings → Extensions`):** Replaced the initial hand-rolled JS Office modes (and removed 17 unused core npm dependencies) with three isolated, 100%-offline Optional Office Extensions served by an authenticated local loopback server (`127.0.0.1`) over the typed `BynderyOfficeBridge` v1 protocol: **Univer Sheets** (`Apache-2.0`, 2.35 MiB, `.xlsx`/`.xlsm`/`.xlsb`/`.xls`/`.ods`), **Umo Editor** (`MIT`, 2.87 MiB, `.docx`/`.docm`/`.dotx`/`.doc`/`.odt`/`.rtf`), and **PPTist** (`AGPL-3.0-only`, 1.64 MiB, explicit license consent modal before install, upstream UI in Simplified Chinese, `.pptx`/`.pptm`/`.ppsx`/`.ppt`/`.odp`). Uninstalled Office files open cleanly in a core read-only preview with one-click SHA-256 install and live tab hot-upgrade.
 - **Surgical `.xlsx`/`.xlsm` round-trip, Office keep-alive tabs & binary dirty fix:** Added Rust `umya-spreadsheet` surgical workbook load/save (preserving charts, images, formulas, styles, `openpyxl` `00RRGGBB` colors, default gridlines, and `.xlsm` VBA macros while stripping VBA cleanly on Save As `.xlsx`), OOXML fidelity inspection banners, keep-alive Office tab containers (preserving unsaved edits and undo stacks across tab switches), bridged editor shortcut forwarding, and fixed binary dirty-state tracking across Office and PDF tabs.

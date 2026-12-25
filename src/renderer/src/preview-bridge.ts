@@ -1369,7 +1369,7 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     updates: {
       get: async () => ({
-        currentVersion: '0.2.0',
+        currentVersion: '0.2.1',
         availableVersion: null,
         releasePage: null,
         status: 'idle',
@@ -1382,7 +1382,7 @@ export function createBrowserPreviewBridge(): Bridge {
         error: null
       }),
       check: async () => ({
-        currentVersion: '0.2.0',
+        currentVersion: '0.2.1',
         availableVersion: null,
         releasePage: null,
         status: 'idle',
@@ -1395,7 +1395,7 @@ export function createBrowserPreviewBridge(): Bridge {
         error: null
       }),
       setEnabled: async () => ({
-        currentVersion: '0.2.0',
+        currentVersion: '0.2.1',
         availableVersion: null,
         releasePage: null,
         status: 'idle',
@@ -1408,7 +1408,7 @@ export function createBrowserPreviewBridge(): Bridge {
         error: null
       }),
       install: async () => ({
-        currentVersion: '0.2.0',
+        currentVersion: '0.2.1',
         availableVersion: null,
         releasePage: null,
         status: 'idle',
