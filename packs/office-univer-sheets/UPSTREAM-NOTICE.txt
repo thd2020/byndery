@@ -1,0 +1,43 @@
+Byndery Optional Extension Pack: Univer Sheets (office-univer-sheets)
+====================================================================
+
+This optional offline extension pack embeds the open-source Univer Sheets
+spreadsheet engine inside Byndery's isolated local loopback iframe.
+
+Upstream Open-Source Components
+-------------------------------
+
+1. Univer (Sheets Open-Source Presets v1.7.0)
+   - Upstream: https://github.com/dream-num/univer
+   - Homepage: https://univer.ai/
+   - Copyright: Copyright 2023-present DreamNum Co., Ltd.
+   - License: Apache License 2.0 (see LICENSE in this directory)
+   - Included packages (100% Apache-2.0 open source; zero @univerjs-pro/* packages):
+     * @univerjs/presets@1.7.0
+     * @univerjs/preset-sheets-core@1.7.0
+     * @univerjs/preset-sheets-filter@1.7.0
+     * @univerjs/preset-sheets-sort@1.7.0
+     * @univerjs/preset-sheets-conditional-formatting@1.7.0
+     * @univerjs/preset-sheets-data-validation@1.7.0
+     * @univerjs/preset-sheets-find-replace@1.7.0
+     * @univerjs/preset-sheets-hyper-link@1.7.0
+     * @univerjs/preset-sheets-note@1.7.0
+     * @univerjs/preset-sheets-drawing@1.7.0
+     * @univerjs/preset-sheets-table@1.7.0
+
+2. React & ReactDOM
+   - Upstream: https://github.com/facebook/react
+   - License: MIT
+
+3. RxJS
+   - Upstream: https://github.com/ReactiveX/rxjs
+   - License: Apache License 2.0
+
+Modifications for Byndery
+-------------------------
+- Wrapped Univer Sheets with BynderyOfficeBridge (postMessage v1) for offline
+  load/save via Byndery's native Rust umya-spreadsheet/calamine backend, live
+  dark/light theme sync, Ctrl+L cell range selection reporting, keyboard chord
+  forwarding, and external hyperlink routing.
+- Configured strictly for 100% offline local execution with zero remote CDN
+  fetches, zero telemetry, and zero commercial @univerjs-pro/* dependencies.

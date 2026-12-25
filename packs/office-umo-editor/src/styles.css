@@ -1,0 +1,110 @@
+:root {
+  --byndery-bg: #ffffff;
+  --byndery-surface: #f7f8fa;
+  --byndery-surface-2: #eef0f4;
+  --byndery-border: rgba(0, 0, 0, 0.12);
+  --byndery-text: #1f2328;
+  --byndery-muted: #59636e;
+  --byndery-accent: #2563eb;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--byndery-bg);
+  color: var(--byndery-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+}
+
+.byndery-umo-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--byndery-bg);
+}
+
+.byndery-umo-root .umo-editor-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100% !important;
+}
+
+/* Blend Umo outer chrome smoothly with Byndery host theme tokens */
+html[theme-mode='dark'] .byndery-umo-root {
+  --umo-color-white: var(--byndery-surface, #17171a);
+  --umo-container-background: var(--byndery-bg, #1f2023);
+  --umo-border-color: var(--byndery-border, rgba(255, 255, 255, 0.14));
+  --umo-text-color: var(--byndery-text, #e5e7eb);
+  --umo-text-color-light: var(--byndery-muted, #9ca3af);
+  --umo-primary-color: var(--byndery-accent, #3b82f6);
+}
+
+html[theme-mode='light'] .byndery-umo-root {
+  --umo-primary-color: var(--byndery-accent, #2563eb);
+  --umo-container-background: var(--byndery-surface-2, #f1f3f6);
+}
+
+/* External-reload flash cue */
+.byndery-umo-root.byndery-reload-flash {
+  animation: bynderyReloadFlash 0.65s ease-out;
+}
+
+@keyframes bynderyReloadFlash {
+  0% {
+    box-shadow: inset 0 0 0 3px var(--byndery-accent, #3b82f6);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+}
+
+/* Keep custom toolbar export buttons crisp in both ribbon and classic modes */
+.byndery-export-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.byndery-export-btn {
+  appearance: none;
+  border: 1px solid var(--umo-border-color, rgba(0, 0, 0, 0.14));
+  background: transparent;
+  color: var(--umo-text-color, inherit);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.byndery-export-btn:hover {
+  background: var(--umo-button-hover-background, rgba(127, 127, 127, 0.14));
+  border-color: var(--umo-primary-color, #2563eb);
+}
+
+.byndery-export-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Narrow split-pane polish (Byndery Workspace 500–900px) */
+@media screen and (max-width: 780px) {
+  .byndery-umo-root .umo-toolbar-container {
+    overflow-x: auto;
+  }
+  .byndery-umo-root .umo-page-node-view {
+    margin-left: 8px !important;
+    margin-right: 8px !important;
+  }
+}

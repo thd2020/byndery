@@ -1,0 +1,30 @@
+{
+  "name": "byndery-office-umo-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline MIT Word/Document editor extension pack for Byndery powered by Umo Editor",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@turbodocx/html-to-docx": "1.24.0",
+    "@umoteam/editor": "11.1.1",
+    "@umoteam/editor-external": "10.1.0",
+    "fflate": "^0.8.4",
+    "mammoth": "1.13.1",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/turndown": "^5.0.6",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.6"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "byndery-office-univer-sheets",
+  "version": "1.0.0",
+  "description": "Byndery optional Office extension pack powered by Univer Sheets (Apache-2.0 open-source presets only).",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@univerjs/preset-sheets-conditional-formatting": "1.7.0",
+    "@univerjs/preset-sheets-core": "1.7.0",
+    "@univerjs/preset-sheets-data-validation": "1.7.0",
+    "@univerjs/preset-sheets-drawing": "1.7.0",
+    "@univerjs/preset-sheets-filter": "1.7.0",
+    "@univerjs/preset-sheets-find-replace": "1.7.0",
+    "@univerjs/preset-sheets-hyper-link": "1.7.0",
+    "@univerjs/preset-sheets-note": "1.7.0",
+    "@univerjs/preset-sheets-sort": "1.7.0",
+    "@univerjs/preset-sheets-table": "1.7.0",
+    "@univerjs/presets": "1.7.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.6"
+  }
+}

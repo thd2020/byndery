@@ -1,0 +1,209 @@
+// Byndery Dark/Light UI Chrome & Narrow-Pane Adaptation for PPTist.
+//
+// CRITICAL INVARIANT: Slide canvases (`.viewport-wrapper`, `.viewport`,
+// `.thumbnail-slide`, `.screen-slide`) are NEVER inverted or recolored so
+// presentation artwork always preserves author-specified colors.
+
+:root {
+  --byndery-bg: #18181b;
+  --byndery-surface: #1e1e22;
+  --byndery-surface-2: #27272a;
+  --byndery-border: #333338;
+  --byndery-text: #e4e4e7;
+  --byndery-muted: #a1a1aa;
+  --byndery-accent: #d14424;
+}
+
+html[data-byndery-theme='dark'] {
+  color-scheme: dark;
+
+  &,
+  body,
+  #app {
+    background-color: var(--byndery-bg);
+    color: var(--byndery-text);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.22);
+  }
+
+  .first-screen-loading-text {
+    color: var(--byndery-muted);
+  }
+
+  // Primary editor chrome panels
+  .editor-header,
+  .thumbnails,
+  .canvas-tool,
+  .toolbar,
+  .remark,
+  .remark textarea,
+  .toolbar .tabs,
+  .thumbnails .add-slide,
+  .thumbnails .page-number {
+    background-color: var(--byndery-surface) !important;
+    border-color: var(--byndery-border) !important;
+    color: var(--byndery-text) !important;
+  }
+
+  // Canvas surround backdrop (leaves `.viewport-wrapper` untouched)
+  .canvas {
+    background-color: var(--byndery-bg) !important;
+  }
+
+  .canvas .viewport-wrapper {
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(0, 0, 0, 0.55) !important;
+  }
+
+  // Icons & interactive chrome items
+  .editor-header .menu-item .icon,
+  .editor-header .title-text,
+  .canvas-tool .handler-item,
+  .canvas-tool .insert-handler-item,
+  .thumbnails .add-slide .btn,
+  .thumbnails .add-slide .select-btn,
+  .thumbnails .label {
+    color: var(--byndery-text) !important;
+  }
+
+  // Right-panel card tabs & modal/dialog tabs
+  .toolbar .tabs,
+  .tabs {
+    background-color: var(--byndery-surface) !important;
+    border-color: var(--byndery-border) !important;
+  }
+
+  .tabs.card .tab,
+  .toolbar .tab {
+    background-color: var(--byndery-surface-2) !important;
+    border-color: var(--byndery-border) !important;
+    border-bottom-color: var(--byndery-border) !important;
+    color: var(--byndery-muted) !important;
+
+    &:hover:not(.active):not(.disabled) {
+      color: var(--byndery-text) !important;
+    }
+
+    &.active {
+      background-color: var(--byndery-surface) !important;
+      border-bottom-color: transparent !important;
+      color: var(--byndery-accent) !important;
+    }
+  }
+
+  .tabs:not(.card) .tab {
+    background-color: transparent !important;
+    color: var(--byndery-muted) !important;
+
+    &:hover:not(.active):not(.disabled) {
+      color: var(--byndery-text) !important;
+    }
+
+    &.active {
+      color: var(--byndery-accent) !important;
+      border-bottom-color: var(--byndery-accent) !important;
+    }
+  }
+
+  .editor-header .menu-item:hover,
+  .editor-header .group-menu-item:hover,
+  .canvas-tool .handler-item:hover,
+  .canvas-tool .insert-handler-item:hover,
+  .thumbnails .add-slide .btn:hover,
+  .thumbnails .add-slide .select-btn:hover,
+  .popover-menu-item:hover,
+  .contextmenu-item:hover {
+    background-color: var(--byndery-surface-2) !important;
+  }
+
+  .thumbnails .thumbnail-item .thumbnail {
+    outline-color: var(--byndery-border);
+  }
+
+  // Popovers, dropdowns, modals, drawers, floating panels & context menus
+  .popover-content,
+  .contextmenu,
+  .contextmenu-content,
+  .modal-content,
+  .drawer-content,
+  .moveable-panel,
+  .select-panel,
+  .search-panel,
+  .notes-panel,
+  .symbol-panel,
+  .markup-panel,
+  .color-picker,
+  .select-options,
+  .export-dialog,
+  .chart-data-editor,
+  .latex-editor {
+    background-color: var(--byndery-surface) !important;
+    border-color: var(--byndery-border) !important;
+    color: var(--byndery-text) !important;
+  }
+
+  // Form controls inside editor chrome (scoped outside `.viewport`)
+  .editor-header,
+  .canvas-tool,
+  .toolbar,
+  .remark,
+  .popover-content,
+  .modal-content,
+  .drawer-content,
+  .moveable-panel,
+  .search-panel,
+  .notes-panel {
+    input,
+    textarea,
+    select,
+    .input,
+    .textarea,
+    .number-input,
+    .select,
+    .select-custom,
+    .checkbox-input,
+    .button:not(.primary):not(.danger) {
+      background-color: var(--byndery-surface-2) !important;
+      border-color: var(--byndery-border) !important;
+      color: var(--byndery-text) !important;
+    }
+
+    .divider {
+      background-color: var(--byndery-border) !important;
+      border-color: var(--byndery-border) !important;
+    }
+  }
+}
+
+// Responsive narrow-pane fit for Byndery split-pane Workspace mode (500-900px)
+@media (max-width: 960px) {
+  .pptist-editor {
+    .layout-content-left {
+      width: 112px !important;
+    }
+    .layout-content-right {
+      width: 220px !important;
+    }
+    .layout-content-center {
+      width: calc(100% - 112px - 220px) !important;
+    }
+    .canvas-tool .insert-handler-item {
+      padding: 0 6px !important;
+    }
+  }
+}
+
+@media (max-width: 720px) {
+  .pptist-editor {
+    .layout-content-left {
+      width: 88px !important;
+    }
+    .layout-content-right {
+      display: none !important;
+    }
+    .layout-content-center {
+      width: calc(100% - 88px) !important;
+    }
+  }
+}

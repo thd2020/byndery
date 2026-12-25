@@ -1,8 +1,9 @@
-// Builds distributable optional pack archives (`msys2-zsh`, `zsh-powerlevel10k`),
-// writes `.sha256` sidecars, and generates `dist/packs/catalog.json` for GitHub
+// Builds distributable optional pack archives (`msys2-zsh`, `zsh-powerlevel10k`,
+// `office-univer-sheets`, `office-umo-editor`, `office-pptist`), writes
+// `.sha256` sidecars, and generates `dist/packs/catalog.json` for GitHub
 // Releases hosting. Never writes into `vendor/` so core app installers stay tiny.
 //
-//   node scripts/build-packs.mjs [--pack all|msys2-zsh|zsh-powerlevel10k]
+//   node scripts/build-packs.mjs [--pack all|msys2-zsh|zsh-powerlevel10k|office-all|office-univer-sheets|office-umo-editor|office-pptist]
 //                                [--mirror official|tuna|ustc]
 //                                [--release-tag packs-v1]
 //                                [--version <ver>]
@@ -21,7 +22,7 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
@@ -37,6 +38,69 @@ const MSYS2 = {
 }
 
 const P10K_VERSION = '1.0.0'
+const OFFICE_PACK_VERSION = '1.0.0'
+
+const OFFICE_PACKS = [
+  {
+    id: 'office-univer-sheets',
+    name: 'Univer Sheets',
+    version: OFFICE_PACK_VERSION,
+    summary: 'Full-featured offline Excel spreadsheet editor powered by Univer Sheets.',
+    description:
+      'Installs the Apache-2.0 Univer Sheets web editor into Byndery local app data for offline .xlsx, .xlsm, .xlsb, .xls, and .ods editing with formulas, formatting, filters, data validation, and conditional formatting.',
+    license: 'Apache-2.0',
+    homepage: 'https://univer.ai/',
+    editorEngine: {
+      id: 'univer-sheets',
+      name: 'Univer Sheets',
+      family: 'workbook',
+      extensions: ['xlsx', 'xlsm', 'xlsb', 'xls', 'ods'],
+      entryHtml: 'index.html'
+    },
+    healthCheck: ['index.html', 'LICENSE'],
+    buildKind: 'npm'
+  },
+  {
+    id: 'office-umo-editor',
+    name: 'Umo Editor',
+    version: OFFICE_PACK_VERSION,
+    summary: 'Full-featured offline paginated Word document editor powered by Umo Editor.',
+    description:
+      'Installs the MIT-licensed Umo Editor web bundle into Byndery local app data for offline .docx, .docm, .dotx, .dotm, .doc, .odt, and .rtf editing with print pagination, tables, diagrams, math, and Markdown/PDF export.',
+    license: 'MIT',
+    homepage: 'https://editor.umodoc.com/',
+    editorEngine: {
+      id: 'umo-editor',
+      name: 'Umo Editor',
+      family: 'document',
+      extensions: ['docx', 'docm', 'dotx', 'dotm', 'doc', 'odt', 'rtf'],
+      entryHtml: 'index.html'
+    },
+    healthCheck: ['index.html', 'LICENSE'],
+    buildKind: 'npm'
+  },
+  {
+    id: 'office-pptist',
+    name: 'PPTist',
+    version: OFFICE_PACK_VERSION,
+    summary: 'Full-featured offline PowerPoint slide editor & presenter powered by PPTist.',
+    description:
+      'Installs the optional AGPL-3.0-only PPTist presentation editor into Byndery local app data for offline .pptx, .pptm, .ppsx, .potx, .ppt, and .odp slide editing, charts, shapes, speaker notes, and fullscreen presenter mode.',
+    license: 'AGPL-3.0-only',
+    homepage: 'https://github.com/pipipi-pikachu/PPTist',
+    editorEngine: {
+      id: 'pptist',
+      name: 'PPTist',
+      family: 'presentation',
+      extensions: ['pptx', 'pptm', 'ppsx', 'potx', 'ppt', 'odp'],
+      entryHtml: 'index.html',
+      licenseNotice:
+        'PPTist is licensed under GNU AGPL-3.0-only. It installs as an optional standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.'
+    },
+    healthCheck: ['index.html', 'LICENSE'],
+    buildKind: 'script'
+  }
+]
 
 const MIRRORS = {
   official: { distrib: 'https://repo.msys2.org/distrib/x86_64/', repo: 'https://repo.msys2.org/' },
@@ -135,10 +199,43 @@ function mirrorUrls(filename) {
 
 function hasCommand(cmd) {
   const probe = spawnSync(cmd, ['--version'], { stdio: 'ignore' })
-  return probe.status === 0
+  return !probe.error && probe.status === 0
 }
 
-function packTarZst(sourceDir, outFile, { msysBash } = {}) {
+function findZstdBinary() {
+  if (hasCommand('zstd')) return 'zstd'
+  if (process.platform === 'win32') {
+    const candidates = [
+      join(process.env.ProgramFiles || '', 'Git', 'usr', 'bin', 'zstd.exe'),
+      join(process.env['ProgramFiles(x86)'] || '', 'Git', 'usr', 'bin', 'zstd.exe'),
+      'C:\\msys64\\usr\\bin\\zstd.exe',
+      'C:\\msys64\\ucrt64\\bin\\zstd.exe',
+      join(process.env.LOCALAPPDATA || '', 'anaconda3', 'Library', 'bin', 'zstd.exe'),
+      join(process.env.USERPROFILE || '', 'scoop', 'shims', 'zstd.exe')
+    ]
+    for (const c of candidates) {
+      if (c && existsSync(c)) return c
+    }
+  }
+  return null
+}
+
+function findTarCommand() {
+  if (process.platform === 'win32') {
+    const gnu = gnuTar()
+    if (gnu) {
+      return {
+        cmd: gnu.tar,
+        args: ['--format=gnu', '-cf', '-', '.'],
+        env: { ...process.env, PATH: gnu.path.join(';') + ';' + (process.env.PATH || '') }
+      }
+    }
+    return { cmd: 'tar.exe', args: ['-cf', '-', '.'], env: process.env }
+  }
+  return { cmd: 'tar', args: ['-cf', '-', '.'], env: process.env }
+}
+
+async function packTarZst(sourceDir, outFile, { msysBash } = {}) {
   rmSync(outFile, { force: true })
   if (msysBash) {
     const src = sourceDir.replace(/\\/g, '/')
@@ -146,13 +243,63 @@ function packTarZst(sourceDir, outFile, { msysBash } = {}) {
     msysBash(`cd "$(cygpath -u '${src}')" && tar --format=gnu -cf - . | zstd -19 -T0 -q -o "$(cygpath -u '${dst}')"`)
     return
   }
-  if (!hasCommand('zstd')) {
-    throw new Error('zstd is required on PATH to build .tar.zst pack archives')
+
+  const zstdBin = findZstdBinary()
+  if (!zstdBin) {
+    throw new Error('zstd is required on PATH (or in Git/MSYS2/conda) to build .tar.zst pack archives')
   }
-  const res = spawnSync('sh', ['-c', 'tar -cf - -C "$1" . | zstd -19 -T0 -q -o "$2"', 'sh', sourceDir, outFile], {
-    stdio: 'inherit'
+
+  const tarSpec = findTarCommand()
+  await new Promise((resolvePack, rejectPack) => {
+    const tarProc = spawn(tarSpec.cmd, tarSpec.args, {
+      cwd: sourceDir,
+      env: tarSpec.env,
+      stdio: ['ignore', 'pipe', 'inherit']
+    })
+    const zstdProc = spawn(zstdBin, ['-19', '-T0', '-q', '-o', outFile], {
+      stdio: ['pipe', 'inherit', 'inherit']
+    })
+
+    let settled = false
+    let tarExit = null
+    let zstdExit = null
+
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      tarProc.kill()
+      zstdProc.kill()
+      rejectPack(err)
+    }
+
+    const maybeFinish = () => {
+      if (settled || tarExit === null || zstdExit === null) return
+      settled = true
+      if (tarExit !== 0) {
+        rejectPack(new Error(`tar exited with code ${tarExit} while packing ${outFile}`))
+      } else if (zstdExit !== 0) {
+        rejectPack(new Error(`zstd exited with code ${zstdExit} while packing ${outFile}`))
+      } else {
+        resolvePack()
+      }
+    }
+
+    tarProc.on('error', fail)
+    zstdProc.on('error', fail)
+    zstdProc.stdin.on('error', (err) => {
+      if (err.code !== 'EPIPE') fail(err)
+    })
+
+    tarProc.stdout.pipe(zstdProc.stdin)
+    tarProc.on('close', (code) => {
+      tarExit = code ?? 1
+      maybeFinish()
+    })
+    zstdProc.on('close', (code) => {
+      zstdExit = code ?? 1
+      maybeFinish()
+    })
   })
-  if (res.status !== 0) throw new Error(`failed to pack ${outFile} (exit ${res.status})`)
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +466,7 @@ async function buildMsys2Pack() {
   }
 
   log(`packing ${archiveName}`)
-  packTarZst(msys, outFile, { msysBash })
+  await packTarZst(msys, outFile, { msysBash })
   const meta = await writeChecksumSidecar(outFile)
   log(`built ${meta.filename} (${(meta.size / 2 ** 20).toFixed(1)} MiB, sha256=${meta.sha256.slice(0, 12)}...)`)
   return meta
@@ -394,9 +541,68 @@ async function buildZshP10kPack() {
   }
 
   log(`packing ${archiveName}`)
-  packTarZst(stage, outFile)
+  await packTarZst(stage, outFile)
   const meta = await writeChecksumSidecar(outFile)
   log(`built ${meta.filename} (${(meta.size / 2 ** 20).toFixed(1)} MiB, sha256=${meta.sha256.slice(0, 12)}...)`)
+  return meta
+}
+
+// ---------------------------------------------------------------------------
+// Packs 3-5: Optional Office Editor Extensions (cross-platform: any)
+// ---------------------------------------------------------------------------
+
+function runSubprocess(cmd, cmdArgs, cwd) {
+  const res = spawnSync(cmd, cmdArgs, { cwd, stdio: 'inherit' })
+  if (res.error) throw res.error
+  if (res.status !== 0) {
+    throw new Error(`Command failed (${res.status}): ${cmd} ${cmdArgs.join(' ')}`)
+  }
+}
+
+function runNpmIn(cwd, cmdArgs) {
+  if (process.platform === 'win32') {
+    runSubprocess('cmd.exe', ['/d', '/s', '/c', 'npm', ...cmdArgs], cwd)
+  } else {
+    runSubprocess('npm', cmdArgs, cwd)
+  }
+}
+
+async function buildOfficePack(spec) {
+  const version = overrideVersion || spec.version
+  const archiveName = `byndery-${spec.id}-${version}-any.tar.zst`
+  const outFile = join(outDir, archiveName)
+
+  const packDir = join(root, 'packs', spec.id)
+  if (!existsSync(packDir)) {
+    throw new Error(`Office pack workspace not found: ${packDir}`)
+  }
+
+  if (spec.buildKind === 'script') {
+    const scriptPath = join(packDir, 'build.mjs')
+    log(`running ${spec.id}/build.mjs`)
+    runSubprocess(process.execPath, [scriptPath, ...(force ? ['--force'] : [])], root)
+  } else {
+    const hasLock = existsSync(join(packDir, 'package-lock.json'))
+    if (!existsSync(join(packDir, 'node_modules')) || force) {
+      log(`installing dependencies for ${spec.id}`)
+      runNpmIn(packDir, [hasLock ? 'ci' : 'install', '--no-audit', '--no-fund'])
+    }
+    log(`building ${spec.id}`)
+    runNpmIn(packDir, ['run', 'build'])
+  }
+
+  const distDir = join(packDir, 'dist')
+  for (const required of spec.healthCheck) {
+    const reqPath = join(distDir, required)
+    if (!existsSync(reqPath)) {
+      throw new Error(`${spec.id} build output missing required health-check file: ${reqPath}`)
+    }
+  }
+
+  log(`packing ${archiveName}`)
+  await packTarZst(distDir, outFile)
+  const meta = await writeChecksumSidecar(outFile)
+  log(`built ${meta.filename} (${(meta.size / 2 ** 20).toFixed(2)} MiB, sha256=${meta.sha256.slice(0, 12)}...)`)
   return meta
 }
 
@@ -494,17 +700,71 @@ async function buildCatalog() {
     })
   }
 
+  for (const spec of OFFICE_PACKS) {
+    const prefix = `byndery-${spec.id}-`
+    const archive = files.find((f) => f.startsWith(prefix))
+    if (!archive) continue
+    const full = join(outDir, archive)
+    const meta = await writeChecksumSidecar(full)
+    const re = new RegExp(`^byndery-${spec.id}-(.+)-any\\.tar\\.zst$`)
+    const match = archive.match(re)
+    const version = match ? match[1] : spec.version
+    manifests.push({
+      id: spec.id,
+      name: spec.name,
+      version,
+      kind: 'office-editor',
+      summary: spec.summary,
+      description: spec.description,
+      license: spec.license,
+      homepage: spec.homepage,
+      official: true,
+      platforms: {
+        any: {
+          artifacts: [
+            {
+              filename: meta.filename,
+              urls: mirrorUrls(meta.filename),
+              sha256: meta.sha256,
+              size: meta.size,
+              format: 'tar.zst'
+            }
+          ]
+        }
+      },
+      provides: {
+        editorEngine: spec.editorEngine
+      },
+      healthCheck: spec.healthCheck
+    })
+  }
+
   const catalogPath = join(outDir, 'catalog.json')
   writeFileSync(catalogPath, JSON.stringify({ schemaVersion: 1, releaseTag, packs: manifests }, null, 2) + '\n')
   log(`wrote ${catalogPath} (${manifests.length} pack${manifests.length === 1 ? '' : 's'})`)
 }
 
+const selected = new Set(
+  packSelection
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
+
+const wants = (id, group) =>
+  selected.has('all') || selected.has(id) || (group && selected.has(group))
+
 if (!catalogOnly) {
-  if (packSelection === 'all' || packSelection === 'msys2-zsh') {
+  if (wants('msys2-zsh')) {
     await buildMsys2Pack()
   }
-  if (packSelection === 'all' || packSelection === 'zsh-powerlevel10k') {
+  if (wants('zsh-powerlevel10k')) {
     await buildZshP10kPack()
+  }
+  for (const spec of OFFICE_PACKS) {
+    if (wants(spec.id, 'office-all')) {
+      await buildOfficePack(spec)
+    }
   }
 }
 await buildCatalog()

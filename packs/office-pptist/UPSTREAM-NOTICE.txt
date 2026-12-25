@@ -1,0 +1,38 @@
+Byndery Optional Extension Pack: PPTist (`office-pptist`)
+=========================================================
+
+Upstream Project: PPTist
+Upstream Repository: https://github.com/pipipi-pikachu/PPTist
+Upstream Author: Copyright (C) 2020-PRESENT pipipi-pikachu <pipipi_pikachu@163.com>
+Pinned Upstream Commit: 65eae0196b7c4e33f35372cabf9f0e3a2647ef37
+License: GNU Affero General Public License v3.0 (AGPL-3.0-only)
+
+The full verbatim text of the GNU Affero General Public License v3.0 is
+distributed alongside this notice in the file `LICENSE`.
+
+Notice of Modifications (GNU AGPL-3.0 Sections 5(a) and 13)
+-----------------------------------------------------------
+This distribution is built from upstream PPTist at the pinned commit above
+with the following modifications for offline local execution inside Byndery:
+
+1. Added `src/byndery/protocol.ts`, `src/byndery/bridge.ts`, and
+   `src/byndery/dark-theme.scss` to communicate with the Byndery host over
+   the `BynderyOfficeBridge` v1 `postMessage` protocol (direct `.pptx`
+   ArrayBuffer load/save, legacy `.ppt` slide load, dirty tracking, live
+   dark/light chrome theming without inverting slide artwork, active slide /
+   selection reporting for `Ctrl+L`, and host shortcut forwarding).
+2. Removed external network calls (`loadGoogleFonts` Google Fonts fetches and
+   `server.pptist.cn` AI / online image gallery endpoints) and stripped
+   unused AI mock files so the extension operates 100% offline.
+3. Removed inline `<script>` from `index.html` (moved contextmenu handler to
+   `src/main.ts`) for strict Content-Security-Policy compliance.
+4. Removed `window.onbeforeunload` prompt and disabled popup Audience View
+   inside embedded iframes while preserving BaseView fullscreen slideshow and
+   PresenterView.
+5. Replaced heavy bundled CJK `.woff2` font files with OS-native CJK font
+   fallbacks (retaining bundled Latin `.woff2` fonts) to keep the extension
+   pack compact.
+
+Corresponding source code for these modifications and the reproducible build
+script (`build.mjs` and `overlay/`) are available in the Byndery source
+repository under `packs/office-pptist/`.
