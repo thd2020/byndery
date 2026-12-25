@@ -190,8 +190,10 @@ pub fn parse_office_lock_owner(lock_path: &Path, bytes: &[u8]) -> Option<String>
                 if after.len() >= start + len * 2 {
                     let slice = &after[start..start + len * 2];
                     let units: Vec<u16> = slice
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&c| u16::from_le_bytes(c))
                         .collect();
                     if units.iter().all(|&u| u >= 0x20 && u != 0xFFFD && u < 0xFFF0) {
                         if let Ok(s) = String::from_utf16(&units) {
@@ -788,8 +790,10 @@ fn decode_clx_piece_table(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Optio
                     let byte_end = (byte_off + char_count * 2).min(word_doc.len());
                     if byte_off + 1 < byte_end {
                         let units: Vec<u16> = word_doc[byte_off..byte_end]
-                            .chunks_exact(2)
-                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&c| u16::from_le_bytes(c))
                             .collect();
                         out.push_str(&String::from_utf16_lossy(&units));
                     }
@@ -1287,8 +1291,10 @@ fn collect_slide_texts_recursive(buf: &[u8], slide: &mut LegacyPptSlide, last_te
 
 fn decode_utf16le_ppt(data: &[u8]) -> String {
     let units: Vec<u16> = data
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     String::from_utf16_lossy(&units)
 }
