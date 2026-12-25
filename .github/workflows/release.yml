@@ -72,18 +72,66 @@ jobs:
 
   publish-release:
     needs: [prepare-release, build]
-    if: needs.prepare-release.outputs.draft == 'true' && inputs.targets == ''
+    if: inputs.targets == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Publish the release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish or refresh the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           set -euo pipefail
-          ID="$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.tag_name == \"$TAG\" and .draft) | .id" | head -n1)"
-          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -f make_latest=true >/dev/null
-          echo "::notice::Published $TAG."
+          DRAFT_ID="$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.tag_name == \"$TAG\" and .draft) | .id" | head -n1)"
+          PUB_ID="$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.tag_name == \"$TAG\" and (.draft | not)) | .id" | head -n1)"
+
+          # Extract the matching CHANGELOG.md section (if present) so release notes stay current.
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          node --input-type=commonjs - "$TAG" "$NOTES_FILE" <<'EOF'
+          const fs = require('node:fs')
+          const tag = process.argv[2]
+          const outPath = process.argv[3]
+          const ver = tag.replace(/^v/, '')
+          if (!fs.existsSync('CHANGELOG.md')) process.exit(0)
+          const text = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n')
+          const esc = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          const startRe = new RegExp(`^## \\[${esc}\\][^\\n]*\\n`, 'm')
+          const startMatch = startRe.exec(text)
+          if (startMatch) {
+            const rest = text.slice(startMatch.index + startMatch[0].length)
+            const nextIdx = rest.search(/^## \[/m)
+            const section = (nextIdx >= 0 ? rest.slice(0, nextIdx) : rest).trim()
+            if (section) fs.writeFileSync(outPath, section + '\n', 'utf8')
+          }
+          EOF
+
+          if [ -n "$DRAFT_ID" ]; then
+            node --input-type=commonjs - "$NOTES_FILE" <<'EOF' | gh api -X PATCH "repos/$GH_REPO/releases/$DRAFT_ID" --input - >/dev/null
+            const fs = require('node:fs')
+            const notesPath = process.argv[2]
+            const payload = { draft: false, make_latest: 'true' }
+            if (fs.existsSync(notesPath)) {
+              const body = fs.readFileSync(notesPath, 'utf8').trim()
+              if (body) payload.body = body
+            }
+            process.stdout.write(JSON.stringify(payload))
+          EOF
+            echo "::notice::Published $TAG."
+          elif [ -n "$PUB_ID" ]; then
+            if [ -s "$NOTES_FILE" ]; then
+              node --input-type=commonjs - "$NOTES_FILE" <<'EOF' | gh api -X PATCH "repos/$GH_REPO/releases/$PUB_ID" --input - >/dev/null
+              const fs = require('node:fs')
+              const body = fs.readFileSync(process.argv[2], 'utf8').trim()
+              process.stdout.write(JSON.stringify({ body }))
+          EOF
+              echo "::notice::Release $TAG is already published; assets and release notes refreshed."
+            else
+              echo "::notice::Release $TAG is already published; assets refreshed."
+            fi
+          else
+            echo "::error::No GitHub release found for $TAG."
+            exit 1
+          fi
