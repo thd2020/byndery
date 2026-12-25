@@ -67,7 +67,7 @@ export interface PackLinterSpec {
 export interface PackEditorEngineSpec {
   id: string
   name: string
-  family: 'workbook' | 'document' | 'presentation'
+  family: 'suite' | 'workbook' | 'document' | 'presentation'
   extensions: string[]
   /** Relative path to entry HTML file inside the extension directory (e.g. "index.html"). */
   entryHtml: string

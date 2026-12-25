@@ -507,6 +507,45 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     {
       manifest: {
+        id: 'office-onlyoffice',
+        name: 'ONLYOFFICE Suite',
+        version: '1.0.0',
+        kind: 'office-editor',
+        summary: 'Full offline 3-in-1 MS Office suite (Word, Excel, PowerPoint) with high-fidelity Canvas rendering.',
+        description:
+          'Optional unmodified offline ONLYOFFICE web suite (Word, Excel, PowerPoint) using x2t-wasm and your local OS fonts for near-100% MS Office fidelity on large engineering documents.',
+        license: 'AGPL-3.0-only',
+        homepage: 'https://www.onlyoffice.com/',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          editorEngine: {
+            id: 'onlyoffice',
+            name: 'ONLYOFFICE Suite',
+            family: 'suite',
+            extensions: [
+              'docx', 'docm', 'dotx', 'dotm', 'doc', 'odt', 'rtf',
+              'xlsx', 'xlsm', 'xlsb', 'xls', 'ods',
+              'pptx', 'pptm', 'ppsx', 'potx', 'ppt', 'odp'
+            ],
+            entryHtml: 'index.html',
+            licenseNotice:
+              'ONLYOFFICE Desktop/Web Editors are licensed under GNU AGPL-3.0-only with Section 7 additional terms (preserving ONLYOFFICE branding and notices). It installs as an optional unmodified standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.'
+          }
+        },
+        healthCheck: ['index.html', 'LICENSE']
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null,
+      downloadSizeBytes: 48_000_000
+    },
+    {
+      manifest: {
         id: 'office-univer-sheets',
         name: 'Univer Sheets',
         version: '1.0.0',
@@ -984,6 +1023,10 @@ export function createBrowserPreviewBridge(): Bridge {
       packEntryUrl: async (packId) => {
         throw new Error(`Office pack '${packId}' is unavailable in browser preview mode.`)
       },
+      registerFileBlob: async (path) => {
+        throw new Error(`File blob streaming for '${path}' is unavailable in browser preview mode.`)
+      },
+      releaseFileBlob: async () => {},
       loadUniver: async () => ({
         workbook: { id: 'preview', name: 'Workbook', sheetOrder: ['sheet1'], sheets: { sheet1: { id: 'sheet1', name: 'Sheet1', cellData: {} } } },
         warnings: [],
@@ -1001,7 +1044,13 @@ export function createBrowserPreviewBridge(): Bridge {
         warnings: [],
         hasMacros: false,
         lossyRoundTrip: false,
-        recommendedSaveExt: null
+        recommendedSaveExt: null,
+        docXmlBytes: 0,
+        tableCount: 0,
+        tableCellCount: 0,
+        headerFooterCount: 0,
+        sectionCount: 0,
+        isComplexForHtmlEditor: false
       }),
       previewFile: async (path) => ({
         family: /\.(xlsx|xlsm|xlsb|xls|ods)$/i.test(path)

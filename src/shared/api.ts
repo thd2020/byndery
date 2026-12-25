@@ -398,6 +398,12 @@ export interface OfficePackEndpoint {
   version: string
 }
 
+export interface OfficeBlobEndpoint {
+  url: string
+  blobId: string
+  size: number
+}
+
 export interface UniverLoadResult {
   workbook: unknown
   warnings: string[]
@@ -422,6 +428,12 @@ export interface OfficeFidelityReport {
   hasMacros: boolean
   lossyRoundTrip: boolean
   recommendedSaveExt?: string | null
+  docXmlBytes?: number
+  tableCount?: number
+  tableCellCount?: number
+  headerFooterCount?: number
+  sectionCount?: number
+  isComplexForHtmlEditor?: boolean
 }
 
 export interface OfficeFallbackPreviewSheet {
@@ -705,6 +717,8 @@ export interface Bridge {
     parseLegacyDoc(path: string): Promise<LegacyDocPayload>
     parseLegacyPpt(path: string): Promise<LegacyPptPayload>
     packEntryUrl(packId: string): Promise<OfficePackEndpoint>
+    registerFileBlob(path: string): Promise<OfficeBlobEndpoint>
+    releaseFileBlob(blobId: string): Promise<void>
     loadUniver(path: string): Promise<UniverLoadResult>
     saveUniver(path: string, originalPath: string | null, snapshotJson: string): Promise<BinaryWriteResult>
     inspectFidelity(path: string): Promise<OfficeFidelityReport>

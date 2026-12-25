@@ -5,7 +5,7 @@
 export const OFFICE_BRIDGE_PROTOCOL = 'byndery-office-bridge' as const
 export const OFFICE_BRIDGE_VERSION = 1 as const
 
-export type OfficeEngineId = 'univer-sheets' | 'umo-editor' | 'pptist'
+export type OfficeEngineId = 'onlyoffice' | 'univer-sheets' | 'umo-editor' | 'pptist'
 
 export interface OfficeBridgeEnvelope {
   protocol: typeof OFFICE_BRIDGE_PROTOCOL
@@ -186,6 +186,13 @@ export type OfficeGuestMessage = OfficeBridgeEnvelope &
         error: string
       }
     | {
+        /** Periodic load/conversion progress heartbeat that updates the loading banner and resets the RPC watchdog. */
+        type: 'load-progress'
+        reqId: string
+        stage: string
+        percent?: number
+      }
+    | {
         type: 'dirty'
         dirty: boolean
       }
@@ -296,4 +303,14 @@ export function extractTransferables(payload: OfficeLoadPayload | OfficeSavePayl
     return [payload.buffer]
   }
   return []
+}
+
+/**
+ * Computes an adaptive RPC timeout (ms) scaled by document file size so large
+ * 10–50 MB engineering documents never trip a premature 30s timeout.
+ */
+export function computeOfficeRpcTimeoutMs(fileSizeBytes: number): number {
+  const safeBytes = Number.isFinite(fileSizeBytes) && fileSizeBytes > 0 ? fileSizeBytes : 0
+  const fileMB = safeBytes / (1024 * 1024)
+  return Math.round(Math.max(90_000, Math.min(240_000, 60_000 + fileMB * 4_000)))
 }

@@ -14,7 +14,9 @@ import {
 } from './cloud-shortcut.ts'
 import {
   OFFICE_PACK_META,
+  ONLYOFFICE_SUITE_META,
   createOfficeMode,
+  getOfficePackMeta,
   legacyDocToHtml,
   rtfToSimpleHtml
 } from './office-frame.ts'
@@ -34,8 +36,10 @@ export function createOfficePresentationMode(ctx: ModeHostContext): EditorModeIn
 export {
   CLOUD_SHORTCUT_EXTENSIONS,
   OFFICE_PACK_META,
+  ONLYOFFICE_SUITE_META,
   cloudShortcutMode,
   createCloudShortcutMode,
+  getOfficePackMeta,
   legacyDocToHtml,
   parseCloudShortcut,
   rtfToSimpleHtml,

@@ -285,7 +285,7 @@
 .off-license-badge.is-copyleft {
   border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 12%, var(--bg-subtle));
-  color: var(--warn-fg, var(--warn));
+  color: var(--warn);
 }
 
 :root[data-theme='dark'] .off-license-badge.is-copyleft {
@@ -526,6 +526,56 @@
   border-top: 1px dashed var(--line);
   font-size: 11.5px;
   color: var(--text-3);
+}
+
+.off-fallback-bar.is-complex-guard {
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-chrome));
+  border-bottom-color: color-mix(in srgb, var(--warn) 32%, var(--line));
+}
+
+.off-fallback-bar.is-complex-guard .off-fallback-ic {
+  color: var(--warn);
+}
+
+.off-engine-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.off-loading-progress {
+  max-width: 360px;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.off-docx-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Styled read-only docx-preview stage with virtualized page paint */
+.off-docx-stage {
+  min-height: 100%;
+  width: 100%;
+}
+
+.off-docx-stage .docx-wrapper {
+  background: transparent !important;
+  padding: 12px 8px 36px !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.off-docx-stage section.docx {
+  content-visibility: auto;
+  contain-intrinsic-size: 800px 1120px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+  margin-bottom: 18px !important;
+  border-radius: 2px;
 }
 
 .off-empty-preview {

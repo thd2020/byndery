@@ -1,17 +1,27 @@
-// Lightweight read-only preview + one-click Extension Install banner rendered
-// when the user opens an MS Office / ODF file whose Optional Extension Pack
-// (office-univer-sheets, office-umo-editor, or office-pptist) is not yet installed.
+// Read-only Office fallback preview + one-click Extension Install banner rendered
+// when no Office extension pack is installed OR when a complex engineering `.docx`
+// triggers the Umo HTML-editor complexity guard.
+// For `.docx`/`.docm`/`.dotx`/`.dotm`, lazily renders styled pages via `docx-preview`
+// (Apache-2.0) with CSS `content-visibility: auto`, falling back cleanly to Rust
+// `api.office.previewFile()` on error or for non-DOCX formats.
 
 import type { OfficeFallbackPreview } from '../../../../../shared/api.ts'
+import type { OfficeEngineId } from '../../../../../shared/office-bridge.ts'
 import type { PackProgressEvent, PackStatus } from '../../../../../shared/packs.ts'
 import { api, h } from '../../../bridge.ts'
 import { svgIcon, type IconName } from '../../../icons.ts'
-import type { ModeHostContext } from '../../modes.ts'
+import { extensionOf, type ModeHostContext } from '../../modes.ts'
+import {
+  isSafeDocxLinkHref,
+  isStyledDocxPreviewExt,
+  sanitizeDocxPreviewDom,
+  type OfficePackId
+} from './converters.ts'
 
 export interface OfficePackMeta {
-  packId: 'office-univer-sheets' | 'office-umo-editor' | 'office-pptist'
-  family: 'workbook' | 'document' | 'presentation'
-  engineId: 'univer-sheets' | 'umo-editor' | 'pptist'
+  packId: OfficePackId
+  family: 'suite' | 'workbook' | 'document' | 'presentation'
+  engineId: OfficeEngineId
   displayName: string
   shortLabel: string
   license: string
@@ -19,6 +29,11 @@ export interface OfficePackMeta {
   licenseNotice?: string
   icon: IconName
   summary: string
+}
+
+export interface OfficeComplexGuardOptions {
+  statsSummary: string
+  onForceOpenUmo: () => void
 }
 
 export interface OfficeFallbackController {
@@ -36,59 +51,73 @@ function formatBytes(bytes: number): string {
 export function createOfficeFallbackView(opts: {
   ctx: ModeHostContext
   meta: OfficePackMeta
+  suiteMeta: OfficePackMeta
   packStatus: PackStatus | null
-  onInstalled: () => void
+  suiteStatus: PackStatus | null
+  complexGuard?: OfficeComplexGuardOptions | null
+  onInstalled: (installedPackId: OfficePackId) => void
 }): OfficeFallbackController {
-  const { ctx, meta, onInstalled } = opts
-  let packStatus = opts.packStatus
+  const { ctx, meta, suiteMeta, complexGuard, onInstalled } = opts
+  let familyStatus = opts.packStatus
+  let suiteStatus = opts.suiteStatus
   let disposed = false
-  let installing = false
+  let installingPackId: OfficePackId | null = null
   let activeSheetIdx = 0
   let previewData: OfficeFallbackPreview | null = null
   let previewError: string | null = null
   let previewLoading = false
+  let renderEpoch = 0
 
   let rootEl: HTMLElement | null = null
-  let installBtn: HTMLButtonElement | null = null
+  let suiteInstallBtn: HTMLButtonElement | null = null
+  let familyInstallBtn: HTMLButtonElement | null = null
   let progressBarEl: HTMLDivElement | null = null
   let progressFillEl: HTMLDivElement | null = null
   let progressMsgEl: HTMLSpanElement | null = null
   let cancelBtn: HTMLButtonElement | null = null
   let previewContainer: HTMLDivElement | null = null
 
-  function openPackInSettings(): void {
+  function openPackInSettings(packId: OfficePackId): void {
     window.dispatchEvent(
-      new CustomEvent('byndery:open-settings', { detail: { page: `pack:${meta.packId}` } })
+      new CustomEvent('byndery:open-settings', { detail: { page: `pack:${packId}` } })
     )
   }
 
-  async function startInstall(): Promise<void> {
-    if (installing || disposed) return
+  function setInstallButtonsDisabled(disabled: boolean): void {
+    if (suiteInstallBtn) suiteInstallBtn.disabled = disabled
+    if (familyInstallBtn) familyInstallBtn.disabled = disabled
+  }
 
-    const manifest = packStatus?.manifest
-    const license = manifest?.license || meta.license
-    const notice = manifest?.provides.editorEngine?.licenseNotice?.trim() || meta.licenseNotice
-    if (notice || meta.copyleft || /\bA?GPL\b/i.test(license)) {
+  async function startInstall(targetMeta: OfficePackMeta, targetStatus: PackStatus | null): Promise<void> {
+    if (installingPackId || disposed) return
+
+    const manifest = targetStatus?.manifest
+    const license = manifest?.license || targetMeta.license
+    const notice = manifest?.provides.editorEngine?.licenseNotice?.trim() || targetMeta.licenseNotice
+    if (notice || targetMeta.copyleft || /\bA?GPL\b/i.test(license)) {
       const detail =
         notice ||
-        `${meta.displayName} is distributed under ${license}. It installs as an optional standalone extension in your local data directory.`
+        `${targetMeta.displayName} is distributed under ${license}. It installs as an optional standalone extension in your local data directory.`
       const choice = await api.confirm(
-        `Install ${meta.displayName} (${license})?`,
+        `Install ${targetMeta.displayName} (${license})?`,
         detail,
         ['Accept & Install', 'Cancel']
       )
       if (choice !== 0 || disposed) return
     }
 
-    installing = true
-    if (installBtn) {
-      installBtn.disabled = true
-      const lbl = installBtn.querySelector('span')
+    installingPackId = targetMeta.packId
+    setInstallButtonsDisabled(true)
+    const activeBtn = targetMeta.packId === suiteMeta.packId ? suiteInstallBtn : familyInstallBtn
+    const prevLabel = activeBtn?.querySelector('span')?.textContent ?? `Install ${targetMeta.displayName}`
+    if (activeBtn) {
+      const lbl = activeBtn.querySelector('span')
       if (lbl) lbl.textContent = 'Installing…'
     }
     if (progressBarEl) progressBarEl.hidden = false
     if (progressFillEl) progressFillEl.style.width = '4%'
-    if (progressMsgEl) progressMsgEl.textContent = `Starting ${meta.displayName} install…`
+    if (progressMsgEl) progressMsgEl.textContent = `Starting ${targetMeta.displayName} install…`
+    if (cancelBtn) cancelBtn.disabled = false
 
     try {
       const onProgress = (ev: PackProgressEvent) => {
@@ -104,33 +133,35 @@ export function createOfficeFallbackView(opts: {
         }
       }
 
-      const nextStatus = packStatus?.installed && !packStatus.healthy
-        ? await api.packs.repair(meta.packId, onProgress)
-        : await api.packs.install(meta.packId, onProgress)
+      const nextStatus =
+        targetStatus?.installed && !targetStatus.healthy
+          ? await api.packs.repair(targetMeta.packId, onProgress)
+          : await api.packs.install(targetMeta.packId, onProgress)
 
       if (disposed) return
-      packStatus = nextStatus
-      installing = false
+      if (targetMeta.packId === suiteMeta.packId) suiteStatus = nextStatus
+      else familyStatus = nextStatus
+      installingPackId = null
       if (progressBarEl) progressBarEl.hidden = true
-      ctx.notify(`Installed ${meta.displayName}`, 'success')
-      onInstalled()
+      ctx.notify(`Installed ${targetMeta.displayName}`, 'success')
+      onInstalled(targetMeta.packId)
     } catch (err) {
       if (disposed) return
-      installing = false
+      installingPackId = null
       if (progressBarEl) progressBarEl.hidden = true
-      if (installBtn) {
-        installBtn.disabled = false
-        const lbl = installBtn.querySelector('span')
-        if (lbl) lbl.textContent = `Install ${meta.displayName}`
+      setInstallButtonsDisabled(false)
+      if (activeBtn) {
+        const lbl = activeBtn.querySelector('span')
+        if (lbl) lbl.textContent = prevLabel
       }
       const msg = String(err)
       if (!/cancel/i.test(msg)) {
-        ctx.notify(`Could not install ${meta.displayName}: ${msg}`, 'error')
+        ctx.notify(`Could not install ${targetMeta.displayName}: ${msg}`, 'error')
       }
     }
   }
 
-  function renderPreviewContent(): void {
+  function renderRustPreviewContent(): void {
     if (!previewContainer) return
     previewContainer.replaceChildren()
 
@@ -138,7 +169,7 @@ export function createOfficeFallbackView(opts: {
       const empty = h(
         'div',
         'off-empty-preview',
-        `Install the ${meta.displayName} extension above to create and edit ${meta.shortLabel} files directly inside Byndery.`
+        `Install ONLYOFFICE Suite or ${meta.displayName} above to create and edit ${meta.shortLabel} files directly inside Byndery.`
       )
       previewContainer.append(empty)
       return
@@ -154,7 +185,7 @@ export function createOfficeFallbackView(opts: {
       const errBox = h(
         'div',
         'off-empty-preview',
-        `Read-only preview unavailable (${previewError}). Install ${meta.displayName} or open the file in your desktop app.`
+        `Read-only preview unavailable (${previewError}). Install an Office extension or open the file in your desktop app.`
       )
       previewContainer.append(errBox)
       return
@@ -189,7 +220,7 @@ export function createOfficeFallbackView(opts: {
           btn.type = 'button'
           btn.addEventListener('click', () => {
             activeSheetIdx = idx
-            renderPreviewContent()
+            renderRustPreviewContent()
           })
           tabs.append(btn)
         })
@@ -216,7 +247,7 @@ export function createOfficeFallbackView(opts: {
         const trunc = h(
           'div',
           'off-preview-summary',
-          `Showing ${active.rows.length} of ${active.totalRows} rows (${active.totalCols} columns). Install ${meta.displayName} to inspect and edit the full workbook.`
+          `Showing ${active.rows.length} of ${active.totalRows} rows (${active.totalCols} columns). Install ONLYOFFICE Suite or ${meta.displayName} to inspect and edit the full workbook.`
         )
         trunc.style.marginTop = '8px'
         previewContainer.append(trunc)
@@ -297,81 +328,233 @@ export function createOfficeFallbackView(opts: {
     previewContainer.append(h('div', 'off-empty-preview', 'No extractable text preview available.'))
   }
 
+  async function tryRenderStyledDocx(epoch: number): Promise<boolean> {
+    if (!previewContainer) return false
+    const ext = extensionOf(ctx.doc.untitled ?? ctx.doc.path)
+    if (meta.family !== 'document' || !isStyledDocxPreviewExt(ext)) return false
+
+    let bytes = ctx.doc.bytes ?? null
+    if ((!bytes || bytes.byteLength === 0) && !ctx.doc.untitled) {
+      try {
+        bytes = await api.fs.readBytes(ctx.doc.path)
+      } catch {
+        return false
+      }
+    }
+    if (!bytes || bytes.byteLength === 0) return false
+    if (disposed || epoch !== renderEpoch || !previewContainer) return true
+
+    // Paint an immediate loading indicator before synchronous ZIP/DOM parsing starts.
+    const loadingBox = h('div', 'off-empty-preview off-docx-loading')
+    loadingBox.append(h('div', 'off-spinner'), h('span', '', 'Rendering styled Word preview…'))
+    previewContainer.replaceChildren(loadingBox)
+
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
+      else window.setTimeout(resolve, 16)
+    })
+    if (disposed || epoch !== renderEpoch || !previewContainer) return true
+
+    try {
+      const { renderAsync } = await import('docx-preview')
+      if (disposed || epoch !== renderEpoch || !previewContainer) return true
+
+      const stage = h('div', 'off-docx-stage')
+      const styleHost = h('div', 'off-docx-styles')
+      const bodyHost = h('div', 'off-docx-body')
+      stage.append(styleHost, bodyHost)
+
+      const buffer = bytes.slice().buffer
+      await renderAsync(buffer, bodyHost, styleHost, {
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true,
+        renderChanges: true,
+        inWrapper: true,
+        useBase64URL: true
+      })
+
+      if (disposed || epoch !== renderEpoch || !previewContainer) return true
+
+      // Security: sanitize docx-preview DOM before mounting in privileged Tauri renderer.
+      sanitizeDocxPreviewDom(bodyHost)
+      sanitizeDocxPreviewDom(styleHost)
+      for (const st of Array.from(styleHost.querySelectorAll('style'))) {
+        if (st.textContent && /@import\b/i.test(st.textContent)) {
+          st.textContent = st.textContent.replace(/@import[^;]*;?/gi, '')
+        }
+      }
+
+      // Intercept external links so clicking them never navigates the Byndery WebView.
+      bodyHost.addEventListener('click', (e) => {
+        const target = e.target instanceof Element ? e.target.closest('a[href]') : null
+        if (!target) return
+        const href = (target.getAttribute('href') ?? '').trim()
+        if (!href) return
+        if (!isSafeDocxLinkHref(href)) {
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+        if (/^(?:https?:|mailto:)/i.test(href)) {
+          e.preventDefault()
+          e.stopPropagation()
+          ctx.openExternal(href)
+        }
+      })
+
+      previewContainer.replaceChildren(stage)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async function refreshPreview(): Promise<void> {
+    const epoch = ++renderEpoch
     if (ctx.doc.untitled || (ctx.doc.kind === 'binary' && (!ctx.doc.bytes || ctx.doc.bytes.byteLength === 0))) {
       previewData = null
       previewError = null
       previewLoading = false
-      renderPreviewContent()
+      renderRustPreviewContent()
       return
     }
 
+    const styledOk = await tryRenderStyledDocx(epoch)
+    if (styledOk || disposed || epoch !== renderEpoch) return
+
     previewLoading = true
     previewError = null
-    renderPreviewContent()
+    renderRustPreviewContent()
 
     try {
       const result = await api.office.previewFile(ctx.doc.path)
-      if (disposed) return
+      if (disposed || epoch !== renderEpoch) return
       previewData = result
       previewLoading = false
-      renderPreviewContent()
+      renderRustPreviewContent()
     } catch (err) {
-      if (disposed) return
+      if (disposed || epoch !== renderEpoch) return
       previewError = err instanceof Error ? err.message : String(err)
       previewLoading = false
-      renderPreviewContent()
+      renderRustPreviewContent()
     }
   }
 
   return {
     mount(root: HTMLElement) {
       rootEl = root
-      const manifest = packStatus?.manifest
-      const license = manifest?.license || meta.license
-      const dlSize = packStatus?.downloadSizeBytes ? formatBytes(packStatus.downloadSizeBytes) : ''
-      const needsRepair = Boolean(packStatus?.installed && !packStatus.healthy)
+      const suiteManifest = suiteStatus?.manifest
+      const suiteLicense = suiteManifest?.license || suiteMeta.license
+      const suiteDlSize = suiteStatus?.downloadSizeBytes ? formatBytes(suiteStatus.downloadSizeBytes) : ''
+      const suiteNeedsRepair = Boolean(suiteStatus?.installed && !suiteStatus.healthy)
 
-      const bar = h('div', 'off-fallback-bar')
+      const famManifest = familyStatus?.manifest
+      const famLicense = famManifest?.license || meta.license
+      const famDlSize = familyStatus?.downloadSizeBytes ? formatBytes(familyStatus.downloadSizeBytes) : ''
+      const famNeedsRepair = Boolean(familyStatus?.installed && !familyStatus.healthy)
+
+      const bar = h('div', `off-fallback-bar${complexGuard ? ' is-complex-guard' : ''}`)
       const metaCol = h('div', 'off-fallback-meta')
       const ic = h('div', 'off-fallback-ic')
-      ic.append(svgIcon(meta.icon, 'ic'))
+      ic.append(svgIcon(complexGuard ? 'warning' : meta.icon, 'ic'))
 
       const textCol = h('div', 'off-fallback-text')
       const titleLine = h('div', 'off-fallback-title-line')
-      titleLine.append(
-        h('span', 'off-fallback-title', needsRepair ? `${meta.displayName} Needs Repair` : `Read-Only Preview · ${meta.displayName} Not Installed`),
-        h('span', `off-license-badge${meta.copyleft ? ' is-copyleft' : ''}`, license)
-      )
-      if (dlSize) {
-        titleLine.append(h('span', 'off-license-badge', dlSize))
+
+      if (complexGuard) {
+        titleLine.append(
+          h('span', 'off-fallback-title', 'Complex Word Document · Styled Read-Only Preview'),
+          h('span', 'off-license-badge is-copyleft', complexGuard.statsSummary)
+        )
+        textCol.append(
+          titleLine,
+          h(
+            'div',
+            'off-fallback-sub',
+            'Umo Editor converts via HTML and may lose complex Word layout or time out on this document. Install ONLYOFFICE Suite for full lossless MS Word editing, or open in your desktop app.'
+          )
+        )
+      } else {
+        titleLine.append(
+          h(
+            'span',
+            'off-fallback-title',
+            famNeedsRepair
+              ? `${meta.displayName} Needs Repair`
+              : suiteNeedsRepair
+                ? `${suiteMeta.displayName} Needs Repair`
+                : `Read-Only Preview · Office Editor Not Installed`
+          ),
+          h('span', `off-license-badge${suiteMeta.copyleft ? ' is-copyleft' : ''}`, `ONLYOFFICE · ${suiteLicense}`)
+        )
+        if (suiteDlSize) {
+          titleLine.append(h('span', 'off-license-badge', suiteDlSize))
+        }
+        titleLine.append(
+          h('span', `off-license-badge${meta.copyleft ? ' is-copyleft' : ''}`, `${meta.displayName} · ${famLicense}${famDlSize ? ` (${famDlSize})` : ''}`)
+        )
+        textCol.append(
+          titleLine,
+          h(
+            'div',
+            'off-fallback-sub',
+            `Install ONLYOFFICE Suite (recommended 3-in-1 full MS Office fidelity) or lightweight ${meta.displayName} to edit ${meta.shortLabel} files offline.`
+          )
+        )
       }
-      textCol.append(titleLine, h('div', 'off-fallback-sub', meta.summary))
       metaCol.append(ic, textCol)
 
       const actions = h('div', 'off-fallback-actions')
-      installBtn = h('button', 'off-btn off-btn-primary')
-      installBtn.type = 'button'
-      installBtn.append(
+
+      suiteInstallBtn = h('button', 'off-btn off-btn-primary')
+      suiteInstallBtn.type = 'button'
+      suiteInstallBtn.append(
         svgIcon('download', 'ic-xs'),
-        h('span', '', needsRepair ? `Repair ${meta.displayName}` : `Install ${meta.displayName}`)
+        h('span', '', suiteNeedsRepair ? `Repair ${suiteMeta.displayName}` : `Install ${suiteMeta.displayName}`)
       )
-      installBtn.addEventListener('click', () => void startInstall())
-      actions.append(installBtn)
+      suiteInstallBtn.addEventListener('click', () => void startInstall(suiteMeta, suiteStatus))
+      actions.append(suiteInstallBtn)
 
-      if (!ctx.doc.untitled) {
-        const openExtBtn = h('button', 'off-btn')
-        openExtBtn.type = 'button'
-        openExtBtn.append(svgIcon('external', 'ic-xs'), h('span', '', 'Open in Desktop App'))
-        openExtBtn.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
-        actions.append(openExtBtn)
+      if (complexGuard) {
+        if (!ctx.doc.untitled) {
+          const openExtBtn = h('button', 'off-btn')
+          openExtBtn.type = 'button'
+          openExtBtn.append(svgIcon('external', 'ic-xs'), h('span', '', 'Open in Desktop App'))
+          openExtBtn.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
+          actions.append(openExtBtn)
+        }
+        const forceUmoBtn = h('button', 'off-btn')
+        forceUmoBtn.type = 'button'
+        forceUmoBtn.title = 'Force open this document inside Umo Editor (may take 30–60s and simplify Word formatting)'
+        forceUmoBtn.append(svgIcon('fileDoc', 'ic-xs'), h('span', '', 'Open in Umo Anyway'))
+        forceUmoBtn.addEventListener('click', () => complexGuard.onForceOpenUmo())
+        actions.append(forceUmoBtn)
+      } else {
+        familyInstallBtn = h('button', 'off-btn')
+        familyInstallBtn.type = 'button'
+        familyInstallBtn.append(
+          svgIcon('download', 'ic-xs'),
+          h('span', '', famNeedsRepair ? `Repair ${meta.displayName}` : `Install ${meta.displayName}`)
+        )
+        familyInstallBtn.addEventListener('click', () => void startInstall(meta, familyStatus))
+        actions.append(familyInstallBtn)
+
+        if (!ctx.doc.untitled) {
+          const openExtBtn = h('button', 'off-btn')
+          openExtBtn.type = 'button'
+          openExtBtn.append(svgIcon('external', 'ic-xs'), h('span', '', 'Open in Desktop App'))
+          openExtBtn.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
+          actions.append(openExtBtn)
+        }
+
+        const settingsBtn = h('button', 'off-btn')
+        settingsBtn.type = 'button'
+        settingsBtn.append(svgIcon('settings', 'ic-xs'), h('span', '', 'Extensions'))
+        settingsBtn.addEventListener('click', () => openPackInSettings(suiteMeta.packId))
+        actions.append(settingsBtn)
       }
-
-      const settingsBtn = h('button', 'off-btn')
-      settingsBtn.type = 'button'
-      settingsBtn.append(svgIcon('settings', 'ic-xs'), h('span', '', 'Extensions'))
-      settingsBtn.addEventListener('click', openPackInSettings)
-      actions.append(settingsBtn)
 
       bar.append(metaCol, actions)
 
@@ -386,7 +569,7 @@ export function createOfficeFallbackView(opts: {
       cancelBtn.type = 'button'
       cancelBtn.addEventListener('click', () => {
         if (cancelBtn) cancelBtn.disabled = true
-        void api.packs.cancel(meta.packId)
+        if (installingPackId) void api.packs.cancel(installingPackId)
       })
       progressBarEl.append(track, progressMsgEl, cancelBtn)
 
@@ -398,8 +581,10 @@ export function createOfficeFallbackView(opts: {
     refreshPreview,
     dispose() {
       disposed = true
+      renderEpoch++
       rootEl = null
-      installBtn = null
+      suiteInstallBtn = null
+      familyInstallBtn = null
       progressBarEl = null
       progressFillEl = null
       progressMsgEl = null

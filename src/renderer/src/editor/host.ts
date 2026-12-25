@@ -962,7 +962,8 @@ export class EditorArea {
           ? replaceExtension(tab.doc.path, prefExt)
           : tab.doc.path
 
-    const dest = await api.workspace.saveAs(rawDefault, saveFiltersForExt(extensionOf(rawDefault)))
+    const filters = tab.instance?.saveFilters?.() ?? saveFiltersForExt(extensionOf(rawDefault))
+    const dest = await api.workspace.saveAs(rawDefault, filters)
     if (!dest) return
 
     const normDest = normalize(dest)

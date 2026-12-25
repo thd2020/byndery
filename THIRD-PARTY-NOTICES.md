@@ -1,6 +1,6 @@
 # Third-party software in Byndery
 
-2026-12-25: Moved full MS Office editing (`Univer Sheets`, `Umo Editor`, `PPTist`) into on-demand Optional Extensions (`Settings → Extensions`) served locally over authenticated loopback isolation, removing the 17 hand-rolled JS Office npm packages (`@shbernal/ts-xlsx`, `papaparse`, `@tiptap/*`, `pptxtojson`) from core while keeping native PDF Studio, format-preserving CSV/TSV delimited mode, Google Cloud Shortcut viewer, Live Split SVG & Mermaid Studio, native Jupyter Notebook mode (zero new core npm deps), and Rust `umya-spreadsheet`/`calamine`/`cfb` Office I/O in MIT core.
+2026-12-25: Moved full MS Office editing (`ONLYOFFICE Suite`, `Univer Sheets`, `Umo Editor`, `PPTist`) into on-demand Optional Extensions (`Settings → Extensions`) served locally over authenticated loopback isolation, removing the 17 hand-rolled JS Office npm packages (`@shbernal/ts-xlsx`, `papaparse`, `@tiptap/*`, `pptxtojson`) from core while adding lazy-loaded `docx-preview` (`Apache-2.0`, with transitive `jszip` used under `MIT`) for styled read-only `.docx` fallback and keeping native PDF Studio, format-preserving CSV/TSV delimited mode, Google Cloud Shortcut viewer, Live Split SVG & Mermaid Studio, native Jupyter Notebook mode, and Rust `umya-spreadsheet`/`calamine`/`cfb` Office I/O in MIT core.
 
 2026-12-23: Added permissive (`MIT` and `Apache-2.0`) local PDF editing and Rust Office binary inspection libraries (`calamine`, `cfb`, `encoding_rs`, `fflate`, `pdfjs-dist`, and `@cantoo/pdf-lib`), lazy-loaded on demand.
 
@@ -23,6 +23,8 @@ Byndery's own code is under the [MIT License](LICENSE). Core builds ship only th
 | DOMPurify (HTML and SVG sanitization) | Apache-2.0 or MPL-2.0 |
 | `yaml` (frontmatter parsing) | ISC |
 | `fflate` (lazy-loaded PDF Flate compression) | MIT |
+| `docx-preview` (lazy-loaded read-only styled `.docx` fallback viewer) | Apache License 2.0 |
+| `jszip` (transitive dependency of `docx-preview`, dual-licensed MIT / GPL-3.0, used under MIT) | MIT |
 | `pdfjs-dist` (lazy-loaded PDF rendering and text layer) | Apache License 2.0 |
 | `@cantoo/pdf-lib` (lazy-loaded PDF form, annotation, and page serialization) | MIT |
 | Console handoff interfaces (`ITerminalHandoff`, `TERMINAL_STARTUP_INFO`) in `byndery-handoff.exe`, from Windows Terminal's `ITerminalHandoff.idl` (<https://github.com/microsoft/terminal>) | MIT |
@@ -35,6 +37,7 @@ Optional packs run as separate programs, isolated loopback-served web extensions
 
 | Pack | Licence | Upstream |
 |---|---|---|
+| ONLYOFFICE Suite (`office-onlyoffice` — 33.4 MiB, 3-in-1 offline Word, Excel, PowerPoint editor via `x2t-wasm` + local OS fonts) | GNU AGPL-3.0-only + Section 7 additional terms (unmodified upstream branding & notices; explicit consent before install) | <https://github.com/ONLYOFFICE> |
 | Univer Sheets (`office-univer-sheets` — 2.35 MiB, Excel `.xlsx`/`.xlsm`/`.xlsb`/`.xls`/`.ods` editor) | Apache-2.0 | <https://github.com/dream-num/univer> |
 | Umo Editor (`office-umo-editor` — 2.87 MiB, Word `.docx`/`.docm`/`.dotx`/`.doc`/`.odt`/`.rtf` editor) | MIT | <https://github.com/umodoc/editor> |
 | PPTist (`office-pptist` — 1.64 MiB, PowerPoint `.pptx`/`.pptm`/`.ppsx`/`.ppt`/`.odp` editor; upstream UI in Simplified Chinese) | GNU AGPL-3.0-only (explicit consent before install; full licence & source notice bundled in pack) | <https://github.com/pipipi-pikachu/PPTist> |

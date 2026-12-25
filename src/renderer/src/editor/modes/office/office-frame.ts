@@ -7,6 +7,7 @@ import {
   OFFICE_BRIDGE_PROTOCOL,
   OFFICE_BRIDGE_VERSION,
   buildOfficeIframeUrl,
+  computeOfficeRpcTimeoutMs,
   createOfficeSessionId,
   extractTransferables,
   isBridgedHostChord,
@@ -26,6 +27,7 @@ import type { PackStatus } from '../../../../../shared/packs.ts'
 import { basename } from '../../../../../shared/paths.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h, isMac } from '../../../bridge.ts'
+import { anchorFromElement } from '../../../context-menu.ts'
 import { svgIcon } from '../../../icons.ts'
 import {
   extensionOf,
@@ -36,21 +38,44 @@ import {
   type SelectionRangeInfo
 } from '../../modes.ts'
 import {
+  OFFICE_SUITE_PACK_ID,
   buildEmptyUniverWorkbook,
   isNativeModernOfficeExt,
+  isStyledDocxPreviewExt,
   legacyDocToHtml,
+  officeSaveFilters,
+  onlyOfficePreferredSaveExt,
   rtfToSimpleHtml,
+  selectOfficeEngine,
+  shouldStreamViaBlobUrl,
   univerSnapshotToCsv,
-  validateOfficeSaveExtension
+  validateOfficeSaveExtension,
+  type OfficePackId
 } from './converters.ts'
 import {
   createOfficeFallbackView,
+  type OfficeComplexGuardOptions,
   type OfficeFallbackController,
   type OfficePackMeta
 } from './office-fallback.ts'
 import './office.css'
 
 export { legacyDocToHtml, rtfToSimpleHtml }
+
+export const ONLYOFFICE_SUITE_META: OfficePackMeta = {
+  packId: 'office-onlyoffice',
+  family: 'suite',
+  engineId: 'onlyoffice',
+  displayName: 'ONLYOFFICE Suite',
+  shortLabel: 'MS Office document',
+  license: 'AGPL-3.0-only',
+  copyleft: true,
+  licenseNotice:
+    'ONLYOFFICE Desktop/Web Editors are licensed under GNU AGPL-3.0-only with Section 7 additional terms (preserving ONLYOFFICE branding and notices). It installs as an optional unmodified standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.',
+  icon: 'fileDoc',
+  summary:
+    'Unmodified 3-in-1 offline ONLYOFFICE suite (Word, Excel, PowerPoint) with virtualized Canvas rendering and local OS fonts for near-100% MS Office fidelity.'
+}
 
 export const OFFICE_PACK_META: Record<'workbook' | 'document' | 'presentation', OfficePackMeta> = {
   workbook: {
@@ -93,10 +118,20 @@ export const OFFICE_PACK_META: Record<'workbook' | 'document' | 'presentation', 
   }
 }
 
-const RPC_TIMEOUT_MS = 30_000
+export function getOfficePackMeta(
+  packId: OfficePackId,
+  family: 'workbook' | 'document' | 'presentation'
+): OfficePackMeta {
+  if (packId === OFFICE_SUITE_PACK_ID) return ONLYOFFICE_SUITE_META
+  return OFFICE_PACK_META[family]
+}
+
+const READY_TIMEOUT_MS = 60_000
 const DISPOSE_TIMEOUT_MS = 300
 
 interface PendingRpc<T> {
+  type: OfficeHostMessage['type']
+  timeoutMs: number
   resolve: (value: T) => void
   reject: (err: Error) => void
   timer: number
@@ -187,10 +222,18 @@ export function createOfficeMode(
   family: 'workbook' | 'document' | 'presentation',
   ctx: ModeHostContext
 ): EditorModeInstance {
-  const meta = OFFICE_PACK_META[family]
+  const familyMeta = OFFICE_PACK_META[family]
   let settings: EditorSettings = { ...ctx.settings() }
   let dark = ctx.isDark()
   let disposed = false
+
+  // Multi-engine selection state
+  let activePackId: OfficePackId = familyMeta.packId
+  let preferredPackId: OfficePackId | null = null
+  let availablePackIds: OfficePackId[] = []
+  let allowComplexUmo = false
+
+  const activeMeta = (): OfficePackMeta => getOfficePackMeta(activePackId, family)
 
   // Runtime state
   let mounted = false
@@ -214,6 +257,7 @@ export function createOfficeMode(
   let iframeWrapEl: HTMLDivElement | null = null
   let iframeEl: HTMLIFrameElement | null = null
   let loadingEl: HTMLDivElement | null = null
+  let loadingMsgEl: HTMLSpanElement | null = null
   let fallbackCtrl: OfficeFallbackController | null = null
 
   let endpoint: OfficePackEndpoint | null = null
@@ -222,6 +266,8 @@ export function createOfficeMode(
   let mountEpoch = 0
   let readyReceived = false
   let loadedOk = false
+  let timedOutLoadReqId: string | null = null
+  let registeredBlobId: string | null = null
   let readyResolver: (() => void) | null = null
   const pendingRpcs = new Map<string, PendingRpc<unknown>>()
   let unsubPacks: (() => void) | null = null
@@ -229,6 +275,7 @@ export function createOfficeMode(
 
   const fileName = () => ctx.doc.untitled || basename(ctx.doc.path) || `Untitled.${defaultExtForFamily(family)}`
   const currentExt = () => extensionOf(fileName()) || defaultExtForFamily(family)
+  const fileSizeBytes = () => ctx.doc.size ?? ctx.doc.bytes?.byteLength ?? ctx.doc.text?.length ?? 0
 
   function defaultExtForFamily(f: 'workbook' | 'document' | 'presentation'): string {
     return f === 'workbook' ? 'xlsx' : f === 'document' ? 'docx' : 'pptx'
@@ -238,27 +285,45 @@ export function createOfficeMode(
     return `r${reqSeq++}`
   }
 
+  function releaseActiveBlob(): void {
+    const id = registeredBlobId
+    registeredBlobId = null
+    if (id) {
+      void api.office.releaseFileBlob(id).catch(() => {})
+    }
+  }
+
   function postToGuest(msg: OfficeHostMessage, transfer?: Transferable[]): void {
     if (!iframeEl?.contentWindow || !endpoint) return
     iframeEl.contentWindow.postMessage(msg, endpoint.origin, transfer ?? [])
   }
 
+  function armRpcTimer(reqId: string, entry: PendingRpc<unknown>): void {
+    entry.timer = window.setTimeout(() => {
+      pendingRpcs.delete(reqId)
+      if (entry.type === 'init' || entry.type === 'reload') {
+        timedOutLoadReqId = reqId
+      }
+      entry.reject(new Error(`Office extension timed out (${entry.type})`))
+    }, entry.timeoutMs)
+  }
+
   function sendRpc<T>(
     buildMsg: (reqId: string) => { msg: OfficeHostMessage; transfer?: Transferable[] },
-    timeoutMs = RPC_TIMEOUT_MS
+    timeoutMs = computeOfficeRpcTimeoutMs(fileSizeBytes())
   ): Promise<T> {
     const reqId = nextReqId()
     const { msg, transfer } = buildMsg(reqId)
     return new Promise<T>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        pendingRpcs.delete(reqId)
-        reject(new Error(`Office extension timed out (${msg.type})`))
-      }, timeoutMs)
-      pendingRpcs.set(reqId, {
+      const entry: PendingRpc<unknown> = {
+        type: msg.type,
+        timeoutMs,
         resolve: resolve as (v: unknown) => void,
         reject,
-        timer
-      })
+        timer: 0
+      }
+      armRpcTimer(reqId, entry)
+      pendingRpcs.set(reqId, entry)
       postToGuest(msg, transfer)
     })
   }
@@ -311,17 +376,70 @@ export function createOfficeMode(
     bannerEl.hidden = false
   }
 
+  async function switchActiveEngine(nextPackId: OfficePackId): Promise<void> {
+    if (nextPackId === activePackId && isPackActive) return
+    if (isDirty) {
+      const choice = await api.confirm(
+        `Save changes to ${fileName()} before switching Office engine?`,
+        'Switching Office engines reloads the document from disk unless you save first.',
+        ['Save', 'Discard', 'Cancel']
+      )
+      if (choice === 2) return
+      if (choice === 0) {
+        await ctx.requestSave()
+        if (isDirty) return
+      } else {
+        isDirty = false
+        ctx.onDirtyChange(false)
+      }
+    }
+    preferredPackId = nextPackId
+    if (nextPackId === 'office-umo-editor') {
+      allowComplexUmo = true
+    }
+    await bootActiveView()
+  }
+
   function renderChromeSlots(): void {
     if (!slots) return
     slots.rail.hidden = true
     slots.rail.replaceChildren()
+    const curMeta = activeMeta()
 
     // Toolbar
     slots.toolbar.replaceChildren()
     if (isPackActive) {
-      const pill = h('span', 'off-engine-pill')
-      pill.append(svgIcon(meta.icon, 'ic-xs'), h('span', '', meta.displayName))
-      slots.toolbar.append(pill)
+      if (availablePackIds.length > 1) {
+        const switchBtn = h('button', 'ed-tb-btn off-engine-switch-btn')
+        switchBtn.type = 'button'
+        switchBtn.title = 'Switch installed Office engine for this tab'
+        switchBtn.setAttribute('aria-haspopup', 'menu')
+        switchBtn.append(
+          svgIcon(curMeta.icon, 'ed-tb-ic'),
+          h('span', '', curMeta.displayName),
+          svgIcon('chevronDown', 'ic-xs')
+        )
+        switchBtn.addEventListener('click', async () => {
+          const items = availablePackIds.map((pid) => {
+            const pm = getOfficePackMeta(pid, family)
+            return {
+              id: pid,
+              label: pm.displayName,
+              checked: pid === activePackId,
+              enabled: pid !== activePackId
+            }
+          })
+          const chosen = await api.menu(items, anchorFromElement(switchBtn, { preferAbove: false, align: 'right' }))
+          if (chosen && chosen !== activePackId) {
+            await switchActiveEngine(chosen as OfficePackId)
+          }
+        })
+        slots.toolbar.append(switchBtn)
+      } else {
+        const pill = h('span', 'off-engine-pill')
+        pill.append(svgIcon(curMeta.icon, 'ic-xs'), h('span', '', curMeta.displayName))
+        slots.toolbar.append(pill)
+      }
 
       if (lossyRoundTrip || preferredSaveExt) {
         const saveCopy = h('button', 'ed-tb-btn')
@@ -362,7 +480,7 @@ export function createOfficeMode(
 
     const fmtBadge = currentExt().toUpperCase()
     const engLabel = isPackActive
-      ? `${meta.displayName}${engineVersion ? ` ${engineVersion}` : ''} · ${fmtBadge}`
+      ? `${curMeta.displayName}${engineVersion ? ` ${engineVersion}` : ''} · ${fmtBadge}`
       : `${fmtBadge} · Read-Only Preview`
     statusParts.push(h('span', 'ed-status-item ed-status-lang', engLabel))
     slots.status.replaceChildren(...statusParts)
@@ -370,21 +488,38 @@ export function createOfficeMode(
 
   function showLoading(message: string): void {
     if (!loadingEl) return
-    loadingEl.replaceChildren(h('div', 'off-spinner'), h('span', '', message))
+    loadingMsgEl = h('span', 'off-loading-progress', message)
+    loadingEl.replaceChildren(h('div', 'off-spinner'), loadingMsgEl)
     loadingEl.hidden = false
+  }
+
+  function updateLoadingProgress(stage: string, percent?: number): void {
+    if (!loadingEl || loadingEl.hidden) return
+    const text =
+      typeof percent === 'number' && Number.isFinite(percent)
+        ? `${stage} (${Math.max(0, Math.min(100, Math.round(percent)))}%)`
+        : stage
+    if (loadingMsgEl && loadingMsgEl.isConnected) {
+      loadingMsgEl.textContent = text
+    } else {
+      showLoading(text)
+    }
   }
 
   function hideLoading(): void {
     if (!loadingEl) return
     loadingEl.hidden = true
+    loadingMsgEl = null
   }
 
   function showLoadError(message: string): void {
     if (!loadingEl) return
+    loadingMsgEl = null
+    const curMeta = activeMeta()
     const card = h('div', 'off-error-card')
     card.append(
       svgIcon('warning', 'ed-unreadable-ic'),
-      h('div', 'off-error-title', `Could not open in ${meta.displayName}`),
+      h('div', 'off-error-title', `Could not open in ${curMeta.displayName}`),
       h('div', 'off-error-detail', message)
     )
     const btns = h('div', 'off-banner-actions')
@@ -403,26 +538,138 @@ export function createOfficeMode(
     loadingEl.hidden = false
   }
 
-  async function buildLoadPayload(
+  function applyFidelityReport(report: OfficeFidelityReport | null, engineId: OfficePackMeta['engineId']): void {
+    if (!report) return
+    if (engineId === 'onlyoffice') {
+      // ONLYOFFICE natively edits OOXML + ODF + RTF; upgrade legacy/macro/template formats on Save.
+      const ext = currentExt()
+      const upgradeExt = onlyOfficePreferredSaveExt(family, ext)
+      if (upgradeExt) {
+        preferredSaveExt = upgradeExt
+        lossyRoundTrip = true
+      }
+      if (report.hasMacros) {
+        const macroWarn = 'This file contains VBA macros.'
+        if (!fidelityWarnings.includes(macroWarn)) fidelityWarnings.push(macroWarn)
+      }
+      return
+    }
+    for (const w of report.warnings) {
+      if (!fidelityWarnings.includes(w)) fidelityWarnings.push(w)
+    }
+    if (report.lossyRoundTrip) lossyRoundTrip = true
+    if (report.recommendedSaveExt) preferredSaveExt = report.recommendedSaveExt
+  }
+
+  function fetchFidelityAsync(epoch: number, engineId: OfficePackMeta['engineId']): void {
+    if (ctx.doc.untitled) return
+    void api.office
+      .inspectFidelity(ctx.doc.path)
+      .then((report) => {
+        if (disposed || epoch !== mountEpoch || !isPackActive) return
+        applyFidelityReport(report, engineId)
+        renderBanner()
+        renderChromeSlots()
+      })
+      .catch(() => {})
+  }
+
+  async function buildBlobOrBytesPayload(
+    ext: string,
+    engineId: OfficePackMeta['engineId'],
     overrideBytes?: Uint8Array | null,
     overrideText?: string | null
-  ): Promise<{ file: OfficeFileDescriptor; payload: OfficeLoadPayload }> {
+  ): Promise<{ size: number; payload: OfficeLoadPayload }> {
+    // Always release any previously registered blob before building a fresh payload (prevents leaks on reload).
+    releaseActiveBlob()
+    const sizeEstimate = overrideBytes?.byteLength ?? fileSizeBytes()
+    if (!overrideBytes && !overrideText && shouldStreamViaBlobUrl(engineId, ext, sizeEstimate, Boolean(ctx.doc.untitled))) {
+      try {
+        const blob = await api.office.registerFileBlob(ctx.doc.path)
+        registeredBlobId = blob.blobId
+        return {
+          size: blob.size,
+          payload: { format: 'url', ext, url: blob.url }
+        }
+      } catch {
+        // Gracefully fall back to in-memory bytes (e.g. browser preview mode)
+      }
+    }
+    if (ctx.doc.kind === 'text') {
+      const encoded = new TextEncoder().encode(overrideText ?? ctx.doc.text ?? '')
+      return {
+        size: encoded.byteLength,
+        payload: { format: 'bytes', ext, buffer: encoded.buffer }
+      }
+    }
+    const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
+    return {
+      size: bytes.byteLength,
+      payload: { format: 'bytes', ext, buffer: bytes.slice().buffer }
+    }
+  }
+
+  async function buildLoadPayload(
+    overrideBytes?: Uint8Array | null,
+    overrideText?: string | null,
+    precomputedFidelity?: OfficeFidelityReport | null
+  ): Promise<{ file: OfficeFileDescriptor; payload: OfficeLoadPayload; runAsyncFidelity: boolean }> {
     const name = fileName()
     const ext = currentExt()
+    const curMeta = activeMeta()
+    const engineId = curMeta.engineId
     const isUntitledOrEmpty =
       Boolean(ctx.doc.untitled) ||
       (ctx.doc.kind === 'binary' &&
-        (overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)).byteLength === 0)
+        (overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)).byteLength === 0) ||
+      (ctx.doc.kind === 'text' && (overrideText ?? ctx.doc.text ?? '').length === 0)
 
     preferredSaveExt = null
     fidelityWarnings = []
     lossyRoundTrip = false
 
+    // ── ONLYOFFICE Suite (3-in-1: Word + Excel + PowerPoint) ────────────────
+    if (engineId === 'onlyoffice') {
+      const upgradeExt = onlyOfficePreferredSaveExt(family, ext)
+      if (upgradeExt) {
+        preferredSaveExt = upgradeExt
+      }
+      if (isUntitledOrEmpty) {
+        releaseActiveBlob()
+        const blankExt = ext === 'rtf' ? 'rtf' : defaultExtForFamily(family)
+        return {
+          file: {
+            name,
+            ext: blankExt,
+            size: 0,
+            readOnly: false,
+            ...(preferredSaveExt ? { preferredSaveExt } : {})
+          },
+          payload: { format: 'bytes', ext: blankExt, buffer: new ArrayBuffer(0) },
+          runAsyncFidelity: false
+        }
+      }
+      const { size, payload } = await buildBlobOrBytesPayload(ext, engineId, overrideBytes, overrideText)
+      return {
+        file: {
+          name,
+          ext,
+          size,
+          readOnly: false,
+          ...(preferredSaveExt ? { preferredSaveExt } : {})
+        },
+        payload,
+        runAsyncFidelity: !ctx.doc.untitled
+      }
+    }
+
+    // ── Univer Sheets ───────────────────────────────────────────────────────
     if (family === 'workbook') {
       if (isUntitledOrEmpty) {
         return {
           file: { name, ext: 'xlsx', size: 0, readOnly: false },
-          payload: { format: 'univer-json', ext: 'xlsx', workbook: buildEmptyUniverWorkbook(name) }
+          payload: { format: 'univer-json', ext: 'xlsx', workbook: buildEmptyUniverWorkbook(name) },
+          runAsyncFidelity: false
         }
       }
       const loaded = await api.office.loadUniver(ctx.doc.path)
@@ -442,22 +689,17 @@ export function createOfficeMode(
           readOnly: loaded.readOnlyFallback,
           ...(preferredSaveExt ? { preferredSaveExt } : {})
         },
-        payload: { format: 'univer-json', ext, workbook: loaded.workbook }
+        payload: { format: 'univer-json', ext, workbook: loaded.workbook },
+        runAsyncFidelity: false
       }
     }
 
+    // ── Umo Editor ──────────────────────────────────────────────────────────
     if (family === 'document') {
       const stem = name.replace(/\.[^.]+$/, '')
       if (ext === 'rtf' || ctx.doc.kind === 'text') {
         const rtfText = overrideText ?? ctx.doc.text ?? ''
-        const report: OfficeFidelityReport | null = !ctx.doc.untitled
-          ? await api.office.inspectFidelity(ctx.doc.path).catch(() => null)
-          : null
-        if (report) {
-          fidelityWarnings = [...report.warnings]
-          lossyRoundTrip = report.lossyRoundTrip
-          if (report.recommendedSaveExt) preferredSaveExt = report.recommendedSaveExt
-        }
+        if (precomputedFidelity) applyFidelityReport(precomputedFidelity, engineId)
         return {
           file: {
             name,
@@ -467,13 +709,15 @@ export function createOfficeMode(
             ...(preferredSaveExt ? { preferredSaveExt } : {})
           },
           // Pass raw RTF verbatim so Umo Editor's native RTF 1.9 parser handles formatting, tables & images.
-          payload: { format: 'html', ext: 'rtf', html: rtfText, title: stem }
+          payload: { format: 'html', ext: 'rtf', html: rtfText, title: stem },
+          runAsyncFidelity: !precomputedFidelity && !ctx.doc.untitled
         }
       }
       if (isUntitledOrEmpty) {
         return {
           file: { name, ext: 'docx', size: 0, readOnly: false },
-          payload: { format: 'html', ext: 'docx', html: '<p></p>', title: stem }
+          payload: { format: 'html', ext: 'docx', html: '<p></p>', title: stem },
+          runAsyncFidelity: false
         }
       }
       if (ext === 'doc') {
@@ -485,22 +729,18 @@ export function createOfficeMode(
           : ['Opened legacy Word 97-2003 (.doc). Saving upgrades to modern .docx format.']
         return {
           file: { name, ext: 'doc', size: ctx.doc.size ?? 0, readOnly: false, preferredSaveExt: 'docx' },
-          payload: { format: 'html', ext: 'doc', html: legacyDocToHtml(legacy), title: stem }
+          payload: { format: 'html', ext: 'doc', html: legacyDocToHtml(legacy), title: stem },
+          runAsyncFidelity: false
         }
       }
 
-      const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
-      const report: OfficeFidelityReport | null = !ctx.doc.untitled
-        ? await api.office.inspectFidelity(ctx.doc.path).catch(() => null)
-        : null
-      if (report) {
-        fidelityWarnings = [...report.warnings]
-        lossyRoundTrip = report.lossyRoundTrip
-        if (report.recommendedSaveExt) preferredSaveExt = report.recommendedSaveExt
+      if (precomputedFidelity) {
+        applyFidelityReport(precomputedFidelity, engineId)
       } else if (ext === 'odt' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') {
         preferredSaveExt = 'docx'
       }
 
+      const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
       const buf = bytes.slice().buffer
       return {
         file: {
@@ -510,15 +750,17 @@ export function createOfficeMode(
           readOnly: false,
           ...(preferredSaveExt ? { preferredSaveExt } : {})
         },
-        payload: { format: 'bytes', ext, buffer: buf }
+        payload: { format: 'bytes', ext, buffer: buf },
+        runAsyncFidelity: !precomputedFidelity && !ctx.doc.untitled
       }
     }
 
-    // presentation (office-pptist)
+    // ── PPTist ──────────────────────────────────────────────────────────────
     if (isUntitledOrEmpty) {
       return {
         file: { name, ext: 'pptx', size: 0, readOnly: false },
-        payload: { format: 'bytes', ext: 'pptx', buffer: new ArrayBuffer(0) }
+        payload: { format: 'bytes', ext: 'pptx', buffer: new ArrayBuffer(0) },
+        runAsyncFidelity: false
       }
     }
     if (ext === 'ppt' || ext === 'odp') {
@@ -534,32 +776,35 @@ export function createOfficeMode(
           ]
       return {
         file: { name, ext, size: ctx.doc.size ?? 0, readOnly: false, preferredSaveExt: 'pptx' },
-        payload: { format: 'legacy-slides', ext, payload: legacy }
+        payload: { format: 'legacy-slides', ext, payload: legacy },
+        runAsyncFidelity: false
       }
     }
 
-    const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
-    const report: OfficeFidelityReport | null = !ctx.doc.untitled
-      ? await api.office.inspectFidelity(ctx.doc.path).catch(() => null)
-      : null
-    if (report) {
-      fidelityWarnings = [...report.warnings]
-      lossyRoundTrip = report.lossyRoundTrip
-      if (report.recommendedSaveExt) preferredSaveExt = report.recommendedSaveExt
-    } else if (ext === 'pptm' || ext === 'ppsx' || ext === 'potx' || ext === 'odp') {
+    if (ext === 'pptm' || ext === 'ppsx' || ext === 'potx') {
       preferredSaveExt = 'pptx'
     }
-
-    const buf = bytes.slice().buffer
+    const { size, payload } = await buildBlobOrBytesPayload(ext, engineId, overrideBytes, overrideText)
     return {
       file: {
         name,
         ext,
-        size: bytes.byteLength,
+        size,
         readOnly: false,
         ...(preferredSaveExt ? { preferredSaveExt } : {})
       },
-      payload: { format: 'bytes', ext, buffer: buf }
+      payload,
+      runAsyncFidelity: !ctx.doc.untitled
+    }
+  }
+
+  function applyLoadedMeta(meta?: OfficeDocumentMeta): void {
+    if (!meta) return
+    currentMeta = meta
+    if (meta.warnings?.length) {
+      for (const w of meta.warnings) {
+        if (!fidelityWarnings.includes(w)) fidelityWarnings.push(w)
+      }
     }
   }
 
@@ -582,6 +827,15 @@ export function createOfficeMode(
         renderChromeSlots()
         break
       }
+      case 'load-progress': {
+        const pending = pendingRpcs.get(msg.reqId)
+        if (pending) {
+          window.clearTimeout(pending.timer)
+          armRpcTimer(msg.reqId, pending)
+        }
+        updateLoadingProgress(msg.stage, msg.percent)
+        break
+      }
       case 'loaded': {
         const pending = pendingRpcs.get(msg.reqId)
         if (pending) {
@@ -589,18 +843,18 @@ export function createOfficeMode(
           pendingRpcs.delete(msg.reqId)
           if (msg.ok) {
             loadedOk = true
-            if (msg.meta) {
-              currentMeta = msg.meta
-              if (msg.meta.warnings?.length) {
-                for (const w of msg.meta.warnings) {
-                  if (!fidelityWarnings.includes(w)) fidelityWarnings.push(w)
-                }
-              }
-            }
+            timedOutLoadReqId = null
+            applyLoadedMeta(msg.meta)
             pending.resolve(msg.meta ?? null)
           } else {
             pending.reject(new Error(msg.error || 'Extension failed to load file'))
           }
+        } else if (msg.ok && (msg.reqId === timedOutLoadReqId || !loadedOk)) {
+          // Late-loaded recovery: guest finished loading after watchdog expired — dismiss error card cleanly!
+          loadedOk = true
+          timedOutLoadReqId = null
+          applyLoadedMeta(msg.meta)
+          hideLoading()
         }
         renderBanner()
         renderChromeSlots()
@@ -722,8 +976,10 @@ export function createOfficeMode(
 
     rejectAllPending('Office editor closed')
     detachMessageListener()
+    releaseActiveBlob()
     readyReceived = false
     loadedOk = false
+    timedOutLoadReqId = null
     readyResolver = null
     endpoint = null
     sessionId = ''
@@ -744,11 +1000,19 @@ export function createOfficeMode(
     fallbackCtrl = null
   }
 
-  async function mountInstalledIframe(epoch: number): Promise<void> {
+  async function mountInstalledIframe(
+    epoch: number,
+    packId: OfficePackId,
+    precomputedFidelity?: OfficeFidelityReport | null
+  ): Promise<void> {
     if (!rootEl || disposed || epoch !== mountEpoch) return
     teardownFallback()
+    activePackId = packId
+    const curMeta = activeMeta()
     isPackActive = true
     fidelityDismissed = false
+    engineVersion = ''
+    engineCaps = null
 
     bannerEl = h('div', 'off-banner')
     bannerEl.hidden = true
@@ -756,22 +1020,23 @@ export function createOfficeMode(
     loadingEl = h('div', 'off-loading')
     iframeWrapEl.append(loadingEl)
     rootEl.replaceChildren(bannerEl, iframeWrapEl)
-    showLoading(`Loading ${meta.displayName}…`)
+    showLoading(`Loading ${curMeta.displayName}…`)
     renderChromeSlots()
 
     try {
-      const ep = await api.office.packEntryUrl(meta.packId)
+      const ep = await api.office.packEntryUrl(packId)
       if (disposed || epoch !== mountEpoch || !iframeWrapEl) return
       endpoint = ep
       sessionId = createOfficeSessionId()
       readyReceived = false
       loadedOk = false
+      timedOutLoadReqId = null
 
       const readyPromise = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           readyResolver = null
-          reject(new Error(`${meta.displayName} extension did not respond within 30 seconds.`))
-        }, RPC_TIMEOUT_MS)
+          reject(new Error(`${curMeta.displayName} extension did not respond within ${READY_TIMEOUT_MS / 1000} seconds.`))
+        }, READY_TIMEOUT_MS)
         readyResolver = () => {
           window.clearTimeout(timer)
           resolve()
@@ -784,15 +1049,22 @@ export function createOfficeMode(
       iframe.className = 'off-iframe'
       iframe.tabIndex = 0
       iframe.setAttribute('allow', 'fullscreen; clipboard-read; clipboard-write')
-      iframe.setAttribute('title', `${meta.displayName} — ${fileName()}`)
+      iframe.setAttribute('title', `${curMeta.displayName} — ${fileName()}`)
       const hostOrigin =
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'null'
       iframe.src = buildOfficeIframeUrl(ep.url, hostOrigin, sessionId)
       iframeEl = iframe
       iframeWrapEl.prepend(iframe)
 
-      const [{ file, payload }] = await Promise.all([buildLoadPayload(), readyPromise])
+      const [{ file, payload, runAsyncFidelity }] = await Promise.all([
+        buildLoadPayload(undefined, undefined, precomputedFidelity),
+        readyPromise
+      ])
       if (disposed || epoch !== mountEpoch) return
+
+      if (runAsyncFidelity) {
+        fetchFidelityAsync(epoch, curMeta.engineId)
+      }
 
       const transfer = extractTransferables(payload)
       const locale =
@@ -813,7 +1085,7 @@ export function createOfficeMode(
           },
           transfer
         }),
-        RPC_TIMEOUT_MS
+        computeOfficeRpcTimeoutMs(file.size)
       )
 
       if (disposed || epoch !== mountEpoch) return
@@ -826,12 +1098,17 @@ export function createOfficeMode(
     }
   }
 
-  function mountFallbackView(packStatus: PackStatus | null): void {
+  function mountFallbackView(
+    familyStatus: PackStatus | null,
+    suiteStatus: PackStatus | null,
+    complexGuard?: OfficeComplexGuardOptions | null
+  ): void {
     if (!rootEl || disposed) return
     isPackActive = false
     bannerEl = null
     iframeWrapEl = null
     loadingEl = null
+    loadingMsgEl = null
     currentSelection = null
     currentMeta = null
     fidelityWarnings = []
@@ -840,9 +1117,15 @@ export function createOfficeMode(
     teardownFallback()
     fallbackCtrl = createOfficeFallbackView({
       ctx,
-      meta,
-      packStatus,
-      onInstalled: () => void bootActiveView()
+      meta: familyMeta,
+      suiteMeta: ONLYOFFICE_SUITE_META,
+      packStatus: familyStatus,
+      suiteStatus,
+      complexGuard,
+      onInstalled: (installedPackId) => {
+        preferredPackId = installedPackId
+        void bootActiveView()
+      }
     })
     fallbackCtrl.mount(rootEl)
     renderChromeSlots()
@@ -855,50 +1138,110 @@ export function createOfficeMode(
     await teardownIframe()
     if (disposed || epoch !== mountEpoch) return
 
-    let status: PackStatus | null = null
+    let all: PackStatus[] = []
     try {
-      const all = await api.packs.list()
-      status = all.find((p) => p.manifest.id === meta.packId) ?? null
+      all = await api.packs.list()
     } catch {
-      status = null
+      all = []
     }
-
     if (disposed || epoch !== mountEpoch) return
 
-    if (status?.installed && status.healthy) {
-      await mountInstalledIframe(epoch)
+    const suiteStatus = all.find((p) => p.manifest.id === OFFICE_SUITE_PACK_ID) ?? null
+    const familyStatus = all.find((p) => p.manifest.id === familyMeta.packId) ?? null
+    const healthyPackIds: string[] = []
+    if (suiteStatus?.installed && suiteStatus.healthy) healthyPackIds.push(OFFICE_SUITE_PACK_ID)
+    if (familyStatus?.installed && familyStatus.healthy) healthyPackIds.push(familyMeta.packId)
+
+    // Pre-check fidelity ONLY when Umo would be chosen for a non-untitled OOXML Word file and user hasn't forced Umo.
+    let preFidelity: OfficeFidelityReport | null = null
+    const ext = currentExt()
+    const wouldUseUmo =
+      family === 'document' &&
+      isStyledDocxPreviewExt(ext) &&
+      !ctx.doc.untitled &&
+      !allowComplexUmo &&
+      healthyPackIds.includes('office-umo-editor') &&
+      (!healthyPackIds.includes(OFFICE_SUITE_PACK_ID) || preferredPackId === 'office-umo-editor')
+
+    if (wouldUseUmo) {
+      preFidelity = await api.office.inspectFidelity(ctx.doc.path).catch(() => null)
+      if (disposed || epoch !== mountEpoch) return
+    }
+
+    const decision = selectOfficeEngine({
+      family,
+      ext,
+      healthyPackIds,
+      preferredPackId,
+      allowComplexUmo,
+      fidelity: preFidelity
+    })
+    availablePackIds = decision.availablePackIds
+
+    if (decision.kind === 'engine') {
+      await mountInstalledIframe(epoch, decision.packId, preFidelity)
+    } else if (decision.kind === 'complex-docx-guard') {
+      mountFallbackView(familyStatus, suiteStatus, {
+        statsSummary: decision.statsSummary,
+        onForceOpenUmo: () => {
+          allowComplexUmo = true
+          preferredPackId = 'office-umo-editor'
+          void bootActiveView()
+        }
+      })
     } else {
-      mountFallbackView(status)
+      mountFallbackView(familyStatus, suiteStatus, null)
     }
   }
 
   async function recheckPackState(): Promise<void> {
     if (!mounted || disposed) return
-    let status: PackStatus | null = null
+    let all: PackStatus[] = []
     try {
-      const all = await api.packs.list()
-      status = all.find((p) => p.manifest.id === meta.packId) ?? null
+      all = await api.packs.list()
     } catch {
       return
     }
     if (disposed || !mounted) return
-    const healthy = Boolean(status?.installed && status.healthy)
-    if (healthy && !isPackActive) {
-      await bootActiveView()
-    } else if (!healthy && isPackActive) {
+
+    const suiteHealthy = Boolean(all.find((p) => p.manifest.id === OFFICE_SUITE_PACK_ID && p.installed && p.healthy))
+    const familyHealthy = Boolean(all.find((p) => p.manifest.id === familyMeta.packId && p.installed && p.healthy))
+    const nextAvail: OfficePackId[] = []
+    if (suiteHealthy) nextAvail.push(OFFICE_SUITE_PACK_ID)
+    if (familyHealthy) nextAvail.push(familyMeta.packId)
+
+    const prevAvailKey = availablePackIds.join(',')
+    const nextAvailKey = nextAvail.join(',')
+    availablePackIds = nextAvail
+
+    if (!isPackActive) {
+      // Hot-upgrade out of fallback or complex-docx-guard when a compatible pack becomes available.
+      if (nextAvail.length > 0 && (nextAvailKey !== prevAvailKey || suiteHealthy)) {
+        if (suiteHealthy) preferredPackId = OFFICE_SUITE_PACK_ID
+        await bootActiveView()
+      }
+      return
+    }
+
+    const activeStillHealthy = nextAvail.includes(activePackId)
+    if (!activeStillHealthy) {
       if (isDirty) {
         ctx.notify(
-          `${meta.displayName} was uninstalled while this tab had unsaved edits.`,
+          `${activeMeta().displayName} was uninstalled while this tab had unsaved edits.`,
           'warn'
         )
       }
+      if (preferredPackId === activePackId) preferredPackId = null
       await bootActiveView()
+    } else if (prevAvailKey !== nextAvailKey) {
+      // A sibling engine was installed/uninstalled; refresh the toolbar engine switcher without disrupting edits.
+      renderChromeSlots()
     }
   }
 
   async function requestGuestSave(targetExt: string, saveAs = false): Promise<OfficeSavePayload> {
     if (!isPackActive || !iframeEl || !loadedOk) {
-      throw new Error(`${meta.displayName} is not active; install the extension to save edits.`)
+      throw new Error(`${activeMeta().displayName} is not active; install an Office extension to save edits.`)
     }
     return await sendRpc<OfficeSavePayload>(
       (reqId) => ({
@@ -912,7 +1255,7 @@ export function createOfficeMode(
           saveAs
         }
       }),
-      RPC_TIMEOUT_MS
+      computeOfficeRpcTimeoutMs(fileSizeBytes())
     )
   }
 
@@ -920,7 +1263,8 @@ export function createOfficeMode(
     targetPath: string,
     targetExt: string
   ): Promise<{ mtime: number; size: number; bytes?: Uint8Array; sig?: string } | null> {
-    if (family !== 'workbook') return null
+    // Only Univer Sheets saves via Rust surgical `office_save_univer`; ONLYOFFICE exports full binary bytes via `serializeBytes`.
+    if (family !== 'workbook' || activePackId !== 'office-univer-sheets') return null
     const cleanExt = targetExt.replace(/^\./, '').toLowerCase()
     if (cleanExt !== 'xlsx' && cleanExt !== 'xlsm') return null
 
@@ -948,7 +1292,8 @@ export function createOfficeMode(
 
   async function serializeBytes(targetExt?: string): Promise<Uint8Array> {
     const rawExt = targetExt || preferredSaveExt || currentExt()
-    const check = validateOfficeSaveExtension(family, rawExt)
+    const engineId = activeMeta().engineId
+    const check = validateOfficeSaveExtension(family, rawExt, engineId)
     if (!check.ok) {
       throw new Error(check.error)
     }
@@ -978,8 +1323,12 @@ export function createOfficeMode(
     }
     if (!iframeEl || !loadedOk) return
     try {
-      const { file, payload } = await buildLoadPayload(bytes, text)
-      if (disposed) return
+      const epoch = mountEpoch
+      const { file, payload, runAsyncFidelity } = await buildLoadPayload(bytes, text)
+      if (disposed || epoch !== mountEpoch) return
+      if (runAsyncFidelity) {
+        fetchFidelityAsync(epoch, activeMeta().engineId)
+      }
       const transfer = extractTransferables(payload)
       await sendRpc<OfficeDocumentMeta | null>(
         (reqId) => ({
@@ -995,7 +1344,7 @@ export function createOfficeMode(
           },
           transfer
         }),
-        RPC_TIMEOUT_MS
+        computeOfficeRpcTimeoutMs(file.size)
       )
       isDirty = false
       ctx.onDirtyChange(false)
@@ -1094,8 +1443,8 @@ export function createOfficeMode(
     },
     markSaved() {
       isDirty = false
-      // Reconcile legacy/upgrade state after Save As to a modern native format (e.g. .xls -> .xlsx/.xlsm, .doc/.odt -> .docx, .ppt/.odp -> .pptx).
-      if (isNativeModernOfficeExt(family, currentExt())) {
+      // Reconcile legacy/upgrade state after Save As to a modern native format.
+      if (isNativeModernOfficeExt(family, currentExt(), activeMeta().engineId)) {
         preferredSaveExt = null
         lossyRoundTrip = false
         fidelityWarnings = []
@@ -1116,6 +1465,9 @@ export function createOfficeMode(
     serializeBytes,
     preferredSaveExtension() {
       return preferredSaveExt
+    },
+    saveFilters() {
+      return officeSaveFilters(family, activeMeta().engineId)
     },
     getAgentReference(relPath) {
       const quoted = relPath.includes(' ') ? `"${relPath}"` : relPath
@@ -1164,11 +1516,12 @@ export function createOfficeMode(
     },
     getCommands(): ModeCommand[] {
       const cmds: ModeCommand[] = []
+      const curMeta = activeMeta()
       if (isPackActive && loadedOk) {
         cmds.push({
           id: `office.${family}.find`,
-          label: `${meta.displayName}: Find in Document`,
-          category: meta.displayName,
+          label: `${curMeta.displayName}: Find in Document`,
+          category: curMeta.displayName,
           shortcut: 'Mod+F',
           run: () =>
             postToGuest({
@@ -1182,8 +1535,8 @@ export function createOfficeMode(
         if (engineCaps?.canPresent) {
           cmds.push({
             id: `office.${family}.present`,
-            label: `${meta.displayName}: Start Slideshow / Presenter`,
-            category: meta.displayName,
+            label: `${curMeta.displayName}: Start Slideshow / Presenter`,
+            category: curMeta.displayName,
             shortcut: 'F5',
             run: () =>
               postToGuest({
@@ -1198,8 +1551,8 @@ export function createOfficeMode(
         if (engineCaps?.canExportPdf) {
           cmds.push({
             id: `office.${family}.print`,
-            label: `${meta.displayName}: Print / Export PDF`,
-            category: meta.displayName,
+            label: `${curMeta.displayName}: Print / Export PDF`,
+            category: curMeta.displayName,
             run: () =>
               postToGuest({
                 protocol: OFFICE_BRIDGE_PROTOCOL,
@@ -1210,14 +1563,24 @@ export function createOfficeMode(
               })
           })
         }
+        for (const pid of availablePackIds) {
+          if (pid === activePackId) continue
+          const other = getOfficePackMeta(pid, family)
+          cmds.push({
+            id: `office.${family}.switch.${pid}`,
+            label: `Office: Switch to ${other.displayName}`,
+            category: 'Office',
+            run: () => void switchActiveEngine(pid)
+          })
+        }
       } else {
         cmds.push({
           id: `office.${family}.install`,
-          label: `Office: Manage ${meta.displayName} Extension…`,
+          label: `Office: Manage Office Extensions…`,
           category: 'Extensions',
           run: () =>
             window.dispatchEvent(
-              new CustomEvent('byndery:open-settings', { detail: { page: `pack:${meta.packId}` } })
+              new CustomEvent('byndery:open-settings', { detail: { page: `pack:${OFFICE_SUITE_PACK_ID}` } })
             )
         })
       }

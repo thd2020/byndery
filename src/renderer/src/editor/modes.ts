@@ -132,6 +132,8 @@ export interface EditorModeInstance {
   ): Promise<{ mtime: number; size: number; bytes?: Uint8Array; sig?: string } | null>
   /** Optional target extension when saving a legacy read-only format (e.g. `doc` -> `docx`, `xls` -> `xlsx`, `ppt` -> `pptx`). */
   preferredSaveExtension?(): string | null
+  /** Optional engine-aware Save As dialog file filters (overrides host extension defaults). */
+  saveFilters?(): { name: string; extensions: string[] }[] | undefined
   /** For binary modes: reload when the file changes on disk while clean (preserving active sheet/slide/page). */
   applyExternalBytes?(bytes: Uint8Array, opts?: { flash?: boolean }): Promise<void> | void
   /** Optional semantic agent reference for Ctrl+L (e.g. `@sales.xlsx#Q4!B2:F18`, `@deck.pptx#slide4`). */

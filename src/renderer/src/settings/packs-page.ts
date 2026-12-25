@@ -1854,6 +1854,7 @@ const INVENTORY_KIND_LABEL: Record<PackInstalledItem['kind'], string> = {
 
 function shortRoleText(status: PackStatus): string {
   const m = status.manifest
+  if (m.id === 'office-onlyoffice') return '3-in-1 MS Office suite (Word, Excel, PowerPoint) · AGPL-3.0'
   if (m.id === 'office-univer-sheets') return 'Excel spreadsheet editor (.xlsx, .xlsm, .xls, .ods)'
   if (m.id === 'office-umo-editor') return 'Paginated Word document editor (.docx, .doc, .odt, .rtf)'
   if (m.id === 'office-pptist') return 'PowerPoint slide studio (.pptx, .ppt, .odp) · AGPL-3.0'
@@ -1922,7 +1923,7 @@ function buildStructuredIncludes(provides?: PackManifest['provides']): [string, 
   if (provides.editorEngine) {
     const eng = provides.editorEngine
     const exts = eng.extensions.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(', ')
-    out.push(['Office Editor', `${eng.name} (${exts})`])
+    out.push([eng.family === 'suite' ? 'Office Suite' : 'Office Editor', `${eng.name} (${exts})`])
   }
   if (provides.grammars?.length) {
     out.push(['Syntax Grammars', provides.grammars.map((g) => g.name).join(', ')])

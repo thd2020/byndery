@@ -237,6 +237,8 @@ function createTauriBridge(): Bridge {
       parseLegacyDoc: (path) => invoke('office_parse_legacy_doc', { path }),
       parseLegacyPpt: (path) => invoke('office_parse_legacy_ppt', { path }),
       packEntryUrl: (packId) => invoke('office_pack_entry_url', { packId }),
+      registerFileBlob: (path) => invoke('office_register_file_blob', { path }),
+      releaseFileBlob: (blobId) => invoke('office_release_file_blob', { blobId }),
       loadUniver: (path) => invoke('office_load_univer', { path }),
       saveUniver: (path, originalPath, snapshotJson) =>
         invoke('office_save_univer', { path, originalPath, snapshotJson }),
