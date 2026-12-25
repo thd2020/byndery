@@ -2233,6 +2233,16 @@ async fn office_parse_legacy_ppt(path: String) -> R<office::LegacyPptPayload> {
         .map_err(|e| e.to_string())?
 }
 
+async fn ensure_office_server_started(st: &App) -> Result<(), String> {
+    let _guard = st.office_server_lock.lock().await;
+    let needs_start = st.servers.lock().unwrap().office.is_none();
+    if needs_start {
+        let srv = office_server::OfficeServer::start(st.dirs.clone(), st.packs.clone()).await?;
+        st.servers.lock().unwrap().office = Some(srv);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn office_pack_entry_url(
     st: State<'_, App>,
@@ -2248,18 +2258,39 @@ async fn office_pack_entry_url(
     .await
     .map_err(|e| e.to_string())??;
 
-    // Lazy start the loopback server once under an async lock to prevent duplicate binds.
-    let _guard = st.office_server_lock.lock().await;
-    let needs_start = st.servers.lock().unwrap().office.is_none();
-    if needs_start {
-        let srv = office_server::OfficeServer::start(st.dirs.clone(), st.packs.clone()).await?;
-        st.servers.lock().unwrap().office = Some(srv);
-    }
+    ensure_office_server_started(&st).await?;
     let srv = st.servers.lock().unwrap();
     srv.office
         .as_ref()
         .ok_or_else(|| "Office extension server unavailable".to_string())?
         .endpoint_for_pack(&pack_id)
+}
+
+#[tauri::command]
+async fn office_register_file_blob(
+    st: State<'_, App>,
+    path: String,
+) -> R<office_server::OfficeBlobEndpoint> {
+    // Validate file exists, is readable, and <= MAX_BINARY_FILE BEFORE lazily binding loopback port.
+    let check_path = path.clone();
+    tauri::async_runtime::spawn_blocking(move || office_server::validate_blob_file(&check_path))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    ensure_office_server_started(&st).await?;
+    let srv = st.servers.lock().unwrap();
+    srv.office
+        .as_ref()
+        .ok_or_else(|| "Office extension server unavailable".to_string())?
+        .register_file_blob(&path)
+}
+
+#[tauri::command]
+async fn office_release_file_blob(st: State<'_, App>, blob_id: String) -> R<()> {
+    if let Some(srv) = st.servers.lock().unwrap().office.as_ref() {
+        srv.release_file_blob(&blob_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4477,6 +4508,8 @@ pub fn run() {
             office_parse_legacy_doc,
             office_parse_legacy_ppt,
             office_pack_entry_url,
+            office_register_file_blob,
+            office_release_file_blob,
             office_load_univer,
             office_save_univer,
             office_inspect_fidelity,

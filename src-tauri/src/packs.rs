@@ -1356,6 +1356,50 @@ pub fn official_catalog() -> Vec<PackManifest> {
             },
             health_check: Some(vec!["index.html".into(), "LICENSE".into()]),
         },
+        // 19. office-onlyoffice
+        PackManifest {
+            id: "office-onlyoffice".into(),
+            name: "ONLYOFFICE Suite".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::OfficeEditor,
+            summary: "Full-fidelity 3-in-1 MS Office suite (Word, Excel, PowerPoint, ODF, RTF) powered by unmodified ONLYOFFICE Web Editors + local x2t-wasm.".into(),
+            description: "Installs the unmodified offline ONLYOFFICE 3-in-1 editor suite into Byndery's local data directory. Handles massive multi-section Word documents, complex tables, Track Changes, Excel charts/formulas, PowerPoint decks, and local system fonts with lossless OOXML round-trip.".into(),
+            license: "AGPL-3.0-only".into(),
+            homepage: "https://www.onlyoffice.com/".into(),
+            official: true,
+            platforms: BTreeMap::from([(
+                "any".into(),
+                PackPlatformSpec {
+                    artifacts: vec![gh_release_artifact(GhArtifactSpec {
+                        repo: BYNDERY_REPO,
+                        tag: PACKS_RELEASE_TAG,
+                        asset: "byndery-office-onlyoffice-1.0.0-any.tar.zst",
+                        filename: "byndery-office-onlyoffice-1.0.0-any.tar.zst",
+                        sha256: "",
+                        size: 35_025_272,
+                        format: PackArchiveFormat::TarZst,
+                        target_subdir: None,
+                    })],
+                    post_install_steps: None,
+                },
+            )]),
+            provides: PackProvides {
+                editor_engine: Some(PackEditorEngineSpec {
+                    id: "onlyoffice".into(),
+                    name: "ONLYOFFICE Suite".into(),
+                    family: "suite".into(),
+                    extensions: sv(&[
+                        "docx", "docm", "dotx", "dotm", "doc", "odt", "rtf",
+                        "xlsx", "xlsm", "xlsb", "xls", "ods",
+                        "pptx", "pptm", "ppsx", "potx", "ppt", "odp",
+                    ]),
+                    entry_html: "index.html".into(),
+                    license_notice: Some("ONLYOFFICE Desktop/Web Editors are licensed under GNU AGPL-3.0-only with Section 7 additional terms (preserving ONLYOFFICE branding and notices). It installs as an optional unmodified standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.".into()),
+                }),
+                ..Default::default()
+            },
+            health_check: Some(vec!["index.html".into(), "LICENSE".into()]),
+        },
     ]
 }
 
@@ -2228,10 +2272,10 @@ pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
         }
         if !matches!(
             eng.family.as_str(),
-            "workbook" | "document" | "presentation"
+            "suite" | "workbook" | "document" | "presentation"
         ) {
             return Err(format!(
-                "Unsupported editorEngine family {:?}: expected workbook, document, or presentation.",
+                "Unsupported editorEngine family {:?}: expected suite, workbook, document, or presentation.",
                 eng.family
             ));
         }
@@ -5340,13 +5384,18 @@ mod tests {
     #[test]
     fn official_catalog_validates_and_matches_platforms() {
         let catalog = official_catalog();
-        assert_eq!(catalog.len(), 18);
+        assert_eq!(catalog.len(), 19);
         for m in &catalog {
             assert!(m.official, "official flag must be true for {}", m.id);
             validate_manifest(m).unwrap_or_else(|e| panic!("official pack {} failed validation: {e}", m.id));
         }
 
-        for id in ["office-univer-sheets", "office-umo-editor", "office-pptist"] {
+        for id in [
+            "office-univer-sheets",
+            "office-umo-editor",
+            "office-pptist",
+            "office-onlyoffice",
+        ] {
             let office = catalog.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("missing {id}"));
             assert_eq!(office.kind, PackKind::OfficeEditor);
             assert!(resolve_platform_spec(office, "windows-x64").is_some());
@@ -5356,6 +5405,14 @@ mod tests {
             assert_eq!(v["kind"], "office-editor");
             assert_eq!(v["provides"]["editorEngine"]["entryHtml"], "index.html");
         }
+        let onlyoffice = catalog.iter().find(|m| m.id == "office-onlyoffice").unwrap();
+        assert_eq!(onlyoffice.license, "AGPL-3.0-only");
+        let oo_eng = onlyoffice.provides.editor_engine.as_ref().unwrap();
+        assert_eq!(oo_eng.family, "suite");
+        assert!(oo_eng
+            .license_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("AGPL-3.0-only") && n.contains("Section 7")));
         let pptist = catalog.iter().find(|m| m.id == "office-pptist").unwrap();
         assert_eq!(pptist.license, "AGPL-3.0-only");
         assert!(pptist

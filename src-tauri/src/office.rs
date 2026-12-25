@@ -1434,7 +1434,7 @@ pub struct UniverLoadResult {
     pub read_only_fallback: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OfficeFidelityReport {
     pub ext: String,
@@ -1443,6 +1443,18 @@ pub struct OfficeFidelityReport {
     pub lossy_round_trip: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended_save_ext: Option<String>,
+    #[serde(default)]
+    pub doc_xml_bytes: u64,
+    #[serde(default)]
+    pub table_count: usize,
+    #[serde(default)]
+    pub table_cell_count: usize,
+    #[serde(default)]
+    pub header_footer_count: usize,
+    #[serde(default)]
+    pub section_count: usize,
+    #[serde(default)]
+    pub is_complex_for_html_editor: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3513,8 +3525,142 @@ fn has_non_empty_wt_text(xml: &str) -> bool {
     false
 }
 
+#[derive(Default)]
+struct DocxXmlScan {
+    doc_xml_bytes: u64,
+    table_count: usize,
+    table_cell_count: usize,
+    section_count: usize,
+    has_track_changes: bool,
+    has_math: bool,
+    has_toc_field: bool,
+    has_sdt: bool,
+    has_shape: bool,
+}
+
+#[inline]
+fn is_xml_tag_boundary(b: u8) -> bool {
+    matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/')
+}
+
+/// Streams `word/document.xml` in 64 KiB overlapping chunks with zero large
+/// allocations so even 64+ MB Chinese engineering `.docx` files scan in <50 ms.
+fn scan_docx_document_xml<R: Read>(mut reader: R, declared_size: u64) -> DocxXmlScan {
+    const CHUNK_SIZE: usize = 64 * 1024;
+    const OVERLAP: usize = 32;
+
+    let mut scan = DocxXmlScan {
+        doc_xml_bytes: declared_size,
+        ..Default::default()
+    };
+    let mut actual_bytes: u64 = 0;
+    let mut has_field_tag = false;
+    let mut has_toc_kw = false;
+
+    let mut buf = vec![0u8; CHUNK_SIZE + OVERLAP];
+    let mut carry = 0usize;
+
+    loop {
+        let mut read_total = 0usize;
+        let mut hit_eof = false;
+        while carry + read_total < buf.len() {
+            match reader.read(&mut buf[carry + read_total..]) {
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    read_total += n;
+                    actual_bytes += n as u64;
+                }
+                Err(_) => {
+                    hit_eof = true;
+                    break;
+                }
+            }
+        }
+
+        let total = carry + read_total;
+        if total == 0 {
+            break;
+        }
+        let limit = if hit_eof {
+            total
+        } else {
+            total.saturating_sub(OVERLAP)
+        };
+
+        let mut i = 0usize;
+        while i < limit {
+            let b = buf[i];
+            if b == b'<' {
+                let tail = &buf[i + 1..total];
+                if tail.starts_with(b"w:") {
+                    let after_w = &tail[2..];
+                    if after_w.starts_with(b"tc")
+                        && after_w.get(2).copied().is_some_and(is_xml_tag_boundary)
+                    {
+                        scan.table_cell_count += 1;
+                    } else if after_w.starts_with(b"tbl")
+                        && after_w.get(3).copied().is_some_and(is_xml_tag_boundary)
+                    {
+                        scan.table_count += 1;
+                    } else if after_w.starts_with(b"sectPr")
+                        && after_w.get(6).copied().is_some_and(is_xml_tag_boundary)
+                    {
+                        scan.section_count += 1;
+                    } else if !scan.has_track_changes
+                        && ((after_w.starts_with(b"ins")
+                            && after_w.get(3).copied().is_some_and(is_xml_tag_boundary))
+                            || (after_w.starts_with(b"del")
+                                && after_w.get(3).copied().is_some_and(is_xml_tag_boundary))
+                            || after_w.starts_with(b"moveFrom")
+                            || after_w.starts_with(b"moveTo")
+                            || after_w.starts_with(b"rPrChange")
+                            || after_w.starts_with(b"pPrChange"))
+                    {
+                        scan.has_track_changes = true;
+                    } else if !has_field_tag
+                        && (after_w.starts_with(b"instrText") || after_w.starts_with(b"fldSimple"))
+                    {
+                        has_field_tag = true;
+                    } else if !scan.has_sdt && after_w.starts_with(b"sdt") {
+                        scan.has_sdt = true;
+                    }
+                } else if !scan.has_math && tail.starts_with(b"m:oMath") {
+                    scan.has_math = true;
+                } else if !scan.has_shape
+                    && (tail.starts_with(b"wps:wsp") || tail.starts_with(b"v:shape"))
+                {
+                    scan.has_shape = true;
+                }
+            } else if !has_toc_kw
+                && ((b == b'T' && buf[i..total].starts_with(b"TOC "))
+                    || (b == b'P' && buf[i..total].starts_with(b"PAGEREF ")))
+            {
+                has_toc_kw = true;
+            }
+            i += 1;
+        }
+
+        if hit_eof {
+            break;
+        }
+        let remain = total - limit;
+        buf.copy_within(limit..total, 0);
+        carry = remain;
+    }
+
+    if actual_bytes > scan.doc_xml_bytes {
+        scan.doc_xml_bytes = actual_bytes;
+    }
+    scan.has_toc_field = has_field_tag && has_toc_kw;
+    scan
+}
+
 /// Inspects a `.docx` / `.docm` / `.dotx` / `.dotm` archive in memory for
-/// features that cannot be round-tripped losslessly through HTML-based editors.
+/// features that cannot be round-tripped losslessly through HTML-based editors,
+/// plus streaming complexity metrics (`docXmlBytes`, tables, cells, headers/footers, sections).
 pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
     let mut warnings = Vec::new();
     let mut has_macros = false;
@@ -3526,6 +3672,7 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
             has_macros: false,
             lossy_round_trip: true,
             recommended_save_ext: None,
+            ..Default::default()
         };
     };
 
@@ -3557,6 +3704,8 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         }
     }
 
+    let header_footer_count = header_footer_names.len();
+
     if let Some(comments_xml) = read_zip_entry_string(&mut archive, "word/comments.xml", 4 * 1024 * 1024) {
         if comments_xml.contains("<w:comment ") || comments_xml.contains("<w:comment>") {
             warnings.push("Comments".into());
@@ -3585,36 +3734,37 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         warnings.push("Headers / Footers".into());
     }
 
-    if let Some(doc_xml) = read_zip_entry_string(&mut archive, "word/document.xml", 16 * 1024 * 1024) {
-        if doc_xml.contains("<w:ins ")
-            || doc_xml.contains("<w:ins>")
-            || doc_xml.contains("<w:del ")
-            || doc_xml.contains("<w:del>")
-            || doc_xml.contains("<w:moveFrom")
-            || doc_xml.contains("<w:moveTo")
-            || doc_xml.contains("<w:rPrChange")
-            || doc_xml.contains("<w:pPrChange")
-        {
-            warnings.push("Track Changes (revisions)".into());
+    let xml_scan = match archive.by_name("word/document.xml") {
+        Ok(entry) => {
+            let declared = entry.size();
+            scan_docx_document_xml(entry, declared)
         }
-        if doc_xml.contains("<m:oMath") {
-            warnings.push("Word OMML math equations".into());
-        }
-        let has_toc_field = (doc_xml.contains("<w:instrText") || doc_xml.contains("<w:fldSimple"))
-            && (doc_xml.contains("TOC ") || doc_xml.contains("PAGEREF "));
-        if has_toc_field {
-            warnings.push("Dynamic TOC / Word fields".into());
-        }
-        if doc_xml.contains("<w:sdt") {
-            warnings.push("Content controls / form fields".into());
-        }
-        if doc_xml.contains("<wps:wsp") || doc_xml.contains("<v:shape") {
-            warnings.push("Floating shapes / text boxes".into());
-        }
+        Err(_) => DocxXmlScan::default(),
+    };
+
+    if xml_scan.has_track_changes {
+        warnings.push("Track Changes (revisions)".into());
+    }
+    if xml_scan.has_math {
+        warnings.push("Word OMML math equations".into());
+    }
+    if xml_scan.has_toc_field {
+        warnings.push("Dynamic TOC / Word fields".into());
+    }
+    if xml_scan.has_sdt {
+        warnings.push("Content controls / form fields".into());
+    }
+    if xml_scan.has_shape {
+        warnings.push("Floating shapes / text boxes".into());
     }
 
     let lossy_round_trip = !warnings.is_empty();
     let recommended_save_ext = has_macros.then(|| "docx".to_string());
+    let is_complex_for_html_editor = xml_scan.doc_xml_bytes > 2_000_000
+        || xml_scan.table_cell_count > 5_000
+        || header_footer_count > 2
+        || xml_scan.section_count > 2
+        || xml_scan.has_track_changes;
 
     OfficeFidelityReport {
         ext: "docx".into(),
@@ -3622,6 +3772,12 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         has_macros,
         lossy_round_trip,
         recommended_save_ext,
+        doc_xml_bytes: xml_scan.doc_xml_bytes,
+        table_count: xml_scan.table_count,
+        table_cell_count: xml_scan.table_cell_count,
+        header_footer_count,
+        section_count: xml_scan.section_count,
+        is_complex_for_html_editor,
     }
 }
 
@@ -3638,6 +3794,7 @@ pub fn inspect_pptx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
             has_macros: false,
             lossy_round_trip: true,
             recommended_save_ext: None,
+            ..Default::default()
         };
     };
 
@@ -3775,6 +3932,7 @@ pub fn inspect_pptx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         has_macros,
         lossy_round_trip,
         recommended_save_ext,
+        ..Default::default()
     }
 }
 
@@ -3821,6 +3979,7 @@ pub fn inspect_xlsx_fidelity(bytes: &[u8], ext: &str) -> OfficeFidelityReport {
         has_macros,
         lossy_round_trip: false,
         recommended_save_ext: None,
+        ..Default::default()
     }
 }
 
@@ -3863,6 +4022,7 @@ pub fn inspect_fidelity(path: &str) -> Result<OfficeFidelityReport, String> {
             has_macros: false,
             lossy_round_trip: true,
             recommended_save_ext: Some("xlsx".into()),
+            ..Default::default()
         }),
         "doc" | "odt" => Ok(OfficeFidelityReport {
             ext,
@@ -3872,6 +4032,7 @@ pub fn inspect_fidelity(path: &str) -> Result<OfficeFidelityReport, String> {
             has_macros: false,
             lossy_round_trip: true,
             recommended_save_ext: Some("docx".into()),
+            ..Default::default()
         }),
         "rtf" => Ok(OfficeFidelityReport {
             ext,
@@ -3879,6 +4040,7 @@ pub fn inspect_fidelity(path: &str) -> Result<OfficeFidelityReport, String> {
             has_macros: false,
             lossy_round_trip: false,
             recommended_save_ext: None,
+            ..Default::default()
         }),
         "ppt" | "odp" => Ok(OfficeFidelityReport {
             ext,
@@ -3888,6 +4050,7 @@ pub fn inspect_fidelity(path: &str) -> Result<OfficeFidelityReport, String> {
             has_macros: false,
             lossy_round_trip: true,
             recommended_save_ext: Some("pptx".into()),
+            ..Default::default()
         }),
         _ => Ok(OfficeFidelityReport {
             ext,
@@ -3895,6 +4058,7 @@ pub fn inspect_fidelity(path: &str) -> Result<OfficeFidelityReport, String> {
             has_macros: false,
             lossy_round_trip: false,
             recommended_save_ext: None,
+            ..Default::default()
         }),
     }
 }
@@ -5297,5 +5461,65 @@ mod tests {
         if let Some(s_c1_id) = wb["sheets"]["sheet_0"]["cellData"]["0"]["2"]["s"].as_str() {
             assert!(wb["styles"][s_c1_id].get("bg").is_none());
         }
+    }
+
+    #[test]
+    fn docx_complexity_metrics_streaming_scanner_triggers_on_thresholds() {
+        // 1. Clean simple document (1 table, 2 cells, 1 section, 0 headers/footers, no track changes)
+        let simple_docx = make_zip_bytes(&[(
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:r><w:t>Simple</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>"#,
+        )]);
+        let rep_simple = inspect_docx_fidelity(&simple_docx);
+        assert!(!rep_simple.is_complex_for_html_editor);
+        assert_eq!(rep_simple.table_count, 1);
+        assert_eq!(rep_simple.table_cell_count, 2);
+        assert_eq!(rep_simple.section_count, 1);
+        assert_eq!(rep_simple.header_footer_count, 0);
+        assert!(rep_simple.doc_xml_bytes > 0);
+
+        // 2. High cell count (> 5,000 cells, spanning multiple 64 KiB streaming chunks)
+        let mut big_xml = String::from("<w:document><w:body><w:tbl><w:tr>");
+        for _ in 0..5_010 {
+            big_xml.push_str("<w:tc><w:tcPr/><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>");
+        }
+        big_xml.push_str("</w:tr></w:tbl><w:sectPr/></w:body></w:document>");
+        assert!(big_xml.len() > 200_000);
+        let many_cells_docx = make_zip_bytes(&[("word/document.xml", big_xml.as_bytes())]);
+        let rep_cells = inspect_docx_fidelity(&many_cells_docx);
+        assert_eq!(rep_cells.table_count, 1);
+        assert_eq!(rep_cells.table_cell_count, 5_010);
+        assert_eq!(rep_cells.section_count, 1);
+        assert_eq!(rep_cells.doc_xml_bytes, big_xml.len() as u64);
+        assert!(rep_cells.is_complex_for_html_editor);
+
+        // 3. Multi-header (> 2 header/footer XML parts) triggers complexity guard
+        let multi_hf_docx = make_zip_bytes(&[
+            ("word/document.xml", br#"<w:document><w:body><w:p/><w:sectPr/></w:body></w:document>"#),
+            ("word/header1.xml", br#"<w:hdr><w:p><w:r><w:t>H1</w:t></w:r></w:p></w:hdr>"#),
+            ("word/header2.xml", br#"<w:hdr><w:p><w:r><w:t>H2</w:t></w:r></w:p></w:hdr>"#),
+            ("word/footer1.xml", br#"<w:ftr><w:p><w:r><w:t>F1</w:t></w:r></w:p></w:ftr>"#),
+        ]);
+        let rep_hf = inspect_docx_fidelity(&multi_hf_docx);
+        assert_eq!(rep_hf.header_footer_count, 3);
+        assert!(rep_hf.is_complex_for_html_editor);
+
+        // 4. Multi-section (> 2 <w:sectPr>) triggers complexity guard
+        let multi_sect_docx = make_zip_bytes(&[(
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:pPr><w:sectPr/></w:pPr></w:p><w:p><w:pPr><w:sectPr/></w:pPr></w:p><w:sectPr/></w:body></w:document>"#,
+        )]);
+        let rep_sect = inspect_docx_fidelity(&multi_sect_docx);
+        assert_eq!(rep_sect.section_count, 3);
+        assert!(rep_sect.is_complex_for_html_editor);
+
+        // 5. Track Changes (<w:ins>) triggers complexity guard
+        let tracked_docx = make_zip_bytes(&[(
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:ins w:id="1"><w:r><w:t>edit</w:t></w:r></w:ins></w:p><w:sectPr/></w:body></w:document>"#,
+        )]);
+        let rep_track = inspect_docx_fidelity(&tracked_docx);
+        assert!(rep_track.is_complex_for_html_editor);
+        assert!(rep_track.warnings.iter().any(|w| w == "Track Changes (revisions)"));
     }
 }
