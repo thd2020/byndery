@@ -1589,7 +1589,7 @@ function bootWorkspaceWindow(): void {
 
     const normalizedPaths = ev.paths.map((raw) => normalize(raw))
     const stack = document.elementsFromPoint(ev.x, ev.y)
-    const richSelector = '.md-root, .doc-root, .pres-root, .pdf-root'
+    const richSelector = '.md-root, .pdf-root'
     const mdTarget = stack.find((el): el is HTMLElement => el instanceof HTMLElement && !!el.closest(richSelector))
     const mdRoot = mdTarget?.closest<HTMLElement>(richSelector) ?? null
     if (mdRoot) {
@@ -2325,17 +2325,14 @@ function bootWorkspaceWindow(): void {
         if (!userOverridden) {
           if (
             (chord === 'Mod+B' || chord === 'Mod+K') &&
-            active?.closest('.md-root .cm-content, .md-root .cm-editor, .doc-root .ProseMirror, .wb-root')
+            active?.closest('.md-root .cm-content, .md-root .cm-editor, .wb-root')
           ) {
             return
           }
           if (
             chord === 'Mod+0' &&
-            active?.closest('.md-root .cm-content, .md-root .cm-editor, .doc-root .ProseMirror')
+            active?.closest('.md-root .cm-content, .md-root .cm-editor')
           ) {
-            return
-          }
-          if ((chord === 'Mod+G' || chord === 'Mod+Shift+G') && active?.closest('.pres-root')) {
             return
           }
           if (action.id === 'editor.find' && active?.closest('.cm-content, .cm-editor')) {

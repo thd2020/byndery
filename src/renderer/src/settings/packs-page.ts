@@ -48,6 +48,7 @@ interface DetailProgressHandle {
 
 const KIND_ICONS: Record<PackKind, IconName> = {
   language: 'code',
+  'office-editor': 'fileDoc',
   'shell-env': 'terminal',
   prompt: 'sparkle',
   font: 'font',
@@ -57,6 +58,7 @@ const KIND_ICONS: Record<PackKind, IconName> = {
 
 const CATEGORY_ORDER: [PackKind, string][] = [
   ['language', 'Languages'],
+  ['office-editor', 'Office Editors'],
   ['shell-env', 'Shells'],
   ['prompt', 'Prompts'],
   ['font', 'Fonts'],
@@ -66,6 +68,7 @@ const CATEGORY_ORDER: [PackKind, string][] = [
 
 const KIND_SINGULAR: Record<PackKind, string> = {
   language: 'Language',
+  'office-editor': 'Office Editor',
   'shell-env': 'Shell',
   prompt: 'Prompt',
   font: 'Font',
@@ -181,7 +184,7 @@ export class PacksPage {
     const headLeft = h('div', 'st-page-head-text')
     headLeft.append(
       h('h2', 'st-page-title', 'Extensions'),
-      h('p', 'st-page-sub', 'Optional language support, shells, prompts, fonts, and command-line tools.')
+      h('p', 'st-page-sub', 'Optional language support, Office editors, shells, prompts, fonts, and command-line tools.')
     )
 
     const headActions = h('div', 'st-head-actions')
@@ -581,6 +584,9 @@ export class PacksPage {
         const linterInfo = (m.provides.linters ?? [])
           .map((l) => `${l.name} ${l.command} ${l.languageIds.join(' ')}`)
           .join(' ')
+        const engineInfo = m.provides.editorEngine
+          ? `${m.provides.editorEngine.name} ${m.provides.editorEngine.family} ${m.provides.editorEngine.extensions.join(' ')}`
+          : ''
         const itemLabels = (status.installedItems ?? []).map((i) => `${i.label} ${i.detail ?? ''}`).join(' ')
         const hay = [
           m.name,
@@ -594,6 +600,7 @@ export class PacksPage {
           grammarInfo,
           lspInfo,
           linterInfo,
+          engineInfo,
           m.provides.prompt ?? '',
           m.provides.zshPlugins ? 'zsh plugins autosuggestions syntax highlighting completions' : '',
           itemLabels
@@ -893,6 +900,14 @@ export class PacksPage {
         : m.summary.trim()
     if (descText) {
       this.detailEl.append(h('p', 'st-ext-desc', descText))
+    }
+
+    // 4b. Explicit license notice callout (e.g. AGPL-3.0 Office editor pack)
+    const licenseNotice = m.provides.editorEngine?.licenseNotice?.trim()
+    if (licenseNotice) {
+      const licBox = h('div', 'st-ext-verify-note warn')
+      licBox.append(svgIcon('info', 'st-ic-xs'), h('span', '', licenseNotice))
+      this.detailEl.append(licBox)
     }
 
     // 5. Branch on Installed vs Available
@@ -1505,6 +1520,23 @@ export class PacksPage {
     const existing = this.packs.find((p) => p.manifest.id === id)
     const isUpdate = Boolean(!isRepair && existing?.installed)
 
+    if (!isRepair && !existing?.installed && existing) {
+      const m = existing.manifest
+      const notice = m.provides.editorEngine?.licenseNotice?.trim()
+      const isCopyleft = /\bA?GPL\b/i.test(m.license ?? '')
+      if (notice || isCopyleft) {
+        const detail =
+          notice ||
+          `${m.name} is distributed under ${m.license}. It installs as an optional standalone extension in your local data directory and keeps its upstream license.`
+        const choice = await api.confirm(
+          `Install ${m.name} (${m.license || 'Third-Party License'})?`,
+          detail,
+          ['Accept & Install', 'Cancel']
+        )
+        if (choice !== 0) return
+      }
+    }
+
     this.packErrors.delete(id)
     this.canceling.delete(id)
     const initial: PackProgressEvent = {
@@ -1816,11 +1848,15 @@ const INVENTORY_KIND_LABEL: Record<PackInstalledItem['kind'], string> = {
   grammar: 'Grammar',
   lsp: 'Language Server',
   linter: 'Linter',
+  'editor-engine': 'Office Engine',
   file: 'Files'
 }
 
 function shortRoleText(status: PackStatus): string {
   const m = status.manifest
+  if (m.id === 'office-univer-sheets') return 'Excel spreadsheet editor (.xlsx, .xlsm, .xls, .ods)'
+  if (m.id === 'office-umo-editor') return 'Paginated Word document editor (.docx, .doc, .odt, .rtf)'
+  if (m.id === 'office-pptist') return 'PowerPoint slide studio (.pptx, .ppt, .odp) · AGPL-3.0'
   if (m.id === 'msys2-zsh') return 'Unix shell environment with Zsh and Git'
   if (m.id === 'clink') return 'Readline editing and completions for Command Prompt'
   if (m.id === 'zsh-powerlevel10k') return 'Powerlevel10k prompt and Zsh plugins'
@@ -1883,6 +1919,11 @@ function isShaVerified(manifest: PackManifest): boolean {
 function buildStructuredIncludes(provides?: PackManifest['provides']): [string, string][] {
   if (!provides) return []
   const out: [string, string][] = []
+  if (provides.editorEngine) {
+    const eng = provides.editorEngine
+    const exts = eng.extensions.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(', ')
+    out.push(['Office Editor', `${eng.name} (${exts})`])
+  }
   if (provides.grammars?.length) {
     out.push(['Syntax Grammars', provides.grammars.map((g) => g.name).join(', ')])
   }
@@ -1941,6 +1982,15 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
   }
   const m = status.manifest
   const items: PackInstalledItem[] = []
+  if (m.provides.editorEngine) {
+    const eng = m.provides.editorEngine
+    items.push({
+      kind: 'editor-engine',
+      label: eng.name,
+      detail: eng.extensions.map((ext) => (ext.startsWith('.') ? ext : `.${ext}`)).join(', '),
+      active: status.healthy
+    })
+  }
   if (m.provides.grammars?.length) {
     for (const g of m.provides.grammars) {
       items.push({
@@ -2035,6 +2085,9 @@ function resolveInstalledItems(status: PackStatus, st: SettingsState): PackInsta
 function summarizeWhatWasAdded(status: PackStatus): string {
   const m = status.manifest
   const parts: string[] = []
+  if (m.provides.editorEngine) {
+    parts.push(`Office Editor: ${m.provides.editorEngine.name}`)
+  }
   if (m.provides.grammars?.length) parts.push(`Grammars: ${m.provides.grammars.map((g) => g.name).join(', ')}`)
   if (m.provides.lsp?.length) parts.push(`Language Server: ${m.provides.lsp.map((l) => l.name).join(', ')}`)
   if (m.provides.linters?.length) parts.push(`Linters: ${m.provides.linters.map((l) => l.name).join(', ')}`)

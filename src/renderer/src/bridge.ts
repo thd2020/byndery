@@ -235,7 +235,13 @@ function createTauriBridge(): Bridge {
     office: {
       parseSpreadsheet: (path) => invoke('office_parse_spreadsheet', { path }),
       parseLegacyDoc: (path) => invoke('office_parse_legacy_doc', { path }),
-      parseLegacyPpt: (path) => invoke('office_parse_legacy_ppt', { path })
+      parseLegacyPpt: (path) => invoke('office_parse_legacy_ppt', { path }),
+      packEntryUrl: (packId) => invoke('office_pack_entry_url', { packId }),
+      loadUniver: (path) => invoke('office_load_univer', { path }),
+      saveUniver: (path, originalPath, snapshotJson) =>
+        invoke('office_save_univer', { path, originalPath, snapshotJson }),
+      inspectFidelity: (path) => invoke('office_inspect_fidelity', { path }),
+      previewFile: (path) => invoke('office_preview_file', { path })
     },
     git: {
       status: (root) => invoke('git_status', { root }),

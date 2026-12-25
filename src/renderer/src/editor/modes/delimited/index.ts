@@ -1,5 +1,6 @@
-// Full-Blown Workbook & Delimited Data Editor Mode for byndery (`modeId: 'workbook'`).
-// Covers .xlsx, .xlsm, .xlsb, .xls, .ods, .csv, .tsv, .psv, .tab.
+// Delimited Data Editor Mode for byndery (`modeId: 'delimited'`).
+// Covers .csv, .tsv, .psv, and .tab with format-preserving rawToken round-trip
+// and Grid | Split | Source views.
 
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history as cmHistory, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -17,7 +18,6 @@ import {
   lineNumbers,
   rectangularSelection
 } from '@codemirror/view'
-import { strToU8 } from 'fflate'
 import { basename } from '../../../../../shared/paths.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
@@ -40,7 +40,6 @@ import {
   type ModeHostContext,
   type SelectionRangeInfo
 } from '../../modes.ts'
-import { QuickChartDrawer } from './chart-preview.ts'
 import {
   NUMBER_FORMAT_PRESETS,
   adjustNumFmtDecimals,
@@ -53,18 +52,11 @@ import {
   formatRangeAsMarkdownTable,
   getCellEditText
 } from './format.ts'
-import { evaluateWorkbookFormulas } from './formula-engine.ts'
 import { SpreadsheetGridView } from './grid-view.ts'
 import {
   clearDelimitedRawTokens,
-  loadBinaryWorkbook,
   parseDelimitedText,
-  parseOdsBytes,
-  parseXlsxOrXlsbBytes,
-  serializeDelimitedText,
-  serializeOdsBytes,
-  serializeWorkbookToBytes,
-  serializeXlsxBytes
+  serializeDelimitedText
 } from './io.ts'
 import {
   WorkbookHistory,
@@ -96,7 +88,6 @@ import {
 } from './operations.ts'
 import {
   cellKey,
-  createEmptyWorkbook,
   findMergeAt,
   formatA1,
   formatFromExtension,
@@ -108,7 +99,6 @@ import {
   normalizeHexColor,
   normalizeRange,
   parseRangeOrCellA1,
-  quoteSheetName,
   type CellCoord,
   type DelimiterChar,
   type GridRowDensity,
@@ -118,7 +108,7 @@ import {
   type WorkbookModel,
   type WorkbookViewMode
 } from './types.ts'
-import './workbook.css'
+import './delimited.css'
 
 interface StashedWorkbookState {
   model: WorkbookModel
@@ -181,14 +171,14 @@ function formatBadgeLabel(model: WorkbookModel): string {
   return model.format.toUpperCase()
 }
 
-export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
+export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
   let settings: EditorSettings = { ...ctx.settings() }
   let dark = ctx.isDark()
   let disposed = false
 
   const initialExt = extensionOf(ctx.doc.untitled ?? ctx.doc.path)
   const docFormat: WorkbookFormat = formatFromExtension(initialExt)
-  const isTextDoc = ctx.doc.kind === 'text'
+  const isTextDoc = true
 
   let viewMode: WorkbookViewMode = 'grid'
   let formulaBarOpen = true
@@ -202,64 +192,15 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   let currentText = ctx.doc.text ?? ''
   let savedText = ctx.doc.savedText ?? currentText
   let savedEol = ctx.doc.eol
-  let dirtyBinary = Boolean(ctx.doc.untitled && ctx.doc.kind === 'binary')
+  let dirtyBinary = false
 
   const history = new WorkbookHistory()
 
-  // Initialize WorkbookModel synchronously when possible (instant zero-flicker mount!)
-  let syncParseFailed = false
-  let model: WorkbookModel = initWorkbookModelSync()
-  let asyncLoadPending = false
-  const hasNonEmptyBytes = Boolean(ctx.doc.bytes && ctx.doc.bytes.byteLength > 0)
-  if (!isTextDoc && hasNonEmptyBytes && (docFormat === 'xls' || syncParseFailed)) {
-    asyncLoadPending = true
-    void loadAsyncFallback()
-  }
-
-  function initWorkbookModelSync(): WorkbookModel {
-    if (isTextDoc) {
-      return parseDelimitedText(currentText, docFormat, sheetStemFromPath(ctx.doc.untitled ?? ctx.doc.path))
-    }
-    const bytes = ctx.doc.bytes
-    if (!bytes || bytes.byteLength === 0) {
-      return createEmptyWorkbook(docFormat, 'Sheet1')
-    }
-    if (docFormat === 'ods') {
-      try {
-        return parseOdsBytes(bytes)
-      } catch {
-        syncParseFailed = true
-        return createEmptyWorkbook('ods', 'Sheet1')
-      }
-    }
-    if (docFormat === 'xlsx' || docFormat === 'xlsm' || docFormat === 'xlsb') {
-      try {
-        return parseXlsxOrXlsbBytes(bytes, docFormat)
-      } catch {
-        syncParseFailed = true
-        return createEmptyWorkbook(docFormat, 'Sheet1')
-      }
-    }
-    return createEmptyWorkbook(docFormat, 'Sheet1')
-  }
-
-  async function loadAsyncFallback(): Promise<void> {
-    try {
-      const loaded = await loadBinaryWorkbook(ctx.doc.bytes, docFormat, () =>
-        api.office.parseSpreadsheet(ctx.doc.path)
-      )
-      if (disposed) return
-      model = loaded
-      history.clear()
-      asyncLoadPending = false
-      gridView?.invalidateLayout()
-      refreshAllUi()
-    } catch (err) {
-      if (!disposed) {
-        ctx.notify(`Could not parse spreadsheet: ${String(err)}`, 'error')
-      }
-    }
-  }
+  let model: WorkbookModel = parseDelimitedText(
+    currentText,
+    docFormat,
+    sheetStemFromPath(ctx.doc.untitled ?? ctx.doc.path)
+  )
 
   // CodeMirror 6 state for CSV/TSV Source & Split views
   const cmThemeSlot = new Compartment()
@@ -295,7 +236,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   let alignRightBtn: HTMLButtonElement | null = null
   let wrapBtn: HTMLButtonElement | null = null
   let filterToggleBtn: HTMLButtonElement | null = null
-  let chartToggleBtn: HTMLButtonElement | null = null
 
   let currentTextColor = '#1D9470'
   let currentFillColor = '#D1FAE5'
@@ -330,9 +270,8 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   let savedRange: NormalizedRange = { startRow: 0, startCol: 0, endRow: 0, endCol: 0 }
   let pendingGoto: { line: number; col: number } | null = null
 
-  // Grid & Chart instances
+  // Grid instance
   let gridView: SpreadsheetGridView | null = null
-  let chartDrawer: QuickChartDrawer | null = null
 
   // ── Core State Helpers ─────────────────────────────────────────────────────
 
@@ -905,18 +844,9 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
       markEditedFromGrid()
     })
 
-    // Auto-Filter, Freeze Panes, Quick Chart
+    // Auto-Filter, Freeze Panes
     filterToggleBtn = makeIconTool('filter', 'Toggle Auto-Filter Dropdowns', () => toggleAutoFilter())
     const freezeBtn = makeIconTool('freeze', 'Freeze Panes', (btn) => void openFreezeMenu(btn))
-    chartToggleBtn = makeIconTool('chart', 'Quick Chart Preview', () => {
-      if (!chartDrawer || !gridView) return
-      const open = chartDrawer.toggle()
-      chartToggleBtn?.classList.toggle('is-active', open)
-      if (open) {
-        chartDrawer.update(activeSheet(), gridView.range, dark)
-      }
-      gridView.render()
-    })
 
     tools.append(
       boldBtn,
@@ -939,8 +869,7 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
       sortAscBtn,
       sortDescBtn,
       filterToggleBtn,
-      freezeBtn,
-      chartToggleBtn
+      freezeBtn
     )
 
     strip.append(nameBox, fxBtn, fWrap, h('span', 'wb-strip-divider'), tools)
@@ -1246,8 +1175,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
       actions.append(b)
     }
 
-    addAct('Export Excel (.xlsx)…', 'fileSheet', () => void runExportXlsx())
-    addAct('Export ODS (.ods)…', 'fileSheet', () => void runExportOds())
     addAct('Export Active Sheet CSV…', 'download', () => void runExportCsv())
     addAct('Export Markdown Table…', 'fileMd', () => void runExportMarkdown())
     addAct('Export JSON…', 'fileJson', () => void runExportJson())
@@ -1292,25 +1219,9 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   // ── Exports ────────────────────────────────────────────────────────────────
 
   function docStem(): string {
-    const raw = ctx.doc.untitled || basename(ctx.doc.path) || 'workbook'
+    const raw = ctx.doc.untitled || basename(ctx.doc.path) || 'table'
     const dot = raw.lastIndexOf('.')
     return dot > 0 ? raw.slice(0, dot) : raw
-  }
-
-  async function runExportXlsx(): Promise<void> {
-    if (gridView?.isEditing) gridView.commitEdit()
-    const bytes = serializeXlsxBytes(model, 'xlsx')
-    await ctx.exportBytes(`${docStem()}.xlsx`, bytes, [
-      { name: 'Excel Workbook', extensions: ['xlsx'] }
-    ])
-  }
-
-  async function runExportOds(): Promise<void> {
-    if (gridView?.isEditing) gridView.commitEdit()
-    const bytes = serializeOdsBytes(model)
-    await ctx.exportBytes(`${docStem()}.ods`, bytes, [
-      { name: 'OpenDocument Spreadsheet', extensions: ['ods'] }
-    ])
   }
 
   async function runExportCsv(): Promise<void> {
@@ -2317,9 +2228,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
     renderSheetTabStrip()
     syncStatusBar()
     if (railOpen) renderRail()
-    if (chartDrawer?.isOpen && gridView) {
-      chartDrawer.update(activeSheet(), gridView.range, dark)
-    }
     if (legacyBannerEl) {
       legacyBannerEl.hidden = !model.isLegacyFormat
     }
@@ -2417,9 +2325,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
         syncFormulaBarDisplay()
         syncStatusBar()
         if (railOpen) renderRail()
-        if (chartDrawer?.isOpen && gridView) {
-          chartDrawer.update(activeSheet(), gridView.range, dark)
-        }
         ctx.onSelectionChange()
       },
       onCommitCellEdit: (sIdx, r, c, text) => commitCellFromGrid(sIdx, r, c, text),
@@ -2523,42 +2428,13 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
     findBarEl = buildFindBar()
     gridView.el.append(findBarEl)
 
-    chartDrawer = new QuickChartDrawer({
-      onCopySvg: (svg) => {
-        api.clipboard.write(svg)
-        ctx.notify('Copied chart SVG markup to clipboard', 'success')
-      },
-      onExportSvg: (svg) => {
-        void ctx.exportBytes(`${docStem()}-chart.svg`, strToU8(svg), [
-          { name: 'SVG Vector Image', extensions: ['svg'] }
-        ])
-      },
-      onClose: () => {
-        chartToggleBtn?.classList.remove('is-active')
-        gridView?.render()
-      }
-    })
-    chartDrawer.onRefreshNeeded = () => {
-      if (gridView) chartDrawer?.update(activeSheet(), gridView.range, dark)
-    }
-
-    // 4. Bottom Multi-Sheet Tab Strip
+    // 4. Bottom Tab Strip (hidden for single-sheet delimited data)
     const sheetBar = h('div', 'wb-sheet-bar')
-    if (!isTextDoc) {
-      const addSheetBtn = h('button', 'wb-sheet-add-btn')
-      addSheetBtn.type = 'button'
-      addSheetBtn.title = 'Add Sheet'
-      addSheetBtn.append(svgIcon('plus', 'ic'))
-      addSheetBtn.addEventListener('click', () => {
-        applySelectionSnapshot(addWorksheetOp(model, history, currentSelectionSnapshot()))
-        markEditedFromGrid()
-      })
-      sheetBar.append(addSheetBtn)
-    }
+    sheetBar.hidden = true
     sheetTabsEl = h('div', 'wb-sheet-tabs')
     sheetBar.append(sheetTabsEl)
 
-    gridColumn.append(gridView.el, chartDrawer.el, sheetBar)
+    gridColumn.append(gridView.el, sheetBar)
     workspace.append(sourcePane, splitSash, gridColumn)
     root.append(legacyBanner, formulaStrip, workspace)
 
@@ -2618,8 +2494,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
       gridView.detachResizeObserver()
       gridView = null
     }
-
-    chartDrawer = null
 
     if (slots) {
       slots.toolbar.replaceChildren()
@@ -2756,71 +2630,24 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
     ctx.onDirtyChange(false)
   }
 
-  async function applyExternalBytes(bytes: Uint8Array, _opts?: { flash?: boolean }): Promise<void> {
-    const prevSheetName = activeSheet().name
-    const prevActive = gridView ? { ...gridView.active } : { r: 0, c: 0 }
-    const prevRange = gridView ? { ...gridView.range } : { startRow: 0, startCol: 0, endRow: 0, endCol: 0 }
-    const prevScroll = gridView?.scrollPosition
-
-    const nextExt = extensionOf(ctx.doc.path) || initialExt
-    const nextFmt = formatFromExtension(nextExt)
-    const loaded = await loadBinaryWorkbook(bytes, nextFmt, () =>
-      api.office.parseSpreadsheet(ctx.doc.path)
-    )
-    if (disposed) return
-
-    model = loaded
-    const preservedIdx = model.sheets.findIndex((s) => s.name === prevSheetName)
-    if (preservedIdx >= 0) model.activeSheetIndex = preservedIdx
-    dirtyBinary = false
-    history.clear()
-
-    if (gridView) {
-      gridView.invalidateLayout()
-      gridView.selectRange(prevRange, prevActive, false)
-      if (prevScroll) gridView.setScrollPosition(prevScroll.top, prevScroll.left)
-    }
-    refreshAllUi()
-    ctx.onDirtyChange(false)
-  }
-
   function markSaved(text: string): void {
     const curExt = extensionOf(ctx.doc.path)
     if (curExt) {
-      const nextFmt = formatFromExtension(curExt)
-      model.format = nextFmt
-      model.isLegacyFormat = nextFmt === 'xls' || nextFmt === 'xlsb'
+      model.format = formatFromExtension(curExt)
+      model.isLegacyFormat = false
     }
-    if (isTextDoc) {
-      savedText = text
-      savedEol = ctx.doc.eol
-      ctx.doc.savedText = text
-      ctx.onDirtyChange(getText() !== savedText || ctx.doc.eol !== savedEol)
-    } else {
-      dirtyBinary = false
-      ctx.onDirtyChange(false)
-    }
+    savedText = text
+    savedEol = ctx.doc.eol
+    ctx.doc.savedText = text
+    ctx.onDirtyChange(getText() !== savedText || ctx.doc.eol !== savedEol)
     refreshAllUi()
-  }
-
-  function serializeBytes(targetExt?: string): Uint8Array {
-    if (gridView?.isEditing) gridView.commitEdit()
-    return serializeWorkbookToBytes(model, targetExt || model.format)
-  }
-
-  function preferredSaveExtension(): string | null {
-    if (model.format === 'xls' || model.format === 'xlsb') return 'xlsx'
-    return null
   }
 
   function getAgentReference(relPath: string): string | null {
     const quotedRel = relPath.includes(' ') ? `"${relPath}"` : relPath
     const selRange = gridView?.range ?? { startRow: 0, startCol: 0, endRow: 0, endCol: 0 }
     const a1Range = formatRangeA1(selRange)
-    const sheetPrefix = isDelimitedFormat(model.format)
-      ? ''
-      : `${quoteSheetName(activeSheet().name)}!`
-    return `@${quotedRel}#${sheetPrefix}${a1Range}`
+    return `@${quotedRel}#${a1Range}`
   }
 
   function getSelectionRange(): SelectionRangeInfo | null {
@@ -2902,55 +2729,53 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
     if (cmView) cmView.dispatch({ effects })
     else if (stashedCmState) stashedCmState = stashedCmState.update({ effects }).state
 
-    if (chartDrawer?.isOpen && gridView) {
-      chartDrawer.update(activeSheet(), gridView.range, dark)
-    }
     gridView?.render()
   }
 
   function handleAction(actionId: string): boolean {
     switch (actionId) {
       case 'editor.find':
+      case 'delimited.find':
       case 'workbook.find':
         openFindBar(false)
         return true
+      case 'delimited.replace':
       case 'workbook.replace':
         openFindBar(true)
         return true
       case 'editor.toggleMarkdown':
       case 'editor.source':
+      case 'delimited.toggleView':
       case 'workbook.toggleView':
-        if (!isTextDoc) return false
         toggleGridSource()
         return true
       case 'editor.toggleSplit':
+      case 'delimited.toggleSplit':
       case 'workbook.toggleSplit':
-        if (!isTextDoc) return false
         toggleSplitView()
         return true
+      case 'delimited.view.grid':
       case 'workbook.view.grid':
         setViewMode('grid')
         return true
+      case 'delimited.view.split':
       case 'workbook.view.split':
-        if (!isTextDoc) return false
         setViewMode('split')
         return true
+      case 'delimited.view.source':
       case 'workbook.view.source':
-        if (!isTextDoc) return false
         setViewMode('source')
         return true
-      case 'workbook.toggleFormulas':
-        showFormulas = !showFormulas
-        gridView?.render()
-        return true
+      case 'delimited.toggleRail':
       case 'workbook.toggleRail':
         railOpen = !railOpen
         syncRailVisibility()
         return true
+      case 'delimited.toggleFormulaBar':
       case 'workbook.toggleFormulaBar':
         formulaBarOpen = !formulaBarOpen
         fxToolbarBtn?.setAttribute('aria-pressed', String(formulaBarOpen))
-        if (formulaStripEl) formulaStripEl.hidden = !formulaBarOpen || (isTextDoc && viewMode === 'source')
+        if (formulaStripEl) formulaStripEl.hidden = !formulaBarOpen || viewMode === 'source'
         gridView?.render()
         return true
       default:
@@ -2959,48 +2784,44 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function getCommands(): ModeCommand[] {
-    const cmds: ModeCommand[] = [
+    return [
       {
-        id: 'workbook.find',
-        label: 'Workbook: Find & Replace in Cells',
-        category: 'Workbook',
+        id: 'delimited.toggleView',
+        label: viewMode === 'grid' ? 'CSV: Switch to Source View' : 'CSV: Switch to Grid View',
+        category: 'CSV / Table',
+        shortcut: 'Mod+E',
+        run: toggleGridSource
+      },
+      {
+        id: 'delimited.toggleSplit',
+        label: viewMode === 'split' ? 'CSV: Close Split View' : 'CSV: Open Split Source & Grid View',
+        category: 'CSV / Table',
+        shortcut: 'Mod+\\',
+        run: toggleSplitView
+      },
+      {
+        id: 'delimited.find',
+        label: 'CSV: Find & Replace in Cells',
+        category: 'CSV / Table',
         shortcut: 'Mod+F',
         run: () => openFindBar(false)
       },
       {
-        id: 'workbook.toggleFormulaBar',
-        label: formulaBarOpen ? 'Workbook: Hide Formula Bar' : 'Workbook: Show Formula Bar',
-        category: 'Workbook',
-        run: () => void handleAction('workbook.toggleFormulaBar')
+        id: 'delimited.toggleRail',
+        label: railOpen ? 'CSV: Hide Column Inspector' : 'CSV: Show Column Inspector',
+        category: 'CSV / Table',
+        run: () => void handleAction('delimited.toggleRail')
       },
       {
-        id: 'workbook.toggleRail',
-        label: railOpen ? 'Workbook: Hide Sheets & Column Inspector' : 'Workbook: Show Sheets & Column Inspector',
-        category: 'Workbook',
-        run: () => void handleAction('workbook.toggleRail')
-      },
-      {
-        id: 'workbook.toggleFormulas',
-        label: showFormulas ? 'Workbook: Hide Cell Formulas' : 'Workbook: Show Cell Formulas',
-        category: 'Workbook',
-        run: () => void handleAction('workbook.toggleFormulas')
-      },
-      {
-        id: 'workbook.toggleFilter',
-        label: activeSheet().autoFilter ? 'Workbook: Clear Auto-Filter' : 'Workbook: Enable Auto-Filter',
-        category: 'Workbook',
+        id: 'delimited.toggleFilter',
+        label: activeSheet().autoFilter ? 'CSV: Clear Auto-Filter' : 'CSV: Enable Auto-Filter',
+        category: 'CSV / Table',
         run: toggleAutoFilter
       },
       {
-        id: 'workbook.quickChart',
-        label: 'Workbook: Toggle Quick SVG Chart Preview',
-        category: 'Workbook',
-        run: () => chartToggleBtn?.click()
-      },
-      {
-        id: 'workbook.copyMarkdown',
-        label: 'Workbook: Copy Selection as Markdown Table',
-        category: 'Workbook',
+        id: 'delimited.copyMarkdown',
+        label: 'CSV: Copy Selection as Markdown Table',
+        category: 'CSV / Table',
         run: () => {
           if (!gridView) return
           const md = formatRangeAsMarkdownTable(activeSheet(), gridView.range, { showFormulas })
@@ -3009,9 +2830,9 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
         }
       },
       {
-        id: 'workbook.copyJson',
-        label: 'Workbook: Copy Selection as JSON',
-        category: 'Workbook',
+        id: 'delimited.copyJson',
+        label: 'CSV: Copy Selection as JSON',
+        category: 'CSV / Table',
         run: () => {
           if (!gridView) return
           const json = formatRangeAsJson(activeSheet(), gridView.range)
@@ -3020,69 +2841,24 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
         }
       },
       {
-        id: 'workbook.exportXlsx',
-        label: 'Workbook: Export Excel (.xlsx)…',
-        category: 'Workbook',
-        run: () => void runExportXlsx()
-      },
-      {
-        id: 'workbook.exportOds',
-        label: 'Workbook: Export OpenDocument Spreadsheet (.ods)…',
-        category: 'Workbook',
-        run: () => void runExportOds()
-      },
-      {
-        id: 'workbook.exportCsv',
-        label: 'Workbook: Export Active Sheet as CSV…',
-        category: 'Workbook',
+        id: 'delimited.exportCsv',
+        label: 'CSV: Export as CSV…',
+        category: 'CSV / Table',
         run: () => void runExportCsv()
       },
       {
-        id: 'workbook.exportHtml',
-        label: 'Workbook: Export Standalone HTML…',
-        category: 'Workbook',
+        id: 'delimited.exportHtml',
+        label: 'CSV: Export Standalone HTML…',
+        category: 'CSV / Table',
         run: () => void runExportHtml()
       },
       {
-        id: 'workbook.printPdf',
-        label: 'Workbook: Print / Save PDF…',
-        category: 'Workbook',
+        id: 'delimited.printPdf',
+        label: 'CSV: Print / Save PDF…',
+        category: 'CSV / Table',
         run: () => runPrintPdf()
       }
     ]
-
-    if (isTextDoc) {
-      cmds.unshift(
-        {
-          id: 'workbook.toggleView',
-          label: viewMode === 'grid' ? 'CSV: Switch to Source View' : 'CSV: Switch to Spreadsheet Grid View',
-          category: 'Workbook',
-          shortcut: 'Mod+E',
-          run: toggleGridSource
-        },
-        {
-          id: 'workbook.toggleSplit',
-          label: viewMode === 'split' ? 'CSV: Close Split View' : 'CSV: Open Split Source & Grid View',
-          category: 'Workbook',
-          shortcut: 'Mod+\\',
-          run: toggleSplitView
-        }
-      )
-    } else {
-      cmds.push({
-        id: 'workbook.addSheet',
-        label: 'Workbook: Add New Worksheet',
-        category: 'Workbook',
-        run: () => {
-          applySelectionSnapshot(addWorksheetOp(model, history, currentSelectionSnapshot()))
-          markEditedFromGrid()
-        }
-      })
-    }
-
-    // Recompute any pending formulas if async load hasn't completed
-    if (asyncLoadPending) void evaluateWorkbookFormulas
-    return cmds
   }
 
   function dispose(): void {
@@ -3094,7 +2870,7 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   return {
-    modeId: 'workbook',
+    modeId: 'delimited',
     mount,
     unmount,
     stashState,
@@ -3102,9 +2878,6 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
     getText,
     applyExternalChange,
     markSaved,
-    serializeBytes,
-    preferredSaveExtension,
-    applyExternalBytes,
     getAgentReference,
     focus,
     goto,
@@ -3116,12 +2889,11 @@ export function createWorkbookMode(ctx: ModeHostContext): EditorModeInstance {
   }
 }
 
-export const workbookMode: EditorModeContribution = {
-  id: 'workbook',
-  label: 'Workbook',
-  kind: 'binary',
+export const delimitedMode: EditorModeContribution = {
+  id: 'delimited',
+  label: 'CSV / Delimited',
+  kind: 'text',
   priority: 120,
-  matches: (_path, ext) => /^(xlsx|xlsm|xlsb|xls|ods|csv|tsv|psv|tab)$/i.test(ext),
-  fileKindFor: (_path, ext) => (/^(csv|tsv|psv|tab)$/i.test(ext) ? 'text' : 'binary'),
-  load: async () => createWorkbookMode
+  matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(csv|tsv|psv|tab)$/i.test(ext),
+  load: async () => createDelimitedMode
 }

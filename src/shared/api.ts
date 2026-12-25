@@ -391,6 +391,70 @@ export interface LegacyPptPayload {
   warnings: string[]
 }
 
+export interface OfficePackEndpoint {
+  url: string
+  origin: string
+  packId: string
+  version: string
+}
+
+export interface UniverLoadResult {
+  workbook: unknown
+  warnings: string[]
+  sheetNames: string[]
+  hasMacros: boolean
+  hasCharts: boolean
+  hasPivots: boolean
+  hasImages: boolean
+  isLegacyFormat: boolean
+  readOnlyFallback: boolean
+}
+
+export interface BinaryWriteResult {
+  mtime: number
+  size: number
+  sig?: string
+}
+
+export interface OfficeFidelityReport {
+  ext: string
+  warnings: string[]
+  hasMacros: boolean
+  lossyRoundTrip: boolean
+  recommendedSaveExt?: string | null
+}
+
+export interface OfficeFallbackPreviewSheet {
+  name: string
+  rows: string[][]
+  totalRows: number
+  totalCols: number
+}
+
+export interface OfficeFallbackPreviewParagraph {
+  kind: 'heading' | 'paragraph' | 'list' | 'table'
+  level?: number
+  text?: string
+  rows?: string[][]
+}
+
+export interface OfficeFallbackPreviewSlide {
+  index: number
+  title: string
+  bullets: string[]
+  notes?: string
+}
+
+export interface OfficeFallbackPreview {
+  family: 'workbook' | 'document' | 'presentation'
+  title: string
+  summary: string
+  sheets?: OfficeFallbackPreviewSheet[]
+  paragraphs?: OfficeFallbackPreviewParagraph[]
+  slides?: OfficeFallbackPreviewSlide[]
+  warnings: string[]
+}
+
 export interface SystemFont {
   family: string
   monospaced: boolean
@@ -640,6 +704,11 @@ export interface Bridge {
     parseSpreadsheet(path: string): Promise<ParsedWorkbook>
     parseLegacyDoc(path: string): Promise<LegacyDocPayload>
     parseLegacyPpt(path: string): Promise<LegacyPptPayload>
+    packEntryUrl(packId: string): Promise<OfficePackEndpoint>
+    loadUniver(path: string): Promise<UniverLoadResult>
+    saveUniver(path: string, originalPath: string | null, snapshotJson: string): Promise<BinaryWriteResult>
+    inspectFidelity(path: string): Promise<OfficeFidelityReport>
+    previewFile(path: string): Promise<OfficeFallbackPreview>
   }
   git: {
     status(root: string): Promise<GitState>

@@ -5,12 +5,6 @@
 
 import { computeAutoFillSeries, formatCellDisplay } from './format.ts'
 import {
-  evaluateWorkbookFormulas,
-  renameSheetInFormula,
-  shiftFormulaReferences,
-  spliceFormulaReferences
-} from './formula-engine.ts'
-import {
   DEFAULT_MIN_COLS,
   DEFAULT_MIN_ROWS,
   EXCEL_MAX_COLS,
@@ -147,13 +141,11 @@ export class WorkbookHistory {
         applyCellMapPatch(sheet, entry.before)
       }
       wb.activeSheetIndex = Math.max(0, Math.min(entry.selBefore.sheetIndex, wb.sheets.length - 1))
-      evaluateWorkbookFormulas(wb)
       return entry.selBefore
     }
 
     wb.sheets = entry.sheetsBefore.map((s) => cloneSheet(s))
     wb.activeSheetIndex = Math.max(0, Math.min(entry.activeSheetBefore, wb.sheets.length - 1))
-    evaluateWorkbookFormulas(wb)
     return entry.selBefore
   }
 
@@ -168,13 +160,11 @@ export class WorkbookHistory {
         applyCellMapPatch(sheet, entry.after)
       }
       wb.activeSheetIndex = Math.max(0, Math.min(entry.selAfter.sheetIndex, wb.sheets.length - 1))
-      evaluateWorkbookFormulas(wb)
       return entry.selAfter
     }
 
     wb.sheets = entry.sheetsAfter.map((s) => cloneSheet(s))
     wb.activeSheetIndex = Math.max(0, Math.min(entry.activeSheetAfter, wb.sheets.length - 1))
-    evaluateWorkbookFormulas(wb)
     return entry.selAfter
   }
 }
@@ -227,7 +217,6 @@ export function runCellTransaction(
 
   const customSelAfter = mutate(sheet, setCell)
   const selAfter = customSelAfter ?? selBefore
-  evaluateWorkbookFormulas(wb)
 
   if (before.size > 0) {
     history.pushCellPatch(label, sheet.id, before, after, selBefore, selAfter)
@@ -246,7 +235,6 @@ export function runStructuralTransaction(
   const activeBefore = wb.activeSheetIndex
 
   const customSel = mutate()
-  evaluateWorkbookFormulas(wb)
 
   const activeAfter = Math.max(0, Math.min(wb.activeSheetIndex, wb.sheets.length - 1))
   wb.activeSheetIndex = activeAfter
@@ -644,11 +632,6 @@ export function pasteIntoSheet(
                   })
                 } else {
                   const next = cloneCell(srcCell)!
-                  if (next.formula !== undefined && !internalPayload.isCut) {
-                    const dR = destR - (internalPayload.sourceRange.startRow + rOff)
-                    const dC = destC - (internalPayload.sourceRange.startCol + cOff)
-                    next.formula = shiftFormulaReferences(next.formula, dR, dC)
-                  }
                   setCell(destR, destC, next)
                 }
               }
@@ -750,16 +733,11 @@ export function applyDragFillRange(
           for (let k = 0; k < targetCount; k++) {
             const destR = isDown ? sourceRange.endRow + 1 + k : sourceRange.startRow - 1 - k
             const srcIdx = isDown ? k % srcLen : (((srcLen - 1 - (k % srcLen)) % srcLen) + srcLen) % srcLen
-            const srcR = sourceRange.startRow + srcIdx
             const tpl = srcCol[srcIdx]
             if (!tpl) {
               setCell(destR, c, undefined)
             } else {
-              const copy = cloneCell(tpl)!
-              if (copy.formula !== undefined) {
-                copy.formula = shiftFormulaReferences(copy.formula, destR - srcR, 0)
-              }
-              setCell(destR, c, copy)
+              setCell(destR, c, cloneCell(tpl)!)
             }
           }
         } else {
@@ -793,16 +771,11 @@ export function applyDragFillRange(
           for (let k = 0; k < targetCount; k++) {
             const destC = isRight ? sourceRange.endCol + 1 + k : sourceRange.startCol - 1 - k
             const srcIdx = isRight ? k % srcLen : (((srcLen - 1 - (k % srcLen)) % srcLen) + srcLen) % srcLen
-            const srcC = sourceRange.startCol + srcIdx
             const tpl = srcRow[srcIdx]
             if (!tpl) {
               setCell(r, destC, undefined)
             } else {
-              const copy = cloneCell(tpl)!
-              if (copy.formula !== undefined) {
-                copy.formula = shiftFormulaReferences(copy.formula, 0, destC - srcC)
-              }
-              setCell(r, destC, copy)
+              setCell(r, destC, cloneCell(tpl)!)
             }
           }
         } else {
@@ -846,11 +819,7 @@ export function fillDownSelection(
         if (!tpl) {
           setCell(r, c, undefined)
         } else {
-          const copy = cloneCell(tpl)!
-          if (copy.formula !== undefined) {
-            copy.formula = shiftFormulaReferences(copy.formula, r - srcRow, 0)
-          }
-          setCell(r, c, copy)
+          setCell(r, c, cloneCell(tpl)!)
         }
       }
     }
@@ -875,11 +844,7 @@ export function fillRightSelection(
         if (!tpl) {
           setCell(r, c, undefined)
         } else {
-          const copy = cloneCell(tpl)!
-          if (copy.formula !== undefined) {
-            copy.formula = shiftFormulaReferences(copy.formula, 0, c - srcCol)
-          }
-          setCell(r, c, copy)
+          setCell(r, c, cloneCell(tpl)!)
         }
       }
     }
@@ -1128,22 +1093,6 @@ export function spliceRowsOperation(
       }
 
       sheet.rowCount = Math.max(DEFAULT_MIN_ROWS, sheet.rowCount + delta)
-
-      // Splice formulas across all worksheets pointing to this sheet
-      for (const sh of wb.sheets) {
-        for (const cell of sh.cells.values()) {
-          if (cell.formula !== undefined) {
-            cell.formula = spliceFormulaReferences(
-              cell.formula,
-              sh.name,
-              sheet.name,
-              'row',
-              startRow,
-              delta
-            )
-          }
-        }
-      }
     }
   )
 }
@@ -1235,22 +1184,6 @@ export function spliceColsOperation(
       }
 
       sheet.colCount = Math.max(DEFAULT_MIN_COLS, sheet.colCount + delta)
-
-      // Splice formulas across all worksheets pointing to this sheet
-      for (const sh of wb.sheets) {
-        for (const cell of sh.cells.values()) {
-          if (cell.formula !== undefined) {
-            cell.formula = spliceFormulaReferences(
-              cell.formula,
-              sh.name,
-              sheet.name,
-              'col',
-              startCol,
-              delta
-            )
-          }
-        }
-      }
     }
   )
 }
@@ -1350,7 +1283,6 @@ export function sortRangeByColumn(
       for (let idx = 0; idx < snapshots.length; idx++) {
         const destR = dataStartRow + idx
         const snap = snapshots[idx]
-        const dRow = destR - snap.origR
         for (let c = region.startCol; c <= region.endCol; c++) {
           const k = cellKey(destR, c)
           const srcCell = snap.rowMap.get(c)
@@ -1359,9 +1291,6 @@ export function sortRangeByColumn(
           } else {
             const moved = cloneCell(srcCell)!
             delete moved.rawToken
-            if (moved.formula !== undefined && dRow !== 0) {
-              moved.formula = shiftFormulaReferences(moved.formula, dRow, 0)
-            }
             sheet.cells.set(k, moved)
           }
         }
@@ -1435,16 +1364,8 @@ export function renameWorksheetOp(
   if (wb.sheets.some((s, idx) => idx !== sheetIndex && s.name.toLowerCase() === clean.toLowerCase())) {
     return false
   }
-  const oldName = sheet.name
   runStructuralTransaction(wb, history, 'Rename Sheet', selBefore, () => {
     sheet.name = clean
-    for (const sh of wb.sheets) {
-      for (const cell of sh.cells.values()) {
-        if (cell.formula !== undefined) {
-          cell.formula = renameSheetInFormula(cell.formula, oldName, clean)
-        }
-      }
-    }
   })
   return true
 }

@@ -107,8 +107,14 @@ export interface EditorModeInstance {
   readonly modeId: string
   /** True for non-editable preview/inspector modes so host never writes or marks dirty. */
   readonly readOnly?: boolean
+  /** True for stateful modes (e.g. iframe Office editors) kept mounted & hidden across tab switches. */
+  readonly keepAlive?: boolean
   mount(host: HTMLElement, slots: ModeChromeSlots): void
   unmount(): void
+  /** Called instead of unmount() when switching away from a keepAlive tab. */
+  deactivate?(): void
+  /** Called instead of mount() when switching back to an already-mounted keepAlive tab. */
+  reactivate?(slots: ModeChromeSlots): void
   stashState(): unknown
   restoreState(state: unknown): void
   getText(): string
@@ -118,6 +124,12 @@ export interface EditorModeInstance {
   markSaved(text: string): void
   /** For binary modes (`doc.kind === 'binary'`): serialize current state to raw file bytes. */
   serializeBytes?(targetExt?: string): Promise<Uint8Array> | Uint8Array
+  /** Optional direct-to-disk save hook (e.g. Univer surgical .xlsx patch via Rust IPC).
+   *  Return null to fall back to `serializeBytes` + `api.fs.writeBytes`. */
+  saveToPath?(
+    targetPath: string,
+    targetExt: string
+  ): Promise<{ mtime: number; size: number; bytes?: Uint8Array; sig?: string } | null>
   /** Optional target extension when saving a legacy read-only format (e.g. `doc` -> `docx`, `xls` -> `xlsx`, `ppt` -> `pptx`). */
   preferredSaveExtension?(): string | null
   /** For binary modes: reload when the file changes on disk while clean (preserving active sheet/slide/page). */
@@ -200,4 +212,39 @@ export function extensionOf(path: string): string {
   const base = path.split('/').pop() ?? ''
   const dot = base.lastIndexOf('.')
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+export interface TabDirtyStateInput {
+  closed: boolean
+  readOnly: boolean
+  kind: FileKind
+  dirty: boolean
+  preview: boolean
+}
+
+export interface TabDirtyTransition {
+  ignored: boolean
+  dirty: boolean
+  changed: boolean
+  shouldPin: boolean
+}
+
+/**
+ * Pure dirty-state transition shared by `EditorArea.onDirtyChange` and unit tests.
+ * Editable binary modes (`readOnly === false`, e.g. Office extensions & PDF studio)
+ * MUST track dirty state, auto-pin preview tabs, and prompt on close/conflict.
+ */
+export function resolveTabDirtyChange(
+  state: TabDirtyStateInput,
+  nextDirty: boolean
+): TabDirtyTransition {
+  if (state.closed || state.readOnly) {
+    return { ignored: true, dirty: state.dirty, changed: false, shouldPin: false }
+  }
+  return {
+    ignored: false,
+    dirty: nextDirty,
+    changed: state.dirty !== nextDirty,
+    shouldPin: nextDirty && state.preview
+  }
 }

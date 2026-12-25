@@ -20,6 +20,7 @@ import { showToast } from '../toast'
 import {
   EditorModeRegistry,
   extensionOf,
+  resolveTabDirtyChange,
   type EditorDocument,
   type EditorModeContribution,
   type EditorModeInstance,
@@ -58,6 +59,7 @@ interface EditorTab {
   modeId: string
   instance: EditorModeInstance | null
   mounted: boolean
+  keepAliveHostEl?: HTMLDivElement
   stashed: unknown
   preview: boolean
   dirty: boolean
@@ -125,40 +127,34 @@ function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[
   switch (ext.toLowerCase()) {
     case 'xlsx':
     case 'xlsm':
-      return [
-        { name: 'Excel Workbook', extensions: ['xlsx'] },
-        { name: 'OpenDocument Spreadsheet', extensions: ['ods'] },
-        { name: 'CSV', extensions: ['csv'] }
-      ]
+    case 'xlsb':
+    case 'xls':
     case 'ods':
       return [
-        { name: 'OpenDocument Spreadsheet', extensions: ['ods'] },
-        { name: 'Excel Workbook', extensions: ['xlsx'] }
+        { name: 'Excel Workbook', extensions: ['xlsx'] },
+        { name: 'Excel Macro-Enabled Workbook', extensions: ['xlsm'] },
+        { name: 'CSV', extensions: ['csv'] }
       ]
     case 'docx':
+    case 'docm':
     case 'dotx':
+    case 'dotm':
+    case 'doc':
+    case 'odt':
+    case 'rtf':
       return [
         { name: 'Word Document', extensions: ['docx'] },
-        { name: 'OpenDocument Text', extensions: ['odt'] },
         { name: 'Rich Text Format', extensions: ['rtf'] },
-        { name: 'Markdown', extensions: ['md'] }
-      ]
-    case 'odt':
-      return [
-        { name: 'OpenDocument Text', extensions: ['odt'] },
-        { name: 'Word Document', extensions: ['docx'] }
+        { name: 'Markdown', extensions: ['md'] },
+        { name: 'HTML', extensions: ['html'] }
       ]
     case 'pptx':
+    case 'pptm':
     case 'ppsx':
-      return [
-        { name: 'PowerPoint Presentation', extensions: ['pptx'] },
-        { name: 'OpenDocument Presentation', extensions: ['odp'] }
-      ]
+    case 'potx':
+    case 'ppt':
     case 'odp':
-      return [
-        { name: 'OpenDocument Presentation', extensions: ['odp'] },
-        { name: 'PowerPoint Presentation', extensions: ['pptx'] }
-      ]
+      return [{ name: 'PowerPoint Presentation', extensions: ['pptx'] }]
     case 'pdf':
       return [{ name: 'PDF Document', extensions: ['pdf'] }]
     default:
@@ -188,30 +184,40 @@ function normalizeRequestedMode(
   if (!mode || mode === 'default') return {}
   const lower = mode.toLowerCase()
   if (lower === 'code') return { modeId: 'code' }
+  if (lower === 'delimited') return { modeId: 'delimited' }
   if (lower === 'source') {
     if (isMarkdownPath(filePath)) return { modeId: 'markdown', mdView: 'source' }
-    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'source' }
+    if (isDelimitedPath(filePath)) return { modeId: 'delimited', wbView: 'source' }
     return { modeId: 'code' }
   }
   if (lower === 'visual' || lower === 'grid') {
-    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'grid' }
+    if (isDelimitedPath(filePath)) return { modeId: 'delimited', wbView: 'grid' }
     return { modeId: 'markdown', mdView: 'visual' }
   }
   if (lower === 'markdown') return { modeId: 'markdown' }
   if (lower === 'split') {
-    if (isDelimitedPath(filePath)) return { modeId: 'workbook', wbView: 'split' }
+    if (isDelimitedPath(filePath)) return { modeId: 'delimited', wbView: 'split' }
     return { modeId: 'markdown', mdView: 'split' }
   }
   if (lower === 'hex' || lower === 'hex-preview' || lower === 'binary') return { modeId: 'hex-preview' }
   if (lower === 'csv-preview') return { modeId: 'csv-preview' }
-  if (lower === 'table' || lower === 'csv') return { modeId: 'workbook', wbView: 'grid' }
+  if (lower === 'table' || lower === 'csv') return { modeId: 'delimited', wbView: 'grid' }
   if (lower === 'preview') return { preferPreview: true }
   return { modeId: lower }
 }
 
 function guessLanguageId(path: string, modeId: string): string | undefined {
   if (modeId === 'diff') return 'diff'
-  if (modeId === 'workbook' || modeId === 'document' || modeId === 'presentation' || modeId === 'pdf') {
+  if (modeId === 'notebook') return 'json'
+  if (
+    modeId === 'workbook' ||
+    modeId === 'delimited' ||
+    modeId === 'document' ||
+    modeId === 'presentation' ||
+    modeId === 'pdf' ||
+    modeId === 'cloud-shortcut' ||
+    modeId === 'vector-diagram'
+  ) {
     return extensionOf(path) || modeId
   }
   const ext = extensionOf(path)
@@ -247,6 +253,7 @@ export class EditorArea {
 
   private readonly noticeEl: HTMLDivElement
   private readonly modeMountEl: HTMLDivElement
+  private readonly ephemeralMountEl: HTMLDivElement
   private readonly emptyEl: HTMLDivElement
   private readonly modeToolbarSlot: HTMLDivElement
   private readonly modeSwitcherEl: HTMLDivElement
@@ -277,6 +284,8 @@ export class EditorArea {
     this.noticeEl = h('div', 'ed-notice')
     this.noticeEl.hidden = true
     this.modeMountEl = h('div', 'ed-mode-mount')
+    this.ephemeralMountEl = h('div', 'ed-ephemeral-slot')
+    this.modeMountEl.append(this.ephemeralMountEl)
     this.emptyEl = h('div', 'ed-empty')
     this.emptyEl.hidden = true
     this.hostEl.replaceChildren(this.noticeEl, this.modeMountEl, this.emptyEl)
@@ -319,14 +328,33 @@ export class EditorArea {
       load: async () => (await import('./modes/diff')).createDiffMode
     }
 
+    const cloudShortcutDescriptor: EditorModeContribution = {
+      id: 'cloud-shortcut',
+      label: 'Cloud Shortcut',
+      kind: 'text',
+      priority: 120,
+      matches: (_path, ext, doc) =>
+        doc?.kind !== 'binary' &&
+        /^(gdoc|gsheet|gslides|gdraw|gform|gmap|gsite|gscript)$/i.test(ext),
+      load: async () => (await import('./modes/office/cloud-shortcut')).createCloudShortcutMode
+    }
+
+    const delimitedDescriptor: EditorModeContribution = {
+      id: 'delimited',
+      label: 'Delimited Table',
+      kind: 'text',
+      priority: 120,
+      matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(csv|tsv|psv|tab)$/i.test(ext),
+      load: async () => (await import('./modes/delimited/index')).createDelimitedMode
+    }
+
     const workbookDescriptor: EditorModeContribution = {
       id: 'workbook',
       label: 'Workbook',
       kind: 'binary',
       priority: 120,
-      matches: (_path, ext) => /^(xlsx|xlsm|xlsb|xls|ods|csv|tsv|psv|tab)$/i.test(ext),
-      fileKindFor: (_path, ext) => (/^(csv|tsv|psv|tab)$/i.test(ext) ? 'text' : 'binary'),
-      load: async () => (await import('./modes/workbook/index')).createWorkbookMode
+      matches: (_path, ext) => /^(xlsx|xlsm|xlsb|xls|ods)$/i.test(ext),
+      load: async () => (await import('./modes/office/index')).createOfficeWorkbookMode
     }
 
     const documentDescriptor: EditorModeContribution = {
@@ -336,7 +364,7 @@ export class EditorArea {
       priority: 120,
       matches: (_path, ext) => /^(docx|docm|dotx|dotm|doc|odt|rtf)$/i.test(ext),
       fileKindFor: (_path, ext) => (ext.toLowerCase() === 'rtf' ? 'text' : 'binary'),
-      load: async () => (await import('./modes/document/index')).createDocumentMode
+      load: async () => (await import('./modes/office/index')).createOfficeDocumentMode
     }
 
     const presentationDescriptor: EditorModeContribution = {
@@ -345,7 +373,7 @@ export class EditorArea {
       kind: 'binary',
       priority: 120,
       matches: (_path, ext) => /^(pptx|pptm|ppsx|potx|ppt|odp)$/i.test(ext),
-      load: async () => (await import('./modes/presentation/index')).createPresentationMode
+      load: async () => (await import('./modes/office/index')).createOfficePresentationMode
     }
 
     const pdfDescriptor: EditorModeContribution = {
@@ -355,6 +383,25 @@ export class EditorArea {
       priority: 120,
       matches: (_path, ext) => ext.toLowerCase() === 'pdf',
       load: async () => (await import('./modes/pdf/index')).createPdfMode
+    }
+
+    const notebookDescriptor: EditorModeContribution = {
+      id: 'notebook',
+      label: 'Jupyter Notebook',
+      kind: 'text',
+      priority: 115,
+      matches: (_path, ext, doc) => !doc?.diff && doc?.kind !== 'binary' && ext.toLowerCase() === 'ipynb',
+      load: async () => (await import('./modes/notebook/index')).createNotebookMode
+    }
+
+    const vectorDiagramDescriptor: EditorModeContribution = {
+      id: 'vector-diagram',
+      label: 'SVG & Mermaid Studio',
+      kind: 'text',
+      priority: 110,
+      matches: (_path, ext, doc) =>
+        !doc?.diff && doc?.kind !== 'binary' && /^(svg|mmd|mermaid)$/i.test(ext),
+      load: async () => (await import('./modes/vector-diagram/index')).createVectorDiagramMode
     }
 
     const markdownDescriptor: EditorModeContribution = {
@@ -376,10 +423,14 @@ export class EditorArea {
     }
 
     this.registry.register(diffDescriptor)
+    this.registry.register(cloudShortcutDescriptor)
+    this.registry.register(delimitedDescriptor)
     this.registry.register(workbookDescriptor)
     this.registry.register(documentDescriptor)
     this.registry.register(presentationDescriptor)
     this.registry.register(pdfDescriptor)
+    this.registry.register(notebookDescriptor)
+    this.registry.register(vectorDiagramDescriptor)
     this.registry.register(markdownDescriptor)
     this.registry.register(codeDescriptor)
     for (const previewMode of PREVIEW_MODES) {
@@ -471,8 +522,8 @@ export class EditorArea {
       if (reqMode.mdView && existing.modeId === 'markdown') {
         existing.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
       }
-      if (reqMode.wbView && existing.modeId === 'workbook') {
-        existing.instance?.handleAction?.(`workbook.view.${reqMode.wbView}`)
+      if (reqMode.wbView && existing.modeId === 'delimited') {
+        existing.instance?.handleAction?.(`delimited.view.${reqMode.wbView}`)
       }
       if (opts.line && (existing.doc.kind !== 'binary' || EDITABLE_BINARY_MODES.has(existing.modeId))) {
         existing.instance?.goto(opts.line, opts.col)
@@ -627,8 +678,8 @@ export class EditorArea {
     if (reqMode.mdView && tab.modeId === 'markdown') {
       tab.instance?.handleAction?.(`markdown.view.${reqMode.mdView}`)
     }
-    if (reqMode.wbView && tab.modeId === 'workbook') {
-      tab.instance?.handleAction?.(`workbook.view.${reqMode.wbView}`)
+    if (reqMode.wbView && tab.modeId === 'delimited') {
+      tab.instance?.handleAction?.(`delimited.view.${reqMode.wbView}`)
     }
     if (opts.line && !doc.unreadable && (doc.kind !== 'binary' || EDITABLE_BINARY_MODES.has(tab.modeId))) {
       tab.instance?.goto(opts.line, opts.col)
@@ -659,12 +710,7 @@ export class EditorArea {
       existing.doc.text = req.proposedText
       existing.doc.savedText = req.proposedText
       if (existing.instance) {
-        if (existing.mounted) {
-          existing.instance.unmount()
-          existing.mounted = false
-        }
-        existing.instance.dispose()
-        existing.instance = null
+        this.disposeTabInstance(existing)
         existing.stashed = undefined
       }
       this.renderTab(existing)
@@ -795,21 +841,45 @@ export class EditorArea {
         await this.saveAs(replaceExtension(tab.doc.path, prefExt))
         return
       }
-      if (!tab.instance?.serializeBytes) {
+      if (!tab.instance?.saveToPath && !tab.instance?.serializeBytes) {
         showToast('Use Save As to export a copy of this file', 'info', { durationMs: 2200 })
         return
       }
 
       tab.reloadSeq++
       try {
-        const outBytes = await tab.instance.serializeBytes(curExt)
-        const sig = byteSignature(outBytes)
-        tab.lastSavedSig = sig
-        const mtime = await api.fs.writeBytes(tab.doc.path, outBytes)
+        let mtime = 0
+        let size = 0
+        let outBytes: Uint8Array | null = null
+
+        const directSaved = tab.instance.saveToPath
+          ? await tab.instance.saveToPath(tab.doc.path, curExt)
+          : null
+
+        if (directSaved) {
+          mtime = directSaved.mtime
+          size = directSaved.size
+          outBytes = directSaved.bytes ?? null
+          if (directSaved.sig) {
+            tab.lastSavedSig = directSaved.sig
+          } else if (outBytes) {
+            tab.lastSavedSig = byteSignature(outBytes)
+          }
+        } else {
+          if (!tab.instance.serializeBytes) {
+            showToast('Use Save As to export a copy of this file', 'info', { durationMs: 2200 })
+            return
+          }
+          outBytes = await tab.instance.serializeBytes(curExt)
+          tab.lastSavedSig = byteSignature(outBytes)
+          mtime = await api.fs.writeBytes(tab.doc.path, outBytes)
+          size = outBytes.byteLength
+        }
+
         tab.reloadSeq++
         tab.doc.mtime = mtime
-        tab.doc.bytes = outBytes
-        tab.doc.size = outBytes.byteLength
+        if (outBytes) tab.doc.bytes = outBytes
+        tab.doc.size = size
         tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
         tab.doc.binaryConflict = undefined
         tab.doc.writeLocked = false
@@ -833,13 +903,26 @@ export class EditorArea {
       return
     }
 
+    const textPrefExt = tab.instance?.preferredSaveExtension?.()?.replace(/^\./, '').toLowerCase()
+    const textCurExt = extensionOf(tab.doc.path)
+    if (textPrefExt && textPrefExt !== textCurExt) {
+      await this.saveAs(replaceExtension(tab.doc.path, textPrefExt))
+      return
+    }
+
     if (this.settings().editor.formatOnSave && tab.instance && !tab.instance.readOnly) {
       tab.instance.handleAction?.('editor.formatSilent')
     }
 
-    const text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
     tab.reloadSeq++
     try {
+      let text: string
+      if (tab.instance && !tab.instance.readOnly && tab.instance.serializeBytes) {
+        const outBytes = await tab.instance.serializeBytes(textCurExt)
+        text = new TextDecoder('utf-8').decode(outBytes)
+      } else {
+        text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
+      }
       const mtime = await api.fs.write(tab.doc.path, text, {
         bom: tab.doc.bom,
         eol: tab.doc.eol
@@ -890,18 +973,38 @@ export class EditorArea {
     const modeChanged = resolvedMode.id !== tab.modeId
 
     if (nextKind === 'binary') {
-      if (!tab.instance?.serializeBytes && !tab.doc.bytes) {
+      if (!tab.instance?.saveToPath && !tab.instance?.serializeBytes && !tab.doc.bytes) {
         showToast('Could not convert document to binary format', 'error')
         return
       }
       tab.reloadSeq++
       try {
-        const outBytes = tab.instance?.serializeBytes
-          ? await tab.instance.serializeBytes(destExt)
-          : (tab.doc.bytes ?? new Uint8Array(0))
-        const sig = byteSignature(outBytes)
-        tab.lastSavedSig = sig
-        const mtime = await api.fs.writeBytes(normDest, outBytes, { createParents: true })
+        let mtime = 0
+        let size = 0
+        let outBytes: Uint8Array | null = null
+
+        const directSaved =
+          !modeChanged && tab.instance?.saveToPath
+            ? await tab.instance.saveToPath(normDest, destExt)
+            : null
+
+        if (directSaved) {
+          mtime = directSaved.mtime
+          size = directSaved.size
+          outBytes = directSaved.bytes ?? null
+          if (directSaved.sig) {
+            tab.lastSavedSig = directSaved.sig
+          } else if (outBytes) {
+            tab.lastSavedSig = byteSignature(outBytes)
+          }
+        } else {
+          outBytes = tab.instance?.serializeBytes
+            ? await tab.instance.serializeBytes(destExt)
+            : (tab.doc.bytes ?? new Uint8Array(0))
+          tab.lastSavedSig = byteSignature(outBytes)
+          mtime = await api.fs.writeBytes(normDest, outBytes, { createParents: true })
+          size = outBytes.byteLength
+        }
         tab.reloadSeq++
 
         const dup = this.tabs.find(
@@ -918,8 +1021,8 @@ export class EditorArea {
         tab.doc.text = null
         tab.doc.savedText = null
         tab.doc.mtime = mtime
-        tab.doc.bytes = outBytes
-        tab.doc.size = outBytes.byteLength
+        if (outBytes) tab.doc.bytes = outBytes
+        tab.doc.size = size
         tab.doc.binaryRev = (tab.doc.binaryRev ?? 1) + 1
         tab.doc.conflict = undefined
         tab.conflictMeta = undefined
@@ -937,14 +1040,7 @@ export class EditorArea {
         this.watchExternalFileIfNeeded(normDest)
 
         if (modeChanged || kindChanged) {
-          if (tab.instance) {
-            if (tab.mounted) {
-              tab.instance.unmount()
-              tab.mounted = false
-            }
-            tab.instance.dispose()
-            tab.instance = null
-          }
+          this.disposeTabInstance(tab)
           tab.stashed = undefined
           tab.modeId = resolvedMode.id
           if (this.active === tab) this.active = null
@@ -964,23 +1060,17 @@ export class EditorArea {
       return
     }
 
-    let text: string
-    if (tab.doc.kind === 'binary') {
-      if (tab.instance?.serializeBytes) {
-        try {
-          const outBytes = await tab.instance.serializeBytes(destExt)
-          text = new TextDecoder('utf-8').decode(outBytes)
-        } catch {
-          text = tab.instance?.getText() ?? ''
-        }
-      } else {
-        text = tab.instance?.getText() ?? ''
-      }
-    } else {
-      text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
-    }
     tab.reloadSeq++
     try {
+      let text: string
+      if (tab.instance && !tab.instance.readOnly && tab.instance.serializeBytes) {
+        const outBytes = await tab.instance.serializeBytes(destExt)
+        text = new TextDecoder('utf-8').decode(outBytes)
+      } else if (tab.doc.kind === 'binary') {
+        text = tab.instance?.getText() ?? ''
+      } else {
+        text = tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
+      }
       const bom = tab.doc.kind === 'text' ? tab.doc.bom : false
       const eol = tab.doc.kind === 'text' ? tab.doc.eol : '\n'
       const mtime = await api.fs.write(normDest, text, { bom, eol })
@@ -1022,14 +1112,7 @@ export class EditorArea {
       void api.fs.captureBaseline(normDest, text).catch(() => {})
 
       if (modeChanged || kindChanged) {
-        if (tab.instance) {
-          if (tab.mounted) {
-            tab.instance.unmount()
-            tab.mounted = false
-          }
-          tab.instance.dispose()
-          tab.instance = null
-        }
+        this.disposeTabInstance(tab)
         tab.stashed = undefined
         tab.modeId = resolvedMode.id
         if (this.active === tab) this.active = null
@@ -1093,14 +1176,7 @@ export class EditorArea {
       this.unwatchExternalFileIfUnused(tab.doc.path)
     }
 
-    if (tab.instance) {
-      if (tab.mounted) {
-        tab.instance.unmount()
-        tab.mounted = false
-      }
-      tab.instance.dispose()
-      tab.instance = null
-    }
+    this.disposeTabInstance(tab)
 
     const idx = this.tabs.indexOf(tab)
     if (idx >= 0) this.tabs.splice(idx, 1)
@@ -1300,11 +1376,7 @@ export class EditorArea {
         } else {
           tab.deletedOnDisk = false
           tab.doc.unreadable = 'missing'
-          if (tab.instance && tab.mounted) {
-            tab.stashed = tab.instance.stashState()
-            tab.instance.unmount()
-            tab.mounted = false
-          }
+          this.deactivateTabInstance(tab)
           this.renderTab(tab)
           if (tab === this.active) {
             this.clearModeChrome()
@@ -1323,11 +1395,7 @@ export class EditorArea {
         tab.deletedOnDisk = false
         tab.unreadableOnDisk = undefined
         tab.doc.unreadable = reason
-        if (tab.instance && tab.mounted) {
-          tab.stashed = tab.instance.stashState()
-          tab.instance.unmount()
-          tab.mounted = false
-        }
+        this.deactivateTabInstance(tab)
         this.renderTab(tab)
         if (tab === this.active) {
           this.clearModeChrome()
@@ -1402,11 +1470,7 @@ export class EditorArea {
       if (!probe) {
         tab.deletedOnDisk = false
         tab.doc.unreadable = 'missing'
-        if (tab.instance && tab.mounted) {
-          tab.stashed = tab.instance.stashState()
-          tab.instance.unmount()
-          tab.mounted = false
-        }
+        this.deactivateTabInstance(tab)
         this.renderTab(tab)
         if (tab === this.active) {
           this.clearModeChrome()
@@ -1456,11 +1520,7 @@ export class EditorArea {
         } else {
           tab.deletedOnDisk = false
           tab.doc.unreadable = 'missing'
-          if (tab.instance && tab.mounted) {
-            tab.stashed = tab.instance.stashState()
-            tab.instance.unmount()
-            tab.mounted = false
-          }
+          this.deactivateTabInstance(tab)
           this.renderTab(tab)
           if (tab === this.active) {
             this.clearModeChrome()
@@ -1481,11 +1541,7 @@ export class EditorArea {
           tab.deletedOnDisk = false
           tab.unreadableOnDisk = undefined
           tab.doc.unreadable = reason
-          if (tab.instance && tab.mounted) {
-            tab.stashed = tab.instance.stashState()
-            tab.instance.unmount()
-            tab.mounted = false
-          }
+          this.deactivateTabInstance(tab)
           this.renderTab(tab)
           if (tab === this.active) {
             this.clearModeChrome()
@@ -1675,8 +1731,7 @@ export class EditorArea {
     for (const tab of [...this.tabs]) {
       this.clearExternalNotice(tab)
       this.finalizeExternalHandles(tab)
-      tab.instance?.dispose()
-      tab.instance = null
+      this.disposeTabInstance(tab)
     }
     for (const p of this.watchedFiles) {
       void api.fs.unwatchFile(p).catch(() => {})
@@ -1741,14 +1796,7 @@ export class EditorArea {
       if (!oldPreview.doc.diff && !oldPreview.doc.untitled) {
         this.unwatchExternalFileIfUnused(oldPreview.doc.path)
       }
-      if (oldPreview.instance) {
-        if (oldPreview.mounted) {
-          oldPreview.instance.unmount()
-          oldPreview.mounted = false
-        }
-        oldPreview.instance.dispose()
-        oldPreview.instance = null
-      }
+      this.disposeTabInstance(oldPreview)
       const idx = this.tabs.indexOf(oldPreview)
       this.tabs.splice(idx, 1, tab)
       oldPreview.el.replaceWith(tab.el)
@@ -1762,18 +1810,44 @@ export class EditorArea {
     this.emitTabs()
   }
 
+  private deactivateTabInstance(tab: EditorTab): void {
+    if (!tab.instance || !tab.mounted) return
+    tab.stashed = tab.instance.stashState()
+    if (tab.instance.keepAlive && tab.keepAliveHostEl) {
+      tab.instance.deactivate?.()
+      tab.keepAliveHostEl.hidden = true
+      return
+    }
+    if (tab.doc.kind === 'text' && !tab.instance.readOnly) {
+      tab.doc.text = tab.instance.getText()
+    }
+    tab.instance.unmount()
+    tab.mounted = false
+    this.ephemeralMountEl.replaceChildren()
+  }
+
+  private disposeTabInstance(tab: EditorTab): void {
+    if (tab.instance) {
+      if (tab.mounted) {
+        tab.instance.unmount()
+        tab.mounted = false
+      }
+      tab.instance.dispose()
+      tab.instance = null
+    }
+    if (tab.keepAliveHostEl) {
+      tab.keepAliveHostEl.remove()
+      tab.keepAliveHostEl = undefined
+    }
+  }
+
   private async activate(tab: EditorTab): Promise<void> {
     if (tab.closed) return
     const seq = ++this.activateSeq
     const switching = this.active !== tab
 
-    if (switching && this.active?.instance && this.active.mounted) {
-      this.active.stashed = this.active.instance.stashState()
-      if (this.active.doc.kind === 'text' && !this.active.instance.readOnly) {
-        this.active.doc.text = this.active.instance.getText()
-      }
-      this.active.instance.unmount()
-      this.active.mounted = false
+    if (switching && this.active) {
+      this.deactivateTabInstance(this.active)
     }
 
     this.active = tab
@@ -1783,18 +1857,21 @@ export class EditorArea {
     this.renderChrome()
 
     if (tab.doc.unreadable) {
-      if (tab.instance && tab.mounted) {
-        tab.stashed = tab.instance.stashState()
-        tab.instance.unmount()
-        tab.mounted = false
-      }
+      this.deactivateTabInstance(tab)
+      this.ephemeralMountEl.hidden = true
       this.clearModeChrome()
       this.emitTabs()
       this.emitSelection()
       return
     }
 
-    if (switching || !tab.instance || !tab.mounted) {
+    const needsSurface =
+      switching ||
+      !tab.instance ||
+      !tab.mounted ||
+      (tab.instance.keepAlive && !!tab.keepAliveHostEl?.hidden)
+
+    if (needsSurface) {
       if (!tab.instance) {
         const desc = this.registry.get(tab.modeId) ?? this.registry.resolve(tab.doc.path, tab.doc)
         tab.modeId = desc.id
@@ -1822,8 +1899,30 @@ export class EditorArea {
       }
 
       if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
-      tab.instance.mount(this.modeMountEl, this.modeSlots())
-      tab.mounted = true
+
+      for (const other of this.tabs) {
+        if (other !== tab && other.keepAliveHostEl) {
+          other.keepAliveHostEl.hidden = true
+        }
+      }
+
+      if (tab.instance.keepAlive) {
+        this.ephemeralMountEl.hidden = true
+        if (tab.mounted && tab.keepAliveHostEl) {
+          tab.keepAliveHostEl.hidden = false
+          tab.instance.reactivate?.(this.modeSlots())
+        } else {
+          const slotEl = h('div', 'ed-keepalive-slot')
+          this.modeMountEl.append(slotEl)
+          tab.keepAliveHostEl = slotEl
+          tab.instance.mount(slotEl, this.modeSlots())
+          tab.mounted = true
+        }
+      } else {
+        this.ephemeralMountEl.hidden = false
+        tab.instance.mount(this.ephemeralMountEl, this.modeSlots())
+        tab.mounted = true
+      }
     }
 
     this.renderChrome()
@@ -1839,6 +1938,22 @@ export class EditorArea {
       : desc.kind
     if (tab.doc.kind === 'binary' && descKind === 'text') return
     if (tab.doc.kind === 'text' && descKind === 'binary') return
+
+    if ((tab.doc.kind === 'binary' || !!tab.instance?.serializeBytes) && this.isTabDirty(tab)) {
+      const choice = await api.confirm(
+        `Save changes to ${this.titleOf(tab)} before switching mode?`,
+        'Switching modes will discard unsaved changes unless you save first.',
+        ['Save', 'Discard', 'Cancel']
+      )
+      if (choice === 2) return
+      if (choice === 0) {
+        if (this.active !== tab) await this.activate(tab)
+        await this.save()
+        if (this.isTabDirty(tab)) return
+      } else {
+        tab.dirty = false
+      }
+    }
 
     if (
       tab.doc.kind === 'binary' &&
@@ -1870,14 +1985,7 @@ export class EditorArea {
         : null
     const prevSel = tab.doc.kind === 'text' ? tab.instance?.getSelectionRange() : null
 
-    if (tab.instance) {
-      if (tab.mounted) {
-        tab.instance.unmount()
-        tab.mounted = false
-      }
-      tab.instance.dispose()
-      tab.instance = null
-    }
+    this.disposeTabInstance(tab)
 
     // Preserve unsaved edits and savedText across mode switches without clobbering binary docs or read-only previews.
     if (tab.doc.kind === 'text') {
@@ -1965,11 +2073,20 @@ export class EditorArea {
       },
       notify: (message, kind) => showToast(message, kind),
       onDirtyChange: (dirty) => {
-        if (tab.closed || tab.doc.kind === 'binary') return
-        const changed = tab.dirty !== dirty
-        tab.dirty = dirty
-        if (dirty && tab.preview) this.pin(tab)
-        if (changed) {
+        const res = resolveTabDirtyChange(
+          {
+            closed: tab.closed,
+            readOnly: !!tab.instance?.readOnly,
+            kind: tab.doc.kind,
+            dirty: tab.dirty,
+            preview: tab.preview
+          },
+          dirty
+        )
+        if (res.ignored) return
+        tab.dirty = res.dirty
+        if (res.shouldPin) this.pin(tab)
+        if (res.changed) {
           this.renderTab(tab)
           this.emitTabs()
         }
@@ -2750,8 +2867,12 @@ export class EditorArea {
     const modeIcon = (modeId: string): MenuItem['icon'] => {
       if (modeId === 'markdown') return 'fileMd'
       if (modeId === 'workbook') return 'fileSheet'
+      if (modeId === 'delimited') return 'fileTable'
       if (modeId === 'document') return 'fileDoc'
       if (modeId === 'presentation') return 'fileSlide'
+      if (modeId === 'cloud-shortcut') return 'external'
+      if (modeId === 'notebook') return 'fileCode'
+      if (modeId === 'vector-diagram') return 'fileImage'
       if (modeId === 'pdf' || modeId === 'pdf-preview') return 'filePdf'
       if (modeId === 'image-preview') return 'fileImage'
       if (modeId === 'audio-preview') return 'fileAudio'

@@ -8,6 +8,7 @@ export type PackKind =
   | 'font'
   | 'cli-tools'
   | 'language'
+  | 'office-editor'
   | 'theme-bundle'
 
 export type PackArchiveFormat = 'tar.zst' | 'tar.gz' | 'zip' | 'raw'
@@ -63,6 +64,17 @@ export interface PackLinterSpec {
   stdin?: boolean
 }
 
+export interface PackEditorEngineSpec {
+  id: string
+  name: string
+  family: 'workbook' | 'document' | 'presentation'
+  extensions: string[]
+  /** Relative path to entry HTML file inside the extension directory (e.g. "index.html"). */
+  entryHtml: string
+  /** Optional license notice shown before install (and confirmed for copyleft packs). */
+  licenseNotice?: string
+}
+
 export interface PackProvides {
   profiles?: string[]
   bins?: string[]
@@ -72,6 +84,7 @@ export interface PackProvides {
   grammars?: PackGrammarSpec[]
   lsp?: PackLspSpec[]
   linters?: PackLinterSpec[]
+  editorEngine?: PackEditorEngineSpec
 }
 
 export interface PackManifest {
@@ -93,7 +106,18 @@ export interface PackManifest {
 }
 
 export interface PackInstalledItem {
-  kind: 'profile' | 'bin' | 'font' | 'prompt' | 'plugin' | 'theme' | 'grammar' | 'lsp' | 'linter' | 'file'
+  kind:
+    | 'profile'
+    | 'bin'
+    | 'font'
+    | 'prompt'
+    | 'plugin'
+    | 'theme'
+    | 'grammar'
+    | 'lsp'
+    | 'linter'
+    | 'editor-engine'
+    | 'file'
   label: string
   detail?: string
   path?: string
@@ -134,6 +158,7 @@ export interface MirrorProbeResult {
 
 export const PACK_KIND_LABELS: Record<PackKind, string> = {
   language: 'Languages & Intelligence',
+  'office-editor': 'Office Editors',
   'shell-env': 'Shell Environments',
   prompt: 'Prompts & Shell UX',
   font: 'Fonts & Icons',

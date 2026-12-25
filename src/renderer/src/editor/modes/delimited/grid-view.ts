@@ -8,13 +8,6 @@ import { h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
 import { formatCellDisplay, getCellEditText } from './format.ts'
 import {
-  FORMULA_CATALOG,
-  cycleReferenceAbsoluteAtCursor,
-  extractFormulaReferences,
-  type FormulaFunctionMeta,
-  type FormulaReferenceSpan
-} from './formula-engine.ts'
-import {
   computeFilteredHiddenRows,
   findContiguousDataRegion,
   jumpToDataEdge,
@@ -165,7 +158,7 @@ export class SpreadsheetGridView {
 
   private readonly cellEditorEl: HTMLTextAreaElement
   private fnSuggestEl: HTMLDivElement | null = null
-  private fnMatches: FormulaFunctionMeta[] = []
+  private fnMatches: Array<{ name: string; signature: string; summary: string }> = []
   private fnActiveIdx = 0
   private fnTokenRange: { start: number; end: number; targetInput: HTMLInputElement | HTMLTextAreaElement } | null = null
 
@@ -626,48 +619,8 @@ export class SpreadsheetGridView {
     this.fnTokenRange = null
   }
 
-  private updateFunctionSuggest(input: HTMLInputElement | HTMLTextAreaElement): void {
-    if (!this.editing || !input.value.startsWith('=')) {
-      this.closeFnSuggest()
-      return
-    }
-    const cursor = input.selectionStart ?? input.value.length
-    const prefixSlice = input.value.slice(0, cursor)
-    const m = /(?:^|[=+(,;*/^&<>:\s-])([A-Za-z_][A-Za-z0-9_.]*)$/.exec(prefixSlice)
-    if (!m || m[1].length < 1) {
-      this.closeFnSuggest()
-      return
-    }
-    const word = m[1].toUpperCase()
-    const tokenStart = cursor - m[1].length
-    // Do not pop up if already followed immediately by '('
-    if (input.value[cursor] === '(') {
-      this.closeFnSuggest()
-      return
-    }
-
-    const matches = FORMULA_CATALOG.filter((f) => f.name.startsWith(word)).slice(0, 8)
-    if (matches.length === 0) {
-      this.closeFnSuggest()
-      return
-    }
-
-    this.fnMatches = matches
-    this.fnActiveIdx = 0
-    this.fnTokenRange = { start: tokenStart, end: cursor, targetInput: input }
-
-    if (!this.fnSuggestEl) {
-      this.fnSuggestEl = h('div', 'wb-fn-suggest')
-      this.fnSuggestEl.dataset.ownKeys = '1'
-      document.body.append(this.fnSuggestEl)
-    }
-
-    this.renderFnSuggestItems()
-    const rect = input.getBoundingClientRect()
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 352))
-    const top = Math.min(window.innerHeight - 250, rect.bottom + 4)
-    this.fnSuggestEl.style.left = `${Math.round(left)}px`
-    this.fnSuggestEl.style.top = `${Math.round(Math.max(8, top))}px`
+  private updateFunctionSuggest(_input: HTMLInputElement | HTMLTextAreaElement): void {
+    this.closeFnSuggest()
   }
 
   private renderFnSuggestItems(): void {
@@ -739,19 +692,6 @@ export class SpreadsheetGridView {
       e.preventDefault()
       e.stopPropagation()
       this.cancelEdit()
-      return
-    }
-
-    // F4 cycles $A$1 absolute references
-    if (e.key === 'F4') {
-      e.preventDefault()
-      const cur = input.selectionStart ?? input.value.length
-      const cycled = cycleReferenceAbsoluteAtCursor(input.value, cur)
-      if (cycled.formula !== input.value) {
-        input.value = cycled.formula
-        this.syncDraftFromInput(cycled.formula, source)
-        input.setSelectionRange(cycled.cursorOffset, cycled.cursorOffset)
-      }
       return
     }
 
@@ -979,18 +919,7 @@ export class SpreadsheetGridView {
       visRowEnd++
     }
 
-    // Extract active formula references when editing a formula
     const activeSheetIdx = this.cb.getActiveSheetIndex()
-    const wb = this.cb.getWorkbook()
-    let formulaRefs: FormulaReferenceSpan[] = []
-    if (this.editing && this.editDraft.startsWith('=')) {
-      const originSheetName = wb.sheets[this.editOriginSheetIndex]?.name ?? sheet.name
-      const allRefs = extractFormulaReferences(this.editDraft, originSheetName)
-      formulaRefs = allRefs.filter((ref) => {
-        const targetName = (ref.sheetName ?? originSheetName).toLowerCase()
-        return targetName === sheet.name.toLowerCase()
-      })
-    }
 
     // Render Headers
     if (fw > 0) {
@@ -1016,7 +945,6 @@ export class SpreadsheetGridView {
         0,
         0,
         showFormulas,
-        formulaRefs,
         activeSheetIdx
       )
     }
@@ -1031,7 +959,6 @@ export class SpreadsheetGridView {
         fw + scrollLeft,
         0,
         showFormulas,
-        formulaRefs,
         activeSheetIdx
       )
     }
@@ -1046,7 +973,6 @@ export class SpreadsheetGridView {
         0,
         fh + scrollTop,
         showFormulas,
-        formulaRefs,
         activeSheetIdx
       )
     }
@@ -1060,7 +986,6 @@ export class SpreadsheetGridView {
       fw + scrollLeft,
       fh + scrollTop,
       showFormulas,
-      formulaRefs,
       activeSheetIdx
     )
 
@@ -1156,7 +1081,6 @@ export class SpreadsheetGridView {
     offsetX: number,
     offsetY: number,
     showFormulas: boolean,
-    formulaRefs: readonly FormulaReferenceSpan[],
     activeSheetIdx: number
   ): void {
     const frag = document.createDocumentFragment()
@@ -1186,34 +1110,6 @@ export class SpreadsheetGridView {
         const top = this.rowOffsets[r] - offsetY
         const cell = sheet.cells.get(cellKey(r, c))
         frag.append(this.buildCellDom(r, c, left, top, colW, rowH, cell, false, showFormulas))
-      }
-    }
-
-    // Formula Reference Overlays (color-coded dashed borders!)
-    for (const ref of formulaRefs) {
-      const rr = ref.range
-      if (rr.endRow < startR || rr.startRow > endR || rr.endCol < startC || rr.startCol > endC) {
-        continue
-      }
-      const rx = this.colOffsets[Math.min(rr.startCol, sheet.colCount)] - offsetX
-      const ry = this.rowOffsets[Math.min(rr.startRow, sheet.rowCount)] - offsetY
-      const rw =
-        this.colOffsets[Math.min(rr.endCol + 1, sheet.colCount)] -
-        this.colOffsets[Math.min(rr.startCol, sheet.colCount)]
-      const rh =
-        this.rowOffsets[Math.min(rr.endRow + 1, sheet.rowCount)] -
-        this.rowOffsets[Math.min(rr.startRow, sheet.rowCount)]
-      if (rw > 0 && rh > 0) {
-        const refBox = h('div', 'wb-formula-ref-rect')
-        refBox.style.left = `${rx}px`
-        refBox.style.top = `${ry}px`
-        refBox.style.width = `${rw}px`
-        refBox.style.height = `${rh}px`
-        refBox.style.setProperty(
-          '--ref-color',
-          FORMULA_REF_COLORS[ref.colorIndex % FORMULA_REF_COLORS.length]
-        )
-        frag.append(refBox)
       }
     }
 

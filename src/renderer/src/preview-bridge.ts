@@ -507,6 +507,101 @@ export function createBrowserPreviewBridge(): Bridge {
     },
     {
       manifest: {
+        id: 'office-univer-sheets',
+        name: 'Univer Sheets',
+        version: '1.0.0',
+        kind: 'office-editor',
+        summary: 'Full-featured Excel spreadsheet editor (.xlsx, .xlsm, .xls, .xlsb, .ods) with formulas and styles.',
+        description:
+          'Optional offline Univer Sheets extension with 400+ Excel formulas, filtering, conditional formatting, data validation, and surgical .xlsx/.xlsm round-trip saving.',
+        license: 'Apache-2.0',
+        homepage: 'https://univer.ai/',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          editorEngine: {
+            id: 'univer-sheets',
+            name: 'Univer Sheets',
+            family: 'workbook',
+            extensions: ['xlsx', 'xlsm', 'xlsb', 'xls', 'ods'],
+            entryHtml: 'index.html'
+          }
+        }
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
+    },
+    {
+      manifest: {
+        id: 'office-umo-editor',
+        name: 'Umo Editor',
+        version: '1.0.0',
+        kind: 'office-editor',
+        summary: 'Paginated Word document studio (.docx, .doc, .odt, .rtf) with rich ribbon, tables, and print layout.',
+        description:
+          'Optional offline Umo Editor extension with paginated print view, styles, tables, headers/footers, and .docx import/export.',
+        license: 'MIT',
+        homepage: 'https://editor.umodoc.com/',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          editorEngine: {
+            id: 'umo-editor',
+            name: 'Umo Editor',
+            family: 'document',
+            extensions: ['docx', 'docm', 'dotx', 'dotm', 'doc', 'odt', 'rtf'],
+            entryHtml: 'index.html'
+          }
+        }
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
+    },
+    {
+      manifest: {
+        id: 'office-pptist',
+        name: 'PPTist Presentation Studio',
+        version: '1.0.0',
+        kind: 'office-editor',
+        summary: 'Modern PowerPoint slide editor (.pptx, .ppt, .odp) with vector shapes, charts, and Presenter mode.',
+        description:
+          'Optional offline PPTist slide editor with full canvas manipulation, charts, tables, themes, and fullscreen Presenter view.',
+        license: 'AGPL-3.0-only',
+        homepage: 'https://github.com/pipipi-pikachu/PPTist',
+        official: true,
+        platforms: { any: { artifacts: [] } },
+        provides: {
+          editorEngine: {
+            id: 'pptist',
+            name: 'PPTist',
+            family: 'presentation',
+            extensions: ['pptx', 'pptm', 'ppsx', 'potx', 'ppt', 'odp'],
+            entryHtml: 'index.html',
+            licenseNotice:
+              'PPTist is licensed under GNU AGPL-3.0-only. It installs as an optional standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.'
+          }
+        }
+      },
+      supported: true,
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+      healthy: false,
+      missing: [],
+      installPath: null
+    },
+    {
+      manifest: {
         id: 'msys2-zsh',
         name: 'MSYS2 + Zsh Environment',
         version: '2026.11',
@@ -885,7 +980,39 @@ export function createBrowserPreviewBridge(): Bridge {
     office: {
       parseSpreadsheet: async () => ({ sheets: [] }),
       parseLegacyDoc: async () => ({ blocks: [], warnings: [] }),
-      parseLegacyPpt: async () => ({ widthPt: 960, heightPt: 540, slides: [], warnings: [] })
+      parseLegacyPpt: async () => ({ widthPt: 960, heightPt: 540, slides: [], warnings: [] }),
+      packEntryUrl: async (packId) => {
+        throw new Error(`Office pack '${packId}' is unavailable in browser preview mode.`)
+      },
+      loadUniver: async () => ({
+        workbook: { id: 'preview', name: 'Workbook', sheetOrder: ['sheet1'], sheets: { sheet1: { id: 'sheet1', name: 'Sheet1', cellData: {} } } },
+        warnings: [],
+        sheetNames: ['Sheet1'],
+        hasMacros: false,
+        hasCharts: false,
+        hasPivots: false,
+        hasImages: false,
+        isLegacyFormat: false,
+        readOnlyFallback: false
+      }),
+      saveUniver: async (_path, _orig, snapshotJson) => ({ mtime: Date.now(), size: snapshotJson.length }),
+      inspectFidelity: async (path) => ({
+        ext: path.split('.').pop()?.toLowerCase() ?? '',
+        warnings: [],
+        hasMacros: false,
+        lossyRoundTrip: false,
+        recommendedSaveExt: null
+      }),
+      previewFile: async (path) => ({
+        family: /\.(xlsx|xlsm|xlsb|xls|ods)$/i.test(path)
+          ? 'workbook'
+          : /\.(pptx|pptm|ppsx|potx|ppt|odp)$/i.test(path)
+            ? 'presentation'
+            : 'document',
+        title: path.split('/').pop() ?? path,
+        summary: 'Preview unavailable in browser mode.',
+        warnings: []
+      })
     },
     git: {
       status: async () => buildGitState(),

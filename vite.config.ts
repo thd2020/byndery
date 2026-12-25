@@ -20,9 +20,6 @@ export default defineConfig({
           if (id.includes('node_modules/mermaid') || id.includes('node_modules/d3') || id.includes('node_modules/cytoscape') || id.includes('node_modules/elkjs')) return 'vendor-mermaid'
           if (id.includes('node_modules/katex')) return 'vendor-katex'
           if (id.includes('node_modules/marked') || id.includes('node_modules/dompurify') || id.includes('node_modules/yaml')) return 'vendor-md-utils'
-          if (id.includes('node_modules/@tiptap/') || id.includes('node_modules/prosemirror-')) return 'vendor-tiptap'
-          if (id.includes('node_modules/@shbernal/ts-xlsx') || id.includes('node_modules/papaparse')) return 'vendor-workbook'
-          if (id.includes('node_modules/pptxtojson') || id.includes('node_modules/jszip')) return 'vendor-pptx'
           if (id.includes('node_modules/pdfjs-dist')) return 'vendor-pdfjs'
           if (id.includes('node_modules/@cantoo/pdf-lib')) return 'vendor-pdflib'
           return undefined
