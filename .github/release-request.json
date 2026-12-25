@@ -1,4 +1,4 @@
 {
-  "tag": "v0.1.2",
-  "reason": "Capitalize Byndery branding across app metadata, window titles, macOS bundle, Linux desktop entry, Windows installer and Explorer menus, Claude IDE bridge, color schemes, CLI copy, and overhauled README."
+  "tag": "v0.2.1",
+  "reason": "Rebuild v0.2.1 from main with ONLYOFFICE 3-in-1 offline extension, local OS font server (g_fonts_selection_bin + CJK GB2312 aliases + No-Squares fallback), lazy docx-preview fallback, streaming DOCX complexity guard, adaptive Office RPC timeouts, loopback blob streaming, and multi-engine switcher."
 }
