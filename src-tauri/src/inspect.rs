@@ -414,7 +414,7 @@ fn is_valid_sfnt_otto(head: &[u8]) -> bool {
     let range_shift = u16_be(head, 10).unwrap_or(0);
     (1..=256).contains(&num_tables)
         && search_range >= 16
-        && search_range % 16 == 0
+        && search_range.is_multiple_of(16)
         && (search_range / 16).is_power_of_two()
         && entry_selector <= 12
         && range_shift == num_tables.saturating_mul(16).saturating_sub(search_range)

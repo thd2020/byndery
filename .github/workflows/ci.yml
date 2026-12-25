@@ -24,6 +24,11 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Ensure Rust stable toolchain (with clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
       - name: Install WebKitGTK for the Rust tests
         run: |
           sudo apt-get update

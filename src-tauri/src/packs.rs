@@ -69,6 +69,8 @@ pub enum PackKind {
     Font,
     CliTools,
     Language,
+    #[serde(rename = "office-editor")]
+    OfficeEditor,
     ThemeBundle,
 }
 
@@ -195,6 +197,19 @@ pub struct DeclarativeGrammar {
     pub case_insensitive: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackEditorEngineSpec {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    pub entry_html: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_notice: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackProvides {
@@ -214,6 +229,8 @@ pub struct PackProvides {
     pub lsp: Option<Vec<PackLspSpec>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linters: Option<Vec<PackLinterSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_engine: Option<PackEditorEngineSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,7 +409,7 @@ fn offline_language_platforms() -> BTreeMap<String, PackPlatformSpec> {
     )])
 }
 
-/// Curated built-in official extension catalog (15 extensions: 8 shell/prompt/font/CLI + 7 language).
+/// Curated built-in official extension catalog (18 extensions: 8 shell/prompt/font/CLI + 7 language + 3 office editors).
 pub fn official_catalog() -> Vec<PackManifest> {
     vec![
         // 1. msys2-zsh
@@ -1218,6 +1235,126 @@ pub fn official_catalog() -> Vec<PackManifest> {
                 ..Default::default()
             },
             health_check: Some(vec![LSP_CONFIG_FILE.into()]),
+        },
+        // 16. office-univer-sheets
+        PackManifest {
+            id: "office-univer-sheets".into(),
+            name: "Univer Sheets".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::OfficeEditor,
+            summary: "Excel-class spreadsheet editor (.xlsx, .xlsm, .xlsb, .xls, .ods) with formulas, formatting, filters, and surgical Rust round-trip saving.".into(),
+            description: "Installs the standalone offline Univer Sheets web extension into Byndery's local data directory. Supports multi-sheet workbooks, Excel formulas, cell styling, filters, sorting, conditional formatting, data validation, notes, tables, and non-destructive Rust .xlsx/.xlsm patching.".into(),
+            license: "Apache-2.0".into(),
+            homepage: "https://univer.ai/".into(),
+            official: true,
+            platforms: BTreeMap::from([(
+                "any".into(),
+                PackPlatformSpec {
+                    artifacts: vec![gh_release_artifact(GhArtifactSpec {
+                        repo: BYNDERY_REPO,
+                        tag: PACKS_RELEASE_TAG,
+                        asset: "byndery-office-univer-sheets-1.0.0-any.tar.zst",
+                        filename: "byndery-office-univer-sheets-1.0.0-any.tar.zst",
+                        sha256: "",
+                        size: 2_461_270,
+                        format: PackArchiveFormat::TarZst,
+                        target_subdir: None,
+                    })],
+                    post_install_steps: None,
+                },
+            )]),
+            provides: PackProvides {
+                editor_engine: Some(PackEditorEngineSpec {
+                    id: "univer-sheets".into(),
+                    name: "Univer Sheets".into(),
+                    family: "workbook".into(),
+                    extensions: sv(&["xlsx", "xlsm", "xlsb", "xls", "ods"]),
+                    entry_html: "index.html".into(),
+                    license_notice: None,
+                }),
+                ..Default::default()
+            },
+            health_check: Some(vec!["index.html".into(), "LICENSE".into()]),
+        },
+        // 17. office-umo-editor
+        PackManifest {
+            id: "office-umo-editor".into(),
+            name: "Umo Editor".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::OfficeEditor,
+            summary: "Word-class paginated document editor (.docx, .docm, .dotx, .dotm, .doc, .odt, .rtf) powered by Umo Editor.".into(),
+            description: "Installs the standalone offline Umo Editor web extension into Byndery's local data directory. Supports paginated and web layouts, rich formatting, tables, KaTeX math, Mermaid and ECharts diagrams, and local .docx/.doc/.odt/.rtf import and export.".into(),
+            license: "MIT".into(),
+            homepage: "https://editor.umodoc.com/".into(),
+            official: true,
+            platforms: BTreeMap::from([(
+                "any".into(),
+                PackPlatformSpec {
+                    artifacts: vec![gh_release_artifact(GhArtifactSpec {
+                        repo: BYNDERY_REPO,
+                        tag: PACKS_RELEASE_TAG,
+                        asset: "byndery-office-umo-editor-1.0.0-any.tar.zst",
+                        filename: "byndery-office-umo-editor-1.0.0-any.tar.zst",
+                        sha256: "",
+                        size: 3_008_577,
+                        format: PackArchiveFormat::TarZst,
+                        target_subdir: None,
+                    })],
+                    post_install_steps: None,
+                },
+            )]),
+            provides: PackProvides {
+                editor_engine: Some(PackEditorEngineSpec {
+                    id: "umo-editor".into(),
+                    name: "Umo Editor".into(),
+                    family: "document".into(),
+                    extensions: sv(&["docx", "docm", "dotx", "dotm", "doc", "odt", "rtf"]),
+                    entry_html: "index.html".into(),
+                    license_notice: None,
+                }),
+                ..Default::default()
+            },
+            health_check: Some(vec!["index.html".into(), "LICENSE".into()]),
+        },
+        // 18. office-pptist
+        PackManifest {
+            id: "office-pptist".into(),
+            name: "PPTist".into(),
+            version: "1.0.0".into(),
+            kind: PackKind::OfficeEditor,
+            summary: "PowerPoint-class slide deck editor and presenter (.pptx, .pptm, .ppsx, .potx, .ppt, .odp) powered by PPTist.".into(),
+            description: "Installs the standalone offline PPTist presentation editor into Byndery's local data directory. Supports rich slide canvas editing, shapes, tables, charts, speaker notes, presenter mode, and .pptx/.ppt import and export.".into(),
+            license: "AGPL-3.0-only".into(),
+            homepage: "https://github.com/pipipi-pikachu/PPTist".into(),
+            official: true,
+            platforms: BTreeMap::from([(
+                "any".into(),
+                PackPlatformSpec {
+                    artifacts: vec![gh_release_artifact(GhArtifactSpec {
+                        repo: BYNDERY_REPO,
+                        tag: PACKS_RELEASE_TAG,
+                        asset: "byndery-office-pptist-1.0.0-any.tar.zst",
+                        filename: "byndery-office-pptist-1.0.0-any.tar.zst",
+                        sha256: "",
+                        size: 1_718_415,
+                        format: PackArchiveFormat::TarZst,
+                        target_subdir: None,
+                    })],
+                    post_install_steps: None,
+                },
+            )]),
+            provides: PackProvides {
+                editor_engine: Some(PackEditorEngineSpec {
+                    id: "pptist".into(),
+                    name: "PPTist".into(),
+                    family: "presentation".into(),
+                    extensions: sv(&["pptx", "pptm", "ppsx", "potx", "ppt", "odp"]),
+                    entry_html: "index.html".into(),
+                    license_notice: Some("PPTist is licensed under GNU AGPL-3.0-only. It installs as an optional standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.".into()),
+                }),
+                ..Default::default()
+            },
+            health_check: Some(vec!["index.html".into(), "LICENSE".into()]),
         },
     ]
 }
@@ -2085,10 +2222,134 @@ pub fn validate_manifest(m: &PackManifest) -> Result<(), String> {
             }
         }
     }
+    if let Some(eng) = &m.provides.editor_engine {
+        if eng.id.trim().is_empty() || eng.name.trim().is_empty() {
+            return Err("Provided editorEngine id and name cannot be empty.".into());
+        }
+        if !matches!(
+            eng.family.as_str(),
+            "workbook" | "document" | "presentation"
+        ) {
+            return Err(format!(
+                "Unsupported editorEngine family {:?}: expected workbook, document, or presentation.",
+                eng.family
+            ));
+        }
+        if eng.extensions.is_empty() {
+            return Err(format!(
+                "Provided editorEngine {:?} must declare at least one file extension.",
+                eng.id
+            ));
+        }
+        for ext in &eng.extensions {
+            if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(format!(
+                    "Invalid extension {:?} in editorEngine {:?}: must be non-empty alphanumeric without leading dot.",
+                    ext, eng.id
+                ));
+            }
+        }
+        sanitize_rel_path(&eng.entry_html)?;
+    }
     if let Some(checks) = &m.health_check {
         for rel in checks {
             sanitize_rel_path(rel)?;
         }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledOfficeEditor {
+    #[allow(dead_code)]
+    pub pack_id: String,
+    pub pack_dir: PathBuf,
+    pub entry_html: String,
+    pub version: String,
+}
+
+fn local_pack_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(env_dir) = std::env::var_os("BYNDERY_LOCAL_PACKS_DIR") {
+        if !env_dir.is_empty() {
+            dirs.push(PathBuf::from(env_dir));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        dirs.push(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("dist")
+                .join("packs"),
+        );
+    }
+    dirs
+}
+
+fn resolve_local_pack_archive_in_dirs(
+    filename: &str,
+    search_dirs: &[PathBuf],
+) -> Option<(PathBuf, PathBuf)> {
+    validate_single_name(filename, "artifact filename").ok()?;
+    for dir in search_dirs {
+        let archive = dir.join(filename);
+        let sidecar = dir.join(format!("{filename}.sha256"));
+        if archive.is_file() && sidecar.is_file() {
+            return Some((archive, sidecar));
+        }
+    }
+    None
+}
+
+/// Resolves a locally staged pack archive (`<dir>/<filename>` + `<dir>/<filename>.sha256`)
+/// from `BYNDERY_LOCAL_PACKS_DIR` or, in debug builds, `<CARGO_MANIFEST_DIR>/../dist/packs/`.
+/// Both the archive and its `.sha256` sidecar must exist; verification fails closed.
+#[allow(dead_code)]
+pub fn resolve_local_pack_archive(filename: &str) -> Option<(PathBuf, PathBuf)> {
+    resolve_local_pack_archive_in_dirs(filename, &local_pack_search_dirs())
+}
+
+async fn verify_local_pack_archive(
+    archive_path: &Path,
+    sidecar_path: &Path,
+    artifact: &PackArtifact,
+    token: &AtomicBool,
+) -> Result<(), String> {
+    check_cancelled(token)?;
+    let meta = tokio::fs::metadata(sidecar_path)
+        .await
+        .map_err(|e| format!("Failed to read local SHA-256 sidecar for '{}': {e}", artifact.filename))?;
+    if meta.len() as usize > MAX_SIDECAR_BYTES {
+        return Err(format!(
+            "Local SHA-256 sidecar for '{}' exceeds size limit.",
+            artifact.filename
+        ));
+    }
+    let sidecar_text = tokio::fs::read_to_string(sidecar_path)
+        .await
+        .map_err(|e| format!("Failed reading local SHA-256 sidecar for '{}': {e}", artifact.filename))?;
+    let expected = parse_sha256_sidecar(&sidecar_text, &artifact.filename)?;
+    if !artifact.sha256.is_empty() {
+        if !is_valid_sha256_hex(&artifact.sha256) {
+            return Err(format!(
+                "Invalid pinned SHA-256 digest for {}: {:?}",
+                artifact.filename, artifact.sha256
+            ));
+        }
+        if expected != artifact.sha256.to_ascii_lowercase() {
+            return Err(format!(
+                "Local SHA-256 sidecar for '{}' does not match manifest digest.",
+                artifact.filename
+            ));
+        }
+    }
+    let actual = sha256_file_async(archive_path, token).await?;
+    if actual != expected {
+        return Err(format!(
+            "Local archive SHA-256 checksum mismatch for '{}' (expected {}, got {})",
+            artifact.filename, expected, actual
+        ));
     }
     Ok(())
 }
@@ -2257,6 +2518,53 @@ impl PackManager {
         Ok(self.build_status_with_overrides(dirs, manifest, &empty))
     }
 
+    /// Resolves and validates an installed, healthy `PackKind::OfficeEditor` pack
+    /// for loopback serving by `office_server`.
+    pub fn resolve_installed_office_editor(
+        &self,
+        dirs: &Dirs,
+        pack_id: &str,
+    ) -> Result<InstalledOfficeEditor, String> {
+        validate_single_name(pack_id, "pack id")?;
+        let manifest = self
+            .all_manifests(dirs)
+            .into_iter()
+            .find(|m| m.id == pack_id)
+            .ok_or_else(|| format!("Unknown pack: {pack_id}"))?;
+        if manifest.kind != PackKind::OfficeEditor {
+            return Err(format!("Pack '{pack_id}' is not an office editor extension."));
+        }
+        let Some(engine) = manifest.provides.editor_engine.as_ref() else {
+            return Err(format!("Pack '{pack_id}' does not declare an editorEngine."));
+        };
+        let entry_rel = sanitize_rel_path(&engine.entry_html)?;
+        let pack_dir = dirs.pack_dir(pack_id);
+        let receipt = read_receipt(&pack_dir)
+            .ok_or_else(|| format!("Pack '{pack_id}' is not installed."))?;
+        let missing = check_health(&pack_dir, manifest.health_check.as_deref().unwrap_or(&[]));
+        if !missing.is_empty() {
+            return Err(format!(
+                "Pack '{pack_id}' is unhealthy (missing: {}).",
+                missing.join(", ")
+            ));
+        }
+        let canon_root = std::fs::canonicalize(&pack_dir)
+            .map_err(|e| format!("Pack directory unreadable for '{pack_id}': {e}"))?;
+        let entry_full = verify_pack_path_no_symlink(&pack_dir, &entry_rel)?;
+        if !is_safe_file_inside_root(&canon_root, &entry_full) {
+            return Err(format!(
+                "Entry file '{}' is missing or unsafe for pack '{pack_id}'.",
+                engine.entry_html
+            ));
+        }
+        Ok(InstalledOfficeEditor {
+            pack_id: manifest.id,
+            pack_dir,
+            entry_html: entry_rel.to_string_lossy().replace('\\', "/"),
+            version: receipt.version,
+        })
+    }
+
     /// Reads and parses all declarative syntax grammars declared by currently
     /// installed language extensions (official and custom). Rejects traversal
     /// or symlinks escaping `<pack_dir>` and skips invalid JSON cleanly.
@@ -2422,7 +2730,15 @@ impl PackManager {
 
         let result: Result<PackStatus, String> = async {
             let has_artifacts = !platform_spec.artifacts.is_empty();
-            let effective_mirror = if !has_artifacts {
+            let local_search_dirs = local_pack_search_dirs();
+            let local_matches: Vec<Option<(PathBuf, PathBuf)>> = platform_spec
+                .artifacts
+                .iter()
+                .map(|a| resolve_local_pack_archive_in_dirs(&a.filename, &local_search_dirs))
+                .collect();
+            let all_local = has_artifacts && local_matches.iter().all(Option::is_some);
+
+            let effective_mirror = if !has_artifacts || all_local {
                 "global".to_string()
             } else if mirror_preset.eq_ignore_ascii_case("auto") || mirror_preset.is_empty() {
                 let probes = self.probe_mirrors().await;
@@ -2438,7 +2754,7 @@ impl PackManager {
             let packs_root = dirs.packs_dir();
             tokio::fs::create_dir_all(&packs_root).await.map_err(|e| e.to_string())?;
             let dl_dir = packs_root.join(".downloads").join(id);
-            if has_artifacts {
+            if has_artifacts && !all_local {
                 tokio::fs::create_dir_all(&dl_dir).await.map_err(|e| e.to_string())?;
             }
 
@@ -2451,12 +2767,33 @@ impl PackManager {
             let mut downloaded_files: Vec<(PackArtifact, PathBuf)> = Vec::new();
 
             if has_artifacts {
-                let http = build_http_client();
+                let http = (!all_local).then(build_http_client);
 
                 for (idx, artifact) in platform_spec.artifacts.iter().enumerate() {
                     check_cancelled(&token)?;
+                    if let Some((local_archive, local_sidecar)) = &local_matches[idx] {
+                        let local_size = tokio::fs::metadata(local_archive)
+                            .await
+                            .map(|m| m.len())
+                            .unwrap_or(artifact.size);
+                        let frac = ((idx + 1) as f64 / platform_spec.artifacts.len().max(1) as f64)
+                            .clamp(0.0, 1.0);
+                        emit(
+                            PackStage::Verifying,
+                            frac,
+                            Some(completed_bytes.saturating_add(local_size)),
+                            (total_bytes > 0).then_some(total_bytes.max(completed_bytes.saturating_add(local_size))),
+                            Some(format!("Verifying local archive {}...", artifact.filename)),
+                        );
+                        verify_local_pack_archive(local_archive, local_sidecar, artifact, &token).await?;
+                        completed_bytes = completed_bytes.saturating_add(local_size);
+                        downloaded_files.push((artifact.clone(), local_archive.clone()));
+                        continue;
+                    }
+
+                    let http_client = http.as_ref().expect("http client initialized for remote artifacts");
                     let expected_sha256 = resolve_expected_sha256_with_mirror(
-                        &http,
+                        http_client,
                         &manifest,
                         artifact,
                         &effective_mirror,
@@ -2469,7 +2806,7 @@ impl PackManager {
                         return Err(format!("No download URL available for {}", artifact.filename));
                     }
                     let cached = download_artifact_resumable(
-                        &http,
+                        http_client,
                         &dl_dir,
                         artifact,
                         &expected_sha256,
@@ -3313,6 +3650,29 @@ fn collect_installed_items(
         }
     }
 
+    // 9b. Optional Office editor engines
+    if let Some(eng) = &manifest.provides.editor_engine {
+        let canon_root = std::fs::canonicalize(pack_dir).ok();
+        let safe_entry = sanitize_rel_path(&eng.entry_html).ok().and_then(|rel| {
+            let p = verify_pack_path_no_symlink(pack_dir, &rel).ok()?;
+            let root = canon_root.as_deref()?;
+            is_safe_file_inside_root(root, &p).then_some(p)
+        });
+        let exts: Vec<String> = eng.extensions.iter().map(|e| format!(".{e}")).collect();
+        let detail = if safe_entry.is_some() {
+            format!("{} editor ({})", eng.family, exts.join(", "))
+        } else {
+            format!("Missing entry file ({})", eng.entry_html)
+        };
+        items.push(PackInstalledItem {
+            kind: "editor-engine".into(),
+            label: eng.name.clone(),
+            detail: Some(detail),
+            path: safe_entry.as_ref().map(|p| normalize_path(p)),
+            active: Some(safe_entry.is_some()),
+        });
+    }
+
     // 10. Generic fallback for custom packs with no structured items above
     if items.is_empty() {
         if let Some(checks) = &manifest.health_check {
@@ -4012,7 +4372,7 @@ fn extract_tar_stream_with_limits<R: Read>(
             }
         }
 
-        if count % 250 == 0 {
+        if count.is_multiple_of(250) {
             on_progress((1.0 - 1.0 / (1.0 + count as f64 / 2000.0)).min(0.95));
         }
     }
@@ -4980,11 +5340,30 @@ mod tests {
     #[test]
     fn official_catalog_validates_and_matches_platforms() {
         let catalog = official_catalog();
-        assert_eq!(catalog.len(), 15);
+        assert_eq!(catalog.len(), 18);
         for m in &catalog {
             assert!(m.official, "official flag must be true for {}", m.id);
             validate_manifest(m).unwrap_or_else(|e| panic!("official pack {} failed validation: {e}", m.id));
         }
+
+        for id in ["office-univer-sheets", "office-umo-editor", "office-pptist"] {
+            let office = catalog.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(office.kind, PackKind::OfficeEditor);
+            assert!(resolve_platform_spec(office, "windows-x64").is_some());
+            assert!(resolve_platform_spec(office, "macos-arm64").is_some());
+            assert!(resolve_platform_spec(office, "linux-x64").is_some());
+            let v = serde_json::to_value(office).unwrap();
+            assert_eq!(v["kind"], "office-editor");
+            assert_eq!(v["provides"]["editorEngine"]["entryHtml"], "index.html");
+        }
+        let pptist = catalog.iter().find(|m| m.id == "office-pptist").unwrap();
+        assert_eq!(pptist.license, "AGPL-3.0-only");
+        assert!(pptist
+            .provides
+            .editor_engine
+            .as_ref()
+            .and_then(|e| e.license_notice.as_deref())
+            .is_some_and(|n| n.contains("AGPL-3.0-only")));
 
         let msys = catalog.iter().find(|m| m.id == "msys2-zsh").unwrap();
         assert!(resolve_platform_spec(msys, "windows-x64").is_some());
@@ -6030,6 +6409,126 @@ mod tests {
         let after_uninstall = mgr.read_installed_grammars(&dirs);
         assert!(!after_uninstall.iter().any(|g| g.id == "nix" || g.id == "hcl"));
         assert_eq!(after_uninstall.len(), 6); // only lang-domain-dsl remains
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn office_editor_manifest_validation_local_archive_verify_and_inventory() {
+        let tmp = std::env::temp_dir().join(format!("byndery-office-pack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dirs = test_dirs(&tmp);
+        let mgr = PackManager::new();
+
+        // 1. Validate editorEngine rules
+        let valid_sha = "c".repeat(64);
+        let mut custom_office = sample_custom_manifest(
+            "custom-office",
+            "https://example.com/custom-office.tar.zst",
+            &valid_sha,
+            PackArchiveFormat::TarZst,
+        );
+        custom_office.kind = PackKind::OfficeEditor;
+        custom_office.provides.bins = None;
+        custom_office.provides.editor_engine = Some(PackEditorEngineSpec {
+            id: "my-sheet".into(),
+            name: "My Sheet".into(),
+            family: "workbook".into(),
+            extensions: vec!["xlsx".into()],
+            entry_html: "index.html".into(),
+            license_notice: None,
+        });
+        assert!(validate_manifest(&custom_office).is_ok());
+
+        let mut bad_family = custom_office.clone();
+        bad_family.provides.editor_engine.as_mut().unwrap().family = "video".into();
+        assert!(validate_manifest(&bad_family).is_err());
+
+        let mut bad_entry = custom_office.clone();
+        bad_entry.provides.editor_engine.as_mut().unwrap().entry_html = "../escape.html".into();
+        assert!(validate_manifest(&bad_entry).is_err());
+
+        let mut empty_exts = custom_office.clone();
+        empty_exts.provides.editor_engine.as_mut().unwrap().extensions.clear();
+        assert!(validate_manifest(&empty_exts).is_err());
+
+        // 2. Local archive resolution & fail-closed SHA-256 verification
+        let local_packs = tmp.join("local-packs");
+        std::fs::create_dir_all(&local_packs).unwrap();
+        let src_bundle = tmp.join("bundle-src");
+        std::fs::create_dir_all(&src_bundle).unwrap();
+        std::fs::write(src_bundle.join("index.html"), "<!doctype html><html></html>").unwrap();
+        std::fs::write(src_bundle.join("LICENSE"), "Apache-2.0").unwrap();
+
+        let filename = "byndery-office-univer-sheets-1.0.0-any.tar.zst";
+        let archive_path = local_packs.join(filename);
+        {
+            let f = std::fs::File::create(&archive_path).unwrap();
+            let enc = zstd::stream::write::Encoder::new(f, 3).unwrap().auto_finish();
+            let mut b = tar::Builder::new(enc);
+            b.append_dir_all(".", &src_bundle).unwrap();
+            b.into_inner().unwrap();
+        }
+
+        // Without sidecar -> resolve_local_pack_archive_in_dirs returns None (fail-closed)
+        assert!(resolve_local_pack_archive_in_dirs(filename, std::slice::from_ref(&local_packs)).is_none());
+
+        let archive_bytes = std::fs::read(&archive_path).unwrap();
+        let good_sha = hex::encode(Sha256::digest(&archive_bytes));
+        let sidecar_path = local_packs.join(format!("{filename}.sha256"));
+        std::fs::write(&sidecar_path, format!("{good_sha}  {filename}\n")).unwrap();
+
+        let (found_arch, found_side) =
+            resolve_local_pack_archive_in_dirs(filename, std::slice::from_ref(&local_packs)).unwrap();
+        assert_eq!(found_arch, archive_path);
+        assert_eq!(found_side, sidecar_path);
+
+        let univer_manifest = official_catalog()
+            .into_iter()
+            .find(|m| m.id == "office-univer-sheets")
+            .unwrap();
+        let art = &univer_manifest.platforms["any"].artifacts[0];
+        let tok = AtomicBool::new(false);
+        verify_local_pack_archive(&found_arch, &found_side, art, &tok)
+            .await
+            .unwrap();
+
+        // Corrupt sidecar digest -> verify_local_pack_archive MUST fail closed!
+        std::fs::write(&sidecar_path, format!("{}  {filename}\n", "0".repeat(64))).unwrap();
+        assert!(verify_local_pack_archive(&found_arch, &found_side, art, &tok)
+            .await
+            .is_err());
+
+        // 3. Extract via hardened pipeline, write receipt, check collect_installed_items & resolve_installed_office_editor
+        let pack_dir = dirs.pack_dir("office-univer-sheets");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        extract_tar_zst(&found_arch, &pack_dir, &tok, &|_| {}).unwrap();
+        write_receipt(
+            &pack_dir,
+            &InstalledReceipt {
+                id: "office-univer-sheets".into(),
+                version: "1.0.0".into(),
+                installed_at: "2026-12-25T00:00:00Z".into(),
+                installed_at_ms: Some(1_798_156_800_000),
+                linked_bins: vec![],
+            },
+        )
+        .unwrap();
+
+        let status = mgr.status_for(&dirs, "office-univer-sheets").unwrap();
+        assert!(status.installed && status.healthy);
+        let items = status.installed_items.as_ref().unwrap();
+        assert!(items.iter().any(|i| {
+            i.kind == "editor-engine"
+                && i.label == "Univer Sheets"
+                && i.active == Some(true)
+        }));
+
+        let editor = mgr
+            .resolve_installed_office_editor(&dirs, "office-univer-sheets")
+            .unwrap();
+        assert_eq!(editor.entry_html, "index.html");
+        assert_eq!(editor.version, "1.0.0");
 
         let _ = std::fs::remove_dir_all(tmp);
     }

@@ -6,7 +6,7 @@ authors = ["thd2020"]
 license = "MIT"
 repository = "https://github.com/thd2020/byndery"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 default-run = "byndery"
 
 [lib]
@@ -55,6 +55,7 @@ similar = "3"
 base64 = "0.22"
 url = "2"
 calamine = { version = "0.40", features = ["dates"] }
+umya-spreadsheet = "3.1.1"
 cfb = "0.17"
 encoding_rs = "0.8"
 

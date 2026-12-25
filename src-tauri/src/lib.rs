@@ -16,6 +16,7 @@ mod integrate;
 mod lsp;
 mod mcp_server;
 mod office;
+mod office_server;
 mod packs;
 mod paths;
 mod pty;
@@ -58,6 +59,7 @@ struct Servers {
     claude: Option<claude_ide::ClaudeIdeServer>,
     mcp: Option<mcp_server::McpServer>,
     ctl: Option<ctl_ipc::CtlServer>,
+    office: Option<office_server::OfficeServer>,
 }
 
 struct App {
@@ -74,6 +76,7 @@ struct App {
     hub: Arc<IntegrationHub>,
     servers: Mutex<Servers>,
     server_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    office_server_lock: Arc<tokio::sync::Mutex<()>>,
     handoff_windows: Mutex<HashSet<String>>,
     waiting_handoffs: Mutex<HashMap<String, Vec<u32>>>,
     main_handoff_claimed: Mutex<bool>,
@@ -2231,6 +2234,69 @@ async fn office_parse_legacy_ppt(path: String) -> R<office::LegacyPptPayload> {
 }
 
 #[tauri::command]
+async fn office_pack_entry_url(
+    st: State<'_, App>,
+    pack_id: String,
+) -> R<office_server::OfficePackEndpoint> {
+    // Verify the pack is an installed, healthy OfficeEditor BEFORE binding any loopback port.
+    let packs = st.packs.clone();
+    let dirs = st.dirs.clone();
+    let pid_check = pack_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        packs.resolve_installed_office_editor(&dirs, &pid_check)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Lazy start the loopback server once under an async lock to prevent duplicate binds.
+    let _guard = st.office_server_lock.lock().await;
+    let needs_start = st.servers.lock().unwrap().office.is_none();
+    if needs_start {
+        let srv = office_server::OfficeServer::start(st.dirs.clone(), st.packs.clone()).await?;
+        st.servers.lock().unwrap().office = Some(srv);
+    }
+    let srv = st.servers.lock().unwrap();
+    srv.office
+        .as_ref()
+        .ok_or_else(|| "Office extension server unavailable".to_string())?
+        .endpoint_for_pack(&pack_id)
+}
+
+#[tauri::command]
+async fn office_load_univer(path: String) -> R<office::UniverLoadResult> {
+    tauri::async_runtime::spawn_blocking(move || office::load_univer(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_save_univer(
+    path: String,
+    original_path: Option<String>,
+    snapshot_json: String,
+) -> R<office::BinaryWriteResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        office::save_univer(&path, original_path.as_deref(), &snapshot_json)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_inspect_fidelity(path: String) -> R<office::OfficeFidelityReport> {
+    tauri::async_runtime::spawn_blocking(move || office::inspect_fidelity(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn office_preview_file(path: String) -> R<office::OfficeFallbackPreview> {
+    tauri::async_runtime::spawn_blocking(move || office::preview_file(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn fs_stat(path: String) -> R<Option<files::FileStat>> {
     tauri::async_runtime::spawn_blocking(move || files::stat(&path))
         .await
@@ -4288,8 +4354,10 @@ pub fn run() {
                     claude: None,
                     mcp: None,
                     ctl: None,
+                    office: None,
                 }),
                 server_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+                office_server_lock: Arc::new(tokio::sync::Mutex::new(())),
                 handoff_windows: Mutex::new(HashSet::new()),
                 waiting_handoffs: Mutex::new(HashMap::new()),
                 main_handoff_claimed: Mutex::new(false),
@@ -4408,6 +4476,11 @@ pub fn run() {
             office_parse_spreadsheet,
             office_parse_legacy_doc,
             office_parse_legacy_ppt,
+            office_pack_entry_url,
+            office_load_univer,
+            office_save_univer,
+            office_inspect_fidelity,
+            office_preview_file,
             fs_stat,
             fs_watch,
             fs_unwatch,
@@ -4519,6 +4592,9 @@ pub fn run() {
                     }
                     if let Some(mut ctl) = srv.ctl.take() {
                         ctl.shutdown();
+                    }
+                    if let Some(mut off) = srv.office.take() {
+                        off.shutdown();
                     }
                 }
                 let lsp_mgr = st.lsp.clone();
