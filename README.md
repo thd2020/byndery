@@ -39,7 +39,9 @@
 
 </div>
 
-> **2026-12-23:** Added a direct `>_` terminal jump button (`Alt+Shift+G`) and breadcrumb terminal actions on the file tree's displayed root folder, plus a full local **Office & PDF editor suite** (**Workbook** `.xlsx`/`.xls`/`.ods`/`.csv`/`.tsv`, **Document** `.docx`/`.doc`/`.odt`/`.rtf`, **Presentation** `.pptx`/`.ppt`/`.odp`, and **PDF** `.pdf`) with Windows `~$` lock awareness, live external agent reload, cross-format `Save As`, and semantic `Ctrl+L` agent coordinates.
+> **2026-12-25:** Replaced the initial built-in JS Office modes with three 100%-offline **Optional Office Extensions** in **Settings → Extensions** (**Univer Sheets** Apache-2.0 · 2.35 MiB, **Umo Editor** MIT · 2.87 MiB, **PPTist** AGPL-3.0-only · 1.64 MiB, Simplified Chinese upstream UI) served over an authenticated local loopback server with core read-only previews and live tab hot-upgrade, backed by Rust `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip, keep-alive Office tabs, and preserved built-in **PDF Studio** and **Delimited** (`.csv`/`.tsv`) modes. Also added built-in **Google Workspace cloud shortcuts** (`.gdoc`/`.gsheet`/`.gslides`/etc.), **Live Split SVG & Mermaid Studio** (`.svg`/`.mmd`/`.mermaid`), and a native **Jupyter Notebook** editor (`.ipynb`), while keeping core MIT-clean and removing 17 unused npm dependencies.
+>
+> **2026-12-23:** Added a direct `>_` terminal jump button (`Alt+Shift+G`) and breadcrumb terminal actions on the file tree's displayed root folder, plus zero-copy binary file I/O, Windows `~$` Office lock awareness, live external reload, and built-in **PDF Studio** (`.pdf`).
 
 <p align="center">
   <picture>
@@ -78,10 +80,20 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 - **Language Extensions for heavy analysis and niche grammars.** Install optional packs from **Settings → Extensions** to add declarative syntax grammars (`Zig`, `Nix`, `HCL/Terraform`, `Protobuf`, `GraphQL`, `Solidity`, `GLSL`, `WGSL`, `Typst`, `LaTeX`, `R`, `Julia`) or connect per-language LSP servers (`rust-analyzer`, `typescript-language-server`, `pyright`, `gopls`, `clangd`) for cross-file type checking, hover docs, autocomplete, and Go to Definition (`F12`).
 - **Focused layouts.** Switch between **Workspace**, **Terminal**, and **Reader** modes (`Ctrl+Shift+1..3`) and pin the window Always-on-Top (`Alt+Shift+P`). Terminal `path:line:col` links open directly in the editor (`Ctrl+click`), and open files reload with line highlights when edited on disk.
 
-### Local Office & PDF suite and binary/media previews
+### Office extensions, PDF, data, notebooks, and binary/media previews
 
-- **Full local Office and PDF editing.** Open spreadsheets (**Workbook** `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.tsv` with a virtualized frozen-pane grid, 100+ Excel functions, colored formula highlights, Auto-Filter, SVG chart preview, and CSV `Grid | Split | Source`), rich documents (**Document** `.docx`, `.dotx`, `.docm`, `.odt`, `.rtf`, `.doc` with Paginated/Pageless layout, `Edit | Suggest | Read` Word Track Changes and Comments, headers/footers, `/` slash menu, tables, images, and Markdown export), slide decks (**Presentation** `.pptx`, `.ppsx`, `.pptm`, `.potx`, `.odp`, `.ppt` with an interactive vector stage, snap guides, shapes, editable SVG charts, speaker notes, and `F5` Presenter mode), and **PDFs** (`.pdf` with virtualized HiDPI rendering, `Paper | Warm Sepia | Smart Dark`, AcroForm filling, highlights/FreeText/ink/signature stamps, and page surgery)—all backed by Windows `~$` Office lock detection, live external reload, and cross-format `Save As`.
-- **Inspect non-text files without leaving the workspace.** Open images and SVGs (pan/zoom, checkerboard backdrop, pixel/EXIF metadata, SVG source toggle), audio files (interactive canvas waveform, playback speed, loop, ID3/WAV/FLAC tags), video files, SQLite databases (schema browser, paginated tables, read-only SQL runner), ZIP/TAR/GZIP/ZSTD archives (entry tree with inline read-only file preview), fonts (live specimen waterfall, glyph grid, OpenType metrics), and a universal Hex & Binary Inspector with structured header decoding for ELF, PE/COFF, Mach-O, WebAssembly, PNG, PDF, SQLite, and ZIP files.
+- **Full offline MS Office editing via Optional Extensions (`Settings → Extensions`).** Core installers stay lean and MIT-clean: opening `.xlsx`/`.xlsm`/`.xlsb`/`.xls`/`.ods`, `.docx`/`.docm`/`.dotx`/`.doc`/`.odt`/`.rtf`, or `.pptx`/`.pptm`/`.ppsx`/`.ppt`/`.odp` renders a fast built-in read-only preview with one-click install and live tab hot-upgrade into three isolated, 100%-offline loopback-served editor extensions:
+  - **Univer Sheets** (`Apache-2.0`, 2.35 MiB) — Excel workbooks with 400+ formulas, filtering, conditional formatting, dark/light theme sync, and Rust `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip (preserving charts, images, and `.xlsm` VBA macros while stripping VBA cleanly on Save As `.xlsx`).
+  - **Umo Editor** (`MIT`, 2.87 MiB) — paginated Word documents with ribbon toolbar, tables, headers/footers, native `.rtf` import/export, `.docx`/`.doc`/`.odt` support, and Markdown/HTML export.
+  - **PPTist** (`AGPL-3.0-only`, 1.64 MiB; explicit consent modal before install; upstream UI in Simplified Chinese) — PowerPoint presentations with vector shapes, charts, tables, dark chrome that preserves un-inverted slide artwork, `.pptx`/`.ppt`/`.odp` support, and fullscreen Presenter mode.
+  - All Office tabs stay alive across tab switches so unsaved edits and undo history are never lost, pair with OOXML fidelity warnings, Windows `~$` / `.~lock.*#` lock detection, live external reload, and semantic `Ctrl+L` coordinates.
+- **Built-in PDF Studio, Delimited tables, SVG/Mermaid, Jupyter Notebooks, and Google shortcuts.**
+  - **PDF Studio (`.pdf`):** Virtualized HiDPI `pdfjs-dist` viewer + `@cantoo/pdf-lib` serializer with `Paper | Warm Sepia | Smart Dark`, AcroForm filling, highlights/CJK-safe FreeText/ink/signature stamps, page surgery, and Markdown export.
+  - **Delimited Data (`.csv`, `.tsv`, `.psv`, `.tab`):** Fast `Grid | Split | Source` editor with format-preserving `rawToken` saving (clean Git diffs), sorting, auto-filter, drag-fill, column stats, and Markdown/JSON export.
+  - **Live Split SVG & Mermaid Studio (`.svg`, `.mmd`, `.mermaid`):** `Visual | Split | Source` editing with sanitized live preview, pan/zoom, backdrop toggle, pixel color eyedropper, inspector rail, dark-theme sync, and SVG/PNG export.
+  - **Native Jupyter Notebook Editor (`.ipynb`):** `Notebook | Raw JSON` toggle with lossless nbformat v4.x round-trip, lazy CodeMirror 6 code/Markdown cells, KaTeX/Mermaid rendering, rich MIME & ANSI outputs, Outline rail, and `@file.ipynb#cell-N` agent refs.
+  - **Google Workspace Cloud Shortcuts (`.gdoc`, `.gsheet`, `.gslides`, `.gdraw`, `.gform`, `.gmap`, `.gsite`, `.gscript`):** Read-only native shortcut card with URL/account metadata, Open in Browser, Copy Link, and Raw JSON toggle.
+- **Inspect non-text files without leaving the workspace.** Open raster images (pan/zoom, checkerboard backdrop, pixel/EXIF metadata), audio files (interactive canvas waveform, playback speed, loop, ID3/WAV/FLAC tags), video files, SQLite databases (schema browser, paginated tables, read-only SQL runner), ZIP/TAR/GZIP/ZSTD archives (entry tree with inline read-only file preview), fonts (live specimen waterfall, glyph grid, OpenType metrics), and a universal Hex & Binary Inspector with structured header decoding for ELF, PE/COFF, Mach-O, WebAssembly, PNG, PDF, SQLite, and ZIP files.
 
 ### Built for coding agents and IDEs
 
@@ -94,7 +106,7 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 - **Searchable command memory.** Press `Ctrl+K` to search both past commands and their captured output via SQLite FTS5 trigrams. Secrets and tokens are redacted before anything is written to disk.
 - **Standardized native Settings window.** Press `Ctrl+,` to open Settings in its own OS window organized into four clear sections (**Application**, **Terminal**, **Workspace**, **Extensions & Integrations**), with instant fuzzy search, `@modified` filtering, live 60 fps Terminal and Markdown previews, and 30 built-in color schemes (with WCAG contrast ratings and Windows Terminal, iTerm2, and Ghostty import/export).
 - **Refined glass, gradients, and terminal backgrounds.** Choose from **Solid**, **Tinted**, **Frosted**, and **Clear** glass presets across Windows Mica/Tabbed/Acrylic and macOS Vibrancy with strictly opaque glyphs, subtle specular edge sheen, built-in and custom background gradients, and background images with blur overscan, brightness/saturation tuning, and readability scrims.
-- **On-demand extensions.** Core installers stay small. Install Language Extensions, MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
+- **On-demand extensions.** Core installers stay small. Install Office Editors (`Univer Sheets`, `Umo Editor`, `PPTist`), Language Extensions, MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
 
 ## Installation
 
@@ -187,10 +199,10 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 | `Ctrl+Shift+M` | Toggle Problems panel |
 | `Alt+Shift+O` | Toggle Document Outline |
 | `F12` | Go to definition (with an active Language Server extension) |
-| `Ctrl+E` / `Ctrl+\` | Toggle Visual (or CSV Grid) / Source, or toggle Split preview |
-| `Ctrl+/` | Open the `/` block menu in Markdown or Document |
-| `F5` / `Ctrl+Enter` | Start fullscreen Presenter mode in Presentation |
-| `Ctrl+L` | Send active file and semantic selection to Claude Code or the terminal (`@path#L3-9`, `@book.xlsx#Sheet1!A1:D10`, `@deck.pptx#slide3`, `@doc.pdf#p4`) |
+| `Ctrl+E` / `Ctrl+\` | Toggle Visual / Source (Markdown, CSV Grid, SVG/Mermaid, Jupyter Notebook), or toggle Split preview |
+| `Ctrl+/` | Open the `/` block menu in Markdown |
+| `F5` / `Ctrl+Enter` | Start fullscreen Presenter mode in PPTist Presentation |
+| `Ctrl+L` | Send active file and semantic selection to Claude Code or the terminal (`@path#L3-9`, `@book.xlsx#Sheet1!A1:D10`, `@deck.pptx#slide3`, `@doc.pdf#p4`, `@nb.ipynb#cell-2`) |
 | `Ctrl+Shift+O` | Open the active file in your configured external IDE |
 
 ## Building from source
@@ -198,7 +210,7 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 ### Prerequisites
 
 - **Node.js** 22.18 or later (Node.js 24 recommended)
-- **Rust** stable toolchain (1.80 or later via `rustup`)
+- **Rust** stable toolchain (1.89 or later via `rustup`)
 - **Linux only:** WebKitGTK and GTK 3 development libraries:
   ```bash
   sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
@@ -226,7 +238,7 @@ npm test
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-`npm test` runs both the TypeScript suite (paths, terminal links, fuzzy search, history redaction, settings migration, color scheme import/export, built-in standard lint and formatters) and the Rust backend suite (PTY streaming, binary handoff, atomic lossless file writes, file probing, SQLite/archive/font/binary header inspection, LSP framing and routing, Git porcelain/commit/branch/stash/hunk workflows, SQLite FTS5 history, font discovery, extension extraction security, IDE detection, Claude Code WebSocket bridge, MCP server, and `byndery-cli`).
+`npm test` runs both the TypeScript suite (paths, terminal links, fuzzy search, history redaction, settings migration, color scheme import/export, built-in standard lint and formatters, PDF studio, delimited data, Office bridge protocol, Google cloud shortcuts, SVG/Mermaid studio, and Jupyter Notebook) and the Rust backend suite (PTY streaming, binary handoff, atomic lossless file writes, `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip, authenticated loopback Office pack server, file probing, SQLite/archive/font/binary header inspection, LSP framing and routing, Git porcelain/commit/branch/stash/hunk workflows, SQLite FTS5 history, font discovery, extension extraction security, IDE detection, Claude Code WebSocket bridge, MCP server, and `byndery-cli`).
 
 ### Building installers locally
 
