@@ -760,7 +760,7 @@ fn read_sfnt_directory<R: Read + Seek>(r: &mut R, face_index: u32) -> Option<Sfn
         font_format,
         ..Default::default()
     };
-    for chunk in dir_bytes.chunks_exact(16) {
+    for chunk in dir_bytes.as_chunks::<16>().0 {
         let tag = &chunk[0..4];
         let offset = u32::from_be_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
         let length = u32::from_be_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
@@ -3070,7 +3070,9 @@ mod tests {
         let r = ranges.as_array().unwrap();
         assert_eq!(r.len(), 12, "expected 4 triples, got {r:?}");
         let triples: Vec<(u64, u64, u64)> = r
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| (c[0].as_u64().unwrap(), c[1].as_u64().unwrap(), c[2].as_u64().unwrap()))
             .collect();
         assert_eq!(
@@ -3146,7 +3148,7 @@ mod tests {
         let r = ranges.as_array().unwrap();
         assert_eq!(r.len() % 3, 0);
         let mut prev_end: Option<u64> = None;
-        for c in r.chunks_exact(3) {
+        for c in r.as_chunks::<3>().0 {
             let s = c[0].as_u64().unwrap();
             let e = c[1].as_u64().unwrap();
             let idx = c[2].as_u64().unwrap() as usize;
