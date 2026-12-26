@@ -1105,6 +1105,7 @@ pub fn spec_for(dirs: &Dirs, settings: &Value, p: &Value) -> ShellSpec {
             let mut s = f.spec.clone();
             if !args.is_empty() {
                 s.args = args.clone();
+                s.integrated = false;
             }
             s
         }
@@ -1155,6 +1156,7 @@ pub fn spec_for(dirs: &Dirs, settings: &Value, p: &Value) -> ShellSpec {
             };
             if !args.is_empty() {
                 s.args = args.clone();
+                s.integrated = false;
             }
             s
         }
@@ -1556,6 +1558,23 @@ mod tests {
         let path_val = spec.env.get("PATH").unwrap();
         assert!(path_val.contains("packs"));
         assert!(path_val.contains("shared-tools"));
+
+        // Custom user args replacing detected integration args must clear `integrated = false`.
+        std::fs::create_dir_all(&dirs.integration).unwrap();
+        std::fs::write(dirs.integration.join("pwsh-integration.ps1"), "# hook").unwrap();
+        let default_pwsh = spec_for(
+            &dirs,
+            &settings,
+            &json!({ "id": "custom-pwsh", "command": "pwsh.exe" }),
+        );
+        assert!(default_pwsh.integrated);
+        let custom_args_pwsh = spec_for(
+            &dirs,
+            &settings,
+            &json!({ "id": "custom-pwsh", "command": "pwsh.exe", "args": ["-NoProfile"] }),
+        );
+        assert!(!custom_args_pwsh.integrated);
+        assert_eq!(custom_args_pwsh.args, vec!["-NoProfile"]);
 
         let _ = std::fs::remove_dir_all(tmp);
     }

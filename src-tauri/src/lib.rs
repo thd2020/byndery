@@ -3416,6 +3416,14 @@ async fn history_record(st: State<'_, App>, mut record: history::Record) -> R<()
 }
 
 #[tauri::command]
+async fn history_get(st: State<'_, App>, id: i64) -> R<Option<history::HistoryEntry>> {
+    let h = st.history.clone();
+    tauri::async_runtime::spawn_blocking(move || h.get(id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn history_search(st: State<'_, App>, query: history::Query) -> R<Vec<history::HistoryEntry>> {
     let h = st.history.clone();
     tauri::async_runtime::spawn_blocking(move || h.search(query))
@@ -4465,6 +4473,7 @@ pub fn run() {
                         if let Ok(entries) = h_ctx.search(history::Query {
                             text: String::new(),
                             scope: "all".into(),
+                            source: None,
                             cwd: None,
                             session: None,
                             root: None,
@@ -4744,6 +4753,7 @@ pub fn run() {
             integrations_resolve_diff,
             integrations_complete_wait,
             history_record,
+            history_get,
             history_search,
             history_output,
             history_remove,

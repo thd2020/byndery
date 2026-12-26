@@ -87,6 +87,19 @@ export interface PackProvides {
   editorEngine?: PackEditorEngineSpec
 }
 
+export interface PackUsageTip {
+  title: string
+  detail: string
+  shortcut?: string
+  settingsSection?: string
+}
+
+export interface PackRelatedSetting {
+  label: string
+  section: string
+  query?: string
+}
+
 export interface PackManifest {
   id: string
   name: string
@@ -98,6 +111,18 @@ export interface PackManifest {
   homepage: string
   /** Official built-in registry extension vs user-added third-party manifest. */
   official: boolean
+  /** Optional rich publisher label (e.g. "Byndery · Univer"). */
+  publisher?: string
+  /** Concise capability bullets shown in the extension Overview tab. */
+  highlights?: string[]
+  /** Actionable post-install guidance & shortcuts. */
+  usageTips?: PackUsageTip[]
+  /** Deep-links into related Byndery Settings sections. */
+  relatedSettings?: PackRelatedSetting[]
+  /** Clarifies bundled payload vs instant offline config / external binary integration. */
+  runtimeMode?: 'bundled' | 'offline-config' | 'external-binary'
+  /** Short discovery chips (e.g. ["LSP", "Hover", "Offline"]). */
+  tags?: string[]
   /** Platform keys like "windows-x64", "windows-arm64", "macos-arm64", "linux-x64", or "any". */
   platforms: Record<string, { artifacts: PackArtifact[]; postInstallSteps?: string[] }>
   provides: PackProvides

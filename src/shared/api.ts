@@ -948,7 +948,7 @@ export interface Bridge {
     onCloseDiff(cb: (tabName: string | null) => void): void
     onSetLayout(cb: (layout: LayoutMode) => void): void
     onNotify(cb: (ev: AgentNotifyEvent) => void): void
-    onStatusChange(cb: (status: IntegrationStatus) => void): void
+    onStatusChange(cb: (status: IntegrationStatus) => void): () => void
   }
   clipboard: {
     write(text: string): void
@@ -956,7 +956,8 @@ export interface Bridge {
     readImagePng(): Promise<Uint8Array | null>
   }
   history: {
-    record(r: CommandRecord): void
+    record(r: CommandRecord): Promise<void>
+    get(id: number): Promise<HistoryEntry | null>
     search(q: HistoryQuery): Promise<HistoryEntry[]>
     output(id: number): Promise<{ text: string; truncated: boolean } | null>
     remove(id: number): Promise<void>
@@ -967,14 +968,14 @@ export interface Bridge {
     set(path: string[], value: unknown): Promise<SettingsState>
     reset(path: string[]): Promise<SettingsState>
     importWindowsTerminal(): Promise<WindowsTerminalImportResult | null>
-    onChange(cb: (s: SettingsState) => void): void
+    onChange(cb: (s: SettingsState) => void): () => void
   }
   updates: {
     get(): Promise<UpdateState>
     check(): Promise<UpdateState>
     setEnabled(enabled: boolean): Promise<UpdateState>
     install(): Promise<UpdateState>
-    onChange(cb: (state: UpdateState) => void): void
+    onChange(cb: (state: UpdateState) => void): () => void
   }
   defaultTerminal: {
     get(): Promise<DefaultTerminalState>

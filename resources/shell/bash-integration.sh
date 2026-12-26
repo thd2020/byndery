@@ -72,6 +72,9 @@ if [ -z "$__byndery_loaded" ]; then
   # The DEBUG trap fires before every simple command, including the ones in
   # PROMPT_COMMAND and completion functions, so only the first command of a
   # line the user submitted counts as the start of output.
+  # Do not emit OSC 633;E from $BASH_COMMAND: in a Bash DEBUG trap, $BASH_COMMAND
+  # only holds the first simple command of pipelines/lists (e.g. `a && b` -> `a`),
+  # so letting the terminal scrape between 133;B and 133;C preserves compound lines.
   __byndery_preexec() {
     [ -n "$COMP_LINE" ] && return
     [ -n "${READLINE_LINE+x}" ] && return

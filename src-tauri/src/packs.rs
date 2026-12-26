@@ -243,6 +243,26 @@ pub struct PackPlatformSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PackUsageTip {
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_section: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRelatedSetting {
+    pub label: String,
+    pub section: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PackManifest {
     pub id: String,
     pub name: String,
@@ -258,6 +278,18 @@ pub struct PackManifest {
     pub homepage: String,
     #[serde(default)]
     pub official: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_tips: Option<Vec<PackUsageTip>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_settings: Option<Vec<PackRelatedSetting>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
     pub platforms: BTreeMap<String, PackPlatformSpec>,
     #[serde(default)]
     pub provides: PackProvides,
@@ -409,7 +441,7 @@ fn offline_language_platforms() -> BTreeMap<String, PackPlatformSpec> {
     )])
 }
 
-/// Curated built-in official extension catalog (18 extensions: 8 shell/prompt/font/CLI + 7 language + 3 office editors).
+/// Curated built-in official extension catalog (19 extensions: 8 shell/prompt/font/CLI + 7 language + 4 office editors).
 pub fn official_catalog() -> Vec<PackManifest> {
     vec![
         // 1. msys2-zsh
@@ -423,6 +455,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "GPL-3.0-or-later / MIT / BSD".into(),
             homepage: "https://www.msys2.org/".into(),
             official: true,
+            publisher: Some("Byndery · MSYS2".into()),
+            highlights: Some(sv(&[
+                "Isolated MSYS2 UCRT64 environment installed inside Byndery's local data directory",
+                "Ships zsh, git, zstd, and pacman ready to use without system-wide PATH changes",
+                "Inherits your Windows PATH so node, cargo, python, and native tools work seamlessly",
+                "Overlay repair restores base files while keeping user-installed pacman packages",
+            ])),
+            usage_tips: Some(vec![
+                tip("Open a Zsh terminal", "Select zsh (MSYS2 Pack) from the profile menu or make it your default profile.", Some("Ctrl+T"), Some("terminal-defaults")),
+                tip("Install extra Unix tools", "Run `pacman -S <pkg>` inside Zsh; choose a fast mirror in Integrations & Mirrors.", None, Some("integrations-mirrors")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Terminal Profiles", "terminal-defaults", None),
+                rel_setting("Mirrors & Downloads", "integrations-mirrors", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Windows", "Zsh", "Git", "Pacman"])),
             platforms: BTreeMap::from([(
                 "windows-x64".into(),
                 PackPlatformSpec {
@@ -464,6 +513,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT / BSD-3-Clause".into(),
             homepage: "https://github.com/romkatv/powerlevel10k".into(),
             official: true,
+            publisher: Some("Byndery · Powerlevel10k".into()),
+            highlights: Some(sv(&[
+                "Instant Powerlevel10k prompt powered by native gitstatusd for fast Git indicators",
+                "Includes zsh-autosuggestions and zsh-syntax-highlighting out of the box",
+                "Adds zsh-completions and history-substring-search for quicker command recall",
+                "Automatically defers to your own ~/.p10k.zsh or promptStyle profile setting",
+            ])),
+            usage_tips: Some(vec![
+                tip("Choose Rainbow or Lean style", "Switch prompt style per profile in Terminal Shell settings.", None, Some("terminal-shell")),
+                tip("Pair with a Nerd Font", "Install Symbols Nerd Font Mono or JetBrains Mono NF so Git and folder icons render cleanly.", None, Some("terminal-defaults")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Shell & Prompt Style", "terminal-shell", None),
+                rel_setting("Terminal Font", "terminal-defaults", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Zsh", "Prompt", "Git Status", "Plugins"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -502,6 +568,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "GPL-3.0-only".into(),
             homepage: "https://chrisant996.github.io/clink/".into(),
             official: true,
+            publisher: Some("Byndery · Clink".into()),
+            highlights: Some(sv(&[
+                "GNU Readline keybindings, reverse search, and persistent history inside cmd.exe",
+                "Emits OSC 133, OSC 633;E, and OSC 7 hooks for Command History and explorer sync",
+                "Context-aware tab completion and autosuggestions for Windows commands",
+                "Automatically loads Starship prompt in cmd.exe when the Starship extension is installed",
+            ])),
+            usage_tips: Some(vec![
+                tip("Launch enhanced Command Prompt", "Open a new Command Prompt tab—Clink injects automatically without modifying Windows Registry.", Some("Ctrl+T"), Some("terminal-defaults")),
+                tip("Inspect captured CMD runs", "Every command and exit code appears in Byndery's Command History sidebar.", None, Some("terminal-history")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Command History", "terminal-history", None),
+                rel_setting("Terminal Profiles", "terminal-defaults", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Windows", "CMD", "Readline", "OSC 133"])),
             platforms: {
                 let spec = PackPlatformSpec {
                     artifacts: vec![gh_release_artifact(GhArtifactSpec {
@@ -535,6 +618,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "ISC".into(),
             homepage: "https://starship.rs/".into(),
             official: true,
+            publisher: Some("Byndery · Starship".into()),
+            highlights: Some(sv(&[
+                "Consistent, fast Rust prompt across PowerShell, Zsh, Bash, and Command Prompt + Clink",
+                "Shows Git branch/status, active language runtimes, execution duration, and exit codes",
+                "Installed locally in Byndery without modifying global shell rc files",
+                "Automatically honors your ~/.config/starship.toml customization",
+            ])),
+            usage_tips: Some(vec![
+                tip("Activate on any shell profile", "New tabs pick up Starship automatically in Auto prompt mode, or force it per profile.", None, Some("terminal-shell")),
+                tip("Customize prompt segments", "Edit `~/.config/starship.toml` to tune Git, Node, Rust, or Python modules.", None, None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Shell & Prompt Style", "terminal-shell", None),
+                rel_setting("Terminal Profiles", "terminal-defaults", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Prompt", "Cross-Shell", "Git", "Rust"])),
             platforms: BTreeMap::from([
                 (
                     "windows-x64".into(),
@@ -651,6 +751,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT".into(),
             homepage: "https://www.nerdfonts.com/".into(),
             official: true,
+            publisher: Some("Byndery · Nerd Fonts".into()),
+            highlights: Some(sv(&[
+                "Lightweight ~3 MB symbol-only fallback font covering Powerline, Devicons, and Git glyphs",
+                "Works with Consolas, Cascadia Mono, SF Mono, or any system monospace font",
+                "Dynamically registered in Byndery without needing OS-level font installation",
+            ])),
+            usage_tips: Some(vec![
+                tip("Keep your primary font", "Symbols Nerd Font Mono slots into the fallback chain so prompt icons render immediately.", None, Some("terminal-defaults")),
+                tip("Verify icon rendering", "Open a terminal with Starship or Powerlevel10k to see branch and folder glyphs.", None, Some("terminal-shell")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Terminal Font", "terminal-defaults", Some("font")),
+                rel_setting("Editor Font", "editor-font", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Font", "Icons", "Fallback", "Lightweight"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -689,6 +805,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "OFL-1.1".into(),
             homepage: "https://www.jetbrains.com/lp/mono/".into(),
             official: true,
+            publisher: Some("Byndery · JetBrains".into()),
+            highlights: Some(sv(&[
+                "Complete Regular, Bold, Italic, and Bold Italic font faces",
+                "High x-height letterforms and programming ligatures tuned for long coding sessions",
+                "Patched with full Nerd Font icons for prompts, status bars, and TUI tools",
+                "Loaded locally in Byndery with no admin privileges required",
+            ])),
+            usage_tips: Some(vec![
+                tip("Activate in Terminal & Editor", "Pick `JetBrainsMono Nerd Font Mono` in Terminal Defaults or Editor Font settings.", None, Some("terminal-defaults")),
+                tip("Enable ligatures", "Turn on Font Ligatures in profile defaults for crisp `=>`, `!==`, and `->` glyphs.", None, Some("editor-font")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Terminal Font", "terminal-defaults", Some("font")),
+                rel_setting("Editor Font", "editor-font", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Font", "Ligatures", "Nerd Font", "Monospace"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -747,6 +880,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "OFL-1.1".into(),
             homepage: "https://font.subf.dev/".into(),
             official: true,
+            publisher: Some("Byndery · Maple Font".into()),
+            highlights: Some(sv(&[
+                "Exact 2:1 CJK-to-Latin width ratio keeps Markdown tables and TUI borders aligned",
+                "Includes Regular, Bold, Italic, and Bold Italic styles with italic cursive accents",
+                "Built-in programming ligatures and Nerd Font prompt symbols",
+                "Designed for bilingual Chinese, Japanese, Korean, and English codebases",
+            ])),
+            usage_tips: Some(vec![
+                tip("Use for bilingual terminals & notes", "Choose `Maple Mono NF CN` in Terminal Defaults or Editor Font for aligned CJK columns.", None, Some("terminal-defaults")),
+                tip("Adjust font size & line height", "Line height 1.25–1.35 pairs best with CJK glyphs in dense terminal output.", None, Some("editor-font")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Terminal Font", "terminal-defaults", Some("font")),
+                rel_setting("Editor Font", "editor-font", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Font", "CJK", "Ligatures", "Nerd Font"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -805,6 +955,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT / Apache-2.0".into(),
             homepage: "https://github.com/thd2020/byndery".into(),
             official: true,
+            publisher: Some("Byndery · Open Source CLI".into()),
+            highlights: Some(sv(&[
+                "Bundles ripgrep (rg), fd, fzf, bat, and jq from official SHA-256 verified releases",
+                "Automatically prepended to terminal PATH across PowerShell, Zsh, Bash, and CMD",
+                "Zero system-wide footprint—uninstalling removes all five binaries cleanly",
+                "Native builds for Windows, macOS, and Linux (x64 and ARM64)",
+            ])),
+            usage_tips: Some(vec![
+                tip("Use right away in new tabs", "Open a terminal tab and run `rg`, `fd`, `fzf`, `bat`, or `jq` directly.", Some("Ctrl+T"), Some("terminal-shell")),
+                tip("Control PATH injection", "Toggle `Add extension binaries to PATH` in Settings if you prefer your system copies.", None, Some("integrations-mirrors")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Shell & PATH", "terminal-shell", None),
+                rel_setting("Mirrors & Extensions", "integrations-mirrors", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["CLI", "Search", "PATH", "Cross-Platform"])),
             platforms: BTreeMap::from([
                 (
                     "windows-x64".into(),
@@ -908,6 +1075,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT".into(),
             homepage: "https://github.com/thd2020/byndery".into(),
             official: true,
+            publisher: Some("Byndery · Language Grammars".into()),
+            highlights: Some(sv(&[
+                "Instant offline syntax highlighting for Zig, Nix, and HCL / Terraform files",
+                "Includes Justfile, CUE, and Starlark / Bazel (BUILD, WORKSPACE, MODULE.bazel)",
+                "Pure declarative JSON grammars with zero external downloads or runtime code",
+                "Activates immediately on matching extensions and filenames",
+            ])),
+            usage_tips: Some(vec![
+                tip("Open matching files directly", "Syntax highlighting activates as soon as you open `.zig`, `.nix`, `.tf`, `Justfile`, `.cue`, or `.bzl` files.", None, Some("editor-intelligence")),
+                tip("Navigate symbols quickly", "Use workspace search and symbol lookup alongside declarative highlighting.", Some("Ctrl+Shift+O"), None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence", "editor-intelligence", None),
+                rel_setting("Editor Font", "editor-font", None),
+            ]),
+            runtime_mode: Some("offline-config".into()),
+            tags: Some(sv(&["Grammars", "Offline", "Systems", "DevOps"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 grammars: Some(vec![
@@ -988,6 +1172,23 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT".into(),
             homepage: "https://github.com/thd2020/byndery".into(),
             official: true,
+            publisher: Some("Byndery · Language Grammars".into()),
+            highlights: Some(sv(&[
+                "Instant offline syntax highlighting for Typst, GraphQL, and Prisma schemas",
+                "Covers Protocol Buffers (.proto), Solidity (.sol), and WGSL/GLSL shaders",
+                "Materialized locally with zero network download or background daemon",
+                "Fast declarative tokenizer keeps large schema and shader files responsive",
+            ])),
+            usage_tips: Some(vec![
+                tip("Open schema & shader files", "Highlighting applies immediately to `.typ`, `.graphql`, `.prisma`, `.proto`, `.sol`, and `.wgsl` files.", None, Some("editor-intelligence")),
+                tip("Jump between definitions", "Use Find in Workspace to cross-reference types across `.proto` and `.graphql` files.", None, None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence", "editor-intelligence", None),
+                rel_setting("Editor Font", "editor-font", None),
+            ]),
+            runtime_mode: Some("offline-config".into()),
+            tags: Some(sv(&["Grammars", "Offline", "Shaders", "Schema"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 grammars: Some(vec![
@@ -1062,6 +1263,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "Apache-2.0".into(),
             homepage: "https://github.com/typescript-language-server/typescript-language-server".into(),
             official: true,
+            publisher: Some("Byndery · TypeScript".into()),
+            highlights: Some(sv(&[
+                "Cross-file TypeScript and JavaScript type checking and live diagnostics",
+                "Hover type signatures, parameter signature help, and context-aware completions",
+                "Go to Definition, Find References, and Workspace Rename across modules",
+                "Auto-detects tsconfig.json, jsconfig.json, and package.json workspace roots",
+            ])),
+            usage_tips: Some(vec![
+                tip("Navigate & refactor symbols", "Press F12 for Go to Definition, Shift+F12 for References, and F2 to rename across files.", Some("F12"), Some("editor-intelligence")),
+                tip("Cycle type diagnostics", "Press F8 to jump to the next error or warning once `typescript-language-server` is installed.", Some("F8"), None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence & LSP", "editor-intelligence", None),
+            ]),
+            runtime_mode: Some("external-binary".into()),
+            tags: Some(sv(&["LSP", "TypeScript", "JavaScript", "Diagnostics"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 lsp: Some(vec![PackLspSpec {
@@ -1106,6 +1323,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT".into(),
             homepage: "https://github.com/microsoft/pyright".into(),
             official: true,
+            publisher: Some("Byndery · Pyright & Ruff".into()),
+            highlights: Some(sv(&[
+                "Static type checking, hover signatures, and completions via Pyright",
+                "Instant lint and style diagnostics powered by Ruff's native LSP server",
+                "Cross-module Go to Definition, Find References, and Workspace Rename",
+                "Recognizes pyproject.toml, pyrightconfig.json, ruff.toml, and setup.py roots",
+            ])),
+            usage_tips: Some(vec![
+                tip("Inspect types & jump to definitions", "Hover for Pyright type signatures, press F12 to jump to definitions, or F2 to rename.", Some("F12"), Some("editor-intelligence")),
+                tip("Step through Ruff & Pyright warnings", "Press F8 to jump across diagnostics after installing `pyright` and `ruff`.", Some("F8"), None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence & LSP", "editor-intelligence", None),
+            ]),
+            runtime_mode: Some("external-binary".into()),
+            tags: Some(sv(&["LSP", "Python", "Type Check", "Linter"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 lsp: Some(vec![
@@ -1155,6 +1388,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT / Apache-2.0".into(),
             homepage: "https://rust-analyzer.github.io/".into(),
             official: true,
+            publisher: Some("Byndery · rust-analyzer".into()),
+            highlights: Some(sv(&[
+                "Full Cargo workspace analysis, macro expansion, and trait resolution",
+                "Semantic borrow-checker and type diagnostics directly in the editor gutter",
+                "Rich hover docs, signature help, and completions for Rust crates",
+                "Cross-crate Go to Definition, Find References, and Workspace Rename",
+            ])),
+            usage_tips: Some(vec![
+                tip("Navigate traits & structs", "Press F12 to jump into definitions, Shift+F12 for references, and F2 to rename safely.", Some("F12"), Some("editor-intelligence")),
+                tip("Ensure rust-analyzer is installed", "Run `rustup component add rust-analyzer` if the binary is not yet on your PATH.", None, None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence & LSP", "editor-intelligence", None),
+            ]),
+            runtime_mode: Some("external-binary".into()),
+            tags: Some(sv(&["LSP", "Rust", "Cargo", "Macros"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 lsp: Some(vec![PackLspSpec {
@@ -1183,6 +1432,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "BSD-3-Clause".into(),
             homepage: "https://pkg.go.dev/golang.org/x/tools/gopls".into(),
             official: true,
+            publisher: Some("Byndery · Go Tools".into()),
+            highlights: Some(sv(&[
+                "Official gopls server integration for multi-package Go modules",
+                "Live compile-time type checking, vet diagnostics, and signature help",
+                "Hover documentation, completions, Go to Definition, and Workspace Rename",
+                "Auto-discovers go.mod project roots",
+            ])),
+            usage_tips: Some(vec![
+                tip("Navigate packages & interfaces", "Press F12 for Go to Definition, Shift+F12 for References, and F2 to rename symbols.", Some("F12"), Some("editor-intelligence")),
+                tip("Install gopls once", "Run `go install golang.org/x/tools/gopls@latest` and ensure `$(go env GOPATH)/bin` is on PATH.", None, None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence & LSP", "editor-intelligence", None),
+            ]),
+            runtime_mode: Some("external-binary".into()),
+            tags: Some(sv(&["LSP", "Go", "Modules", "Diagnostics"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 lsp: Some(vec![PackLspSpec {
@@ -1211,6 +1476,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "Apache-2.0 WITH LLVM-exception".into(),
             homepage: "https://clangd.llvm.org/".into(),
             official: true,
+            publisher: Some("Byndery · LLVM clangd".into()),
+            highlights: Some(sv(&[
+                "Semantic C and C++ diagnostics, hover types, and completions via clangd",
+                "Cross-header Go to Definition, Find References, and Workspace Rename",
+                "Reads compile_commands.json and CMakeLists.txt for exact include paths and flags",
+                "Low-overhead incremental indexing over stdio JSON-RPC",
+            ])),
+            usage_tips: Some(vec![
+                tip("Export compile_commands.json", "Configure CMake with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` for full header resolution.", None, Some("editor-intelligence")),
+                tip("Jump between headers & sources", "Press F12 on any symbol or `#include` to navigate directly to its declaration.", Some("F12"), None),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Editor Intelligence & LSP", "editor-intelligence", None),
+            ]),
+            runtime_mode: Some("external-binary".into()),
+            tags: Some(sv(&["LSP", "C", "C++", "CMake"])),
             platforms: offline_language_platforms(),
             provides: PackProvides {
                 lsp: Some(vec![PackLspSpec {
@@ -1247,6 +1528,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "Apache-2.0".into(),
             homepage: "https://univer.ai/".into(),
             official: true,
+            publisher: Some("Byndery · Univer".into()),
+            highlights: Some(sv(&[
+                "Offline Excel-class editor for .xlsx, .xlsm, .xlsb, .xls, and .ods workbooks",
+                "Supports 400+ formulas, cell styling, filters, sorting, and conditional formatting",
+                "Surgical Rust OOXML round-trip saving preserves untouched workbook XML parts",
+                "Runs 100% locally in an isolated sandbox with zero cloud upload",
+            ])),
+            usage_tips: Some(vec![
+                tip("Automatic workbook opening", "Supported `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` files open automatically in Univer Sheets; press Ctrl+S to save cleanly on disk.", Some("Ctrl+S"), Some("editor-office")),
+                tip("Switch views & hide watermarks", "Use the editor toolbar mode switcher to change between installed Office views, or toggle Hide Office Watermarks in Settings > Text Editor > Office Documents.", None, Some("editor-office")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Office Documents", "editor-office", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Office", "Excel", "Spreadsheets", "Offline"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -1287,6 +1584,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "MIT".into(),
             homepage: "https://editor.umodoc.com/".into(),
             official: true,
+            publisher: Some("Byndery · UmoDoc".into()),
+            highlights: Some(sv(&[
+                "Paginated print and web document views for .docx, .doc, .odt, and .rtf files",
+                "Rich toolbar with tables, headers/footers, KaTeX equations, and Mermaid/ECharts diagrams",
+                "Lightweight MIT-licensed standalone bundle running completely offline",
+                "Local document import and export without leaving your machine",
+            ])),
+            usage_tips: Some(vec![
+                tip("Automatic document opening", "Supported `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc`, `.odt`, and `.rtf` files open automatically in Umo Editor; press Ctrl+S to save.", Some("Ctrl+S"), Some("editor-office")),
+                tip("Switch views & hide watermarks", "Use the editor toolbar mode switcher to change between installed Office views, or toggle Hide Office Watermarks in Settings > Text Editor > Office Documents.", None, Some("editor-office")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Office Documents", "editor-office", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Office", "Word", "Documents", "Offline"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -1327,6 +1640,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "AGPL-3.0-only".into(),
             homepage: "https://github.com/pipipi-pikachu/PPTist".into(),
             official: true,
+            publisher: Some("Byndery · PPTist".into()),
+            highlights: Some(sv(&[
+                "Offline canvas slide editor for .pptx, .pptm, .ppsx, .potx, .ppt, and .odp decks",
+                "Supports vector shapes, tables, charts, slide themes, and speaker notes",
+                "Includes fullscreen Presenter mode directly inside Byndery",
+                "Runs locally with zero cloud conversion or external uploads",
+            ])),
+            usage_tips: Some(vec![
+                tip("Automatic presentation opening", "Supported `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.ppt`, and `.odp` decks open automatically in PPTist for editing or fullscreen Presenter mode.", Some("Ctrl+S"), Some("editor-office")),
+                tip("Switch views & hide watermarks", "Use the editor toolbar mode switcher to change between installed Office views, or toggle Hide Office Watermarks in Settings > Text Editor > Office Documents.", None, Some("editor-office")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Office Documents", "editor-office", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Office", "PowerPoint", "Slides", "Offline"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -1367,6 +1696,22 @@ pub fn official_catalog() -> Vec<PackManifest> {
             license: "AGPL-3.0-only".into(),
             homepage: "https://www.onlyoffice.com/".into(),
             official: true,
+            publisher: Some("Byndery · ONLYOFFICE".into()),
+            highlights: Some(sv(&[
+                "Unmodified 3-in-1 offline Word, Excel, and PowerPoint web editors with local x2t-wasm",
+                "High-fidelity Canvas rendering for complex engineering specs, nested tables, and charts",
+                "Supports Track Changes, multi-section headers/footers, and your installed OS fonts",
+                "Lossless OOXML round-trip saving with optional watermark stripping",
+            ])),
+            usage_tips: Some(vec![
+                tip("Open complex MS Office files", "Supported Word, Excel, PowerPoint, ODF, and RTF files open automatically for desktop-grade layout fidelity; press Ctrl+S to save.", Some("Ctrl+S"), Some("editor-office")),
+                tip("Switch views & hide watermarks", "Use the editor toolbar mode switcher to change between ONLYOFFICE and other installed Office views, or toggle Hide Office Watermarks in Settings > Text Editor > Office Documents.", None, Some("editor-office")),
+            ]),
+            related_settings: Some(vec![
+                rel_setting("Office Documents", "editor-office", None),
+            ]),
+            runtime_mode: Some("bundled".into()),
+            tags: Some(sv(&["Office", "3-in-1 Suite", "High Fidelity", "Offline"])),
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -1405,6 +1750,28 @@ pub fn official_catalog() -> Vec<PackManifest> {
 
 fn sv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn tip(
+    title: &str,
+    detail: &str,
+    shortcut: Option<&str>,
+    settings_section: Option<&str>,
+) -> PackUsageTip {
+    PackUsageTip {
+        title: title.into(),
+        detail: detail.into(),
+        shortcut: shortcut.map(String::from),
+        settings_section: settings_section.map(String::from),
+    }
+}
+
+fn rel_setting(label: &str, section: &str, query: Option<&str>) -> PackRelatedSetting {
+    PackRelatedSetting {
+        label: label.into(),
+        section: section.into(),
+        query: query.map(String::from),
+    }
 }
 
 /// Embedded compact declarative grammar definitions materialized offline by
@@ -5154,9 +5521,17 @@ function pf:filter(prompt)
   return osc133d .. osc7 .. osc_clear .. "\x1b]133;A\x07" .. prompt .. "\x1b]133;B\x07"
 end
 
+local function escape_osc633_e(s)
+  return (s:gsub("[\\;%c]", function(c)
+    if c == "\\" then return "\\\\" end
+    if c == ";" then return "\\x3b" end
+    return string.format("\\x%02x", string.byte(c))
+  end))
+end
+
 clink.onendedit(function(line)
-  if line and #line > 0 then
-    clink.print("\x1b]133;C\x07", NONL)
+  if line and line:match("%S") then
+    clink.print("\x1b]633;E;" .. escape_osc633_e(line) .. "\x07\x1b]133;C\x07", NONL)
   end
 end)
 "#;
@@ -5359,6 +5734,12 @@ mod tests {
             license: "MIT".into(),
             homepage: "https://example.com".into(),
             official: false,
+            publisher: None,
+            highlights: None,
+            usage_tips: None,
+            related_settings: None,
+            runtime_mode: None,
+            tags: None,
             platforms: BTreeMap::from([(
                 "any".into(),
                 PackPlatformSpec {
@@ -5388,6 +5769,44 @@ mod tests {
         for m in &catalog {
             assert!(m.official, "official flag must be true for {}", m.id);
             validate_manifest(m).unwrap_or_else(|e| panic!("official pack {} failed validation: {e}", m.id));
+            assert!(
+                m.publisher.as_deref().is_some_and(|p| !p.trim().is_empty()),
+                "official pack {} missing publisher",
+                m.id
+            );
+            assert!(
+                m.highlights.as_ref().is_some_and(|h| h.len() >= 3),
+                "official pack {} should have 3+ highlights",
+                m.id
+            );
+            assert!(
+                m.usage_tips.as_ref().is_some_and(|t| !t.is_empty()),
+                "official pack {} missing usage_tips",
+                m.id
+            );
+            assert!(
+                m.related_settings.as_ref().is_some_and(|r| !r.is_empty()),
+                "official pack {} missing related_settings",
+                m.id
+            );
+            assert!(
+                matches!(
+                    m.runtime_mode.as_deref(),
+                    Some("bundled" | "offline-config" | "external-binary")
+                ),
+                "official pack {} has invalid runtime_mode: {:?}",
+                m.id,
+                m.runtime_mode
+            );
+            assert!(
+                m.tags.as_ref().is_some_and(|t| !t.is_empty()),
+                "official pack {} missing tags",
+                m.id
+            );
+            let mv = serde_json::to_value(m).unwrap();
+            assert!(mv["usageTips"].is_array());
+            assert!(mv["relatedSettings"].is_array());
+            assert!(mv["runtimeMode"].is_string());
         }
 
         for id in [
@@ -5658,7 +6077,11 @@ mod tests {
         // 5. clink_configure post-install step
         let clink_dir = tmp.join("clink-pack");
         clink_configure(&clink_dir).unwrap();
-        assert!(clink_dir.join("scripts/byndery_osc.lua").is_file());
+        let lua_file = clink_dir.join("scripts/byndery_osc.lua");
+        assert!(lua_file.is_file());
+        let lua_src = std::fs::read_to_string(&lua_file).unwrap();
+        assert!(lua_src.contains("633;E;"));
+        assert!(lua_src.contains("133;C"));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

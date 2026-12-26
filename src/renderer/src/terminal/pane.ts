@@ -1831,7 +1831,7 @@ export class TerminalPane {
         } else if (kind === 'D') {
           const code = arg != null && arg !== '' ? Number(arg) : 0
           const exitCode = Number.isFinite(code) ? code : 0
-          const { command, durationSec } = this.remember(exitCode)
+          const { command, durationSec, recorded } = this.remember(exitCode)
           const mark = this.marks[this.marks.length - 1]
           if (mark && !mark.marker.isDisposed) {
             mark.exit = exitCode
@@ -1843,7 +1843,13 @@ export class TerminalPane {
             })
           }
           this.setStatus(exitCode === 0 ? 'idle' : 'failed')
-          this.host.onCommandFinished(this, exitCode)
+          if (recorded) {
+            void recorded.finally(() => {
+              if (!this.disposed) this.host.onCommandFinished(this, exitCode)
+            })
+          } else {
+            this.host.onCommandFinished(this, exitCode)
+          }
 
           // Long-command completion notification when unfocused.
           const integ = this.host.getSettings().effective.integrations
@@ -2048,13 +2054,13 @@ export class TerminalPane {
     return out.join('\n')
   }
 
-  private remember(exit: number): { command: string; durationSec: number } {
+  private remember(exit: number): { command: string; durationSec: number; recorded: Promise<void> | null } {
     const r = this.run
     this.run = {}
     if (!this.info || !r.start || r.startedAt == null) {
       r.start?.dispose()
       r.promptEnd?.dispose()
-      return { command: '', durationSec: 0 }
+      return { command: '', durationSec: 0, recorded: null }
     }
     const durationMs = Date.now() - r.startedAt
     const b = this.xterm.buffer.active
@@ -2063,13 +2069,16 @@ export class TerminalPane {
     if (command == null && r.promptEnd && !r.promptEnd.isDisposed && !r.start.isDisposed) {
       command = this.rows(r.promptEnd.line, r.start.line + (r.startX ? 1 : 0), r.promptEndX).trim()
     }
+    let recorded: Promise<void> | null = null
     const histSettings = this.host.getSettings().effective.history
     if (command && histSettings.enabled) {
-      const output =
-        !histSettings.captureOutput || r.start.isDisposed
-          ? ''
-          : this.rows(r.start.line, end, r.startX).replace(/\s+$/, '')
-      api.history.record({
+      let output = ''
+      if (histSettings.captureOutput && !r.start.isDisposed && r.start.line >= 0 && r.start.line < end) {
+        let raw = this.rows(r.start.line, end, r.startX)
+        if (r.startX && raw.startsWith('\n')) raw = raw.slice(1)
+        output = raw.replace(/[ \t]+\n/g, '\n').replace(/\s+$/, '')
+      }
+      recorded = api.history.record({
         command,
         cwd: r.cwd ?? this.cwd,
         exit,
@@ -2083,7 +2092,7 @@ export class TerminalPane {
     }
     r.start.dispose()
     r.promptEnd?.dispose()
-    return { command: command ?? '', durationSec: durationMs / 1000 }
+    return { command: command ?? '', durationSec: durationMs / 1000, recorded }
   }
 
   private registerFileLinks(): void {

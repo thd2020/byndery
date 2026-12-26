@@ -60,9 +60,7 @@ function createTauriBridge(): Bridge {
       unlisten = null
     }
   }
-  const on = <T>(event: string, cb: (payload: T) => void): void => {
-    void listen<T>(event, cb)
-  }
+  const on = <T>(event: string, cb: (payload: T) => void): (() => void) => listen<T>(event, cb)
 
   let handoffListenReady: Promise<void> = Promise.resolve()
 
@@ -436,12 +434,16 @@ function createTauriBridge(): Bridge {
     },
     history: {
       record: (r) => {
-        if (!shouldRemember(r.command)) return
+        if (!shouldRemember(r.command)) return Promise.resolve()
         const out = outputAllowed(r.command) ? capOutput(redact(r.output)) : { text: '', capped: false }
-        void invoke('history_record', {
+        return invoke('history_record', {
           record: { ...r, command: redact(r.command), output: out.text, truncated: r.truncated || out.capped }
-        })
+        }).then(
+          () => undefined,
+          () => undefined
+        )
       },
+      get: (id) => invoke('history_get', { id }),
       search: (query) => invoke('history_search', { query }),
       output: (id) => invoke('history_output', { id }),
       remove: (id) => invoke('history_remove', { id }),

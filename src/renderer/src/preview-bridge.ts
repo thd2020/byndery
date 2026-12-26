@@ -14,6 +14,13 @@ import type {
   GitState,
   SessionChange
 } from '../../shared/api'
+import {
+  capOutput,
+  outputAllowed,
+  redact,
+  shouldRemember,
+  type HistoryEntry
+} from '../../shared/history'
 import type { PackStatus } from '../../shared/packs'
 import { defaultCursorForShell, defaultSchemeForShell } from '../../shared/schemes'
 import {
@@ -717,6 +724,130 @@ export function createBrowserPreviewBridge(): Bridge {
       keywords: ['const', 'var', 'fn', 'pub', 'return', 'if', 'else', 'while', 'for', 'switch', 'struct', 'enum', 'union', 'try', 'catch', 'defer', 'errdefer', 'comptime', 'inline', 'test'],
       types: ['u8', 'u16', 'u32', 'u64', 'usize', 'i8', 'i16', 'i32', 'i64', 'isize', 'f32', 'f64', 'bool', 'void', 'anyerror', 'type'],
       constants: ['true', 'false', 'null', 'undefined']
+    }
+  ]
+
+  let nextHistoryId = 100
+  const demoNow = Date.now()
+  const previewHistory: Array<{ entry: HistoryEntry; output: string }> = [
+    {
+      entry: {
+        id: 1,
+        command: 'cargo test --manifest-path src-tauri/Cargo.toml',
+        cwd: '/workspace',
+        exit: 0,
+        durationMs: 1420,
+        startedAt: demoNow - 45_000,
+        session: 'preview-1',
+        host: 'byndery',
+        shell: 'pwsh',
+        preview: 'test result: ok. 48 passed; 0 failed; 0 ignored',
+        outputBytes: 312,
+        outputTruncated: false
+      },
+      output:
+        'running 48 tests\n' +
+        'test history::tests::fts_trigram_search ... ok\n' +
+        'test history::tests::v2_migration_heals_1970_timestamps_deletes_comments_and_redacts_secrets ... ok\n' +
+        'test redact::tests::cli_passwords_url_creds_and_pwsh_secure_string ... ok\n' +
+        'test packs::tests::official_catalog_validates_and_matches_platforms ... ok\n' +
+        'test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; finished in 0.42s\n'
+    },
+    {
+      entry: {
+        id: 2,
+        command: 'npm run build',
+        cwd: '/workspace',
+        exit: 2,
+        durationMs: 3840,
+        startedAt: demoNow - 240_000,
+        session: 'preview-1',
+        host: 'byndery',
+        shell: 'pwsh',
+        preview: 'error TS2345: Argument of type "string" is not assignable to parameter of type "number".',
+        outputBytes: 248,
+        outputTruncated: false
+      },
+      output:
+        '> byndery@0.2.1 build\n' +
+        '> tsc --noEmit && vite build\n\n' +
+        'src/renderer/src/terminal/pane.ts(1862,28): error TS2345: Argument of type "string" is not assignable to parameter of type "number".\n' +
+        'Found 1 error in src/renderer/src/terminal/pane.ts:1862\n'
+    },
+    {
+      entry: {
+        id: 3,
+        command: 'git status -sb',
+        cwd: '/workspace/src',
+        exit: 0,
+        durationMs: 18,
+        startedAt: demoNow - 420_000,
+        session: 'preview-1',
+        host: 'byndery',
+        shell: 'zsh',
+        preview: `## ${currentBranch}...origin/${currentBranch} [ahead 2]`,
+        outputBytes: 124,
+        outputTruncated: false
+      },
+      output:
+        `## ${currentBranch}...origin/${currentBranch} [ahead 2]\n` +
+        'M  src/terminal.ts\n' +
+        ' M README.md\n' +
+        '?? data/metrics.csv\n'
+    },
+    {
+      entry: {
+        id: 4,
+        command: 'rg -n "133;D" resources/shell',
+        cwd: '/workspace/docs',
+        exit: 0,
+        durationMs: 64,
+        startedAt: demoNow - 3_600_000,
+        session: 'preview-old',
+        host: 'byndery',
+        shell: 'bash',
+        preview: 'resources/shell/pwsh-integration.ps1:142:        $pre += "$e]133;D;$status$b"',
+        outputBytes: 220,
+        outputTruncated: true
+      },
+      output:
+        'resources/shell/pwsh-integration.ps1:142:        $pre += "$e]133;D;$status$b"\n' +
+        'resources/shell/bash-integration.sh:34:      printf \'\\e]133;D;%s\\a\' "$status"\n' +
+        'resources/shell/zsh/integration.zsh:13:    print -n "\\e]133;D;${code}\\a"\n'
+    },
+    {
+      entry: {
+        id: 5,
+        command: 'docker compose up -d --build',
+        cwd: '',
+        exit: null,
+        durationMs: 0,
+        startedAt: 0,
+        session: 'imported',
+        host: 'byndery',
+        shell: 'pwsh',
+        preview: '',
+        outputBytes: 0,
+        outputTruncated: false
+      },
+      output: ''
+    },
+    {
+      entry: {
+        id: 6,
+        command: 'sshpass -p ‹redacted› ssh deploy@prod.internal',
+        cwd: '',
+        exit: null,
+        durationMs: 0,
+        startedAt: 0,
+        session: 'imported',
+        host: 'byndery',
+        shell: 'zsh',
+        preview: '',
+        outputBytes: 0,
+        outputTruncated: false
+      },
+      output: ''
     }
   ]
 
@@ -1496,7 +1627,7 @@ export function createBrowserPreviewBridge(): Bridge {
       onCloseDiff: () => {},
       onSetLayout: () => {},
       onNotify: () => {},
-      onStatusChange: () => {}
+      onStatusChange: () => () => {}
     },
     clipboard: {
       write: (t) => void navigator.clipboard?.writeText(t).catch(() => {}),
@@ -1504,36 +1635,74 @@ export function createBrowserPreviewBridge(): Bridge {
       readImagePng: async () => null
     },
     history: {
-      record: () => {},
-      search: async () => [
-        {
-          id: 1,
-          command: 'npm test',
-          cwd: '/workspace',
-          exit: 0,
-          durationMs: 240,
-          startedAt: Date.now() - 60000,
-          session: 's1',
-          host: 'byndery',
-          preview: '42 tests passed',
-          outputBytes: 64
-        },
-        {
-          id: 2,
-          command: 'git status -sb',
-          cwd: '/workspace',
-          exit: 0,
-          durationMs: 18,
-          startedAt: Date.now() - 120000,
-          session: 's1',
-          host: 'byndery',
-          preview: `## ${currentBranch}`,
-          outputBytes: 18
+      record: async (r) => {
+        if (!shouldRemember(r.command)) return
+        const safeCmd = redact(r.command.trim())
+        const out = outputAllowed(r.command) ? capOutput(redact(r.output)) : { text: '', capped: false }
+        const preview = out.text.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+        previewHistory.unshift({
+          entry: {
+            id: nextHistoryId++,
+            command: safeCmd,
+            cwd: r.cwd,
+            exit: r.exit,
+            durationMs: Math.max(0, Math.round(r.durationMs)),
+            startedAt: Math.round(r.startedAt),
+            session: r.session,
+            host: 'byndery',
+            shell: r.shell,
+            preview,
+            outputBytes: out.text.length,
+            outputTruncated: r.truncated || out.capped
+          },
+          output: out.text
+        })
+      },
+      get: async (id) => previewHistory.find((item) => item.entry.id === id)?.entry ?? null,
+      search: async (q) => {
+        const text = (q.text ?? '').trim().toLowerCase()
+        const limit = q.limit ?? 200
+        const filtered = previewHistory.filter(({ entry, output }) => {
+          if (q.source === 'recorded' && entry.session === 'imported') return false
+          if (q.source === 'imported' && entry.session !== 'imported') return false
+          if (q.failedOnly && (entry.exit == null || entry.exit === 0)) return false
+          if (q.scope === 'workspace' && q.root) {
+            if (entry.cwd !== q.root && !entry.cwd.startsWith(`${q.root}/`)) return false
+          } else if (q.scope === 'folder' && q.cwd) {
+            if (entry.cwd !== q.cwd) return false
+          } else if (q.scope === 'session' && q.session) {
+            if (entry.session !== q.session) return false
+          }
+          if (text) {
+            return entry.command.toLowerCase().includes(text) || output.toLowerCase().includes(text)
+          }
+          return true
+        })
+        filtered.sort((a, b) => b.entry.startedAt - a.entry.startedAt || b.entry.id - a.entry.id)
+        if (!text) {
+          const seen = new Set<string>()
+          const deduped: HistoryEntry[] = []
+          for (const { entry } of filtered) {
+            if (seen.has(entry.command)) continue
+            seen.add(entry.command)
+            deduped.push(entry)
+            if (deduped.length >= limit) break
+          }
+          return deduped
         }
-      ],
-      output: async () => ({ text: '✓ TypeScript tests passed\n✓ Rust backend tests passed\n', truncated: false }),
-      remove: async () => {},
-      clear: async () => {}
+        return filtered.slice(0, limit).map((x) => x.entry)
+      },
+      output: async (id) => {
+        const hit = previewHistory.find((item) => item.entry.id === id)
+        return hit ? { text: hit.output, truncated: Boolean(hit.entry.outputTruncated) } : null
+      },
+      remove: async (id) => {
+        const idx = previewHistory.findIndex((item) => item.entry.id === id)
+        if (idx >= 0) previewHistory.splice(idx, 1)
+      },
+      clear: async () => {
+        previewHistory.length = 0
+      }
     },
     settings: {
       get: async () => buildSettings(),
@@ -1564,6 +1733,9 @@ export function createBrowserPreviewBridge(): Bridge {
       importWindowsTerminal: async () => null,
       onChange: (cb) => {
         settingsListeners.add(cb)
+        return () => {
+          settingsListeners.delete(cb)
+        }
       }
     },
     updates: {
@@ -1619,7 +1791,7 @@ export function createBrowserPreviewBridge(): Bridge {
         autoEnabled: true,
         error: null
       }),
-      onChange: () => {}
+      onChange: () => () => {}
     },
     defaultTerminal: {
       get: async () => ({ available: false, supported: false, enabled: false, terminalProxy: false, error: null }),

@@ -113,28 +113,12 @@ function Global:__BynderyBindKeys {
         } catch {}
     }
 
-    $enterBlock = {
-        $line = $null
-        $cursor = $null
-        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-        [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
-        if ($line.Trim()) {
-            $Global:__BynderyRunning = $true
-            $e = $Global:__BynderyEsc
-            $b = $Global:__BynderyBel
-            [Console]::Write("$e]633;E;$(__BynderyEscape $line)$b$e]133;C$b")
-        }
-    }
-
     try {
         if ($mode -eq 'Vi') {
             Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ViMode Insert -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
             Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ViMode Command -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
-            Set-PSReadLineKeyHandler -Chord Enter -ViMode Insert -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
-            Set-PSReadLineKeyHandler -Chord Enter -ViMode Command -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
         } else {
             Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ScriptBlock $clearBlock -ErrorAction SilentlyContinue
-            Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock $enterBlock -ErrorAction SilentlyContinue
         }
         $Global:__BynderyClearLineBound = $true
         if ($env:BYNDERY_CD_FILE) {
@@ -151,38 +135,82 @@ function Global:__BynderyBindKeys {
     } catch {}
 }
 
+# Wrap PSConsoleHostReadLine rather than intercepting the Enter chord so Enter,
+# NumpadEnter, Ctrl+M, and multiline constructs all emit OSC 633;E + 133;C once
+# PSReadLine returns the finalized command string.
+$__bynderyReadLineCmd = Get-Command -Name PSConsoleHostReadLine -ErrorAction SilentlyContinue
+if ($__bynderyReadLineCmd -and $__bynderyReadLineCmd.ScriptBlock) {
+    $Global:__BynderyOrigReadLine = $__bynderyReadLineCmd.ScriptBlock
+    $Global:__BynderyReadLineHasStatusArg = $false
+    $__bynderyPsrlType = 'Microsoft.PowerShell.PSConsoleReadLine' -as [type]
+    if ($__bynderyPsrlType) {
+        foreach ($__m in $__bynderyPsrlType.GetMethods()) {
+            if ($__m.Name -eq 'ReadLine') {
+                $__ps = $__m.GetParameters()
+                if ($__ps.Length -eq 3 -and $__ps[2].ParameterType.FullName -like '*Boolean*') {
+                    $Global:__BynderyReadLineHasStatusArg = $true
+                    break
+                }
+            }
+        }
+    }
+    function Global:PSConsoleHostReadLine {
+        $lastOk = $?
+        Microsoft.PowerShell.Core\Set-StrictMode -Off
+        $line = if ($Global:__BynderyReadLineHasStatusArg) {
+            [Microsoft.PowerShell.PSConsoleReadLine]::ReadLine($host.Runspace, $ExecutionContext, $lastOk)
+        } else {
+            & $Global:__BynderyOrigReadLine
+        }
+        if ($line -and $line.Trim().Length -gt 0) {
+            $Global:__BynderyRunning = $true
+            $e = $Global:__BynderyEsc
+            $b = $Global:__BynderyBel
+            [Console]::Write("$e]633;E;$(__BynderyEscape $line)$b$e]133;C$b")
+        }
+        $line
+    }
+}
+
 function Global:prompt {
     $ok = $global:?
+    Microsoft.PowerShell.Core\Set-StrictMode -Off
     $code = $global:LASTEXITCODE
     $e = $Global:__BynderyEsc
     $b = $Global:__BynderyBel
-    $out = ''
+    $pre = ''
     if ($Global:__BynderyRunning) {
         $status = if ($ok) { 0 } elseif ($code) { $code } else { 1 }
-        $out += "$e]133;D;$status$b"
+        $pre += "$e]133;D;$status$b"
         $Global:__BynderyRunning = $false
     }
     $loc = $ExecutionContext.SessionState.Path.CurrentLocation
     if ($loc.Provider.Name -eq 'FileSystem') {
         $path = $loc.ProviderPath -replace '\\', '/'
         if (-not $path.StartsWith('/')) { $path = "/$path" }
-        $out += "$e]7;file://$env:COMPUTERNAME$path$b"
+        $pre += "$e]7;file://$env:COMPUTERNAME$path$b"
     }
-    $out += "$e]133;A$b"
+    $pre += "$e]133;A$b"
+    # Emit 133;D, OSC 7, and 133;A BEFORE invoking the user's prompt so prompts
+    # that print directly via Write-Host (e.g. Conda `(base)`) never leak into
+    # the preceding command's captured output.
+    [Console]::Write($pre)
     $inner = if ($Global:__BynderyPrompt) { & $Global:__BynderyPrompt } else { "PS $($loc.Path)> " }
     __BynderyBindKeys
+    $post = ''
     if ($Global:__BynderyClearLineBound) {
-        $out += "$e]633;P;ClearLine=1$b"
+        $post += "$e]633;P;ClearLine=1$b"
     }
     if ($Global:__BynderySilentCdBound) {
-        $out += "$e]633;P;SilentCd=1$b"
+        $post += "$e]633;P;SilentCd=1$b"
     }
-    $out += "$inner$e]133;B$b"
-    $global:LASTEXITCODE = $code
-    $out
+    if ($null -ne $code) {
+        $global:LASTEXITCODE = $code
+    }
+    "$inner$post$e]133;B$b"
 }
 
-# Bind Enter, Ctrl+Shift+F12 clear-line, and Ctrl+Shift+F11 silent-cd handlers on initial load.
+# Bind Ctrl+Shift+F12 clear-line and Ctrl+Shift+F11 silent-cd handlers on initial load.
 __BynderyBindKeys
 if ($Global:__BynderyClearLineBound) {
     [Console]::Write("$Global:__BynderyEsc]633;P;ClearLine=1$Global:__BynderyBel")

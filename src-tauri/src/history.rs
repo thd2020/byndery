@@ -34,6 +34,8 @@ pub struct Record {
 pub struct Query {
     pub text: String,
     pub scope: String,
+    #[serde(default)]
+    pub source: Option<String>,
     pub cwd: Option<String>,
     pub session: Option<String>,
     pub root: Option<String>,
@@ -52,8 +54,11 @@ pub struct HistoryEntry {
     pub duration_ms: i64,
     pub session: String,
     pub host: String,
+    pub shell: String,
     pub preview: String,
     pub output_bytes: i64,
+    #[serde(rename = "outputTruncated")]
+    pub output_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -138,6 +143,82 @@ fn prune_db(d: &Connection, max_rows: i64, output_budget: i64) -> rusqlite::Resu
     tx.commit()
 }
 
+fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    // 1. Heal synthetic 1970 timestamps written by earlier undated imports.
+    tx.execute(
+        "update history set started_at = 0 where session = 'imported' and started_at > 0 and started_at < 100000000000",
+        [],
+    )?;
+    // 2. Delete imported entries that fail `should_remember` (e.g. pure comment pastes).
+    let to_delete: Vec<i64> = {
+        let mut st = tx.prepare("select id, command from history where session = 'imported'")?;
+        let mapped = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|res| res.ok())
+            .filter(|(_, cmd)| !should_remember(cmd))
+            .map(|(id, _)| id)
+            .collect();
+        mapped
+    };
+    for id in to_delete {
+        tx.execute("delete from history where id = ?1", [id])?;
+    }
+    // 3. Re-redact existing command and output values using expanded secret patterns.
+    //    The `history_au` trigger updates `history_fts` automatically.
+    let to_redact: Vec<(i64, String, String)> = {
+        let mut st = tx.prepare("select id, command, output from history")?;
+        let mapped = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .filter_map(|res| res.ok())
+            .filter_map(|(id, cmd, out)| {
+                let r_cmd = crate::redact::redact(&cmd);
+                let r_out = crate::redact::redact(&out);
+                if r_cmd != cmd || r_out != out {
+                    Some((id, r_cmd, r_out))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        mapped
+    };
+    for (id, cmd, out) in to_redact {
+        tx.execute(
+            "update history set command = ?1, output = ?2 where id = ?3",
+            params![cmd, out, id],
+        )?;
+    }
+    // 4. Mark v2 migration complete.
+    tx.pragma_update(None, "user_version", 2)?;
+    tx.commit()
+}
+
+fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
+    let head: String = r.get(9)?;
+    let preview = head.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+    Ok(HistoryEntry {
+        id: r.get(0)?,
+        command: r.get(1)?,
+        cwd: r.get(2)?,
+        exit: r.get(3)?,
+        started_at: r.get(4)?,
+        duration_ms: r.get(5)?,
+        session: r.get(6)?,
+        host: r.get(7)?,
+        shell: r.get(8)?,
+        preview,
+        output_bytes: r.get(10)?,
+        output_truncated: r.get::<_, i64>(11)? != 0,
+    })
+}
+
 impl History {
     pub fn new(path: PathBuf) -> History {
         History {
@@ -172,6 +253,15 @@ impl History {
             }
             if fresh {
                 import_shell_history(&conn, &self.host);
+                conn.pragma_update(None, "user_version", 2)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let uv: i64 = conn
+                    .pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap_or(0);
+                if uv < 2 {
+                    migrate_v2(&conn).map_err(|e| e.to_string())?;
+                }
             }
             *g = Some(conn);
         }
@@ -184,6 +274,9 @@ impl History {
     }
 
     pub fn record_with_budget(&self, r: Record, max_output_mb: Option<u64>) -> Result<(), String> {
+        if !should_remember(&r.command) {
+            return Ok(());
+        }
         let host = self.host.clone();
         // Always redact server-side rather than relying solely on the renderer.
         let command = crate::redact::redact(r.command.trim());
@@ -223,6 +316,24 @@ impl History {
         }
         *n = 0;
         self.with(|d| prune_db(d, MAX_ROWS, budget_bytes))
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<HistoryEntry>, String> {
+        self.with(|d| {
+            let r = d.query_row(
+                "select h.id, h.command, h.cwd, h.exit, h.started_at, h.duration_ms,
+                        h.session, h.host, h.shell, substr(h.output, 1, 300), length(h.output),
+                        h.output_truncated
+                 from history h where h.id = ?1 and h.deleted_at is null",
+                [id],
+                row_to_entry,
+            );
+            match r {
+                Ok(entry) => Ok(Some(entry)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
     }
 
     pub fn search(&self, q: Query) -> Result<Vec<HistoryEntry>, String> {
@@ -275,6 +386,11 @@ impl History {
             }
             _ => {}
         }
+        match q.source.as_deref() {
+            Some("recorded") => wh.push("h.session != 'imported'".into()),
+            Some("imported") => wh.push("h.session = 'imported'".into()),
+            _ => {}
+        }
         if q.failed_only.unwrap_or(false) {
             wh.push("h.exit is not null and h.exit != 0".into());
         }
@@ -283,16 +399,18 @@ impl History {
         // LIMIT so repeated commands (e.g. 200 runs of `ls`) never starve distinct results.
         let sql = if dedup_by_command {
             format!(
-                "select h.id, h.command, h.cwd, h.exit, h.started_at, h.duration_ms, h.session, h.host,
-                        substr(h.output, 1, 300), length(h.output)
+                "select h.id, h.command, h.cwd, h.exit, h.started_at, h.duration_ms,
+                        h.session, h.host, h.shell, substr(h.output, 1, 300), length(h.output),
+                        h.output_truncated
                  from {from} where {} order by h.started_at desc, h.id desc",
                 wh.join(" and ")
             )
         } else {
             args.push((limit as i64).into());
             format!(
-                "select h.id, h.command, h.cwd, h.exit, h.started_at, h.duration_ms, h.session, h.host,
-                        substr(h.output, 1, 300), length(h.output)
+                "select h.id, h.command, h.cwd, h.exit, h.started_at, h.duration_ms,
+                        h.session, h.host, h.shell, substr(h.output, 1, 300), length(h.output),
+                        h.output_truncated
                  from {from} where {} order by h.started_at desc, h.id desc limit ?",
                 wh.join(" and ")
             )
@@ -308,7 +426,7 @@ impl History {
                 if dedup_by_command && !seen.insert(command.clone()) {
                     continue;
                 }
-                let head: String = r.get(8)?;
+                let head: String = r.get(9)?;
                 let preview = head.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
                 out.push(HistoryEntry {
                     id: r.get(0)?,
@@ -319,8 +437,10 @@ impl History {
                     duration_ms: r.get(5)?,
                     session: r.get(6)?,
                     host: r.get(7)?,
+                    shell: r.get(8)?,
                     preview,
-                    output_bytes: r.get(9)?,
+                    output_bytes: r.get(10)?,
+                    output_truncated: r.get::<_, i64>(11)? != 0,
                 });
                 if out.len() >= limit {
                     break;
@@ -353,9 +473,24 @@ impl History {
     }
 }
 
-/// Commands typed with a leading space, and empty ones, are not kept.
+fn is_comment_only_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with("::") {
+        return true;
+    }
+    if t.len() >= 3 && t.as_bytes()[..3].eq_ignore_ascii_case(b"rem") {
+        let rest = &t[3..];
+        return rest.is_empty() || rest.starts_with(char::is_whitespace);
+    }
+    false
+}
+
+/// Commands not worth remembering: empty ones, leading-space ones, and pure comment pastes.
 fn should_remember(c: &str) -> bool {
-    !c.trim().is_empty() && !c.starts_with(char::is_whitespace)
+    if c.trim().is_empty() || c.starts_with(char::is_whitespace) {
+        return false;
+    }
+    c.lines().any(|l| !is_comment_only_line(l))
 }
 
 /// Extended zsh history: ": 1731130000:0;command", with backslash-newline continuations
@@ -513,17 +648,17 @@ fn import_shell_history(d: &Connection, host: &str) {
         return;
     }
     let _ = d.execute_batch("begin");
-    for (i, (at, dur, cmd, shell)) in rows.iter().enumerate() {
+    for (at, dur, cmd, shell) in &rows {
         if !should_remember(cmd) {
             continue;
         }
         // Commands imported from files have not been through the renderer's redaction.
+        // Undated imports keep `started_at = 0`; insertion order preserves recency via `id DESC`.
         let cmd = crate::redact::redact(cmd.trim());
-        let at = if *at == 0 { i as i64 } else { *at };
         let _ = d.execute(
             "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
              values (?1, ?2, ?3, null, ?4, '', 'imported', ?5, ?6, '', 0)",
-            params![uuid(), at, dur, cmd, host, shell],
+            params![uuid(), *at, dur, cmd, host, shell],
         );
     }
     let _ = d.execute_batch("commit");
@@ -566,6 +701,7 @@ mod tests {
         Query {
             text: t.into(),
             scope: "all".into(),
+            source: None,
             cwd: None,
             session: None,
             root: None,
@@ -745,6 +881,7 @@ mod tests {
             .search(Query {
                 text: String::new(),
                 scope: "workspace".into(),
+                source: None,
                 cwd: None,
                 session: None,
                 root: Some(r"c:\users\dev\repo".into()),
@@ -758,6 +895,7 @@ mod tests {
             .search(Query {
                 text: String::new(),
                 scope: "folder".into(),
+                source: None,
                 cwd: Some("C:/USERS/DEV/REPO".into()),
                 session: None,
                 root: None,
@@ -767,6 +905,156 @@ mod tests {
             .unwrap();
         assert_eq!(folder.len(), 1);
         assert_eq!(folder[0].command, "cargo test");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn comment_filtering_rejects_pure_comments_and_keeps_mixed_multiline() {
+        assert!(!should_remember(""));
+        assert!(!should_remember("   "));
+        assert!(!should_remember(" ls"));
+        assert!(!should_remember("# On your local machine:"));
+        assert!(!should_remember("# line 1\n# line 2\n"));
+        assert!(!should_remember(":: batch comment"));
+        assert!(!should_remember("REM batch comment"));
+        assert!(!should_remember("rem"));
+        assert!(!should_remember("Rem\tindented"));
+        // Executable commands starting with `rem` as prefix (e.g. `remove-item`) MUST be kept.
+        assert!(should_remember("Remove-Item foo.txt"));
+        assert!(should_remember("remark README.md"));
+        // Multi-line command with comment header + executable line MUST be kept.
+        assert!(should_remember("# build step\ncargo build --release"));
+        assert!(should_remember(":: setup\necho ok"));
+    }
+
+    #[test]
+    fn v2_migration_heals_1970_timestamps_deletes_comments_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!("byndery-hist-v2-{}", uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("h.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            // Seed legacy v0/v1 rows:
+            // 1. Imported row with synthetic 1970 timestamp (`started_at = 42`)
+            conn.execute(
+                "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
+                 values ('u-1970', 42, 0, null, 'git pull', '', 'imported', 'h', 'pwsh', '', 0)",
+                [],
+            )
+            .unwrap();
+            // 2. Imported row with valid modern timestamp (must remain untouched)
+            let real_ts: i64 = 1_740_000_000_000;
+            conn.execute(
+                "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
+                 values ('u-real', ?1, 0, null, 'cargo check', '', 'imported', 'h', 'zsh', '', 0)",
+                [real_ts],
+            )
+            .unwrap();
+            // 3. Imported pure-comment paste (must be deleted)
+            conn.execute(
+                "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
+                 values ('u-cmt', 7, 0, null, '# On your local machine:', '', 'imported', 'h', 'pwsh', '', 0)",
+                [],
+            )
+            .unwrap();
+            // 4. Previously recorded command + output with sshpass & inline URL password (must be retroactively redacted)
+            conn.execute(
+                "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
+                 values ('u-sec', ?1, 150, 0, 'sshpass -p hunter2 ssh deploy@srv', 'C:/app', 's1', 'h', 'bash', 'connected https://admin:topsecret@db.local/app', 0)",
+                [real_ts + 1000],
+            )
+            .unwrap();
+        }
+
+        let h = History::new(path);
+        let all = h.search(mk_query("", Some(50))).unwrap();
+        assert_eq!(all.len(), 3, "pure comment import should be removed");
+
+        // 1970 synthetic timestamp healed to 0; real timestamp preserved.
+        let healed = all.iter().find(|e| e.command == "git pull").unwrap();
+        assert_eq!(healed.started_at, 0);
+        assert_eq!(healed.shell, "pwsh");
+        let real = all.iter().find(|e| e.command == "cargo check").unwrap();
+        assert_eq!(real.started_at, 1_740_000_000_000);
+
+        // Retroactive redaction updated both command and output (and FTS index).
+        let sec = all.iter().find(|e| e.command.starts_with("sshpass")).unwrap();
+        assert!(!sec.command.contains("hunter2"));
+        assert!(sec.command.contains(crate::redact::REDACTED));
+        let sec_out = h.output(sec.id).unwrap().unwrap();
+        assert!(!sec_out.text.contains("topsecret"));
+        assert!(sec_out.text.contains("https://admin:"));
+        assert!(sec_out.text.contains(crate::redact::REDACTED));
+
+        // FTS5 no longer matches old plaintext secrets and passes integrity-check.
+        assert!(h.search(mk_query("hunter2", None)).unwrap().is_empty());
+        assert!(h.search(mk_query("topsecret", None)).unwrap().is_empty());
+        h.with(|d| d.execute("insert into history_fts(history_fts) values ('integrity-check')", []))
+            .unwrap();
+
+        // user_version is now 2.
+        let uv: i64 = h
+            .with(|d| d.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(uv, 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn get_by_id_source_filter_and_metadata_fields() {
+        let (dir, h) = temp_history();
+        let mut r1 = mk_rec("cargo test", "ok", 1_750_000_000_000.0);
+        r1.shell = "pwsh".into();
+        r1.truncated = true;
+        h.record(r1).unwrap();
+
+        // Insert an imported row directly to test source filtering.
+        h.with(|d| {
+            d.execute(
+                "insert into history (uuid, started_at, duration_ms, exit, command, cwd, session, host, shell, output, output_truncated)
+                 values ('u-imp', 0, 0, null, 'docker ps', '', 'imported', 't', 'zsh', '', 0)",
+                [],
+            )
+        })
+        .unwrap();
+
+        let recorded_only = h
+            .search(Query {
+                source: Some("recorded".into()),
+                ..mk_query("", Some(20))
+            })
+            .unwrap();
+        assert_eq!(recorded_only.len(), 1);
+        assert_eq!(recorded_only[0].command, "cargo test");
+        assert_eq!(recorded_only[0].shell, "pwsh");
+        assert!(recorded_only[0].output_truncated);
+
+        let imported_only = h
+            .search(Query {
+                source: Some("imported".into()),
+                ..mk_query("", Some(20))
+            })
+            .unwrap();
+        assert_eq!(imported_only.len(), 1);
+        assert_eq!(imported_only[0].command, "docker ps");
+        assert_eq!(imported_only[0].shell, "zsh");
+        assert!(!imported_only[0].output_truncated);
+
+        let all = h
+            .search(Query {
+                source: Some("all".into()),
+                ..mk_query("", Some(20))
+            })
+            .unwrap();
+        assert_eq!(all.len(), 2);
+
+        // History::get(id) returns exact metadata and None for unknown id.
+        let fetched = h.get(recorded_only[0].id).unwrap().unwrap();
+        assert_eq!(fetched, recorded_only[0]);
+        assert_eq!(h.get(999_999).unwrap(), None);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
