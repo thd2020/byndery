@@ -386,7 +386,7 @@ type FontInfoLike = {
   needB?: boolean
   needBI?: boolean
   GetBaseStyle?: (style: number) => number
-  CheckFontLoadStyles?: (() => void) & { __bynderyLoadStylesFixed?: boolean }
+  CheckFontLoadStyles?: ((...args: unknown[]) => unknown) & { __bynderyLoadStylesFixed?: boolean }
 }
 
 type HbAscFontsLike = {
@@ -694,8 +694,10 @@ export function installHarfBuzzFontScaleGuard(win: Window): boolean {
   }
 
   // Fix ONLYOFFICE 9.3.0.133 upstream bit-swap in CFontInfo.prototype.CheckFontLoadStyles:
-  // AscFonts.FontStyleBold === 1 and FontStyleItalic === 2, yet upstream mapped w[1] -> needI
-  // and w[2] -> needB, starving Bold faces on CJK fonts that have no Italic face (indexI === -1).
+  // AscFonts.FontStyleBold === 1 and FontStyleItalic === 2, yet upstream's partial-mask
+  // else-branch mapped w[1] -> needI and w[2] -> needB, starving Bold faces on CJK fonts
+  // without Italic files (indexI === -1). Promote partial Bold masks to 15 before delegating
+  // to the original method so upstream takes its clean 15-mask branch and runs LoadFontAsync.
   const fontInfoProto = ascFonts.CFontInfo?.prototype
   let loadStylesGuarded =
     !fontInfoProto?.CheckFontLoadStyles || Boolean(fontInfoProto.CheckFontLoadStyles.__bynderyLoadStylesFixed)
@@ -704,31 +706,18 @@ export function installHarfBuzzFontScaleGuard(win: Window): boolean {
     typeof fontInfoProto.CheckFontLoadStyles === 'function' &&
     !fontInfoProto.CheckFontLoadStyles.__bynderyLoadStylesFixed
   ) {
-    const fixedCheckFontLoadStyles: NonNullable<FontInfoLike['CheckFontLoadStyles']> = function (
-      this: FontInfoLike
+    const origCheckFontLoadStyles = fontInfoProto.CheckFontLoadStyles
+    const wrappedCheckFontLoadStyles: NonNullable<FontInfoLike['CheckFontLoadStyles']> = function (
+      this: FontInfoLike,
+      ...args: unknown[]
     ) {
-      const mask = typeof this.NeedStyles === 'number' ? this.NeedStyles & 15 : 15
-      if (mask === 15) {
-        this.needR = true
-        this.needI = true
-        this.needB = true
-        this.needBI = true
-        return
+      if (typeof this.NeedStyles === 'number' && (this.NeedStyles & 15) !== 15 && (this.NeedStyles & 4) !== 0) {
+        this.NeedStyles = 15
       }
-      const w = [false, false, false, false]
-      const base = (style: number) =>
-        typeof this.GetBaseStyle === 'function' ? this.GetBaseStyle(style) : style
-      if ((mask & 1) !== 0) w[base(0)] = true // FontStyleRegular = 0
-      if ((mask & 2) !== 0) w[base(2)] = true // FontStyleItalic  = 2
-      if ((mask & 4) !== 0) w[base(1)] = true // FontStyleBold    = 1
-      if ((mask & 8) !== 0) w[base(3)] = true // FontStyleBoldItalic = 3
-      if (w[0]) this.needR = true
-      if (w[1]) this.needB = true
-      if (w[2]) this.needI = true
-      if (w[3]) this.needBI = true
+      return origCheckFontLoadStyles.apply(this, args)
     }
-    fixedCheckFontLoadStyles.__bynderyLoadStylesFixed = true
-    fontInfoProto.CheckFontLoadStyles = fixedCheckFontLoadStyles
+    wrappedCheckFontLoadStyles.__bynderyLoadStylesFixed = true
+    fontInfoProto.CheckFontLoadStyles = wrappedCheckFontLoadStyles
     loadStylesGuarded = true
   }
 

@@ -54,11 +54,22 @@ test('installHarfBuzzFontScaleGuard fixes CheckFontLoadStyles Bold/Italic swap a
     // Simulates CJK font like DengXian/Microsoft YaHei: Regular (0) + Bold (1), NO Italic (-1 -> 0)
     this.GetBaseStyle = (style: number) => (style === 1 ? 1 : 0)
   }
-  CFontInfo.prototype.CheckFontLoadStyles = function () {
-    // Buggy upstream ONLYOFFICE 9.3.0.133 swap: sets needI for w[1] and needB for w[2]!
+  let loadAsyncCalledWith: unknown = null
+  CFontInfo.prototype.CheckFontLoadStyles = function (loader: unknown) {
+    loadAsyncCalledWith = loader
+    // Mirrors ONLYOFFICE 9.3.0.133: 15-mask fast path loads all styles cleanly;
+    // partial masks hit the upstream w[1]/w[2] swap bug and skip needB!
+    if ((this.NeedStyles & 15) === 15) {
+      this.needR = true
+      this.needI = true
+      this.needB = true
+      this.needBI = true
+      return true
+    }
     this.needR = true
     this.needI = true
     this.needB = false
+    return true
   }
 
   const mockWin = {
@@ -78,20 +89,23 @@ test('installHarfBuzzFontScaleGuard fixes CheckFontLoadStyles Bold/Italic swap a
 
   assert.equal(installHarfBuzzFontScaleGuard(mockWin as unknown as Window), true)
 
-  // 1. CheckFontLoadStyles MUST set needB = true (not needI!) for Bold CJK font with NeedStyles = 5 or 7
+  // 1. CheckFontLoadStyles MUST delegate to original (preserving LoadFontAsync + return boolean!)
+  //    and promote partial Bold masks (5 or 7) to 15 so Bold CJK faces load cleanly.
   const dengXian = new (CFontInfo as unknown as new () => {
     NeedStyles: number
     needR: boolean
     needI: boolean
     needB: boolean
     needBI: boolean
-    CheckFontLoadStyles: () => void
+    CheckFontLoadStyles: (loader: unknown) => boolean
   })()
   dengXian.NeedStyles = 7
-  dengXian.CheckFontLoadStyles()
+  const fakeLoader = { tag: 'loader' }
+  const stillLoading = dengXian.CheckFontLoadStyles(fakeLoader)
+  assert.equal(stillLoading, true, 'Original CheckFontLoadStyles return value preserved')
+  assert.equal(loadAsyncCalledWith, fakeLoader, 'Original CheckFontLoadStyles invoked with loader arg')
   assert.equal(dengXian.needR, true)
   assert.equal(dengXian.needB, true, 'Bold CJK face MUST be requested even with partial NeedStyles')
-  assert.equal(dengXian.needI, false)
 
   // 2. HB_ShapeString MUST temporarily sync fallback font from 26pt -> 576pt and restore 26pt afterwards
   const fallback = new (CFontFile as unknown as new () => {
