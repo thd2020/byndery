@@ -4,9 +4,131 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import {
+  installFontLoadAcceleration,
   installFontsWasmExportSniffer,
   installHarfBuzzFontScaleGuard
 } from '../packs/office-onlyoffice/overlay/src/guards.ts'
+
+test('installHarfBuzzFontScaleGuard fixes CheckFontLoadStyles Bold/Italic swap and enforces MEASURE_FONTSIZE in HB_ShapeString', () => {
+  const seenSizesDuringShapeString: number[] = []
+
+  function CFontFile(this: {
+    m_pFace: number
+    m_pHBFont: number
+    m_fSize: number
+    m_unHorDpi: number
+    m_unVerDpi: number
+    SetSizeAndDpi: (size: number, hDpi: number, vDpi: number) => void
+  }) {
+    this.m_pFace = 7
+    this.m_pHBFont = 0
+    this.m_fSize = 26
+    this.m_unHorDpi = 72
+    this.m_unVerDpi = 72
+    this.SetSizeAndDpi = (size: number, hDpi: number, vDpi: number) => {
+      this.m_fSize = size
+      this.m_unHorDpi = hDpi
+      this.m_unVerDpi = vDpi
+    }
+  }
+  CFontFile.prototype.GetHBFont = function () {
+    return this.m_pHBFont
+  }
+  CFontFile.prototype.SetHBFont = function (ptr: number) {
+    this.m_pHBFont = ptr
+  }
+
+  function CFontInfo(this: {
+    NeedStyles: number
+    needR: boolean
+    needI: boolean
+    needB: boolean
+    needBI: boolean
+    GetBaseStyle: (style: number) => number
+  }) {
+    this.NeedStyles = 5 // Regular (1) | Bold (4) — typical CJK heading without Italic
+    this.needR = false
+    this.needI = false
+    this.needB = false
+    this.needBI = false
+    // Simulates CJK font like DengXian/Microsoft YaHei: Regular (0) + Bold (1), NO Italic (-1 -> 0)
+    this.GetBaseStyle = (style: number) => (style === 1 ? 1 : 0)
+  }
+  CFontInfo.prototype.CheckFontLoadStyles = function () {
+    // Buggy upstream ONLYOFFICE 9.3.0.133 swap: sets needI for w[1] and needB for w[2]!
+    this.needR = true
+    this.needI = true
+    this.needB = false
+  }
+
+  const mockWin = {
+    AscFonts: {
+      MEASURE_FONTSIZE: 576,
+      CFontFile,
+      CFontInfo,
+      HB_ShapeText(ff: { m_fSize: number }) {
+        return ff.m_fSize * 64
+      },
+      HB_ShapeString(_shaper: unknown, _id: unknown, _style: unknown, ff: { m_fSize: number }) {
+        seenSizesDuringShapeString.push(ff.m_fSize)
+        return ff.m_fSize * 64
+      }
+    }
+  }
+
+  assert.equal(installHarfBuzzFontScaleGuard(mockWin as unknown as Window), true)
+
+  // 1. CheckFontLoadStyles MUST set needB = true (not needI!) for Bold CJK font with NeedStyles = 5 or 7
+  const dengXian = new (CFontInfo as unknown as new () => {
+    NeedStyles: number
+    needR: boolean
+    needI: boolean
+    needB: boolean
+    needBI: boolean
+    CheckFontLoadStyles: () => void
+  })()
+  dengXian.NeedStyles = 7
+  dengXian.CheckFontLoadStyles()
+  assert.equal(dengXian.needR, true)
+  assert.equal(dengXian.needB, true, 'Bold CJK face MUST be requested even with partial NeedStyles')
+  assert.equal(dengXian.needI, false)
+
+  // 2. HB_ShapeString MUST temporarily sync fallback font from 26pt -> 576pt and restore 26pt afterwards
+  const fallback = new (CFontFile as unknown as new () => {
+    m_fSize: number
+    m_unHorDpi: number
+    m_unVerDpi: number
+    SetSizeAndDpi: (s: number, h: number, v: number) => void
+  })()
+  const adv = mockWin.AscFonts.HB_ShapeString({}, 0, 1, fallback)
+  assert.deepEqual(seenSizesDuringShapeString, [576])
+  assert.equal(adv, 576 * 64)
+  assert.equal(fallback.m_fSize, 26, 'Original canvas font size restored after HB_ShapeString')
+
+  // 3. installFontLoadAcceleration MUST NOT clamp NeedStyles down from 15!
+  const fontsObj = { DengXian: { name: 'DengXian', NeedStyles: 15 } }
+  const loadedUrls: string[] = []
+  const loader = {
+    fonts_loading: [{ indexR: 0, indexI: -1, indexB: 1, indexBI: -1, NeedStyles: 15 }],
+    fontFilesPath: 'fonts/',
+    fontFiles: [
+      { CheckLoaded: () => false, LoadFontAsync: (p: string) => loadedUrls.push(`${p}Deng.ttf`) },
+      { CheckLoaded: () => false, LoadFontAsync: (p: string) => loadedUrls.push(`${p}Dengb.ttf`) }
+    ],
+    LoadDocumentFonts(_fonts?: unknown) {
+      return 'ok'
+    }
+  }
+  const accelWin = {
+    Asc: { editor: { FontLoader: loader } },
+    AscCommon: { g_font_loader: loader },
+    AscFonts: mockWin.AscFonts
+  }
+  assert.equal(installFontLoadAcceleration(accelWin as unknown as Window), true)
+  loader.LoadDocumentFonts(fontsObj)
+  assert.equal(fontsObj.DengXian.NeedStyles, 15, 'NeedStyles stays 15 so Bold CJK faces load cleanly')
+  assert.deepEqual(loadedUrls, ['fonts/Deng.ttf', 'fonts/Dengb.ttf'])
+})
 
 test('installHarfBuzzFontScaleGuard repairs HB_FontFree and invalidates stale hb_font_t across SetSizeAndDpi scales', () => {
   const freedPtrs: number[] = []

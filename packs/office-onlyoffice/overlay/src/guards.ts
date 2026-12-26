@@ -372,22 +372,45 @@ type HbFontFileLike = {
   GetFace?: () => number
   GetHBFont?: (() => number) & { __bynderyHbGuardedGetter?: boolean }
   SetHBFont?: ((ptr: number) => void) & { __bynderyHbGuardedSetter?: boolean }
+  SetSizeAndDpi?: (size: number, hDpi: number, vDpi: number) => void
   __bynderyHbSize?: number
   __bynderyHbHDpi?: number
   __bynderyHbVDpi?: number
   __bynderyHbFace?: number
 }
 
+type FontInfoLike = {
+  NeedStyles?: number
+  needR?: boolean
+  needI?: boolean
+  needB?: boolean
+  needBI?: boolean
+  GetBaseStyle?: (style: number) => number
+  CheckFontLoadStyles?: (() => void) & { __bynderyLoadStylesFixed?: boolean }
+}
+
 type HbAscFontsLike = {
+  MEASURE_FONTSIZE?: number
   HB_FontFree?: (ptr: number) => void
   HB_ShapeText?: ((fontFile: HbFontFileLike, ...rest: unknown[]) => unknown) & {
     __bynderyHbShapeGuarded?: boolean
+  }
+  HB_ShapeString?: ((
+    shaper: unknown,
+    fontNameId: unknown,
+    style: unknown,
+    fontFile: HbFontFileLike,
+    ...rest: unknown[]
+  ) => unknown) & {
+    __bynderyHbStringGuarded?: boolean
   }
   FT_Set_Char_Size?: (face: number, charWidth: number, charHeight: number, horzRes: number, vertRes: number) => unknown
   CFontFile?: {
     prototype?: HbFontFileLike & { __bynderyHbProtoGuarded?: boolean }
   }
-  __bynderyHbShapeGuarded?: boolean
+  CFontInfo?: {
+    prototype?: FontInfoLike
+  }
 }
 
 type HbGuardWindow = Window & {
@@ -576,7 +599,7 @@ export function installHarfBuzzFontScaleGuard(win: Window): boolean {
     }
   }
 
-  let shapeGuarded = Boolean(ascFonts.__bynderyHbShapeGuarded || ascFonts.HB_ShapeText?.__bynderyHbShapeGuarded)
+  let shapeGuarded = Boolean(ascFonts.HB_ShapeText?.__bynderyHbShapeGuarded)
   if (typeof ascFonts.HB_ShapeText === 'function' && !shapeGuarded) {
     const origShapeText = ascFonts.HB_ShapeText
     const wrappedShapeText: NonNullable<HbAscFontsLike['HB_ShapeText']> = function (
@@ -620,11 +643,96 @@ export function installHarfBuzzFontScaleGuard(win: Window): boolean {
     }
     wrappedShapeText.__bynderyHbShapeGuarded = true
     ascFonts.HB_ShapeText = wrappedShapeText
-    ascFonts.__bynderyHbShapeGuarded = true
     shapeGuarded = true
   }
 
-  return protoGuarded && shapeGuarded
+  // Defense-in-depth: HB_ShapeString always normalizes HarfBuzz x_advance by
+  // AscFonts.MEASURE_FONTSIZE (576pt at 72 DPI). If a fallback font arrives at
+  // a canvas size (e.g. 26pt or 16pt when the primary bold face hasn't loaded),
+  // temporarily sync fontFile to MEASURE_FONTSIZE so CJK advances stay 1.0em.
+  let shapeStringGuarded =
+    !ascFonts.HB_ShapeString || Boolean(ascFonts.HB_ShapeString.__bynderyHbStringGuarded)
+  if (typeof ascFonts.HB_ShapeString === 'function' && !ascFonts.HB_ShapeString.__bynderyHbStringGuarded) {
+    const origShapeString = ascFonts.HB_ShapeString
+    const wrappedShapeString: NonNullable<HbAscFontsLike['HB_ShapeString']> = function (
+      this: unknown,
+      shaper: unknown,
+      fontNameId: unknown,
+      style: unknown,
+      fontFile: HbFontFileLike,
+      ...rest: unknown[]
+    ) {
+      const measureSize =
+        typeof ascFonts.MEASURE_FONTSIZE === 'number' && ascFonts.MEASURE_FONTSIZE > 0
+          ? ascFonts.MEASURE_FONTSIZE
+          : 576
+      const needsSync =
+        Boolean(fontFile) &&
+        typeof fontFile === 'object' &&
+        typeof fontFile.SetSizeAndDpi === 'function' &&
+        (fontFile.m_fSize !== measureSize || fontFile.m_unHorDpi !== 72 || fontFile.m_unVerDpi !== 72)
+
+      if (!needsSync) {
+        return origShapeString.call(this, shaper, fontNameId, style, fontFile, ...rest)
+      }
+
+      const prevSize = fontFile.m_fSize
+      const prevHDpi = fontFile.m_unHorDpi
+      const prevVDpi = fontFile.m_unVerDpi
+      fontFile.SetSizeAndDpi!(measureSize, 72, 72)
+      try {
+        return origShapeString.call(this, shaper, fontNameId, style, fontFile, ...rest)
+      } finally {
+        if (typeof prevSize === 'number' && prevSize > 0) {
+          fontFile.SetSizeAndDpi!(prevSize, prevHDpi || 72, prevVDpi || 72)
+        }
+      }
+    }
+    wrappedShapeString.__bynderyHbStringGuarded = true
+    ascFonts.HB_ShapeString = wrappedShapeString
+    shapeStringGuarded = true
+  }
+
+  // Fix ONLYOFFICE 9.3.0.133 upstream bit-swap in CFontInfo.prototype.CheckFontLoadStyles:
+  // AscFonts.FontStyleBold === 1 and FontStyleItalic === 2, yet upstream mapped w[1] -> needI
+  // and w[2] -> needB, starving Bold faces on CJK fonts that have no Italic face (indexI === -1).
+  const fontInfoProto = ascFonts.CFontInfo?.prototype
+  let loadStylesGuarded =
+    !fontInfoProto?.CheckFontLoadStyles || Boolean(fontInfoProto.CheckFontLoadStyles.__bynderyLoadStylesFixed)
+  if (
+    fontInfoProto &&
+    typeof fontInfoProto.CheckFontLoadStyles === 'function' &&
+    !fontInfoProto.CheckFontLoadStyles.__bynderyLoadStylesFixed
+  ) {
+    const fixedCheckFontLoadStyles: NonNullable<FontInfoLike['CheckFontLoadStyles']> = function (
+      this: FontInfoLike
+    ) {
+      const mask = typeof this.NeedStyles === 'number' ? this.NeedStyles & 15 : 15
+      if (mask === 15) {
+        this.needR = true
+        this.needI = true
+        this.needB = true
+        this.needBI = true
+        return
+      }
+      const w = [false, false, false, false]
+      const base = (style: number) =>
+        typeof this.GetBaseStyle === 'function' ? this.GetBaseStyle(style) : style
+      if ((mask & 1) !== 0) w[base(0)] = true // FontStyleRegular = 0
+      if ((mask & 2) !== 0) w[base(2)] = true // FontStyleItalic  = 2
+      if ((mask & 4) !== 0) w[base(1)] = true // FontStyleBold    = 1
+      if ((mask & 8) !== 0) w[base(3)] = true // FontStyleBoldItalic = 3
+      if (w[0]) this.needR = true
+      if (w[1]) this.needB = true
+      if (w[2]) this.needI = true
+      if (w[3]) this.needBI = true
+    }
+    fixedCheckFontLoadStyles.__bynderyLoadStylesFixed = true
+    fontInfoProto.CheckFontLoadStyles = fixedCheckFontLoadStyles
+    loadStylesGuarded = true
+  }
+
+  return protoGuarded && shapeGuarded && shapeStringGuarded && loadStylesGuarded
 }
 
 // ── 4. FetchFonts Readiness Guard ────────────────────────────────────────────
@@ -667,114 +775,24 @@ export function installFetchFontsGuard(win: Window): boolean {
   return true
 }
 
-// ── 5. Font-Load Acceleration & NeedStyles Clamp ─────────────────────────────
+// ── 5. Font-Load Acceleration (parallel loopback prefetch, no NeedStyles clamp) ─
 
-const NEED_STYLE_R = 1
-const NEED_STYLE_I = 2
-const NEED_STYLE_B = 4
-const NEED_STYLE_BI = 8
 const NEED_STYLE_ALL = 15
-
-function styleFlagToNeedStyles(style: number): number {
-  switch (style & 3) {
-    case 1:
-      return NEED_STYLE_B
-    case 2:
-      return NEED_STYLE_I
-    case 3:
-      return NEED_STYLE_BI
-    default:
-      return NEED_STYLE_R
-  }
-}
-
-function needStylesFromFontMap(fontMap: Record<string, unknown>): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const [key, value] of Object.entries(fontMap)) {
-    if (value && typeof value === 'object' && 'Name' in (value as object)) {
-      const entry = value as { Name: unknown; Style?: unknown }
-      const name = String(entry.Name ?? '')
-      if (!name) continue
-      const style = typeof entry.Style === 'number' ? entry.Style : 0
-      out[name] = (out[name] ?? 0) | styleFlagToNeedStyles(style) | NEED_STYLE_R
-    } else if (value === 1 || value === true) {
-      if (!key || key.startsWith('+')) continue
-      out[key] = (out[key] ?? 0) | NEED_STYLE_R
-    }
-  }
-  return out
-}
-
-function clampNeedStyles(requested: number | undefined, known: number | undefined): number {
-  if (known !== undefined) return known | NEED_STYLE_R | NEED_STYLE_I
-  if (requested === undefined || requested === 0) return NEED_STYLE_ALL
-  return requested
-}
 
 export function installFontLoadAcceleration(win: Window): boolean {
   type EditorApi = {
     IsNeedDefaultFonts?: () => boolean
     FontLoader?: FontLoaderLike
-    WordControl?: {
-      m_oLogicDocument?: {
-        Document_CreateFontMap?: () => Record<string, unknown>
-        Fonts?: unknown
-      }
-      m_oDrawingDocument?: {
-        CheckFontNeeds?: (...args: unknown[]) => unknown
-      }
-    }
   }
   const fWin = win as FontSystemWindow & {
     Asc?: { editor?: EditorApi }
     __bynderyFontLoadAccelerated?: boolean
-    __bynderyFontClampHooked?: boolean
   }
   const api = fWin.Asc?.editor
   if (!api) return false
 
-  const collectNeeds = (): Record<string, number> | null => {
-    try {
-      const logic = api.WordControl?.m_oLogicDocument
-      if (!logic || typeof logic.Document_CreateFontMap !== 'function') return null
-      const map = logic.Document_CreateFontMap()
-      if (!map || typeof map !== 'object') return null
-      const needs = needStylesFromFontMap(map)
-      return Object.keys(needs).length > 0 ? needs : null
-    } catch {
-      return null
-    }
-  }
-
-  const rewriteNeeds = (fonts: unknown, needs: Record<string, number>): void => {
-    if (!fonts || typeof fonts !== 'object') return
-    for (const key of Object.keys(fonts as object)) {
-      const font = (fonts as Record<string, { name?: string; Name?: string; NeedStyles?: number }>)[key]
-      if (!font || typeof font !== 'object') continue
-      const name = font.name ?? font.Name
-      if (typeof name !== 'string' || !name) continue
-      font.NeedStyles = clampNeedStyles(font.NeedStyles, needs[name])
-    }
-  }
-
-  if (!fWin.__bynderyFontClampHooked) {
-    const drawing = api.WordControl?.m_oDrawingDocument
-    if (drawing && typeof drawing.CheckFontNeeds === 'function') {
-      const origCheck = drawing.CheckFontNeeds.bind(drawing)
-      drawing.CheckFontNeeds = (...args: unknown[]) => {
-        const res = origCheck(...args)
-        try {
-          const needs = collectNeeds()
-          const fonts = api.WordControl?.m_oLogicDocument?.Fonts
-          if (needs && fonts) rewriteNeeds(fonts, needs)
-        } catch {
-          // best-effort
-        }
-        return res
-      }
-      fWin.__bynderyFontClampHooked = true
-    }
-  }
+  // Ensure HB_ShapeString and CFontInfo.CheckFontLoadStyles are hooked now that sdk-all.js has initialized.
+  installHarfBuzzFontScaleGuard(win)
 
   const loader = fWin.AscCommon?.g_font_loader ?? api.FontLoader
   if (loader && typeof loader.LoadDocumentFonts === 'function' && !fWin.__bynderyFontLoadAccelerated) {
@@ -808,12 +826,9 @@ export function installFontLoadAcceleration(win: Window): boolean {
 
     const origLoad = loader.LoadDocumentFonts.bind(loader)
     loader.LoadDocumentFonts = (...args: unknown[]) => {
-      try {
-        const needs = collectNeeds()
-        if (needs) rewriteNeeds(args[0] ?? api.WordControl?.m_oLogicDocument?.Fonts, needs)
-      } catch {
-        // best-effort
-      }
+      // Do NOT clamp NeedStyles away from 15: all document faces load fast over
+      // 127.0.0.1 loopback in parallel, and keeping NeedStyles = 15 ensures Bold
+      // CJK faces (e.g. Dengb.ttf, msyhbd.ttc) are always loaded cleanly.
       const out = origLoad(...args)
       try {
         prefetchQueued()
@@ -839,9 +854,7 @@ export function installFontLoadAcceleration(win: Window): boolean {
     fWin.__bynderyFontLoadAccelerated = true
   }
 
-  const pathname = String(win.location?.pathname ?? '')
-  const clampOptional = /spreadsheeteditor|celleditor/i.test(pathname)
-  return Boolean(fWin.__bynderyFontLoadAccelerated && (fWin.__bynderyFontClampHooked || clampOptional))
+  return Boolean(fWin.__bynderyFontLoadAccelerated)
 }
 
 // ── 6. Serverless Image Pipeline (prevents x2t hang on pasted images) ────────
