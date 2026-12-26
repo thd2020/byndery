@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           rel="src-tauri/target/${BYNDERY_TARGET:+$BYNDERY_TARGET/}release"
-          for bin in "$rel/bundle/macos/Byndery.app/Contents/MacOS/Byndery" "$rel/bundle/macos/Byndery.app/Contents/Resources/byndery-cli"; do
+          for bin in "$rel/byndery" "$rel/byndery-cli"; do
             info="$(file -b "$bin")"
             echo "$bin: $info"
             echo "$info" | grep -q "$WANT_ARCH" || { echo "::error::$bin is not $WANT_ARCH ($info)"; exit 1; }
