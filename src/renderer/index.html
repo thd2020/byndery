@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Byndery</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.6 3.5 6.2 20.5h2.7L11.3 3.5z' fill='%235b3593'/%3E%3Cpath d='M10.6 11.2c1.2-1.4 3-2.2 4.8-2 2.4.3 4.1 2.5 3.7 5-.4 2.6-2.8 4.6-5.5 4.4l-1.6-.2.4-2.4 1.5.2c1.5.1 2.7-.9 2.9-2.3.2-1.3-.7-2.4-1.9-2.6-1-.1-2 .3-2.7 1z' fill='none' stroke='%231d9470' stroke-width='1.8'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.6 3.5 6.2 20.5h2.7L11.3 3.5z' fill='%235b3593'/%3E%3Cpath d='M10.6 11.2c1.2-1.4 3-2.2 4.8-2 2.4.3 4.1 2.5 3.7 5-.4 2.6-2.8 4.6-5.5 4.4l-1.6-.2.4-2.4 1.5.2c1.5.1 2.7-.9 2.9-2.3.2-1.3-.7-2.4-1.9-2.6-1-.1-2 .3-2.7 1z' fill='none' stroke='%230078d4' stroke-width='1.8'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./src/styles.css" />
   </head>
   <body data-layout="workspace">
@@ -36,14 +36,9 @@
       </div>
 
       <div class="tb-right" data-tauri-drag-region>
-        <div id="layout-switcher" class="tb-segment" role="group" aria-label="Layout mode">
-          <button type="button" class="tb-seg-btn" data-layout="workspace" aria-pressed="true" aria-label="Workspace layout"></button>
-          <button type="button" class="tb-seg-btn" data-layout="terminal" aria-pressed="false" aria-label="Terminal layout"></button>
-          <button type="button" class="tb-seg-btn" data-layout="reader" aria-pressed="false" aria-label="Reader layout"></button>
-        </div>
-        <button id="pin-button" type="button" class="icon-btn tb-action" aria-pressed="false" aria-label="Always on top" title="Always on top"></button>
-        <button id="sidebar-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle sidebar" title="Toggle sidebar"></button>
-        <button id="settings-button" type="button" class="icon-btn tb-action" aria-label="Settings" title="Settings"></button>
+        <button id="sidebar-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Primary Sidebar" title="Toggle Primary Sidebar"></button>
+        <button id="terminal-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Terminal Panel" title="Toggle Terminal Panel"></button>
+        <button id="editor-toggle" type="button" class="icon-btn tb-action" aria-pressed="false" aria-label="Toggle Editor Area" title="Toggle Editor Area"></button>
         <div id="caption" hidden>
           <button id="cap-min" type="button" class="cap-btn" title="Minimize" aria-label="Minimize" tabindex="-1">
             <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h9" /></svg>
@@ -59,47 +54,59 @@
     </header>
 
     <main id="layout">
+      <nav id="activitybar" aria-label="Activity Bar">
+        <div class="ab-top">
+          <button type="button" class="ab-btn active" data-ab-view="files" aria-pressed="true" aria-label="Explorer" title="Explorer"></button>
+          <button type="button" class="ab-btn" data-ab-view="search" aria-pressed="false" aria-label="Search" title="Search"></button>
+          <button type="button" class="ab-btn" data-ab-view="changes" aria-pressed="false" aria-label="Source Control" title="Source Control">
+            <span id="ab-changes-badge" class="ab-badge" hidden>0</span>
+          </button>
+          <button type="button" class="ab-btn" data-ab-view="history" aria-pressed="false" aria-label="Command History" title="Command History"></button>
+          <button type="button" class="ab-btn" data-ab-view="extensions" aria-pressed="false" aria-label="Extensions" title="Extensions">
+            <span id="ab-extensions-badge" class="ab-badge" hidden>0</span>
+          </button>
+          <button type="button" class="ab-btn" data-ab-view="integrations" aria-pressed="false" aria-label="Integrations" title="Integrations">
+            <span id="ab-bridge-dot" class="ab-dot" hidden></span>
+          </button>
+        </div>
+        <div class="ab-bottom">
+          <button id="ab-profiles-btn" type="button" class="ab-btn" aria-label="Shell Profiles" title="Shell Profiles"></button>
+          <button id="ab-manage-btn" type="button" class="ab-btn" aria-label="Manage" title="Manage">
+            <span id="ab-update-dot" class="ab-dot warn" hidden></span>
+          </button>
+        </div>
+      </nav>
+
       <aside id="sidebar" data-tab="files">
         <div class="sidebar-head">
-          <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-            <button id="sb-tab-files" type="button" class="sb-tab active" role="tab" aria-selected="true" aria-controls="sidebar-files-pane" tabindex="0">Files</button>
-            <button id="sb-tab-changes" type="button" class="sb-tab" role="tab" aria-selected="false" aria-controls="sidebar-changes-pane" tabindex="-1">
-              <span class="sb-tab-label">Source Control</span>
-              <span id="sb-changes-badge" class="sb-badge" hidden>0</span>
-            </button>
-          </div>
-          <div id="sb-files-actions" class="sidebar-actions">
-            <button id="sb-new-file" type="button" class="icon-btn" title="New file" aria-label="New file"></button>
-            <button id="sb-new-folder" type="button" class="icon-btn" title="New folder" aria-label="New folder"></button>
-            <button id="sb-refresh" type="button" class="icon-btn" title="Refresh files" aria-label="Refresh files"></button>
-            <button id="sb-collapse" type="button" class="icon-btn" title="Collapse all folders" aria-label="Collapse all folders"></button>
-          </div>
-          <div id="sb-changes-actions" class="sidebar-actions" hidden>
-            <button id="sb-changes-refresh" type="button" class="icon-btn" title="Refresh source control" aria-label="Refresh source control"></button>
-          </div>
+          <span id="sidebar-title" class="sidebar-title">EXPLORER</span>
+          <div id="sidebar-actions-host" class="sidebar-actions"></div>
         </div>
 
-        <div id="sidebar-files-pane" class="sidebar-pane" role="tabpanel" aria-labelledby="sb-tab-files">
+        <div id="sidebar-files-pane" class="sidebar-pane">
           <div class="pane-head tree-nav" id="tree-head">
             <button id="tree-up" type="button" class="icon-btn" title="Parent folder" aria-label="Parent folder">
-              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-                <line x1="12" y1="19" x2="12" y2="5" />
-                <polyline points="5 12 12 5 19 12" />
+              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
               </svg>
             </button>
             <nav id="tree-path" class="crumbs" aria-label="Folder"></nav>
             <button id="tree-cd" type="button" class="icon-btn" title="Go to folder in terminal" aria-label="Go to folder in terminal"></button>
             <button id="follow-button" type="button" class="icon-btn" title="Follow terminal folder" aria-label="Follow terminal folder" aria-pressed="false">
-              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6.7 8.7a3.3 3.3 0 0 0 5 .35l2-2A3.3 3.3 0 0 0 9 2.35L7.85 3.5" />
+                <path d="M9.3 7.3a3.3 3.3 0 0 0-5-.35l-2 2A3.3 3.3 0 0 0 7 13.65L8.15 12.5" />
               </svg>
             </button>
           </div>
           <div id="tree" tabindex="0" role="tree" aria-label="Files"></div>
         </div>
 
-        <div id="sidebar-changes-pane" class="sidebar-pane" role="tabpanel" aria-labelledby="sb-tab-changes" hidden></div>
+        <div id="sidebar-search-pane" class="sidebar-pane" hidden></div>
+        <div id="sidebar-changes-pane" class="sidebar-pane" hidden></div>
+        <div id="sidebar-history-pane" class="sidebar-pane" hidden></div>
+        <div id="sidebar-extensions-pane" class="sidebar-pane" hidden></div>
+        <div id="sidebar-integrations-pane" class="sidebar-pane" hidden></div>
       </aside>
       <div class="sash" data-sash="sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
 
@@ -126,25 +133,13 @@
     <div id="palette-backdrop" class="modal-backdrop" hidden></div>
     <div id="palette" hidden>
       <div class="palette-input-wrap">
-        <svg class="ic palette-ic" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <line x1="20" y1="20" x2="16.2" y2="16.2" />
+        <svg class="ic palette-ic" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.8" />
+          <line x1="13.5" y1="13.5" x2="10.4" y2="10.4" />
         </svg>
         <input id="palette-input" spellcheck="false" autocomplete="off" />
-        <div class="palette-modes">
-          <button type="button" class="pal-mode-btn active" data-palette-prefix="" aria-pressed="true">Files</button>
-          <button type="button" class="pal-mode-btn" data-palette-prefix=">" aria-pressed="false">&gt; Cmd</button>
-          <button type="button" class="pal-mode-btn" data-palette-prefix=":" aria-pressed="false">: Line</button>
-        </div>
       </div>
       <ul id="palette-list" role="listbox"></ul>
-      <div class="palette-foot">
-        <span><kbd>↑↓</kbd> Navigate</span>
-        <span><kbd>Enter</kbd> Open</span>
-        <span><kbd>&gt;</kbd> Commands</span>
-        <span><kbd>:</kbd> Line</span>
-        <span><kbd>Esc</kbd> Close</span>
-      </div>
     </div>
 
     <script type="module" src="./src/main.ts"></script>

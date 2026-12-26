@@ -11,6 +11,7 @@ export interface StatusBarActions {
   onGitMutated?: () => void
   onOpenBridgeMenu?: (anchorEl: HTMLElement) => void
   onOpenPacksMenu?: (anchorEl: HTMLElement) => void
+  onOpenExtensions?: () => void
   onOpenSettings: (page?: string) => void
 }
 
@@ -23,12 +24,11 @@ const OP_BADGE_LABELS: Record<GitOperationState, string> = {
 }
 
 /**
- * Clean bottom status bar displaying restrained Administrator status (only when
- * elevated), VS Code-style Source Control pair (Branch Switcher pill + Sync pill
- * + changes badge), agent bridge state, active editor slot, and packs summary.
+ * Flat 22px VS Code bottom status bar displaying Administrator status (when elevated),
+ * Source Control branch switcher + sync + change count, chord wait indicator,
+ * agent bridge state, active editor slot, and extensions summary.
  */
 export class StatusBar {
-  /** Populated directly by the active Editor Mode (cursor, EOL, word count, etc.). */
   readonly editorSlot: HTMLDivElement
 
   private adminBtn: HTMLButtonElement
@@ -36,6 +36,7 @@ export class StatusBar {
   private syncBtn: HTMLButtonElement
   private changesBtn: HTMLButtonElement
   private bridgeBtn: HTMLButtonElement
+  private chordEl: HTMLSpanElement
   private packsBtn: HTMLButtonElement
 
   private lastGit: GitState | null = null
@@ -73,14 +74,16 @@ export class StatusBar {
 
     this.bridgeBtn = h('button', 'sb-item sb-bridge')
     this.bridgeBtn.type = 'button'
-    // Stay hidden until initial integration status hydrates so "Bridge Off" never flashes on boot.
     this.bridgeBtn.hidden = true
     this.bridgeBtn.addEventListener('click', () => {
       if (this.actions.onOpenBridgeMenu) this.actions.onOpenBridgeMenu(this.bridgeBtn)
       else this.actions.onOpenSettings('integrations')
     })
 
-    left.append(this.adminBtn, this.branchBtn, this.syncBtn, this.changesBtn, this.bridgeBtn)
+    this.chordEl = h('span', 'sb-item sb-chord')
+    this.chordEl.hidden = true
+
+    left.append(this.adminBtn, this.branchBtn, this.syncBtn, this.changesBtn, this.bridgeBtn, this.chordEl)
 
     this.editorSlot = h('div', 'sb-editor-slot')
     this.editorSlot.id = 'sb-editor-slot'
@@ -88,7 +91,8 @@ export class StatusBar {
     this.packsBtn = h('button', 'sb-item sb-packs')
     this.packsBtn.type = 'button'
     this.packsBtn.addEventListener('click', () => {
-      if (this.actions.onOpenPacksMenu) this.actions.onOpenPacksMenu(this.packsBtn)
+      if (this.actions.onOpenExtensions) this.actions.onOpenExtensions()
+      else if (this.actions.onOpenPacksMenu) this.actions.onOpenPacksMenu(this.packsBtn)
       else this.actions.onOpenSettings('packs')
     })
 
@@ -96,6 +100,16 @@ export class StatusBar {
     el.replaceChildren(left, right)
 
     this.setPacks([])
+  }
+
+  setChordHint(text: string | null): void {
+    if (!text) {
+      this.chordEl.hidden = true
+      this.chordEl.textContent = ''
+      return
+    }
+    this.chordEl.textContent = text
+    this.chordEl.hidden = false
   }
 
   private onBranchClick(): void {
@@ -192,7 +206,7 @@ export class StatusBar {
     const actionHint = this.syncing
       ? 'Syncing with remote…'
       : behind > 0 && ahead > 0
-        ? `Sync Changes (${behind}↓ ${ahead}↑ — Pull & Push)`
+        ? `Sync Changes (${behind}↓ ${ahead}↑)`
         : behind > 0
           ? `Pull ${behind} incoming commit${behind === 1 ? '' : 's'}`
           : ahead > 0
@@ -214,15 +228,15 @@ export class StatusBar {
       const label = isRoot ? 'Root' : 'Admin'
       this.adminBtn.replaceChildren(svgIcon('shield', 'sb-ic'), h('span', '', label))
       const detail = activeIsWsl
-        ? 'Active WSL tab is running as root (click for privilege options)'
+        ? 'Active WSL tab is running as root'
         : api.platform === 'win32'
-          ? 'Active terminal tab is running as Administrator (click for privilege options)'
-          : 'Active terminal tab is running as root (click for privilege options)'
+          ? 'Active terminal tab is running as Administrator'
+          : 'Active terminal tab is running as root'
       this.adminBtn.title = detail
       this.adminBtn.setAttribute('aria-label', detail)
     } else {
       this.adminBtn.replaceChildren(svgIcon('terminal', 'sb-ic'), h('span', '', 'Standard'))
-      const detail = 'Standard-privilege tab inside an Administrator window (click for privilege options)'
+      const detail = 'Standard-privilege tab inside an Administrator window'
       this.adminBtn.title = detail
       this.adminBtn.setAttribute('aria-label', detail)
     }
@@ -280,7 +294,6 @@ export class StatusBar {
       return
     }
 
-    // Non-git folder with active Agent session changes.
     this.syncBtn.hidden = true
     this.changesBtn.hidden = true
     this.branchBtn.hidden = false
@@ -304,13 +317,13 @@ export class StatusBar {
 
     if (status.claudeClients > 0) {
       live = true
-      label = status.claudeClients === 1 ? 'Claude Connected' : `Claude (${status.claudeClients})`
+      label = status.claudeClients === 1 ? 'Claude' : `Claude (${status.claudeClients})`
       title = `Claude IDE Bridge active on :${status.claudeBridgePort ?? '?'} (${status.claudeClients} connected)`
     } else if (status.claudeBridgePort || status.mcpServerPort) {
       const parts: string[] = []
       if (status.claudeBridgePort) parts.push(`Claude :${status.claudeBridgePort}`)
       if (status.mcpServerPort) parts.push(`MCP :${status.mcpServerPort}`)
-      label = status.claudeBridgePort && status.mcpServerPort ? 'Bridge Ready' : parts[0]
+      label = status.claudeBridgePort && status.mcpServerPort ? 'Bridge' : parts[0]
       title = parts.join(' · ')
     }
 
@@ -323,30 +336,18 @@ export class StatusBar {
     const installed = packs.filter((p) => p.installed)
     const updates = installed.filter((p) => p.updateAvailable).length
     const unhealthy = installed.filter((p) => !p.healthy).length
-    this.packsBtn.replaceChildren(svgIcon('package', 'sb-ic'))
+    this.packsBtn.replaceChildren(svgIcon('extensions', 'sb-ic'))
 
-    let text = installed.length === 0 ? 'Packs' : installed.length === 1 ? '1 pack' : `${installed.length} packs`
+    let text = installed.length === 0 ? 'Extensions' : `${installed.length}`
     if (unhealthy > 0) text += ' · repair'
-    else if (updates > 0) text += ` · ${updates} update${updates === 1 ? '' : 's'}`
+    else if (updates > 0) text += ` · ${updates}↑`
     this.packsBtn.append(h('span', '', text))
 
-    const srParts: string[] = [`${installed.length} optional ${installed.length === 1 ? 'pack' : 'packs'} installed`]
+    const srParts: string[] = [`${installed.length} ${installed.length === 1 ? 'extension' : 'extensions'} installed`]
     if (unhealthy > 0) srParts.push(`${unhealthy} ${unhealthy === 1 ? 'needs' : 'need'} repair`)
     else if (updates > 0) srParts.push(`${updates} ${updates === 1 ? 'update' : 'updates'} available`)
     this.packsBtn.setAttribute('aria-label', srParts.join(', '))
-
-    const tooltipLines: string[] = []
-    if (installed.length > 0) {
-      const names = installed.map((p) => p.manifest.name)
-      const shown = names.slice(0, 6).join(', ')
-      const more = names.length > 6 ? `, +${names.length - 6} more` : ''
-      tooltipLines.push(`Installed packs (${installed.length}): ${shown}${more}`)
-    } else {
-      tooltipLines.push('No optional packs installed')
-    }
-    if (unhealthy > 0) tooltipLines.push(`${unhealthy} pack${unhealthy === 1 ? '' : 's'} need repair`)
-    if (updates > 0) tooltipLines.push(`${updates} update${updates === 1 ? '' : 's'} available`)
-    this.packsBtn.title = tooltipLines.join('\n')
+    this.packsBtn.title = srParts.join(' · ')
   }
 
   setEditorVisible(visible: boolean): void {

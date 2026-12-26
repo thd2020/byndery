@@ -183,14 +183,28 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ed-toolbar-root::-webkit-scrollbar {
+  display: none;
 }
 
 .ed-mode-toolbar {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ed-mode-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .ed-mode-switcher {
@@ -205,10 +219,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 5px;
-  font-size: 12.5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-2);
   background: transparent;
@@ -253,24 +267,25 @@
   opacity: 0.7;
 }
 
-/* ── Editor tabs enhancements ───────────────────────────────────────────── */
+/* ── Editor tabs enhancements (VS Code 3-state tabs, pin group & drag drop) ── */
 
 #editor .tab {
   position: relative;
-  padding: 0 5px 0 9px;
+  padding: 0 6px 0 10px;
   gap: 6px;
   cursor: pointer;
 }
 
 #editor .tab .tab-ic {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
   color: var(--text-3);
 }
 
-#editor .tab.active .tab-ic {
-  color: var(--text-2);
+#editor .tab.active .tab-ic,
+#editor .tab.is-active .tab-ic {
+  color: var(--accent-text, var(--text-2));
 }
 
 #editor .tab.diff-tab .tab-ic {
@@ -278,19 +293,74 @@
 }
 
 #editor .tab .tab-badge {
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 10.5px;
+  font-weight: 600;
   line-height: 1.2;
-  padding: 1px 5px;
-  border-radius: var(--radius-sm, 4px);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm, 2px);
   background: var(--bg-subtle);
   color: var(--text-2);
   flex: 0 0 auto;
 }
 
 #editor .tab.preview .label,
-#editor .tab.preview .tab-title {
+#editor .tab.preview .tab-title,
+#editor .tab.is-preview .tab-title {
+  font-style: italic;
   padding-right: 3px;
+}
+
+#editor .tab.is-pinned {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  padding-left: 9px;
+  padding-right: 5px;
+}
+
+#editor .tab.is-last-pinned {
+  border-right: 2px solid var(--line-strong);
+}
+
+#editor .tab .close.is-pin-btn {
+  visibility: visible;
+  color: var(--text-2);
+}
+
+#editor .tab .close.is-pin-btn:hover {
+  color: var(--text);
+  background: var(--bg-active);
+}
+
+#editor .tab.is-dragging {
+  opacity: 0.55;
+}
+
+#editor .tab.tab-drop-before::before,
+#editor .tab.tab-drop-after::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  z-index: 4;
+  pointer-events: none;
+}
+
+#editor .tab.tab-drop-before::before {
+  left: 0;
+}
+
+#editor .tab.tab-drop-after::before {
+  right: -1px;
+}
+
+.ed-tabs-overflow-btn {
+  width: 24px;
+  height: 24px;
+  margin: 0 2px;
+  flex: 0 0 24px;
 }
 
 #editor .tab.conflict .label {
@@ -300,11 +370,10 @@
 #editor .tab.conflict::after {
   content: '';
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 0;
+  right: 0;
   bottom: 0;
   height: 2px;
-  border-radius: 2px;
   background: var(--warn);
 }
 
@@ -812,8 +881,8 @@
 .diff-source {
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 99px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm, 2px);
   white-space: nowrap;
   border: 1px solid transparent;
 }

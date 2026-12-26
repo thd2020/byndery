@@ -362,8 +362,9 @@ export function showContextMenu(
         }
       }
 
+      const minTop = Math.max(VIEWPORT_PAD, (document.getElementById('titlebar')?.offsetHeight ?? 32) + 2)
       x = Math.max(VIEWPORT_PAD, Math.min(x, vw - w - VIEWPORT_PAD))
-      y = Math.max(VIEWPORT_PAD, Math.min(y, vh - hgt - VIEWPORT_PAD))
+      y = Math.max(minTop, Math.min(y, vh - hgt - VIEWPORT_PAD))
 
       panelEl.style.left = `${Math.round(x)}px`
       panelEl.style.top = `${Math.round(y)}px`
@@ -438,7 +439,7 @@ export function showContextMenu(
       el.setAttribute('role', 'menu')
       el.tabIndex = -1
       el.dataset.ownKeys = ''
-      el.style.zIndex = String(130 + depth * 2)
+      el.style.zIndex = String(9800 + depth * 2)
 
       const hasIcons = panelItems.some(
         (it) => !it.separator && !it.header && (!!resolveMenuIcon(it.icon) || it.checked !== undefined)

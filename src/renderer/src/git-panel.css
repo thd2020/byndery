@@ -787,7 +787,7 @@ svg.is-spinning {
   min-width: 17px;
   height: 16px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   display: inline-grid;
   place-items: center;
   font-size: 10.5px;
@@ -1652,7 +1652,7 @@ svg.is-spinning {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 99px;
+  border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   color: var(--text-2);

@@ -1,7 +1,9 @@
 // Editor host & mode registry wiring.
-// Manages tab lifecycle, lazy Editor Mode loading, lossless BOM/EOL persistence,
-// agent external-reload notices & conflict resolution, --wait tracking, and
-// safe Claude Code openDiff lifecycles.
+// Manages VS Code-parity tab lifecycle (preview promotion, left-zone pinned tabs,
+// drag-and-drop reorder, batch close, closed-editor reopen stack, MRU Ctrl+Tab),
+// virtual workbench tabs (byndery://settings, keybindings, schemes, extension, history),
+// lazy Editor Mode loading, lossless BOM/EOL persistence, external reload & conflict
+// resolution, --wait tracking, and Claude Code openDiff lifecycles.
 
 import type {
   FileChange,
@@ -10,11 +12,28 @@ import type {
   SelectionSnapshot
 } from '../../../shared/api'
 import { basename, dirname, normalize, relative, relativeFrom } from '../../../shared/paths'
-import type { Settings } from '../../../shared/settings'
+import type { Settings, SettingsState } from '../../../shared/settings'
 import { api, Emitter, h } from '../bridge'
 import { anchorFromElement } from '../context-menu'
-import { fileIconFor, svgIcon } from '../icons'
-import { revealInOsLabel } from '../pathbar'
+import { fileIconFor, svgIcon, type IconName } from '../icons'
+import type { Keymap } from '../keymap'
+import { revealInOsLabel, toOsPath } from '../pathbar'
+import { SettingsEditorView } from '../settings/index'
+import { HistoryOutputView } from '../settings/integrations-page'
+import { KeybindingsView } from '../settings/keys-page'
+import { ExtensionDetailView } from '../settings/packs-page'
+import { SchemesView } from '../settings/schemes-page'
+import {
+  ClosedEditorsStack,
+  countPinnedTabs,
+  findReplaceablePreviewIndex,
+  pinTabInList,
+  promotePreviewTabs,
+  reorderTabInZone,
+  selectTabsForBatchClose,
+  unpinTabInList,
+  type BatchCloseKind
+} from '../settings/workbench-model'
 import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
 import {
@@ -34,8 +53,10 @@ export interface OpenOptions {
   line?: number
   col?: number
   pin?: boolean
+  pinned?: boolean
   mode?: string
   waitId?: string
+  section?: string
 }
 
 export interface OpenDiffRequest {
@@ -53,6 +74,16 @@ export interface OpenDiffRequest {
   rightLabel?: string
 }
 
+export interface WorkbenchTabBridge {
+  getSettingsState: () => SettingsState
+  getActiveProfileId: () => string
+  keymap: Keymap
+  onOpenNewWindow: (profileId: string) => void
+  onOpenTab?: (profileId: string, elevated: boolean) => void
+  onPasteToTerminal?: (command: string) => void
+  onPacksChanged?: () => void
+}
+
 interface EditorTab {
   id: number
   doc: EditorDocument
@@ -62,8 +93,12 @@ interface EditorTab {
   keepAliveHostEl?: HTMLDivElement
   stashed: unknown
   preview: boolean
+  pinned: boolean
   dirty: boolean
   closed: boolean
+  virtualUri?: string
+  customTitle?: string
+  pendingSection?: string
   el: HTMLDivElement
   waitIds: Set<string>
   diffResolved: boolean
@@ -80,11 +115,20 @@ interface EditorTab {
 const EXTERNAL_NOTICE_MS = 6500
 const EDITABLE_BINARY_MODES = new Set(['workbook', 'document', 'presentation', 'pdf'])
 
+export function isVirtualUri(path: string): boolean {
+  return /^byndery:\/\//i.test(path.trim())
+}
+
+function normalizeVirtualUri(raw: string): string {
+  const trimmed = raw.trim()
+  const qIdx = trimmed.indexOf('?')
+  return qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed
+}
+
 function byteSignature(bytes: Uint8Array): string {
   let h1 = 0x811c9dc5
   let h2 = 0x01000193
   const len = bytes.byteLength
-  // Sample every byte up to 2 MB, or strided across huge files so hashing 100 MB takes <0.5 ms.
   const step = len > 2 * 1024 * 1024 ? Math.max(1, Math.floor(len / (1024 * 1024))) : 1
   for (let i = 0; i < len; i += step) {
     const b = bytes[i]
@@ -163,6 +207,9 @@ function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[
 }
 
 function samePath(a: string, b: string): boolean {
+  if (isVirtualUri(a) || isVirtualUri(b)) {
+    return normalizeVirtualUri(a).toLowerCase() === normalizeVirtualUri(b).toLowerCase()
+  }
   const na = normalize(a)
   const nb = normalize(b)
   return api.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
@@ -207,6 +254,7 @@ function normalizeRequestedMode(
 }
 
 function guessLanguageId(path: string, modeId: string): string | undefined {
+  if (modeId === 'workbench-view') return undefined
   if (modeId === 'diff') return 'diff'
   if (modeId === 'notebook') return 'json'
   if (
@@ -242,14 +290,22 @@ export class EditorArea {
   readonly onSelectionChange = new Emitter<SelectionSnapshot | null>()
   readonly onTabsChange = new Emitter<OpenEditorInfo[]>()
   readonly onOpenInIde = new Emitter<{ path: string; line?: number; col?: number }>()
+  readonly onRevealInTree = new Emitter<string>()
 
   private readonly tabs: EditorTab[] = []
+  private readonly mruIds: number[] = []
+  private mruCycleSnapshot: number[] | null = null
+  private mruCycleIdx = 0
+  private readonly closedEditorsStack = new ClosedEditorsStack(30)
+
   private active: EditorTab | null = null
   private nextTabId = 1
   private untitledCount = 0
   private activateSeq = 0
+  private suppressTabClick = false
   private readonly opening = new Map<string, Promise<void>>()
   private readonly watchedFiles = new Set<string>()
+  private workbenchBridge: WorkbenchTabBridge | null = null
 
   private readonly noticeEl: HTMLDivElement
   private readonly modeMountEl: HTMLDivElement
@@ -257,9 +313,11 @@ export class EditorArea {
   private readonly emptyEl: HTMLDivElement
   private readonly modeToolbarSlot: HTMLDivElement
   private readonly modeSwitcherEl: HTMLDivElement
+  private readonly overflowBtn: HTMLButtonElement
 
   private readonly unsubTheme: () => void
   private readonly onBeforeUnload: () => void
+  private readonly onKeyUpResetMru: (e: KeyboardEvent) => void
 
   constructor(
     private readonly el: HTMLElement,
@@ -270,14 +328,50 @@ export class EditorArea {
     private readonly statusEl: HTMLElement,
     private readonly root: () => string,
     private readonly settings: () => Settings,
-    private readonly onGitMutated?: () => void
+    private readonly onGitMutated?: () => void,
+    workbenchBridge?: WorkbenchTabBridge
   ) {
+    this.workbenchBridge = workbenchBridge ?? null
     this.registerBuiltinModes()
 
-    // Setup accessible tablist
     this.tabsEl.setAttribute('role', 'tablist')
     this.tabsEl.setAttribute('aria-label', 'Open editors')
     this.tabsEl.addEventListener('keydown', (e) => this.handleTablistKeydown(e))
+
+    // Horizontal mouse-wheel scrolling on #editor-tabs
+    const tabHeaderEl = this.tabsEl.parentElement ?? this.tabsEl
+    tabHeaderEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.tabsEl.scrollWidth <= this.tabsEl.clientWidth) return
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault()
+          this.tabsEl.scrollLeft += e.deltaY
+        }
+      },
+      { passive: false }
+    )
+
+    // Double-clicking empty space on #editor-tabs creates a new untitled tab
+    tabHeaderEl.addEventListener('dblclick', (e) => {
+      const target = e.target as HTMLElement | null
+      if (!target || target.closest('.tab, button, input, select')) return
+      e.preventDefault()
+      void this.newUntitled()
+    })
+
+    // Compact `▾` open-editors overflow menu button
+    this.overflowBtn = h('button', 'icon-btn ed-tabs-overflow-btn')
+    this.overflowBtn.type = 'button'
+    this.overflowBtn.title = 'Show Open Editors'
+    this.overflowBtn.setAttribute('aria-label', 'Show Open Editors')
+    this.overflowBtn.hidden = true
+    this.overflowBtn.append(svgIcon('chevronDown', 'ic'))
+    this.overflowBtn.addEventListener('click', () => void this.openOverflowMenu())
+    if (this.tabsEl.parentElement) {
+      this.tabsEl.parentElement.insertBefore(this.overflowBtn, this.toolbarEl)
+    }
+    new ResizeObserver(() => this.syncOverflowButton()).observe(this.tabsEl)
 
     // Partition hostEl so modes never overwrite notice or empty/unreadable states.
     this.hostEl.classList.add('ed-host-root')
@@ -290,7 +384,6 @@ export class EditorArea {
     this.emptyEl.hidden = true
     this.hostEl.replaceChildren(this.noticeEl, this.modeMountEl, this.emptyEl)
 
-    // Partition toolbarEl into mode-owned slot + host mode switcher pill.
     this.toolbarEl.classList.add('ed-toolbar-root')
     this.modeToolbarSlot = h('div', 'ed-mode-toolbar')
     this.modeSwitcherEl = h('div', 'ed-mode-switcher')
@@ -299,7 +392,6 @@ export class EditorArea {
 
     this.railEl.hidden = true
 
-    // Listen for Open-in-IDE events bubbled from mode toolbars/commands.
     this.el.addEventListener('byndery:open-in-ide', (ev) => {
       const detail = (ev as CustomEvent<{ path: string; line?: number; col?: number }>).detail
       if (detail?.path) this.onOpenInIde.emit(detail)
@@ -307,7 +399,6 @@ export class EditorArea {
 
     this.unsubTheme = onThemeChange(() => this.applySettings())
 
-    // Ensure closing the window never leaves Claude openDiff or --wait hanging.
     this.onBeforeUnload = () => {
       for (const tab of this.tabs) {
         this.finalizeExternalHandles(tab)
@@ -315,10 +406,30 @@ export class EditorArea {
     }
     window.addEventListener('beforeunload', this.onBeforeUnload)
 
+    this.onKeyUpResetMru = (e: KeyboardEvent) => {
+      if (e.key === 'Control' || e.key === 'Meta') {
+        this.mruCycleSnapshot = null
+      }
+    }
+    window.addEventListener('keyup', this.onKeyUpResetMru)
+
     this.renderEmptyState()
   }
 
+  setWorkbenchBridge(bridge: WorkbenchTabBridge): void {
+    this.workbenchBridge = bridge
+  }
+
   private registerBuiltinModes(): void {
+    const workbenchDescriptor: EditorModeContribution = {
+      id: 'workbench-view',
+      label: 'Workbench View',
+      kind: 'text',
+      priority: 300,
+      matches: (path) => isVirtualUri(path),
+      load: async () => (ctx) => this.createVirtualWorkbenchInstance(ctx)
+    }
+
     const diffDescriptor: EditorModeContribution = {
       id: 'diff',
       label: 'Diff Review',
@@ -422,6 +533,7 @@ export class EditorArea {
       load: async () => (await import('./modes/code')).createCodeMode
     }
 
+    this.registry.register(workbenchDescriptor)
     this.registry.register(diffDescriptor)
     this.registry.register(cloudShortcutDescriptor)
     this.registry.register(delimitedDescriptor)
@@ -438,6 +550,165 @@ export class EditorArea {
     }
   }
 
+  private createVirtualWorkbenchInstance(ctx: ModeHostContext): EditorModeInstance {
+    const uri = normalizeVirtualUri(ctx.doc.path)
+    const tab = this.tabs.find((t) => t.doc === ctx.doc) ?? null
+    const bridge = this.workbenchBridge
+
+    let rootEl: HTMLElement = h('div')
+    let focusFn = (): void => {}
+    let actionFn = (_actionId: string): boolean => false
+    let syncFn = (): void => {}
+    let disposeFn = (): void => {}
+
+    if (uri.toLowerCase() === 'byndery://settings' && bridge) {
+      const view = new SettingsEditorView({
+        getExternalState: bridge.getSettingsState,
+        getActiveProfileId: bridge.getActiveProfileId,
+        keymap: bridge.keymap,
+        onOpenFile: (p) => void this.open(p, { pin: true }),
+        onOpenNewWindow: bridge.onOpenNewWindow,
+        onOpenTab: bridge.onOpenTab,
+        onOpenKeybindingsTab: () => void this.openWorkbenchTab('byndery://keybindings', { pin: true }),
+        onOpenSchemesTab: () => void this.openWorkbenchTab('byndery://schemes', { pin: true })
+      })
+      rootEl = view.el
+      focusFn = () => view.focus()
+      syncFn = () => view.syncAll()
+      disposeFn = () => view.flushPendingWrites()
+      actionFn = (act) => {
+        if (act.startsWith('navigate:')) {
+          view.navigate(act.slice(9))
+          return true
+        }
+        return false
+      }
+      if (tab?.pendingSection) {
+        const sec = tab.pendingSection
+        tab.pendingSection = undefined
+        requestAnimationFrame(() => view.navigate(sec))
+      }
+    } else if (uri.toLowerCase() === 'byndery://keybindings' && bridge) {
+      const isKeyMod = (st: SettingsState, id: string): boolean => {
+        const u = (st.user.keys as Record<string, string[] | undefined> | undefined)?.[id]
+        if (u === undefined) return false
+        const def = bridge.keymap.get(id)?.keys ?? []
+        return JSON.stringify(u) !== JSON.stringify(def)
+      }
+      const view = new KeybindingsView({
+        getState: bridge.getSettingsState,
+        keymap: bridge.keymap,
+        setKeyOverride: (id, chords) => void api.settings.set(['keys', id], chords),
+        resetKeyOverride: (id) => void api.settings.reset(['keys', id]),
+        resetAllKeys: () => void api.settings.reset(['keys']),
+        isModified: isKeyMod,
+        onOpenJson: () => {
+          const file = bridge.getSettingsState().file
+          if (file) void this.open(file, { pin: true })
+        }
+      })
+      rootEl = view.el
+      focusFn = () => view.focus()
+      syncFn = () => view.sync(bridge.getSettingsState())
+    } else if (uri.toLowerCase() === 'byndery://schemes' && bridge) {
+      const view = new SchemesView({
+        getState: bridge.getSettingsState,
+        getActiveProfileId: bridge.getActiveProfileId,
+        setSetting: (p, v) => void api.settings.set(p, v),
+        resetSetting: (p) => void api.settings.reset(p),
+        onImportWindowsTerminal: async () => {
+          const res = await api.settings.importWindowsTerminal()
+          if (!res || !res.schemes.length) {
+            showToast('No Windows Terminal schemes found.', 'info')
+            return
+          }
+          const cur = { ...(bridge.getSettingsState().effective.schemes ?? {}) }
+          for (const s of res.schemes) {
+            cur[`${s.id}-wt`] = { ...s, id: `${s.id}-wt`, builtIn: false }
+          }
+          await api.settings.set(['schemes'], cur)
+          showToast(`Imported ${res.schemes.length} Windows Terminal scheme(s).`, 'success')
+        }
+      })
+      rootEl = view.el
+      focusFn = () => view.focus()
+      syncFn = () => view.sync(bridge.getSettingsState())
+    } else if (/^byndery:\/\/extension\//i.test(uri)) {
+      const packId = uri.slice('byndery://extension/'.length)
+      const view = new ExtensionDetailView({
+        packId,
+        getState: () =>
+          bridge?.getSettingsState() ?? {
+            effective: this.settings(),
+            user: {},
+            profiles: [],
+            file: ''
+          },
+        onTitleResolved: (name) => {
+          if (tab) {
+            tab.customTitle = `Extension: ${name}`
+            this.renderTab(tab)
+            this.emitTabs()
+          }
+        },
+        onOpenSettingsSection: (sec) => void this.openWorkbenchTab('byndery://settings', { pin: true, section: sec }),
+        onOpenSchemes: () => void this.openWorkbenchTab('byndery://schemes', { pin: true }),
+        onOpenNewWindow: (pid) => bridge?.onOpenNewWindow(pid),
+        onPacksChanged: () => bridge?.onPacksChanged?.()
+      })
+      rootEl = view.el
+      syncFn = () => view.sync()
+      disposeFn = () => view.dispose()
+    } else if (/^byndery:\/\/history\//i.test(uri)) {
+      const entryId = Number(uri.slice('byndery://history/'.length))
+      const view = new HistoryOutputView(
+        entryId,
+        (shortCmd) => {
+          if (tab) {
+            tab.customTitle = `Output: ${shortCmd}`
+            this.renderTab(tab)
+            this.emitTabs()
+          }
+        },
+        bridge?.onPasteToTerminal
+      )
+      rootEl = view.el
+    }
+
+    return {
+      modeId: 'workbench-view',
+      readOnly: true,
+      keepAlive: true,
+      mount(container) {
+        container.replaceChildren(rootEl)
+      },
+      reactivate() {
+        syncFn()
+      },
+      unmount() {
+        rootEl.remove()
+      },
+      dispose() {
+        disposeFn()
+      },
+      focus() {
+        focusFn()
+      },
+      getText: () => '',
+      markSaved: () => {},
+      applyExternalChange: () => {},
+      configure() {
+        syncFn()
+      },
+      goto: () => {},
+      getSelectionRange: () => null,
+      getCommands: () => [],
+      handleAction: (id) => actionFn(id),
+      stashState: () => null,
+      restoreState: () => {}
+    }
+  }
+
   // ── Getters ────────────────────────────────────────────────────────────────
 
   get visible(): boolean {
@@ -447,6 +718,7 @@ export class EditorArea {
   get activePath(): string | null {
     const tab = this.active
     if (!tab) return null
+    if (tab.virtualUri) return null
     if (tab.doc.diff) return tab.doc.diff.filePath || null
     if (tab.doc.untitled) return null
     return tab.doc.path
@@ -456,7 +728,26 @@ export class EditorArea {
     return this.buildSelectionSnapshot()
   }
 
-  // ── Opening files & diffs ──────────────────────────────────────────────────
+  get canReopenClosed(): boolean {
+    return !this.closedEditorsStack.isEmpty
+  }
+
+  // ── Opening virtual workbench tabs, files & diffs ──────────────────────────
+
+  async openWorkbenchTab(uri: string, opts: { pin?: boolean; pinned?: boolean; section?: string } = {}): Promise<void> {
+    await this.open(uri, {
+      pin: opts.pin ?? true,
+      pinned: opts.pinned,
+      section: opts.section
+    })
+  }
+
+  private promoteExistingPreviews(): void {
+    const promoted = promotePreviewTabs(this.tabs)
+    for (const t of promoted) {
+      this.renderTab(t)
+    }
+  }
 
   private resolveRequestedModeId(
     normPath: string,
@@ -478,6 +769,7 @@ export class EditorArea {
   }
 
   private watchExternalFileIfNeeded(normPath: string): void {
+    if (isVirtualUri(normPath)) return
     const wsRoot = this.root()
     if (wsRoot && relative(wsRoot, normPath) != null) return
     const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
@@ -487,15 +779,30 @@ export class EditorArea {
   }
 
   private unwatchExternalFileIfUnused(normPath: string): void {
+    if (isVirtualUri(normPath)) return
     const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
     if (!this.watchedFiles.has(key)) return
-    const stillOpen = this.tabs.some((t) => !t.closed && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath))
+    const stillOpen = this.tabs.some(
+      (t) => !t.closed && !t.virtualUri && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath)
+    )
     if (stillOpen) return
     this.watchedFiles.delete(key)
     void api.fs.unwatchFile(normPath).catch(() => {})
   }
 
   async open(path: string, opts: OpenOptions = {}): Promise<void> {
+    // Crucial VS Code + Ctrl+Click Preview Promotion Rule:
+    // Whenever opening with `pin: true` or `pinned: true`, promote any existing
+    // preview tab first so single-clicking File A then Ctrl+Clicking File B keeps BOTH open!
+    if (opts.pin || opts.pinned) {
+      this.promoteExistingPreviews()
+    }
+
+    if (isVirtualUri(path)) {
+      await this.openVirtualTab(normalizeVirtualUri(path), opts)
+      return
+    }
+
     const normPath = normalize(path)
     const key = api.platform === 'win32' ? normPath.toLowerCase() : normPath
 
@@ -505,10 +812,13 @@ export class EditorArea {
       return this.open(normPath, opts)
     }
 
-    const existing = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath))
+    const existing = this.tabs.find(
+      (t) => !t.virtualUri && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, normPath)
+    )
     if (existing) {
       if (opts.waitId) existing.waitIds.add(opts.waitId)
-      if (opts.pin) this.pin(existing)
+      if (opts.pinned) this.pinEditor(existing)
+      else if (opts.pin) this.keepOpen(existing)
       const reqMode = normalizeRequestedMode(opts.mode, normPath)
       const targetModeId =
         reqMode.modeId || reqMode.preferPreview
@@ -540,12 +850,44 @@ export class EditorArea {
     }
   }
 
+  private async openVirtualTab(uri: string, opts: OpenOptions): Promise<void> {
+    const existing = this.tabs.find((t) => t.virtualUri && samePath(t.virtualUri, uri))
+    if (existing) {
+      if (opts.pinned) this.pinEditor(existing)
+      else if (opts.pin) this.keepOpen(existing)
+      if (opts.section) {
+        if (existing.instance) existing.instance.handleAction?.(`navigate:${opts.section}`)
+        else existing.pendingSection = opts.section
+      }
+      await this.activate(existing)
+      return
+    }
+
+    const doc: EditorDocument = {
+      path: uri,
+      kind: 'text',
+      text: '',
+      savedText: '',
+      bom: false,
+      eol: '\n',
+      mtime: 0
+    }
+    const isPreview = !opts.pin && !opts.pinned
+    const tab = this.createTab(doc, 'workbench-view', isPreview)
+    tab.virtualUri = uri
+    tab.pendingSection = opts.section
+    this.insertTab(tab)
+    if (opts.pinned) this.pinEditor(tab)
+    await this.activate(tab)
+  }
+
   private async openNewFile(normPath: string, opts: OpenOptions): Promise<void> {
     const reqMode = normalizeRequestedMode(opts.mode, normPath)
     const initialMode =
       (reqMode.modeId && this.registry.get(reqMode.modeId)) || this.registry.resolve(normPath)
     const initialFileKind = this.registry.resolveFileKind(initialMode, normPath)
     const probe = await api.fs.probe(normPath).catch(() => null)
+    const isPreview = !opts.pin && !opts.pinned && !opts.waitId
 
     if (initialFileKind === 'binary' && EDITABLE_BINARY_MODES.has(initialMode.id)) {
       const meta = await api.fs.inspectBinary(normPath)
@@ -580,11 +922,12 @@ export class EditorArea {
         unreadable
       }
 
-      const tab = this.createTab(doc, initialMode.id, !opts.pin && !opts.waitId)
+      const tab = this.createTab(doc, initialMode.id, isPreview)
       if (bytes) tab.lastSavedSig = byteSignature(bytes)
       if (opts.waitId) tab.waitIds.add(opts.waitId)
 
       this.insertTab(tab)
+      if (opts.pinned) this.pinEditor(tab)
       if (!doc.unreadable) {
         this.watchExternalFileIfNeeded(normPath)
       }
@@ -666,10 +1009,11 @@ export class EditorArea {
 
     const chosenModeId = this.resolveRequestedModeId(normPath, doc, reqMode)
 
-    const tab = this.createTab(doc, chosenModeId, !opts.pin && !opts.waitId)
+    const tab = this.createTab(doc, chosenModeId, isPreview)
     if (opts.waitId) tab.waitIds.add(opts.waitId)
 
     this.insertTab(tab)
+    if (opts.pinned) this.pinEditor(tab)
     if (!doc.unreadable) {
       this.watchExternalFileIfNeeded(normPath)
     }
@@ -690,7 +1034,6 @@ export class EditorArea {
     const normFile = normalize(req.filePath)
     const existing = this.tabs.find((t) => t.doc.diff?.tabName === req.tabName)
     if (existing) {
-      // Update existing diff tab in place so repeated updates reuse the tab cleanly.
       if (req.waitId) existing.waitIds.add(req.waitId)
       existing.diffResolved = false
       existing.dirty = false
@@ -754,13 +1097,13 @@ export class EditorArea {
         : this.tabs.filter((t) => t.doc.diff?.tabName === tabName)
 
     for (const tab of targets) {
-      // Remote side initiated close; don't emit a redundant 'closed' response.
       tab.diffResolved = true
       void this.closeTab(tab, { force: true })
     }
   }
 
   async newUntitled(name?: string, content = ''): Promise<void> {
+    this.promoteExistingPreviews()
     const n = ++this.untitledCount
     const label = name?.trim() || `Untitled-${n}.md`
     const virtualPath = `untitled:${n}/${label}`
@@ -809,10 +1152,9 @@ export class EditorArea {
 
   async save(): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable) return
+    if (!tab || tab.virtualUri || tab.doc.unreadable) return
     if (tab.instance?.readOnly && !this.isTabDirty(tab)) return
 
-    // In a diff tab: Claude/MCP/Conflict apply directly; Git/Session/CLI only write when modified!
     if (tab.doc.diff) {
       const src = tab.doc.diff.source
       if (src === 'claude' || src === 'mcp' || src === 'conflict') {
@@ -888,7 +1230,7 @@ export class EditorArea {
         this.clearExternalNotice(tab)
         tab.dirty = false
         tab.instance.markSaved('')
-        this.pin(tab)
+        this.keepOpen(tab)
         this.renderTab(tab)
         this.renderChrome()
         this.emitTabs()
@@ -940,7 +1282,7 @@ export class EditorArea {
       if (!tab.instance?.readOnly) {
         tab.instance?.markSaved(text)
       }
-      this.pin(tab)
+      this.keepOpen(tab)
       this.renderTab(tab)
       this.renderChrome()
       this.emitTabs()
@@ -951,7 +1293,7 @@ export class EditorArea {
 
   async saveAs(suggestedOverride?: string): Promise<void> {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.diff || tab.instance?.readOnly) return
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.diff || tab.instance?.readOnly) return
 
     const prefExt = tab.instance?.preferredSaveExtension?.()?.replace(/^\./, '').toLowerCase()
     const rawDefault = suggestedOverride
@@ -1009,7 +1351,7 @@ export class EditorArea {
         tab.reloadSeq++
 
         const dup = this.tabs.find(
-          (other) => other !== tab && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
+          (other) => other !== tab && !other.virtualUri && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
         )
         if (dup) {
           await this.closeTab(dup, { force: true })
@@ -1034,7 +1376,7 @@ export class EditorArea {
         tab.unreadableOnDisk = undefined
         tab.dirty = false
         this.clearExternalNotice(tab)
-        this.pin(tab)
+        this.keepOpen(tab)
         if (prevPath && !samePath(prevPath, normDest)) {
           this.unwatchExternalFileIfUnused(prevPath)
         }
@@ -1077,9 +1419,8 @@ export class EditorArea {
       const mtime = await api.fs.write(normDest, text, { bom, eol })
       tab.reloadSeq++
 
-      // If another tab already had the destination path open, close it cleanly to prevent duplicates.
       const dup = this.tabs.find(
-        (other) => other !== tab && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
+        (other) => other !== tab && !other.virtualUri && !other.doc.diff && !other.doc.untitled && samePath(other.doc.path, normDest)
       )
       if (dup) {
         await this.closeTab(dup, { force: true })
@@ -1104,7 +1445,7 @@ export class EditorArea {
       tab.unreadableOnDisk = undefined
       tab.dirty = false
       this.clearExternalNotice(tab)
-      this.pin(tab)
+      this.keepOpen(tab)
       if (prevPath && !samePath(prevPath, normDest)) {
         this.unwatchExternalFileIfUnused(prevPath)
       }
@@ -1131,7 +1472,97 @@ export class EditorArea {
     }
   }
 
-  // ── Tab navigation, visibility, closing ────────────────────────────────────
+  // ── Pinning, Preview Promotion, Batch Close & Closed-Editor Reopen ─────────
+
+  keepOpen(tab: EditorTab | null = this.active): void {
+    if (!tab || !tab.preview) return
+    tab.preview = false
+    this.renderTab(tab)
+  }
+
+  pinEditor(tab: EditorTab | null = this.active): void {
+    if (!tab || tab.doc.diff || tab.pinned) return
+    pinTabInList(this.tabs, tab)
+    this.syncTabsDomOrder()
+    this.renderAllTabs()
+    this.emitTabs()
+  }
+
+  unpinEditor(tab: EditorTab | null = this.active): void {
+    if (!tab || !tab.pinned) return
+    unpinTabInList(this.tabs, tab)
+    this.syncTabsDomOrder()
+    this.renderAllTabs()
+    this.emitTabs()
+  }
+
+  togglePinEditor(tab: EditorTab | null = this.active): void {
+    if (!tab || tab.doc.diff) return
+    if (tab.pinned) this.unpinEditor(tab)
+    else this.pinEditor(tab)
+  }
+
+  async batchClose(kind: BatchCloseKind, anchor: EditorTab | null = this.active): Promise<void> {
+    const targets = selectTabsForBatchClose(
+      this.tabs,
+      kind,
+      anchor ?? undefined,
+      (t) => this.isTabDirty(t)
+    )
+    for (const t of targets) {
+      const ok = await this.closeTab(t)
+      if (!ok) break
+    }
+  }
+
+  async closeOthers(tab: EditorTab | null = this.active): Promise<void> {
+    if (!tab) return
+    await this.batchClose('others', tab)
+  }
+
+  async closeToRight(tab: EditorTab | null = this.active): Promise<void> {
+    if (!tab) return
+    await this.batchClose('right', tab)
+  }
+
+  async closeToLeft(tab: EditorTab | null = this.active): Promise<void> {
+    if (!tab) return
+    await this.batchClose('left', tab)
+  }
+
+  async closeSaved(): Promise<void> {
+    await this.batchClose('saved')
+  }
+
+  async closeAll(): Promise<void> {
+    await this.batchClose('all')
+  }
+
+  async reopenClosedEditor(): Promise<boolean> {
+    while (!this.closedEditorsStack.isEmpty) {
+      const rec = this.closedEditorsStack.pop()
+      if (!rec) break
+      if (rec.virtualUri) {
+        await this.open(rec.virtualUri, { pin: true, pinned: rec.pinned })
+        return true
+      }
+      const st = await api.fs.stat(rec.path).catch(() => null)
+      if (!st || st.dir) continue
+      await this.open(rec.path, {
+        pin: true,
+        pinned: rec.pinned,
+        line: rec.line,
+        col: rec.col,
+        mode: rec.modeId
+      })
+      return true
+    }
+    if (!this.visible) {
+      this.reopen()
+      return true
+    }
+    return false
+  }
 
   close(index?: number): void {
     const tab = index !== undefined ? this.tabs[index] : this.active
@@ -1139,7 +1570,7 @@ export class EditorArea {
     void this.closeTab(tab)
   }
 
-  private async closeTab(tab: EditorTab, opts?: { force?: boolean }): Promise<boolean> {
+  private async closeTab(tab: EditorTab, opts?: { force?: boolean; skipHistory?: boolean }): Promise<boolean> {
     if (tab.closed) return true
     if (!opts?.force && tab.doc.diff && !tab.diffResolved && this.isTabDirty(tab)) {
       if (this.active !== tab) await this.activate(tab)
@@ -1170,14 +1601,33 @@ export class EditorArea {
       }
     }
 
+    // Push onto ClosedEditorsStack (excluding untitled scratch buffers and transient diffs)
+    if (!opts?.skipHistory && !tab.doc.untitled && !tab.doc.diff) {
+      const sel = tab.instance?.getSelectionRange()
+      this.closedEditorsStack.push(
+        {
+          path: tab.doc.path,
+          virtualUri: tab.virtualUri,
+          line: sel?.startLine,
+          col: sel?.startCol,
+          pinned: tab.pinned,
+          modeId: tab.virtualUri ? undefined : tab.modeId
+        },
+        api.platform === 'win32'
+      )
+    }
+
     tab.closed = true
     this.clearExternalNotice(tab)
     this.finalizeExternalHandles(tab)
-    if (!tab.doc.diff && !tab.doc.untitled) {
+    if (!tab.virtualUri && !tab.doc.diff && !tab.doc.untitled) {
       this.unwatchExternalFileIfUnused(tab.doc.path)
     }
 
     this.disposeTabInstance(tab)
+
+    const mruIdx = this.mruIds.indexOf(tab.id)
+    if (mruIdx >= 0) this.mruIds.splice(mruIdx, 1)
 
     const idx = this.tabs.indexOf(tab)
     if (idx >= 0) this.tabs.splice(idx, 1)
@@ -1185,7 +1635,9 @@ export class EditorArea {
 
     if (this.active === tab) {
       this.active = null
-      const neighbor = this.tabs[Math.min(idx, this.tabs.length - 1)]
+      // Prefer MRU neighbor first, falling back to adjacent index
+      const mruNext = this.mruIds.length > 0 ? this.tabs.find((t) => t.id === this.mruIds[0]) : undefined
+      const neighbor = mruNext ?? this.tabs[Math.min(idx, this.tabs.length - 1)]
       if (neighbor) {
         await this.activate(neighbor)
       } else {
@@ -1202,7 +1654,6 @@ export class EditorArea {
   }
 
   private finalizeExternalHandles(tab: EditorTab): void {
-    // Guarantee Claude Code / MCP / CLI openDiff never hangs when user closes tab with X or Ctrl+W.
     if (tab.doc.diff && !tab.diffResolved) {
       tab.diffResolved = true
       if (
@@ -1213,7 +1664,6 @@ export class EditorArea {
         void api.integrations.resolveDiff(tab.doc.diff.tabName, 'closed').catch(() => {})
       }
     }
-    // Guarantee byndery-cli --wait unblocks cleanly when the tab closes.
     if (tab.waitIds.size > 0) {
       for (const waitId of tab.waitIds) {
         api.integrations.completeWait(waitId)
@@ -1222,6 +1672,7 @@ export class EditorArea {
     }
   }
 
+  /** Linear tab switch (`Mod+PageDown` / `Mod+PageUp`). */
   next(): void {
     this.cycle(1)
   }
@@ -1235,6 +1686,25 @@ export class EditorArea {
     const i = this.tabs.indexOf(this.active)
     const target = this.tabs[(i + dir + this.tabs.length) % this.tabs.length]
     void this.activate(target).then(() => this.focus())
+  }
+
+  /** MRU tab switch (`Ctrl+Tab` / `Ctrl+Shift+Tab`). */
+  cycleMru(dir: 1 | -1): void {
+    if (this.tabs.length < 2) return
+    if (!this.mruCycleSnapshot || this.mruCycleSnapshot.length !== this.tabs.length) {
+      const orderedIds = [
+        ...this.mruIds.filter((id) => this.tabs.some((t) => t.id === id)),
+        ...this.tabs.map((t) => t.id).filter((id) => !this.mruIds.includes(id))
+      ]
+      this.mruCycleSnapshot = orderedIds
+      this.mruCycleIdx = 0
+    }
+    this.mruCycleIdx = (this.mruCycleIdx + dir + this.mruCycleSnapshot.length) % this.mruCycleSnapshot.length
+    const targetId = this.mruCycleSnapshot[this.mruCycleIdx]
+    const target = this.tabs.find((t) => t.id === targetId)
+    if (target) {
+      void this.activate(target, { preserveMruCycle: true }).then(() => this.focus())
+    }
   }
 
   hide(): void {
@@ -1267,7 +1737,7 @@ export class EditorArea {
 
   sendSelection(): void {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.untitled) return
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.untitled) return
     const filePath = tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path
     if (!filePath) return
     const rel = relativeFrom(this.root(), filePath) ?? filePath
@@ -1286,10 +1756,10 @@ export class EditorArea {
 
   toggleMode(): void {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.diff) return
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.diff) return
     if (tab.instance?.handleAction?.('editor.toggleMarkdown')) return
 
-    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
     if (modes.length < 2) return
     const curIdx = modes.findIndex((m) => m.id === tab.modeId)
     const next = modes[(curIdx + 1) % modes.length]
@@ -1300,8 +1770,8 @@ export class EditorArea {
     const tab = this.active
     if (tab?.instance?.handleAction?.(actionId)) return true
     if (actionId === 'editor.toggleMarkdown' || actionId === 'editor.source') {
-      if (tab && !tab.doc.unreadable && !tab.doc.diff) {
-        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+      if (tab && !tab.virtualUri && !tab.doc.unreadable && !tab.doc.diff) {
+        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
         if (modes.length > 1) {
           this.toggleMode()
           return true
@@ -1330,7 +1800,7 @@ export class EditorArea {
     const paths = changes.map((c) => normalize(c.path))
     if (paths.length === 0) return
     for (const tab of this.tabs) {
-      if (tab.doc.diff || tab.doc.untitled) continue
+      if (tab.virtualUri || tab.doc.diff || tab.doc.untitled) continue
       if (paths.some((p) => samePath(p, tab.doc.path))) {
         if (tab.doc.kind === 'binary' && (tab.doc.bytes != null || EDITABLE_BINARY_MODES.has(tab.modeId))) {
           void this.reconcileBinaryDiskChange(tab)
@@ -1510,7 +1980,6 @@ export class EditorArea {
       const reason = r.reason ?? 'missing'
       if (reason === 'missing') {
         if (this.isTabDirty(tab)) {
-          // NEVER hide editor or block Save / Save As when a dirty file is deleted from disk!
           tab.deletedOnDisk = true
           tab.unreadableOnDisk = undefined
           tab.doc.unreadable = undefined
@@ -1531,7 +2000,13 @@ export class EditorArea {
         return
       }
 
-      if (reason === 'binary' || reason === 'too-large' || reason === 'permission' || reason === 'directory' || reason === 'error') {
+      if (
+        reason === 'binary' ||
+        reason === 'too-large' ||
+        reason === 'permission' ||
+        reason === 'directory' ||
+        reason === 'error'
+      ) {
         if (this.isTabDirty(tab)) {
           tab.unreadableOnDisk = reason
           tab.deletedOnDisk = false
@@ -1561,7 +2036,6 @@ export class EditorArea {
       tab.unreadableOnDisk = undefined
     }
 
-    // Ignore self-save watcher echoes by comparing content directly (never trust coarse mtime alone).
     if (!wasUnreadable && !wasDeleted && r.text === tab.doc.savedText) {
       tab.doc.mtime = r.mtime
       if (tab.doc.conflict != null) {
@@ -1603,7 +2077,6 @@ export class EditorArea {
       return
     }
 
-    // Clean tab: smoothly auto-reload with minimal splice & flash.
     tab.prevDiskText = currentText
     tab.doc.mtime = r.mtime
     tab.doc.bom = !!r.bom
@@ -1661,11 +2134,11 @@ export class EditorArea {
   getCommands(): ModeCommand[] {
     const cmds: ModeCommand[] = []
     const tab = this.active
-    if (tab && !tab.doc.unreadable) {
+    if (tab && !tab.virtualUri && !tab.doc.unreadable) {
       if (tab.instance) cmds.push(...tab.instance.getCommands())
 
       if (!tab.doc.diff) {
-        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+        const modes = this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
         for (const m of modes) {
           if (m.id === tab.modeId) continue
           cmds.push({
@@ -1713,22 +2186,29 @@ export class EditorArea {
   }
 
   getOpenTabs(): OpenEditorInfo[] {
-    return this.tabs.map((tab) => ({
-      path: tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path,
-      label: this.titleOf(tab),
-      isActive: tab === this.active,
-      isDirty: this.isTabDirty(tab),
-      languageId: guessLanguageId(tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path, tab.modeId)
-    }))
+    return this.tabs
+      .filter((tab) => !tab.virtualUri)
+      .map((tab) => ({
+        path: tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path,
+        label: this.titleOf(tab),
+        isActive: tab === this.active,
+        isDirty: this.isTabDirty(tab),
+        languageId: guessLanguageId(tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path, tab.modeId)
+      }))
+  }
+
+  hasOpenTabs(): boolean {
+    return this.tabs.length > 0
   }
 
   hasDirty(): boolean {
-    return this.tabs.some((t) => !t.doc.diff && this.isTabDirty(t))
+    return this.tabs.some((t) => !t.virtualUri && !t.doc.diff && this.isTabDirty(t))
   }
 
   dispose(): void {
     this.unsubTheme()
     window.removeEventListener('beforeunload', this.onBeforeUnload)
+    window.removeEventListener('keyup', this.onKeyUpResetMru)
     for (const tab of [...this.tabs]) {
       this.clearExternalNotice(tab)
       this.finalizeExternalHandles(tab)
@@ -1742,7 +2222,7 @@ export class EditorArea {
     this.active = null
   }
 
-  // ── Internal tab management & mode mounting ────────────────────────────────
+  // ── Internal tab management, drag reorder & mode mounting ──────────────────
 
   private createTab(doc: EditorDocument, modeId: string, preview: boolean): EditorTab {
     const el = h('div', 'tab')
@@ -1758,6 +2238,7 @@ export class EditorArea {
       mounted: false,
       stashed: undefined,
       preview,
+      pinned: false,
       dirty: false,
       closed: false,
       el,
@@ -1769,37 +2250,200 @@ export class EditorArea {
       externalNoticeVisible: false
     }
 
-    el.addEventListener('click', () => void this.activate(tab).then(() => this.focus()))
-    el.addEventListener('dblclick', () => this.pin(tab))
+    el.addEventListener('click', () => {
+      if (this.suppressTabClick) {
+        this.suppressTabClick = false
+        return
+      }
+      void this.activate(tab).then(() => this.focus())
+    })
+    el.addEventListener('dblclick', () => this.keepOpen(tab))
     el.addEventListener('mousedown', (e) => {
       if (e.button === 1) {
         e.preventDefault()
-        void this.closeTab(tab)
+        // Middle-click never accidentally closes a pinned tab!
+        if (!tab.pinned) {
+          void this.closeTab(tab)
+        }
       }
     })
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault()
+      e.stopPropagation()
       void this.showTabContextMenu(tab)
     })
+    el.addEventListener('pointerdown', (e) => this.onTabPointerDown(tab, e))
 
     return tab
   }
 
-  private insertTab(tab: EditorTab): void {
-    // Replace an existing clean preview tab (never replace diff tabs or --wait tabs).
-    const oldPreview = tab.preview
-      ? this.tabs.find((t) => t.preview && !t.dirty && !t.doc.diff && t.waitIds.size === 0)
-      : undefined
+  /** Pointer drag-and-drop tab reordering within pinned / unpinned zones. */
+  private onTabPointerDown(tab: EditorTab, e: PointerEvent): void {
+    if (e.button !== 0 || this.tabs.length < 2) return
+    if ((e.target as HTMLElement).closest('button')) return
 
-    if (oldPreview) {
+    const startX = e.clientX
+    let dragging = false
+    let dropTargetTab: EditorTab | null = null
+    let dropAfter = false
+
+    const clearDropIndicators = (): void => {
+      for (const t of this.tabs) {
+        t.el.classList.remove('tab-drop-before', 'tab-drop-after', 'is-dragging')
+      }
+    }
+
+    const onMove = (ev: PointerEvent): void => {
+      if (!dragging) {
+        if (Math.abs(ev.clientX - startX) < 6) return
+        dragging = true
+        this.suppressTabClick = true
+        tab.el.classList.add('is-dragging')
+      }
+
+      for (const t of this.tabs) {
+        t.el.classList.remove('tab-drop-before', 'tab-drop-after')
+      }
+      dropTargetTab = null
+
+      const pinnedCount = countPinnedTabs(this.tabs)
+      const zoneStart = tab.pinned ? 0 : pinnedCount
+      const zoneEnd = tab.pinned ? pinnedCount - 1 : this.tabs.length - 1
+      if (zoneEnd < zoneStart) return
+
+      for (let i = zoneStart; i <= zoneEnd; i++) {
+        const candidate = this.tabs[i]
+        const rect = candidate.el.getBoundingClientRect()
+        if (ev.clientX >= rect.left && ev.clientX <= rect.right) {
+          dropTargetTab = candidate
+          dropAfter = ev.clientX > rect.left + rect.width / 2
+          if (candidate !== tab) {
+            candidate.el.classList.add(dropAfter ? 'tab-drop-after' : 'tab-drop-before')
+          }
+          break
+        }
+      }
+
+      if (!dropTargetTab) {
+        const first = this.tabs[zoneStart]
+        const last = this.tabs[zoneEnd]
+        if (first && ev.clientX < first.el.getBoundingClientRect().left) {
+          dropTargetTab = first
+          dropAfter = false
+          if (first !== tab) first.el.classList.add('tab-drop-before')
+        } else if (last && ev.clientX > last.el.getBoundingClientRect().right) {
+          dropTargetTab = last
+          dropAfter = true
+          if (last !== tab) last.el.classList.add('tab-drop-after')
+        }
+      }
+    }
+
+    const cleanup = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      clearDropIndicators()
+    }
+
+    const onUp = (): void => {
+      const wasDragging = dragging
+      const target = dropTargetTab
+      const after = dropAfter
+      cleanup()
+      if (!wasDragging) return
+      requestAnimationFrame(() => {
+        this.suppressTabClick = false
+      })
+      if (!target || target === tab) return
+
+      const fromIdx = this.tabs.indexOf(tab)
+      const targetIdx = this.tabs.indexOf(target)
+      if (fromIdx < 0 || targetIdx < 0) return
+
+      let desiredIdx = after ? targetIdx + 1 : targetIdx
+      if (fromIdx < desiredIdx) desiredIdx -= 1
+
+      reorderTabInZone(this.tabs, fromIdx, desiredIdx)
+      this.syncTabsDomOrder()
+      this.renderAllTabs()
+      this.emitTabs()
+    }
+
+    const onCancel = (): void => {
+      cleanup()
+      this.suppressTabClick = false
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+  }
+
+  private syncTabsDomOrder(): void {
+    for (const t of this.tabs) {
+      this.tabsEl.append(t.el)
+    }
+    this.syncOverflowButton()
+  }
+
+  private syncOverflowButton(): void {
+    const hasOverflow = this.tabs.length > 1 && this.tabsEl.scrollWidth > this.tabsEl.clientWidth + 2
+    this.overflowBtn.hidden = !hasOverflow
+  }
+
+  private async openOverflowMenu(): Promise<void> {
+    if (!this.tabs.length) return
+    const items: MenuItem[] = this.tabs.map((t) => ({
+      id: `tab:${t.id}`,
+      label: `${this.isTabDirty(t) ? '● ' : ''}${this.titleOf(t)}`,
+      icon: this.iconOf(t),
+      checked: t === this.active,
+      hint: t.pinned ? 'Pinned' : t.preview ? 'Preview' : undefined
+    }))
+    items.push(
+      { separator: true },
+      { id: 'close-saved', label: 'Close Saved', icon: 'close' },
+      { id: 'close-all', label: 'Close All', icon: 'close' }
+    )
+    const picked = await api.menu(items, anchorFromElement(this.overflowBtn, { align: 'right' }))
+    if (!picked) return
+    if (picked === 'close-saved') await this.closeSaved()
+    else if (picked === 'close-all') await this.closeAll()
+    else if (picked.startsWith('tab:')) {
+      const id = Number(picked.slice(4))
+      const found = this.tabs.find((t) => t.id === id)
+      if (found) await this.activate(found).then(() => this.focus())
+    }
+  }
+
+  private insertTab(tab: EditorTab): void {
+    const previewIdx = tab.preview
+      ? findReplaceablePreviewIndex(
+          this.tabs.map((t) => ({
+            id: t.id,
+            path: t.doc.path,
+            preview: t.preview,
+            pinned: t.pinned,
+            dirty: this.isTabDirty(t),
+            isDiff: !!t.doc.diff,
+            hasWait: t.waitIds.size > 0,
+            untitled: !!t.doc.untitled
+          }))
+        )
+      : -1
+
+    if (previewIdx >= 0) {
+      const oldPreview = this.tabs[previewIdx]
       this.clearExternalNotice(oldPreview)
       oldPreview.closed = true
-      if (!oldPreview.doc.diff && !oldPreview.doc.untitled) {
+      if (!oldPreview.virtualUri && !oldPreview.doc.diff && !oldPreview.doc.untitled) {
         this.unwatchExternalFileIfUnused(oldPreview.doc.path)
       }
       this.disposeTabInstance(oldPreview)
-      const idx = this.tabs.indexOf(oldPreview)
-      this.tabs.splice(idx, 1, tab)
+      const mruIdx = this.mruIds.indexOf(oldPreview.id)
+      if (mruIdx >= 0) this.mruIds.splice(mruIdx, 1)
+      this.tabs.splice(previewIdx, 1, tab)
       oldPreview.el.replaceWith(tab.el)
       if (this.active === oldPreview) this.active = null
     } else {
@@ -1808,6 +2452,7 @@ export class EditorArea {
     }
 
     this.renderAllTabs()
+    this.syncOverflowButton()
     this.emitTabs()
   }
 
@@ -1842,7 +2487,13 @@ export class EditorArea {
     }
   }
 
-  private async activate(tab: EditorTab): Promise<void> {
+  private touchMru(tab: EditorTab): void {
+    const idx = this.mruIds.indexOf(tab.id)
+    if (idx >= 0) this.mruIds.splice(idx, 1)
+    this.mruIds.unshift(tab.id)
+  }
+
+  private async activate(tab: EditorTab, opts?: { preserveMruCycle?: boolean }): Promise<void> {
     if (tab.closed) return
     const seq = ++this.activateSeq
     const switching = this.active !== tab
@@ -1852,6 +2503,10 @@ export class EditorArea {
     }
 
     this.active = tab
+    if (!opts?.preserveMruCycle) {
+      this.mruCycleSnapshot = null
+    }
+    this.touchMru(tab)
     this.show(true)
     this.updateTabSelectionClasses()
     tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -1932,6 +2587,7 @@ export class EditorArea {
   }
 
   private async switchTabMode(tab: EditorTab, nextModeId: string): Promise<void> {
+    if (tab.virtualUri) return
     const desc = this.registry.get(nextModeId)
     if (!desc || tab.modeId === nextModeId) return
     const descKind = desc.fileKindFor
@@ -1988,7 +2644,6 @@ export class EditorArea {
 
     this.disposeTabInstance(tab)
 
-    // Preserve unsaved edits and savedText across mode switches without clobbering binary docs or read-only previews.
     if (tab.doc.kind === 'text') {
       tab.doc.text = currentText
     }
@@ -2086,7 +2741,7 @@ export class EditorArea {
         )
         if (res.ignored) return
         tab.dirty = res.dirty
-        if (res.shouldPin) this.pin(tab)
+        if (res.shouldPin) this.keepOpen(tab)
         if (res.changed) {
           this.renderTab(tab)
           this.emitTabs()
@@ -2097,9 +2752,7 @@ export class EditorArea {
           this.emitSelection()
         }
       },
-      onCommandsChange: () => {
-        // Commands are queried on demand via getCommands().
-      },
+      onCommandsChange: () => {},
       onDiffResolve: (decision, finalContents) => {
         void this.resolveDiffTab(tab, decision, finalContents)
       },
@@ -2182,7 +2835,6 @@ export class EditorArea {
         await this.closeTab(tab, { force: true })
         return
       }
-      // 'reject' = Use Disk Version: reload the disk version into the open editor tab without overwriting disk.
       await this.syncOpenFileTabFromDisk(diff.filePath)
       showToast(`Loaded disk version of ${name}`, 'info')
       await this.closeTab(tab, { force: true })
@@ -2230,7 +2882,6 @@ export class EditorArea {
       return
     }
 
-    // Reject / Revert for local diffs (git / session)
     const name = basename(diff.filePath)
     const detail =
       diff.source === 'git'
@@ -2243,7 +2894,9 @@ export class EditorArea {
     }
 
     try {
-      const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, diff.filePath))
+      const openTab = this.tabs.find(
+        (t) => !t.virtualUri && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, diff.filePath)
+      )
       const format = await this.readPreservedFormat(diff.filePath, openTab)
       if (diff.source === 'git') {
         try {
@@ -2264,7 +2917,9 @@ export class EditorArea {
   }
 
   private async writeDiffResultToDisk(filePath: string, content: string): Promise<boolean> {
-    const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath))
+    const openTab = this.tabs.find(
+      (t) => !t.virtualUri && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath)
+    )
     try {
       const format = await this.readPreservedFormat(filePath, openTab)
       if (openTab) openTab.reloadSeq++
@@ -2293,7 +2948,9 @@ export class EditorArea {
   }
 
   private async syncOpenFileTabFromDisk(filePath: string): Promise<void> {
-    const openTab = this.tabs.find((t) => !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath))
+    const openTab = this.tabs.find(
+      (t) => !t.virtualUri && !t.doc.diff && !t.doc.untitled && samePath(t.doc.path, filePath)
+    )
     if (!openTab) return
     const seq = ++openTab.reloadSeq
     const r = await api.fs.read(filePath)
@@ -2358,14 +3015,8 @@ export class EditorArea {
 
   // ── Rendering: tabs, mode switcher, notices, empty/unreadable ──────────────
 
-  private pin(tab: EditorTab): void {
-    if (!tab.preview) return
-    tab.preview = false
-    this.renderTab(tab)
-  }
-
   private isTabDirty(tab: EditorTab): boolean {
-    if (tab.doc.unreadable || tab.instance?.readOnly) return false
+    if (tab.virtualUri || tab.doc.unreadable || tab.instance?.readOnly) return false
     if (tab.doc.kind === 'binary') return tab.dirty
     if (tab.dirty) return true
     if (tab.doc.diff) {
@@ -2377,38 +3028,102 @@ export class EditorArea {
   }
 
   private titleOf(tab: EditorTab): string {
+    if (tab.customTitle) return tab.customTitle
+    if (tab.virtualUri) {
+      const low = tab.virtualUri.toLowerCase()
+      if (low === 'byndery://settings') return 'Settings'
+      if (low === 'byndery://keybindings') return 'Keyboard Shortcuts'
+      if (low === 'byndery://schemes') return 'Color Schemes'
+      if (low.startsWith('byndery://extension/')) {
+        return `Extension: ${tab.virtualUri.slice('byndery://extension/'.length)}`
+      }
+      if (low.startsWith('byndery://history/')) {
+        return `Output #${tab.virtualUri.slice('byndery://history/'.length)}`
+      }
+    }
     if (tab.doc.diff) return basename(tab.doc.diff.filePath || tab.doc.diff.tabName)
     return tab.doc.untitled ?? basename(tab.doc.path)
+  }
+
+  private iconOf(tab: EditorTab): IconName {
+    if (tab.virtualUri) {
+      const low = tab.virtualUri.toLowerCase()
+      if (low === 'byndery://settings') return 'gear'
+      if (low === 'byndery://keybindings') return 'keyboard'
+      if (low === 'byndery://schemes') return 'palette'
+      if (low.startsWith('byndery://extension/')) return 'extensions'
+      if (low.startsWith('byndery://history/')) return 'history'
+    }
+    if (tab.doc.diff) return 'diff'
+    return fileIconFor(this.titleOf(tab), false)
   }
 
   private updateTabSelectionClasses(): void {
     for (const t of this.tabs) {
       const isAct = t === this.active
       t.el.classList.toggle('active', isAct)
+      t.el.classList.toggle('is-active', isAct)
       t.el.setAttribute('aria-selected', String(isAct))
       t.el.tabIndex = isAct ? 0 : -1
     }
   }
 
   private renderAllTabs(): void {
-    for (const t of this.tabs) this.renderTab(t)
+    const pinnedTotal = countPinnedTabs(this.tabs)
+    for (let i = 0; i < this.tabs.length; i++) {
+      this.renderTab(this.tabs[i], pinnedTotal)
+    }
+    this.syncPinnedStickyOffsets()
+    this.syncOverflowButton()
   }
 
-  private renderTab(tab: EditorTab): void {
+  private syncPinnedStickyOffsets(): void {
+    let leftPx = 0
+    const pinnedTotal = countPinnedTabs(this.tabs)
+    // Only cascade sticky offsets up to 3 pinned tabs so narrow viewports keep scroll room.
+    const stickyCap = Math.min(pinnedTotal, 3)
+    for (let i = 0; i < this.tabs.length; i++) {
+      const t = this.tabs[i]
+      if (t.pinned && i < stickyCap) {
+        t.el.style.position = 'sticky'
+        t.el.style.left = `${leftPx}px`
+        leftPx += t.el.offsetWidth || 96
+      } else {
+        t.el.style.position = ''
+        t.el.style.left = ''
+      }
+    }
+  }
+
+  private renderTab(tab: EditorTab, pinnedTotalOverride?: number): void {
     const title = this.titleOf(tab)
     const isAct = tab === this.active
     const isDirty = this.isTabDirty(tab)
     const isDiff = !!tab.doc.diff
+    const idx = this.tabs.indexOf(tab)
+    const pinnedTotal = pinnedTotalOverride ?? countPinnedTabs(this.tabs)
+    const isLastPinned = tab.pinned && idx === pinnedTotal - 1 && this.tabs.length > pinnedTotal
+
     const dup =
+      !tab.virtualUri &&
       !tab.doc.untitled &&
       !isDiff &&
       this.tabs.some(
-        (other) => other !== tab && !other.doc.diff && !other.doc.untitled && basename(other.doc.path) === title
+        (other) =>
+          other !== tab &&
+          !other.virtualUri &&
+          !other.doc.diff &&
+          !other.doc.untitled &&
+          basename(other.doc.path) === title
       )
 
     tab.el.className = 'tab'
     tab.el.classList.toggle('active', isAct)
+    tab.el.classList.toggle('is-active', isAct)
     tab.el.classList.toggle('preview', tab.preview)
+    tab.el.classList.toggle('is-preview', tab.preview)
+    tab.el.classList.toggle('is-pinned', tab.pinned)
+    tab.el.classList.toggle('is-last-pinned', isLastPinned)
     tab.el.classList.toggle('dirty', isDirty)
     tab.el.classList.toggle(
       'conflict',
@@ -2418,13 +3133,15 @@ export class EditorArea {
     tab.el.setAttribute('aria-selected', String(isAct))
     tab.el.tabIndex = isAct ? 0 : -1
 
-    const tooltipPath = tab.doc.diff
-      ? `${tab.doc.diff.filePath} (${tab.doc.diff.source})`
-      : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
+    const tooltipPath = tab.virtualUri
+      ? title
+      : tab.doc.diff
+        ? `${tab.doc.diff.filePath} (${tab.doc.diff.source})`
+        : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
     tab.el.title = tab.deletedOnDisk ? `${tooltipPath} (removed from disk)` : tooltipPath
 
-    const iconEl = svgIcon(isDiff ? 'diff' : fileIconFor(title, false), 'tab-ic')
-    const labelEl = h('span', 'label', title)
+    const iconEl = svgIcon(this.iconOf(tab), 'tab-ic')
+    const labelEl = h('span', 'label tab-title', title)
     if (tab.doc.unreadable === 'missing' || tab.deletedOnDisk) labelEl.style.textDecoration = 'line-through'
 
     const parts: Element[] = [iconEl, labelEl]
@@ -2438,18 +3155,28 @@ export class EditorArea {
       if (parent) parts.push(h('span', 'meta', parent))
     }
 
-    const closeBtn = h('button', 'close')
-    closeBtn.type = 'button'
-    closeBtn.title = 'Close'
-    closeBtn.setAttribute('aria-label', `Close ${title}`)
-    closeBtn.tabIndex = -1
-    closeBtn.append(svgIcon('close'))
-    closeBtn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      void this.closeTab(tab)
-    })
+    const actionBtn = h('button', `close${tab.pinned ? ' is-pin-btn' : ''}`)
+    actionBtn.type = 'button'
+    actionBtn.tabIndex = -1
+    if (tab.pinned) {
+      actionBtn.title = `Unpin ${title}`
+      actionBtn.setAttribute('aria-label', `Unpin ${title}`)
+      actionBtn.append(svgIcon('pinned'))
+      actionBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.unpinEditor(tab)
+      })
+    } else {
+      actionBtn.title = 'Close'
+      actionBtn.setAttribute('aria-label', `Close ${title}`)
+      actionBtn.append(svgIcon('close'))
+      actionBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        void this.closeTab(tab)
+      })
+    }
 
-    tab.el.replaceChildren(...parts, closeBtn)
+    tab.el.replaceChildren(...parts, actionBtn)
   }
 
   private renderChrome(): void {
@@ -2473,13 +3200,13 @@ export class EditorArea {
   }
 
   private renderModeSwitcher(tab: EditorTab): void {
-    if (tab.doc.unreadable || tab.doc.diff) {
+    if (tab.virtualUri || tab.doc.unreadable || tab.doc.diff) {
       this.modeSwitcherEl.hidden = true
       this.modeSwitcherEl.replaceChildren()
       return
     }
 
-    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc)
+    const modes = this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
     if (modes.length <= 1) {
       this.modeSwitcherEl.hidden = true
       this.modeSwitcherEl.replaceChildren()
@@ -2516,13 +3243,12 @@ export class EditorArea {
 
   private renderNoticeBar(): void {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.diff) {
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.diff) {
       this.noticeEl.hidden = true
       this.noticeEl.replaceChildren()
       return
     }
 
-    // Priority 0: dirty file deleted from disk (keep editor live & saveable!)
     if (tab.deletedOnDisk) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
@@ -2545,7 +3271,6 @@ export class EditorArea {
       return
     }
 
-    // Priority 0b: dirty file replaced on disk by an unreadable file
     if (tab.unreadableOnDisk) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
@@ -2578,7 +3303,6 @@ export class EditorArea {
       return
     }
 
-    // Priority 1: dirty conflict bar
     if (tab.doc.conflict != null) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
@@ -2641,7 +3365,6 @@ export class EditorArea {
       return
     }
 
-    // Priority 1b: dirty binary conflict bar
     if (tab.doc.binaryConflict != null) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
@@ -2691,7 +3414,6 @@ export class EditorArea {
       return
     }
 
-    // Priority 1c: Office lock file / exclusive write lock banner
     if (tab.doc.kind === 'binary' && (tab.doc.writeLocked || tab.doc.lockedBy)) {
       this.noticeEl.className = 'ed-notice external'
       const ic = svgIcon('info', 'ed-notice-ic')
@@ -2712,7 +3434,6 @@ export class EditorArea {
       return
     }
 
-    // Priority 2: subtle auto-dismissing external reload pill
     if (tab.externalNoticeVisible) {
       this.noticeEl.className = 'ed-notice external'
       const dot = h('span', 'ed-notice-dot')
@@ -2753,12 +3474,12 @@ export class EditorArea {
     this.modeSwitcherEl.hidden = true
 
     const card = h('div', 'ed-empty-card')
-    const title = h('div', 'ed-empty-title', 'No file open')
+    const title = h('div', 'ed-empty-title', 'No editor open')
     const actions = h('div', 'ed-empty-actions')
 
     const newNoteBtn = h('button', 'ed-empty-btn ed-empty-btn-primary')
     newNoteBtn.type = 'button'
-    newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', 'New Markdown Note'))
+    newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', 'New File'))
     newNoteBtn.addEventListener('click', () => void this.newUntitled())
 
     const newSheetBtn = h('button', 'ed-empty-btn')
@@ -2771,11 +3492,6 @@ export class EditorArea {
     newDocBtn.append(svgIcon('fileDoc', 'ed-empty-ic'), h('span', '', 'New Document'))
     newDocBtn.addEventListener('click', () => void this.newOfficeUntitled('docx'))
 
-    const newDeckBtn = h('button', 'ed-empty-btn')
-    newDeckBtn.type = 'button'
-    newDeckBtn.append(svgIcon('fileSlide', 'ed-empty-ic'), h('span', '', 'New Presentation'))
-    newDeckBtn.addEventListener('click', () => void this.newOfficeUntitled('pptx'))
-
     const openFileBtn = h('button', 'ed-empty-btn')
     openFileBtn.type = 'button'
     openFileBtn.append(svgIcon('folderOpen', 'ed-empty-ic'), h('span', '', 'Open File…'))
@@ -2784,7 +3500,7 @@ export class EditorArea {
       if (picked) await this.open(picked, { pin: true })
     })
 
-    actions.append(newNoteBtn, newSheetBtn, newDocBtn, newDeckBtn, openFileBtn)
+    actions.append(newNoteBtn, newSheetBtn, newDocBtn, openFileBtn)
     card.append(title, actions)
     this.emptyEl.replaceChildren(card)
     this.emptyEl.hidden = false
@@ -2794,7 +3510,12 @@ export class EditorArea {
     const reason = tab.doc.unreadable
     const card = h('div', 'ed-empty-card ed-unreadable-card')
 
-    const iconName = reason === 'missing' || reason === 'permission' || reason === 'error' ? 'warning' : reason === 'directory' ? 'folder' : 'file'
+    const iconName =
+      reason === 'missing' || reason === 'permission' || reason === 'error'
+        ? 'warning'
+        : reason === 'directory'
+          ? 'folder'
+          : 'file'
     const heading =
       reason === 'binary'
         ? 'Binary file'
@@ -2852,12 +3573,15 @@ export class EditorArea {
     this.emptyEl.replaceChildren(card)
   }
 
-  // ── Context menu & keyboard navigation on tablist ──────────────────────────
+  // ── Full VS Code Tab Context Menu & Keyboard Navigation ────────────────────
 
   private async showTabContextMenu(tab: EditorTab): Promise<void> {
-    const isRealFile = !tab.doc.untitled && !tab.doc.diff
+    const isRealFile = !tab.virtualUri && !tab.doc.untitled && !tab.doc.diff
     const isBinary = tab.doc.kind === 'binary'
-    const modes = !tab.doc.diff && !tab.doc.unreadable ? this.registry.compatibleModes(tab.doc.path, tab.doc) : []
+    const modes =
+      !tab.virtualUri && !tab.doc.diff && !tab.doc.unreadable
+        ? this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
+        : []
     const revealLabel =
       api.platform === 'darwin'
         ? 'Reveal in Finder'
@@ -2865,30 +3589,37 @@ export class EditorArea {
           ? 'Reveal in File Explorer'
           : 'Show in File Manager'
 
-    const modeIcon = (modeId: string): MenuItem['icon'] => {
-      if (modeId === 'markdown') return 'fileMd'
-      if (modeId === 'workbook') return 'fileSheet'
-      if (modeId === 'delimited') return 'fileTable'
-      if (modeId === 'document') return 'fileDoc'
-      if (modeId === 'presentation') return 'fileSlide'
-      if (modeId === 'cloud-shortcut') return 'external'
-      if (modeId === 'notebook') return 'fileCode'
-      if (modeId === 'vector-diagram') return 'fileImage'
-      if (modeId === 'pdf' || modeId === 'pdf-preview') return 'filePdf'
-      if (modeId === 'image-preview') return 'fileImage'
-      if (modeId === 'audio-preview') return 'fileAudio'
-      if (modeId === 'video-preview') return 'fileVideo'
-      if (modeId === 'csv-preview') return 'fileTable'
-      if (modeId === 'sqlite-preview') return 'fileDb'
-      if (modeId === 'archive-preview') return 'fileArchive'
-      if (modeId === 'hex-preview') return 'fileBinary'
-      return 'code'
-    }
+    const hasOthers = selectTabsForBatchClose(this.tabs, 'others', tab, (t) => this.isTabDirty(t)).length > 0
+    const hasRight = selectTabsForBatchClose(this.tabs, 'right', tab, (t) => this.isTabDirty(t)).length > 0
+    const hasLeft = selectTabsForBatchClose(this.tabs, 'left', tab, (t) => this.isTabDirty(t)).length > 0
+    const hasSaved = selectTabsForBatchClose(this.tabs, 'saved', tab, (t) => this.isTabDirty(t)).length > 0
+    const hasUnpinned = selectTabsForBatchClose(this.tabs, 'all', tab, (t) => this.isTabDirty(t)).length > 0
 
     const items: MenuItem[] = [
-      { id: 'close', label: 'Close', accel: 'CmdOrCtrl+W', icon: 'close' },
-      { id: 'others', label: 'Close Others', enabled: this.tabs.length > 1, icon: 'close' },
-      { id: 'all', label: 'Close All', icon: 'close' },
+      { id: 'close', label: 'Close', accel: 'Mod+W', icon: 'close' },
+      { id: 'others', label: 'Close Others', enabled: hasOthers },
+      { id: 'right', label: 'Close to the Right', enabled: hasRight },
+      { id: 'left', label: 'Close to the Left', enabled: hasLeft },
+      { id: 'saved', label: 'Close Saved', accel: 'Mod+K U', enabled: hasSaved },
+      { id: 'all', label: 'Close All', accel: 'Mod+K Mod+W', enabled: hasUnpinned },
+      { separator: true },
+      ...(tab.preview ? [{ id: 'keep-open', label: 'Keep Open', accel: 'Mod+K Enter', icon: 'check' }] : []),
+      ...(!tab.doc.diff
+        ? [
+            {
+              id: tab.pinned ? 'unpin' : 'pin',
+              label: tab.pinned ? 'Unpin' : 'Pin',
+              accel: 'Mod+K Shift+Enter',
+              icon: tab.pinned ? 'pinned' : 'pin'
+            }
+          ]
+        : []),
+      {
+        id: 'reopen-closed',
+        label: 'Reopen Closed Editor',
+        accel: 'Mod+Shift+T',
+        enabled: !this.closedEditorsStack.isEmpty
+      },
       ...(modes.length > 1
         ? [
             { separator: true },
@@ -2897,61 +3628,105 @@ export class EditorArea {
               .map((m) => ({
                 id: `mode:${m.id}`,
                 label: `Reopen With ${m.label}`,
-                icon: modeIcon(m.id)
+                icon: 'code'
               }))
           ]
         : []),
       ...(isRealFile
         ? [
             { separator: true },
+            { id: 'copy', label: 'Copy Path', accel: 'Mod+Shift+C', icon: 'copy' },
+            { id: 'copy-rel', label: 'Copy Relative Path', icon: 'clipboard' },
+            {
+              id: 'reveal-tree',
+              label: 'Reveal in Explorer View',
+              icon: 'files',
+              enabled: relative(this.root(), tab.doc.path) != null
+            },
+            { id: 'reveal', label: revealLabel, icon: 'folderOpen' },
             ...(isBinary
               ? [{ id: 'open-external', label: 'Open Externally', icon: 'external' }]
               : [
+                  { separator: true },
                   { id: 'ide', label: 'Open in External IDE', icon: 'external' },
                   { id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' }
-                ]),
-            { id: 'copy', label: 'Copy Path', accel: 'CmdOrCtrl+Shift+C', icon: 'copy' },
-            { id: 'reveal', label: revealLabel, icon: 'folderOpen' }
+                ])
           ]
         : [])
     ]
 
-    const id = await api.menu(items)
-
+    const id = await api.menu(items, anchorFromElement(tab.el))
     if (!id) return
-    if (id === 'close') {
-      void this.closeTab(tab)
-    } else if (id === 'others') {
-      for (const other of [...this.tabs]) {
-        if (other !== tab) {
-          const ok = await this.closeTab(other)
-          if (!ok) break
+
+    switch (id) {
+      case 'close':
+        await this.closeTab(tab)
+        break
+      case 'others':
+        await this.closeOthers(tab)
+        break
+      case 'right':
+        await this.closeToRight(tab)
+        break
+      case 'left':
+        await this.closeToLeft(tab)
+        break
+      case 'saved':
+        await this.closeSaved()
+        break
+      case 'all':
+        await this.closeAll()
+        break
+      case 'keep-open':
+        this.keepOpen(tab)
+        break
+      case 'pin':
+        this.pinEditor(tab)
+        break
+      case 'unpin':
+        this.unpinEditor(tab)
+        break
+      case 'reopen-closed':
+        await this.reopenClosedEditor()
+        break
+      case 'open-external':
+        api.fs.openExternal(tab.doc.path)
+        break
+      case 'ide': {
+        const sel = tab === this.active ? tab.instance?.getSelectionRange() : null
+        this.onOpenInIde.emit({
+          path: tab.doc.path,
+          line: sel?.startLine ?? 1,
+          col: sel?.startCol ?? 1
+        })
+        break
+      }
+      case 'diff-git':
+        await this.openGitHeadDiff(tab)
+        break
+      case 'copy': {
+        const nativePath = toOsPath(tab.doc.path)
+        api.clipboard.write(nativePath)
+        showToast(`Copied path: ${nativePath}`, 'info', { durationMs: 1800 })
+        break
+      }
+      case 'copy-rel': {
+        const rel = relative(this.root(), tab.doc.path) || basename(tab.doc.path)
+        api.clipboard.write(rel)
+        showToast(`Copied relative path: ${rel}`, 'info', { durationMs: 1800 })
+        break
+      }
+      case 'reveal-tree':
+        this.onRevealInTree.emit(tab.doc.path)
+        break
+      case 'reveal':
+        api.fs.reveal(tab.doc.path)
+        break
+      default:
+        if (id.startsWith('mode:')) {
+          await this.switchTabMode(tab, id.slice(5))
         }
-      }
-    } else if (id === 'all') {
-      for (const item of [...this.tabs]) {
-        const ok = await this.closeTab(item)
-        if (!ok) break
-      }
-    } else if (id.startsWith('mode:')) {
-      await this.switchTabMode(tab, id.slice(5))
-    } else if (id === 'open-external') {
-      api.fs.openExternal(tab.doc.path)
-    } else if (id === 'ide') {
-      const sel = tab === this.active ? tab.instance?.getSelectionRange() : null
-      this.onOpenInIde.emit({
-        path: tab.doc.path,
-        line: sel?.startLine ?? 1,
-        col: sel?.startCol ?? 1
-      })
-    } else if (id === 'diff-git') {
-      await this.openGitHeadDiff(tab)
-    } else if (id === 'copy') {
-      const nativePath = api.platform === 'win32' ? tab.doc.path.replace(/\//g, '\\') : tab.doc.path
-      api.clipboard.write(nativePath)
-      showToast('Copied path', 'info', { detail: nativePath, durationMs: 1800 })
-    } else if (id === 'reveal') {
-      api.fs.reveal(tab.doc.path)
+        break
     }
   }
 
@@ -2987,7 +3762,7 @@ export class EditorArea {
 
   private buildSelectionSnapshot(): SelectionSnapshot | null {
     const tab = this.active
-    if (!tab || tab.doc.unreadable || tab.doc.untitled) return null
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.untitled) return null
     const filePath = tab.doc.diff ? tab.doc.diff.filePath : tab.doc.path
     if (!filePath) return null
     const sel = tab.instance?.getSelectionRange()

@@ -1,9 +1,10 @@
 import type { DetectedIde, DirEntry, GitCode, GitFileEntry, GitState } from '../../shared/api'
 import { basename, dirname, join, normalize, relative } from '../../shared/paths'
-import { api, Emitter, h } from './bridge'
+import { api, Emitter, h, isMac } from './bridge'
 import { popupMenu, type RichMenuItem } from './context-menu'
 import { fileIconFor, svgIcon, type IconName } from './icons'
 import { revealInOsLabel, toOsPath } from './pathbar'
+import { TreeSelectionModel, type TreeOpenRequest, type TreeRowItem } from './settings/workbench-model'
 import { showToast } from './toast'
 
 interface Row {
@@ -32,8 +33,10 @@ const pathKey = (p: string): string => {
 const samePath = (a: string, b: string): boolean => pathKey(a) === pathKey(b)
 
 /**
- * Virtualized file tree with file-type icons, pointer-based drag-to-terminal /
- * drag-to-editor / drag-to-folder move, inline rename/create, and IDE handoff.
+ * Virtualized file tree with multi-selection (Ctrl+Click multi-tab open,
+ * Shift+Click range select, Middle-click open, Escape collapse, Mod+A),
+ * pointer drag-to-terminal / drag-to-editor / drag-to-folder, inline rename/create,
+ * and IDE handoff.
  */
 export class FileTree {
   root = ''
@@ -41,7 +44,7 @@ export class FileTree {
   private dirPaths = new Map<string, string>()
   private expanded = new Set<string>()
   private rows: Row[] = []
-  private selected: string | null = null
+  private readonly selection = new TreeSelectionModel(api.platform === 'win32')
   private cwd: string | null = null
   private gitRoot: string | null = null
   private gitFiles = new Map<string, GitCode>()
@@ -55,31 +58,26 @@ export class FileTree {
   private cancelActiveRename: (() => void) | null = null
   private cancelActiveCreate: (() => void) | null = null
   private frame = 0
-  private rowH = 28
+  private rowH = 23
   private suppressNextClick = false
 
-  readonly open = new Emitter<{ path: string; pin: boolean }>()
+  readonly open = new Emitter<TreeOpenRequest>()
   readonly sendToTerminal = new Emitter<string[]>()
-  readonly dropOnTerminal = new Emitter<{ path: string; x: number; y: number }>()
+  readonly dropOnTerminal = new Emitter<{ path: string; paths?: string[]; x: number; y: number }>()
   readonly dropOnEditor = new Emitter<string>()
   readonly openInIde = new Emitter<{ path: string; ideId: string }>()
-  /** User explicitly asked to switch the active terminal to this folder. */
   readonly cdToFolder = new Emitter<string>()
-  /** Show this folder as the tree's root. */
   readonly enter = new Emitter<string>()
-  /** Open a terminal in this folder. */
   readonly terminalHere = new Emitter<string>()
-  /** A coding agent to start in a new terminal in this folder. */
   readonly agentHere = new Emitter<{ dir: string; command: string }>()
-  /** Emitted after a file-tree Git action mutates repository state. */
   readonly gitMutated = new Emitter<void>()
-  /** Emitted when the user requests comparing a file with Git HEAD. */
   readonly openGitDiff = new Emitter<string>()
 
   constructor(
     private el: HTMLElement,
     private opts: FileTreeOptions = {}
   ) {
+    el.setAttribute('aria-multiselectable', 'true')
     el.append(this.spacer)
     el.addEventListener('scroll', () => this.paint())
     new ResizeObserver(() => {
@@ -96,12 +94,20 @@ export class FileTree {
   }
 
   get selectedPath(): string | null {
-    return this.selected
+    return this.selection.primaryPath
+  }
+
+  get selectedPaths(): string[] {
+    return this.selection.selectedPaths
+  }
+
+  private visibleRowItems(): TreeRowItem[] {
+    return this.rows.map((r) => ({ path: r.entry.path, dir: r.entry.dir }))
   }
 
   private syncRowHeight(): void {
     const raw = parseFloat(getComputedStyle(this.el).getPropertyValue('--row'))
-    const next = Number.isFinite(raw) && raw >= 18 ? Math.round(raw) : 28
+    const next = Number.isFinite(raw) && raw >= 18 ? Math.round(raw) : 23
     if (next !== this.rowH) {
       this.rowH = next
       this.spacer.style.height = `${this.rows.length * this.rowH}px`
@@ -128,7 +134,7 @@ export class FileTree {
     this.children.clear()
     this.dirPaths.clear()
     this.expanded = new Set([pathKey(this.root)])
-    this.selected = null
+    this.selection.clear()
     this.gitRoot = null
     this.gitFiles.clear()
     this.gitEntries.clear()
@@ -149,8 +155,9 @@ export class FileTree {
   }
 
   selectedDir(): string {
-    if (!this.selected) return this.root
-    const row = this.rows.find((r) => samePath(r.entry.path, this.selected!))
+    const primary = this.selection.primaryPath
+    if (!primary) return this.root
+    const row = this.rows.find((r) => samePath(r.entry.path, primary))
     if (!row) return this.root
     return row.entry.dir ? row.entry.path : dirname(row.entry.path)
   }
@@ -210,8 +217,6 @@ export class FileTree {
     const to = Math.min(this.rows.length, Math.ceil((top + height) / this.rowH) + OVERSCAN)
     const need = to - from
 
-    // If an inline rename scrolled out of the virtualized window, cancel it cleanly
-    // so `this.renaming` never gets stuck on a recycled row.
     if (this.renaming) {
       const renameIdx = this.rows.findIndex((r) => samePath(r.entry.path, this.renaming!))
       if (renameIdx < from || renameIdx >= to) {
@@ -226,6 +231,7 @@ export class FileTree {
     }
 
     let activeId: string | null = null
+    const primary = this.selection.primaryPath
     for (let i = 0; i < this.pool.length; i++) {
       const el = this.pool[i]
       if (i >= need) {
@@ -238,7 +244,7 @@ export class FileTree {
       el.hidden = false
       const rowIdx = from + i
       this.fillRow(el, rowIdx)
-      if (this.selected && samePath(this.rows[rowIdx].entry.path, this.selected)) {
+      if (primary && samePath(this.rows[rowIdx].entry.path, primary)) {
         activeId = el.id
       }
     }
@@ -268,6 +274,28 @@ export class FileTree {
     })
     el.append(tw, icSlot, h('span', 'name'), cdBtn, h('span', 'dot'), h('span', 'badge'))
 
+    el.addEventListener('mousedown', (e) => {
+      if (e.button === 1) {
+        // Prevent browser middle-click auto-scroll panning cursor
+        e.preventDefault()
+      }
+    })
+    el.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return
+      e.preventDefault()
+      e.stopPropagation()
+      const r = this.rows[Number(el.dataset.i)]
+      if (!r) return
+      if (!this.selection.isSelected(r.entry.path)) {
+        this.selection.selectOnly(r.entry.path)
+        this.paint()
+      }
+      if (r.entry.dir) {
+        void this.toggle(r.entry.path)
+      } else {
+        this.open.emit({ path: r.entry.path, pin: true, preserveFocus: true })
+      }
+    })
     el.addEventListener('click', (e) => {
       if (this.suppressNextClick) {
         this.suppressNextClick = false
@@ -277,6 +305,8 @@ export class FileTree {
     })
     el.addEventListener('dblclick', (e) => {
       e.preventDefault()
+      const mod = isMac ? e.metaKey : e.ctrlKey
+      if (mod || e.shiftKey) return
       const r = this.rows[Number(el.dataset.i)]
       if (!r) return
       if (r.entry.dir) this.enter.emit(r.entry.path)
@@ -287,6 +317,10 @@ export class FileTree {
       e.stopPropagation()
       const r = this.rows[Number(el.dataset.i)]
       if (!r) return
+      if (this.selection.size > 1 && this.selection.isSelected(r.entry.path)) {
+        void this.multiMenu()
+        return
+      }
       this.select(r.entry.path)
       void this.menu(r.entry)
     })
@@ -294,11 +328,6 @@ export class FileTree {
     return el
   }
 
-  /**
-   * Pointer-based drag-to-terminal, drag-to-editor, and drag-to-folder/root move.
-   * Uses pointer events instead of HTML5 drag-and-drop so native OS drops
-   * into Tauri webviews are never intercepted or blocked.
-   */
   private onPointerDown(el: HTMLDivElement, e: PointerEvent): void {
     if (e.button !== 0 || this.renaming) return
     if ((e.target as HTMLElement).closest('input, button')) return
@@ -315,6 +344,11 @@ export class FileTree {
     let hoverRootTree = false
     let hoverTermEl: HTMLElement | null = null
     let hoverEditorEl: HTMLElement | null = null
+
+    const dragItems =
+      this.selection.size > 1 && this.selection.isSelected(entry.path)
+        ? this.selection.orderedSelectedItems(this.visibleRowItems())
+        : [{ path: entry.path, dir: entry.dir }]
 
     const clearHover = (): void => {
       hoverDirEl?.classList.remove('drop-target')
@@ -337,7 +371,8 @@ export class FileTree {
         this.suppressNextClick = true
         ghost = h('div', 'tree-drag-ghost')
         ghost.append(svgIcon(fileIconFor(entry.name, entry.dir, false), 'ic'))
-        ghost.append(h('span', 'ghost-name', entry.name))
+        const label = dragItems.length > 1 ? `${dragItems.length} items` : entry.name
+        ghost.append(h('span', 'ghost-name', label))
         ghostHint = h('span', 'ghost-hint')
         ghost.append(ghostHint)
         document.body.append(ghost)
@@ -349,7 +384,6 @@ export class FileTree {
       clearHover()
       const stack = document.elementsFromPoint(ev.clientX, ev.clientY)
 
-      // 1. Terminal drop target
       const termTarget = stack.find(
         (node) => node instanceof HTMLElement && (node.id === 'term-host' || node.classList.contains('term-pane'))
       ) as HTMLElement | undefined
@@ -361,51 +395,51 @@ export class FileTree {
         return
       }
 
-      // 2. Editor drop target (open file directly in editor)
-      if (!entry.dir) {
+      const dragFiles = dragItems.filter((it) => !it.dir)
+      if (dragFiles.length > 0) {
         const editorTarget = stack.find(
           (node) => node instanceof HTMLElement && node.id === 'editor' && !node.hidden
         ) as HTMLElement | undefined
         if (editorTarget) {
           hoverEditorEl = editorTarget
           hoverEditorEl.classList.add('drop-target')
-          ghostHint.textContent = 'Open in editor'
+          ghostHint.textContent = dragFiles.length > 1 ? `Open ${dragFiles.length} editors` : 'Open in editor'
           ghostHint.hidden = false
           return
         }
       }
 
-      // 3. Specific folder row drop target
-      const dirRow = stack.find(
-        (node) => node instanceof HTMLElement && node.classList.contains('row') && node.classList.contains('dir')
-      ) as HTMLElement | undefined
-      if (dirRow?.dataset.i) {
-        const target = this.rows[Number(dirRow.dataset.i)]?.entry
-        if (
-          target &&
-          !samePath(target.path, entry.path) &&
-          !samePath(dirname(entry.path), target.path) &&
-          relative(entry.path, target.path) == null
-        ) {
-          hoverDirEl = dirRow
-          hoverDirPath = target.path
-          hoverDirEl.classList.add('drop-target')
-          ghostHint.textContent = `Move to ${target.name}`
+      if (dragItems.length === 1) {
+        const dirRow = stack.find(
+          (node) => node instanceof HTMLElement && node.classList.contains('row') && node.classList.contains('dir')
+        ) as HTMLElement | undefined
+        if (dirRow?.dataset.i) {
+          const target = this.rows[Number(dirRow.dataset.i)]?.entry
+          if (
+            target &&
+            !samePath(target.path, entry.path) &&
+            !samePath(dirname(entry.path), target.path) &&
+            relative(entry.path, target.path) == null
+          ) {
+            hoverDirEl = dirRow
+            hoverDirPath = target.path
+            hoverDirEl.classList.add('drop-target')
+            ghostHint.textContent = `Move to ${target.name}`
+            ghostHint.hidden = false
+            return
+          }
+        }
+
+        const overRow = stack.some((node) => node instanceof HTMLElement && node.classList.contains('row'))
+        const overTree = stack.some((node) => node === this.el || node === this.spacer)
+        if (!overRow && overTree && !samePath(dirname(entry.path), this.root)) {
+          hoverRootTree = true
+          hoverDirPath = this.root
+          this.el.classList.add('drop-target-root')
+          ghostHint.textContent = `Move to ${basename(this.root) || this.root}`
           ghostHint.hidden = false
           return
         }
-      }
-
-      // 4. Empty tree background -> move nested item to workspace root
-      const overRow = stack.some((node) => node instanceof HTMLElement && node.classList.contains('row'))
-      const overTree = stack.some((node) => node === this.el || node === this.spacer)
-      if (!overRow && overTree && !samePath(dirname(entry.path), this.root)) {
-        hoverRootTree = true
-        hoverDirPath = this.root
-        this.el.classList.add('drop-target-root')
-        ghostHint.textContent = `Move to ${basename(this.root) || this.root}`
-        ghostHint.hidden = false
-        return
       }
 
       ghostHint.textContent = ''
@@ -430,19 +464,21 @@ export class FileTree {
       const wasDragging = dragging
       cleanup()
       if (!wasDragging) return
-      // Reset click suppression on next frame in case no click fires.
       requestAnimationFrame(() => {
         this.suppressNextClick = false
       })
       if (targetTerm) {
-        this.dropOnTerminal.emit({ path: entry.path, x: ev.clientX, y: ev.clientY })
+        const paths = dragItems.map((it) => it.path)
+        this.dropOnTerminal.emit({ path: paths[0], paths, x: ev.clientX, y: ev.clientY })
         return
       }
-      if (targetEditor && !entry.dir) {
-        this.dropOnEditor.emit(entry.path)
+      if (targetEditor) {
+        for (const it of dragItems) {
+          if (!it.dir) this.dropOnEditor.emit(it.path)
+        }
         return
       }
-      if (targetDir) {
+      if (targetDir && dragItems.length === 1) {
         const dest = join(targetDir, basename(entry.path))
         if (samePath(entry.path, dest)) return
         void api.fs
@@ -473,7 +509,8 @@ export class FileTree {
     const { entry, depth } = this.rows[i]
     const ek = pathKey(entry.path)
     const isOpen = entry.dir && this.expanded.has(ek)
-    const isSelected = !!this.selected && samePath(entry.path, this.selected)
+    const isSelected = this.selection.isSelected(entry.path)
+    const isPrimary = !!this.selection.primaryPath && samePath(entry.path, this.selection.primaryPath)
     const isCwd = this.opts.isTerminalAt
       ? entry.dir && this.opts.isTerminalAt(entry.path)
       : !!this.cwd && samePath(entry.path, this.cwd)
@@ -482,13 +519,14 @@ export class FileTree {
     el.id = `tree-row-${i}`
     el.dataset.i = String(i)
     el.style.top = `${i * this.rowH}px`
-    el.style.paddingLeft = `${6 + depth * 14}px`
+    el.style.paddingLeft = `${6 + depth * 13}px`
     const code = this.gitFiles.get(ek)
     const roll = entry.dir ? this.dirtyDirs.get(ek) : undefined
     const cls = ['row']
     if (entry.dir) cls.push('dir')
     if (isOpen) cls.push('open')
-    if (isSelected) cls.push('selected')
+    if (isSelected) cls.push('selected', 'is-selected')
+    if (isPrimary) cls.push('is-primary')
     if (isCwd) cls.push('cwd')
     if (code) cls.push(`git-${code}`)
     if (roll) cls.push(roll === 'C' ? 'has-C' : roll === 'U' || roll === 'A' ? 'has-U' : 'has-M')
@@ -536,19 +574,37 @@ export class FileTree {
   private onClick(el: HTMLDivElement, e: MouseEvent): void {
     const r = this.rows[Number(el.dataset.i)]
     if (!r) return
-    this.select(r.entry.path)
+    const mod = isMac ? e.metaKey : e.ctrlKey
+
+    if (e.shiftKey) {
+      this.selection.rangeSelect(this.visibleRowItems(), r.entry.path)
+      this.paint()
+      this.el.focus()
+      return
+    }
+
+    if (mod) {
+      const { open } = this.selection.toggleClick({ path: r.entry.path, dir: r.entry.dir })
+      this.paint()
+      this.el.focus()
+      if (open) {
+        this.open.emit(open)
+      }
+      return
+    }
+
+    const openReq = this.selection.plainClick({ path: r.entry.path, dir: r.entry.dir })
+    this.paint()
     if (r.entry.dir) {
-      // The second click of a double click goes into the folder instead.
       if (e.detail > 1) return
       void this.toggle(r.entry.path)
-    } else if (e.detail === 1) {
-      // Double-click pins via the `dblclick` listener; avoid triple-emitting `open`.
-      this.open.emit({ path: r.entry.path, pin: false })
+    } else if (e.detail === 1 && openReq) {
+      this.open.emit(openReq)
     }
   }
 
   private select(p: string | null): void {
-    this.selected = p ? normalize(p) : null
+    this.selection.selectOnly(p ? normalize(p) : null)
     this.paint()
   }
 
@@ -571,7 +627,6 @@ export class FileTree {
     this.el.scrollTop = 0
   }
 
-  /** Expands the folders above `p`, selects it and scrolls it into view. */
   async reveal(p: string, select = true): Promise<void> {
     const target = normalize(p)
     const rel = relative(this.root, target)
@@ -604,7 +659,9 @@ export class FileTree {
     }
     this.rebuild()
     const i = this.rows.findIndex((r) => samePath(r.entry.path, target))
-    if (select) this.selected = i >= 0 ? this.rows[i].entry.path : target
+    if (select) {
+      this.selection.selectOnly(i >= 0 ? this.rows[i].entry.path : target)
+    }
     if (i >= 0) {
       this.scrollRowIntoView(i)
     }
@@ -620,10 +677,6 @@ export class FileTree {
     }
   }
 
-  /**
-   * Marks the terminal's folder. When syncing, the tree also opens down to it
-   * and selects it; `expand` opens the folder itself as well.
-   */
   async setCwd(cwd: string | null, follow: boolean, expand = true): Promise<void> {
     this.cwd = cwd ? normalize(cwd) : null
     if (follow && this.cwd && !samePath(this.cwd, this.root)) {
@@ -658,7 +711,6 @@ export class FileTree {
       this.ignored.add(pathKey(ig))
     }
 
-    // Roll file states up to every folder above them: conflicts first, then edits, then new files.
     const rank: Record<GitCode, number> = { C: 4, D: 3, M: 3, R: 3, A: 1, U: 1 }
     const dirs = new Map<string, GitCode>()
     for (const [rawPath, code] of Object.entries(state.files)) {
@@ -676,7 +728,6 @@ export class FileTree {
     this.paint()
   }
 
-  /** Called with paths the watcher reported. Reloads only folders already on screen. */
   async changed(paths: string[]): Promise<void> {
     const dirs = new Map<string, string>()
     for (const raw of paths) {
@@ -738,41 +789,76 @@ export class FileTree {
 
   focus(): void {
     this.el.focus()
-    if (!this.selected && this.rows[0]) this.select(this.rows[0].entry.path)
+    if (!this.selection.primaryPath && this.rows[0]) {
+      this.select(this.rows[0].entry.path)
+    }
+  }
+
+  private openAllSelectedFiles(): void {
+    const files = this.selection.selectedFilesInOrder(this.visibleRowItems())
+    for (let idx = 0; idx < files.length; idx++) {
+      const isLast = idx === files.length - 1
+      this.open.emit({ path: files[idx], pin: true, preserveFocus: !isLast })
+    }
   }
 
   private onKey(e: KeyboardEvent): void {
     if (this.renaming) return
-    const i = this.selected ? this.rows.findIndex((r) => samePath(r.entry.path, this.selected!)) : -1
-    const r = this.rows[i]
-    const pageStep = Math.max(1, Math.floor(this.el.clientHeight / this.rowH) - 1)
-    const go = (j: number): void => {
-      const t = this.rows[Math.max(0, Math.min(this.rows.length - 1, j))]
-      if (t) {
-        this.selected = t.entry.path
-        const idx = this.rows.indexOf(t)
-        if (idx >= 0) this.scrollRowIntoView(idx)
+    const mod = isMac ? e.metaKey : e.ctrlKey
+
+    if (mod && e.code === 'KeyA' && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.selection.selectAll(this.visibleRowItems())
+      this.paint()
+      return
+    }
+
+    if (e.key === 'Escape') {
+      if (this.selection.collapseToPrimary()) {
+        e.preventDefault()
+        e.stopPropagation()
         this.paint()
       }
+      return
     }
+
+    const primary = this.selection.primaryPath
+    const i = primary ? this.rows.findIndex((r) => samePath(r.entry.path, primary)) : -1
+    const r = this.rows[i]
+    const pageStep = Math.max(1, Math.floor(this.el.clientHeight / this.rowH) - 1)
+
+    const go = (j: number, extendRange = false): void => {
+      if (!this.rows.length) return
+      const clamped = Math.max(0, Math.min(this.rows.length - 1, j))
+      const t = this.rows[clamped]
+      if (!t) return
+      if (extendRange) {
+        this.selection.rangeSelect(this.visibleRowItems(), t.entry.path)
+      } else {
+        this.selection.selectOnly(t.entry.path)
+      }
+      this.scrollRowIntoView(clamped)
+      this.paint()
+    }
+
     switch (e.key) {
       case 'ArrowDown':
-        go(i + 1)
+        go(i + 1, e.shiftKey)
         break
       case 'ArrowUp':
-        go(i - 1)
+        go(i <= 0 ? 0 : i - 1, e.shiftKey)
         break
       case 'PageDown':
-        go(i < 0 ? 0 : i + pageStep)
+        go(i < 0 ? 0 : i + pageStep, e.shiftKey)
         break
       case 'PageUp':
-        go(i < 0 ? 0 : i - pageStep)
+        go(i < 0 ? 0 : i - pageStep, e.shiftKey)
         break
       case 'Home':
-        go(0)
+        go(0, e.shiftKey)
         break
       case 'End':
-        go(this.rows.length - 1)
+        go(this.rows.length - 1, e.shiftKey)
         break
       case 'ArrowRight':
         if (r?.entry.dir) {
@@ -787,26 +873,180 @@ export class FileTree {
           if (!samePath(parent, this.root)) void this.reveal(parent)
         }
         break
-      case 'Enter':
-        if (r?.entry.dir) {
+      case 'Enter': {
+        const selectedFiles = this.selection.selectedFilesInOrder(this.visibleRowItems())
+        if (selectedFiles.length >= 2) {
+          this.openAllSelectedFiles()
+        } else if (r?.entry.dir) {
           void this.toggle(r.entry.path)
         } else if (r) {
           this.open.emit({ path: r.entry.path, pin: true })
         }
         break
+      }
       case ' ':
-        if (r && !r.entry.dir) this.open.emit({ path: r.entry.path, pin: false })
+        if (r && !r.entry.dir) this.open.emit({ path: r.entry.path, pin: false, preserveFocus: true })
         break
       case 'F2':
-        if (r) this.startRename(r.entry)
+        if (r && this.selection.size <= 1) this.startRename(r.entry)
         break
       case 'Delete':
-        if (r) void this.trash(r.entry)
+        if (this.selection.size > 1) {
+          void this.trashMultiple(this.selection.orderedSelectedItems(this.visibleRowItems()))
+        } else if (r) {
+          void this.trash(r.entry)
+        }
         break
       default:
         return
     }
     e.preventDefault()
+  }
+
+  private async multiMenu(): Promise<void> {
+    const selectedItems = this.selection.orderedSelectedItems(this.visibleRowItems())
+    if (selectedItems.length <= 1) {
+      const single = selectedItems[0]
+      const matched = single ? this.rows.find((r) => samePath(r.entry.path, single.path))?.entry ?? null : null
+      await this.menu(matched)
+      return
+    }
+
+    const selectedFiles = selectedItems.filter((it) => !it.dir).map((it) => it.path)
+    const allPaths = selectedItems.map((it) => it.path)
+
+    let canStage = false
+    let canUnstage = false
+    if (this.gitRoot) {
+      for (const fp of selectedFiles) {
+        const ek = pathKey(fp)
+        const code = this.gitFiles.get(ek)
+        const ge = this.gitEntries.get(ek)
+        if (ge ? ge.unstaged || ge.untracked || ge.conflicted : !!code && code !== 'A') canStage = true
+        if (ge ? ge.staged : code === 'A') canUnstage = true
+      }
+    }
+
+    const items: RichMenuItem[] = []
+    if (selectedFiles.length > 0) {
+      items.push({
+        id: 'open-multi',
+        label: `Open ${selectedFiles.length} Files`,
+        icon: 'files',
+        accel: 'Enter'
+      })
+    }
+    items.push(
+      { id: 'insert-multi', label: `Insert ${allPaths.length} Paths in Terminal`, icon: 'terminal' },
+      { separator: true },
+      { id: 'copy-paths', label: 'Copy Paths', icon: 'copy' },
+      { id: 'copy-rel-paths', label: 'Copy Relative Paths', icon: 'clipboard' }
+    )
+
+    if (this.gitRoot && (canStage || canUnstage)) {
+      items.push({ separator: true })
+      if (canStage) items.push({ id: 'git:stage-multi', label: 'Stage Selected', icon: 'plus' })
+      if (canUnstage) items.push({ id: 'git:unstage-multi', label: 'Unstage Selected', icon: 'rotateCcw' })
+    }
+
+    items.push(
+      { separator: true },
+      {
+        id: 'trash-multi',
+        label: `Delete ${selectedItems.length} Items`,
+        icon: 'trash',
+        accel: 'Delete',
+        danger: true
+      }
+    )
+
+    const picked = await popupMenu(items)
+    if (!picked) return
+
+    switch (picked) {
+      case 'open-multi':
+        this.openAllSelectedFiles()
+        break
+      case 'insert-multi':
+        this.sendToTerminal.emit(allPaths)
+        break
+      case 'copy-paths': {
+        const text = allPaths.map((p) => toOsPath(p)).join('\n')
+        api.clipboard.write(text)
+        showToast(`Copied ${allPaths.length} paths`, 'info', { durationMs: 2000 })
+        break
+      }
+      case 'copy-rel-paths': {
+        const text = allPaths.map((p) => relative(this.root, p) || basename(p)).join('\n')
+        api.clipboard.write(text)
+        showToast(`Copied ${allPaths.length} relative paths`, 'info', { durationMs: 2000 })
+        break
+      }
+      case 'git:stage-multi':
+        if (this.gitRoot && selectedFiles.length) {
+          try {
+            await api.git.stageFiles(this.gitRoot, selectedFiles)
+            showToast(`Staged ${selectedFiles.length} files`, 'success', { durationMs: 1800 })
+            this.notifyGitMutated()
+          } catch (err) {
+            showToast('Could not stage selected files', 'error', { detail: String(err) })
+          }
+        }
+        break
+      case 'git:unstage-multi':
+        if (this.gitRoot && selectedFiles.length) {
+          try {
+            await api.git.unstageFiles(this.gitRoot, selectedFiles)
+            showToast(`Unstaged ${selectedFiles.length} files`, 'info', { durationMs: 1800 })
+            this.notifyGitMutated()
+          } catch (err) {
+            showToast('Could not unstage selected files', 'error', { detail: String(err) })
+          }
+        }
+        break
+      case 'trash-multi':
+        await this.trashMultiple(selectedItems)
+        break
+    }
+  }
+
+  private async trashMultiple(items: TreeRowItem[]): Promise<void> {
+    if (!items.length) return
+    // Filter out descendants of already-selected directories so parent folder trash handles them cleanly
+    const dirPaths = items.filter((it) => it.dir).map((it) => normalize(it.path))
+    const topLevel = items.filter((it) => {
+      const norm = normalize(it.path)
+      return !dirPaths.some((d) => !samePath(d, norm) && relative(d, norm) != null)
+    })
+
+    if (this.opts.getConfirmDelete?.() !== false) {
+      const preview = topLevel
+        .slice(0, 5)
+        .map((it) => `• ${basename(it.path)}`)
+        .join('\n')
+      const more = topLevel.length > 5 ? `\n• +${topLevel.length - 5} more` : ''
+      const choice = await api.confirm(
+        `Move ${topLevel.length} items to trash?`,
+        `${preview}${more}`,
+        ['Move to Trash', 'Cancel']
+      )
+      if (choice !== 0) return
+    }
+
+    const deleted: string[] = []
+    for (const it of topLevel) {
+      try {
+        await api.fs.trash(it.path)
+        deleted.push(it.path)
+      } catch (err) {
+        showToast(`Could not delete ${basename(it.path)}`, 'error', { detail: String(err) })
+      }
+    }
+    if (deleted.length) {
+      this.selection.clear()
+      await this.changed(deleted)
+      showToast(`Moved ${deleted.length} items to trash`, 'info', { durationMs: 2200 })
+    }
   }
 
   private async resolveIdes(): Promise<{ primary: DetectedIde | null; available: DetectedIde[] }> {
@@ -880,12 +1120,12 @@ export class FileTree {
 
     const items: RichMenuItem[] = [
       ...(entry && !entry.dir ? [{ id: 'open', label: 'Open', icon: 'file' }] : []),
-      ...(entry?.dir ? [{ id: 'enter', label: 'Go Into Folder', icon: 'folderOpen' }] : []),
+      ...(entry?.dir ? [{ id: 'enter', label: 'Open as Workspace Root', icon: 'folderOpen' }] : []),
       ...ideItems,
       ...(gitItems.length ? [{ separator: true }, ...gitItems] : []),
       ...(entry || ideItems.length || gitItems.length ? [{ separator: true }] : []),
       ...(!entry && !samePath(dirname(this.root), this.root)
-        ? [{ id: 'up', label: 'Go to Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
+        ? [{ id: 'up', label: 'Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
       {
         id: 'cd-here',
@@ -893,7 +1133,7 @@ export class FileTree {
         icon: 'terminal',
         enabled: !(this.opts.isTerminalAt ? this.opts.isTerminalAt(dir) : !!this.cwd && samePath(dir, this.cwd))
       },
-      { id: 'terminal', label: 'Open New Terminal Here', icon: 'terminal' },
+      { id: 'terminal', label: 'Open in Integrated Terminal', icon: 'terminal' },
       { id: 'agent:claude', label: 'Run Claude Code Here', icon: 'sparkle' },
       { id: 'agent:codex', label: 'Run Codex Here', icon: 'sparkle' },
       { separator: true },
@@ -1050,6 +1290,7 @@ export class FileTree {
     }
     try {
       await api.fs.trash(entry.path)
+      if (this.selection.isSelected(entry.path)) this.selection.clear()
       await this.changed([entry.path])
       showToast(`Moved ${entry.name} to trash`, 'info', { durationMs: 2200 })
     } catch (err) {
@@ -1080,7 +1321,6 @@ export class FileTree {
     if (!folder) this.open.emit({ path: p, pin: true })
   }
 
-  /** Inline name input placed as a temporary row at the top of `dir`. */
   private prompt(dir: string, kind: string): Promise<string | null> {
     this.cancelInlineInputs()
     return new Promise((resolve) => {
@@ -1095,7 +1335,7 @@ export class FileTree {
 
       const el = h('div', 'row renaming')
       el.style.top = `${index * this.rowH}px`
-      el.style.paddingLeft = `${6 + depth * 14 + 22}px`
+      el.style.paddingLeft = `${6 + depth * 13 + 22}px`
       el.style.zIndex = '2'
       el.style.background = 'var(--bg-chrome)'
       const input = h('input')
@@ -1105,7 +1345,7 @@ export class FileTree {
       el.append(input)
       this.spacer.append(el)
 
-      const minSpacerHeight = (Math.max(this.rows.length, index + 1)) * this.rowH
+      const minSpacerHeight = Math.max(this.rows.length, index + 1) * this.rowH
       this.spacer.style.height = `${minSpacerHeight}px`
 
       input.focus()
@@ -1134,7 +1374,6 @@ export class FileTree {
       })
       input.addEventListener('blur', () => {
         const trimmed = input.value.trim()
-        // Empty blur cancels cleanly without stealing focus back from wherever the user clicked.
         finish(trimmed || null, false)
       })
     })
@@ -1186,7 +1425,7 @@ export class FileTree {
             await api.fs.rename(entry.path, to)
             if (entry.dir) this.migrateFolderState(entry.path, to)
             await this.changed([entry.path, to])
-            this.selected = to
+            this.selection.selectOnly(to)
           } catch (err) {
             showToast(`Could not rename ${entry.name}`, 'error', { detail: String(err) })
           }

@@ -39,6 +39,8 @@
 
 </div>
 
+> **2026-12-26:** Redesigned the workbench around a 44 px left **Activity Bar** (**Explorer** `Ctrl+Shift+E`, **Search & Replace** `Ctrl+Shift+F`, **Source Control** `Ctrl+Shift+G`, **Command History** `Ctrl+K`, **Extensions** `Ctrl+Shift+X`, **Integrations**, plus bottom **Shell Profiles** and **Manage** menus) and neutral high-contrast Light and Dark themes. **Settings** (`Ctrl+,`), **Keyboard Shortcuts** (`Ctrl+K Ctrl+S`), **Color Schemes**, and **Extension Details** now open directly as flat VS Code-style workbench tabs. Hold `Ctrl` (or `Shift`) in the file tree—or press `Ctrl+Enter` / `Right Arrow` in `Ctrl+P`—to open multiple files side-by-side as tabs, pin tabs (`Ctrl+K Shift+Enter`), and reopen closed tabs (`Ctrl+Shift+T`). All text editors now include built-in language intelligence without needing an external language server (hover Variable, Definition, and Diagnostic cards with one-click Quick Fixes, `F12` / `Ctrl+click` Go to Definition, `Alt+F12` / `Shift+F12` Inline Peek, `F2` Rename, `Ctrl+.` Quick Fix menu, Error Lens, Inlay Hints, Inline Color Swatches, Reference CodeLens, and Symbol Breadcrumbs). Office documents now fix CJK glyph overlap across mixed Latin/Chinese headings in ONLYOFFICE and hide embedded watermarks automatically with a toolbar toggle.
+>
 > **2026-12-25:** Added an opt-in **ONLYOFFICE Suite** 3-in-1 Optional Extension (`office-onlyoffice`, `AGPL-3.0-only` with Section 7 intact branding · 33.4 MiB) for 100%-offline high-fidelity Word, Excel, and PowerPoint editing via `x2t-wasm` and Byndery's local OS font server (with Chinese GB2312 aliases, No-Squares character fallback, and live toolbar multi-engine switching alongside **Univer Sheets** Apache-2.0 · 2.35 MiB, **Umo Editor** MIT · 2.87 MiB, and **PPTist** AGPL-3.0-only · 1.64 MiB). Also added a built-in lazy `docx-preview` (`Apache-2.0`) styled read-only Word fallback with a streaming DOCX complexity guard (protecting Umo Editor on massive multi-table documents), adaptive size-scaled Office RPC timeouts with `load-progress` heartbeats and late-load recovery, and token-scoped loopback file streaming—building on the authenticated local loopback Office runtime, Rust `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip, keep-alive Office tabs, built-in **PDF Studio**, **Delimited** (`.csv`/`.tsv`), **Google Workspace cloud shortcuts**, **Live Split SVG & Mermaid Studio**, and native **Jupyter Notebook** (`.ipynb`).
 >
 > **2026-12-23:** Added a direct `>_` terminal jump button (`Alt+Shift+G`) and breadcrumb terminal actions on the file tree's displayed root folder, plus zero-copy binary file I/O, Windows `~$` Office lock awareness, live external reload, and built-in **PDF Studio** (`.pdf`).
@@ -69,20 +71,21 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 ### File explorer and IDE-grade Source Control
 
 - **Synced navigation without shell noise.** Click a folder to expand it, click the row's `>_` button—or the path bar's own `>_` button (`Alt+Shift+G`) and breadcrumb context menu for the displayed root folder (such as `~`)—to jump the active terminal into that directory silently (preserving half-typed commands and keeping history clean in PowerShell, Zsh, and Bash), or enable one-way *Follow Terminal Folder*.
-- **Dialect-aware path handling.** Dragging or pasting paths converts them to match the active shell (`C:\x`, `/c/x`, or `/mnt/c/x`).
+- **Multi-select file opening & VS Code tab controls.** Hold `Ctrl` (`⌘` on macOS) and click files in Explorer—or select a `Shift+click` range and press `Enter`, middle-click a file, or press `Ctrl+Enter` / `Right Arrow` inside `Ctrl+P`—to open multiple files side-by-side as separate tabs. Tabs support italic preview promotion (`Ctrl+K Enter` or double-click), sticky left-grouped **Pinned** tabs (`Ctrl+K Shift+Enter`) protected from batch close, `Close Others` / `Close to the Right` / `Close Saved` (`Ctrl+K U`) / `Close All` (`Ctrl+K Ctrl+W`), `Reopen Closed Editor` (`Ctrl+Shift+T`), drag-and-drop reordering, and horizontal wheel scrolling.
+- **Workspace Search & Replace (`Ctrl+Shift+F`).** Search and replace across the workspace from the Activity Bar with case, whole-word, regex, and include/exclude glob filters.
 - **Full Git workspace (`Ctrl+Shift+G`).** Stage or unstage individual files and diff hunks, discard working-tree edits safely without touching staged changes, compose commits with live subject-length hints, Amend, Commit & Push, and Undo Last Commit, resolve merge/rebase conflicts (`Ours`/`Theirs`), browse a multi-lane SVG commit graph with instant history search, switch/create/delete/merge branches from the panel or status bar switcher, push/pull/fetch with Ahead/Behind sync counts, manage stashes, and track Git gutter indicators right in the editor.
 - **Built-in agent review.** Inspect working-tree and Agent Session baseline changes with inline and side-by-side diffs powered by `@codemirror/merge`.
 
 ### Multi-format editor, standard lint, and language extensions
 
 - **Lossless WYSIWYG Markdown.** Switch between Visual, Split, and Source views in under a millisecond on top of CodeMirror 6 so Markdown edits remain byte-exact on disk. Includes in-place tables, `/` slash menu, floating selection toolbar, block drag handles, GitHub Alerts, foldable callouts, KaTeX math, Mermaid diagrams, collapsible YAML/TOML frontmatter cards, image drop/paste, Document Outline, and HTML/PDF export.
-- **30+ built-in code and config formats with instant standard lint.** Open TypeScript, JavaScript, Rust, Python, Go, C/C++, Java, C#, PHP, HTML, CSS/SCSS/LESS, SQL, JSON/JSONC, YAML, TOML, XML, INI/dotenv, Shell, PowerShell, Dockerfile, Makefile, and more with syntax highlighting, live Code Outline (`Alt+Shift+O`), Problems panel (`Ctrl+Shift+M`, `F8`), safe built-in formatting (`Alt+Shift+F`, optional Format on Save), and instant standard diagnostics (syntax errors, duplicate keys, YAML tabs, TOML headers, CSV ragged rows, Makefile space recipes, merge conflict markers, and unclosed brackets/strings).
-- **Language Extensions for heavy analysis and niche grammars.** Install optional packs from **Settings → Extensions** to add declarative syntax grammars (`Zig`, `Nix`, `HCL/Terraform`, `Protobuf`, `GraphQL`, `Solidity`, `GLSL`, `WGSL`, `Typst`, `LaTeX`, `R`, `Julia`) or connect per-language LSP servers (`rust-analyzer`, `typescript-language-server`, `pyright`, `gopls`, `clangd`) for cross-file type checking, hover docs, autocomplete, and Go to Definition (`F12`).
+- **30+ built-in code and config formats with native language intelligence.** Open TypeScript, JavaScript, Rust, Python, Go, C/C++, Java, C#, PHP, HTML, CSS/SCSS/LESS, SQL, JSON/JSONC, YAML, TOML, XML, INI/dotenv, Shell, PowerShell, Dockerfile, Makefile, Markdown, SVG, CSV/TSV/PSV, and Jupyter Notebooks with zero external server required: hover **Variable**, **Definition**, and **Diagnostic** cards with one-click Quick Fixes, `Ctrl+click` and 4-stage `F12` Go to Definition (backed by an incremental Rust cross-file workspace symbol and import resolver), `Alt+F12` / `Shift+F12` Inline Peek Definition and References, scope-aware Read/Write occurrence highlights, `F2` Inline Rename, `Ctrl+.` Lightbulb Quick Fixes, typing-aware Error Lens, Signature Help, Inlay Hints, Inline Color Swatches with a 2D color picker, Reference CodeLens, and interactive Symbol Breadcrumbs with Sticky Scroll.
+- **Language Extensions for heavy compiler analysis and niche grammars.** Install optional packs from the **Extensions** sidebar (`Ctrl+Shift+X`) to add declarative syntax grammars (`Zig`, `Nix`, `HCL/Terraform`, `Protobuf`, `GraphQL`, `Solidity`, `GLSL`, `WGSL`, `Typst`, `LaTeX`, `R`, `Julia`) or connect per-language LSP servers (`rust-analyzer`, `typescript-language-server`, `pyright`, `gopls`, `clangd`), which merge cleanly into the native hover, peek, rename, and diagnostic UI.
 - **Focused layouts.** Switch between **Workspace**, **Terminal**, and **Reader** modes (`Ctrl+Shift+1..3`) and pin the window Always-on-Top (`Alt+Shift+P`). Terminal `path:line:col` links open directly in the editor (`Ctrl+click`), and open files reload with line highlights when edited on disk.
 
 ### Office extensions, PDF, data, notebooks, and binary/media previews
 
-- **Full offline MS Office editing via Optional Extensions (`Settings → Extensions`).** Core installers stay lean and MIT-clean: opening `.xlsx`/`.xlsm`/`.xlsb`/`.xls`/`.ods`, `.docx`/`.docm`/`.dotx`/`.doc`/`.odt`/`.rtf`, or `.pptx`/`.pptm`/`.ppsx`/`.ppt`/`.odp` renders a fast built-in read-only preview—including a lazy-loaded, DOM-sanitized `docx-preview` (`Apache-2.0`) styled paginated preview for `.docx` files and a streaming DOCX complexity guard that protects lightweight HTML editors from timing out or flattening massive multi-table documents—with one-click install, live tab hot-upgrade, and a toolbar **Engine Switcher** across four isolated, 100%-offline loopback-served editor extensions:
+- **Full offline MS Office editing via Optional Extensions (`Extensions` sidebar, `Ctrl+Shift+X`).** Core installers stay lean and MIT-clean: opening `.xlsx`/`.xlsm`/`.xlsb`/`.xls`/`.ods`, `.docx`/`.docm`/`.dotx`/`.doc`/`.odt`/`.rtf`, or `.pptx`/`.pptm`/`.ppsx`/`.ppt`/`.odp` renders a fast built-in read-only preview—including a lazy-loaded, DOM-sanitized `docx-preview` (`Apache-2.0`) styled paginated preview for `.docx` files and a streaming DOCX complexity guard that protects lightweight HTML editors from timing out or flattening massive multi-table documents—with automatic non-destructive hiding of embedded watermarks (plus a toolbar `Watermark Hidden` / `Watermark Shown` toggle), one-click install, live tab hot-upgrade, and a toolbar **Engine Switcher** across four isolated, 100%-offline loopback-served editor extensions:
   - **ONLYOFFICE Suite** (`AGPL-3.0-only` + Section 7 intact branding, 33.4 MiB; explicit consent modal before install) — 3-in-1 high-fidelity offline Word, Excel, and PowerPoint editor powered by client-side `x2t-wasm` plus Byndery's local OS font server (`fontdb` + SFNT/TTC `g_fonts_selection_bin`, Chinese GB2312 font aliases, and No-Squares glyph fallback), handling multi-megabyte engineering `.docx` files (including 40+ MB XML / 180+ tables, Track Changes, headers/footers, and landscape sections) alongside `.xlsx`/`.xlsm`/`.ods` and `.pptx`/`.odp`.
   - **Univer Sheets** (`Apache-2.0`, 2.35 MiB) — lightweight Excel workbooks with 400+ formulas, filtering, conditional formatting, dark/light theme sync, and Rust `umya-spreadsheet` surgical `.xlsx`/`.xlsm` round-trip (preserving charts, images, and `.xlsm` VBA macros while stripping VBA cleanly on Save As `.xlsx`).
   - **Umo Editor** (`MIT`, 2.87 MiB) — lightweight paginated Word documents with ribbon toolbar, tables, headers/footers, native `.rtf` import/export, `.docx`/`.doc`/`.odt` support, and Markdown/HTML export.
@@ -105,9 +108,9 @@ The name comes from a *bindery*, the workshop where loose sheets are sewn into o
 ### Command memory, Settings, visual customization, and extensions
 
 - **Searchable command memory.** Press `Ctrl+K` to search both past commands and their captured output via SQLite FTS5 trigrams. Secrets and tokens are redacted before anything is written to disk.
-- **Standardized native Settings window.** Press `Ctrl+,` to open Settings in its own OS window organized into four clear sections (**Application**, **Terminal**, **Workspace**, **Extensions & Integrations**), with instant fuzzy search, `@modified` filtering, live 60 fps Terminal and Markdown previews, and 30 built-in color schemes (with WCAG contrast ratings and Windows Terminal, iTerm2, and Ghostty import/export).
+- **Flat VS Code-style Settings, Keybindings, and Color Schemes tabs.** Press `Ctrl+,` to open **Settings** directly as an editor tab with a left category tree, flat single-column controls, `@modified` filtering, `2 px` modified accent bars, per-setting gear reset menus, and one-click `Open Settings (JSON)`. Open **Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) and **Color Schemes** (30 built-in schemes with Windows Terminal, iTerm2, and Ghostty import/export) as companion workbench tabs.
 - **Refined glass, gradients, and terminal backgrounds.** Choose from **Solid**, **Tinted**, **Frosted**, and **Clear** glass presets across Windows Mica/Tabbed/Acrylic and macOS Vibrancy with strictly opaque glyphs, subtle specular edge sheen, built-in and custom background gradients, and background images with blur overscan, brightness/saturation tuning, and readability scrims.
-- **On-demand extensions.** Core installers stay small. Install Office Editors (`ONLYOFFICE Suite`, `Univer Sheets`, `Umo Editor`, `PPTist`), Language Extensions, MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) any time from **Settings → Extensions** with SHA-256 verification and Global or China mirrors.
+- **On-demand extensions in the Sidebar (`Ctrl+Shift+X`).** Core installers stay small. Browse and install Office Editors (`ONLYOFFICE Suite`, `Univer Sheets`, `Umo Editor`, `PPTist`), Language Extensions, MSYS2 + Zsh, Powerlevel10k + Zsh plugins, Clink, Starship, Nerd Fonts, and CLI Essentials (`ripgrep`, `fd`, `fzf`, `bat`, `jq`) from the **Extensions** Activity Bar view, clicking any extension to inspect its full detail tab with SHA-256 verification and Global or China mirrors.
 
 ## Installation
 
@@ -163,15 +166,18 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+P` | Go to file (`>` for commands, `:` for line, or paste an absolute path) |
+| `Ctrl+P` | Go to file (`>` for commands, `@` for symbols, `:` for line; `Ctrl+Enter` / `Right Arrow` opens in background tab) |
 | `F1` / `Ctrl+Shift+P` | Show all commands |
-| `Ctrl+,` | Open Settings (standalone window) |
+| `Ctrl+,` | Open Settings tab |
+| `Ctrl+K Ctrl+S` | Open Keyboard Shortcuts tab |
+| `Ctrl+Shift+E` / `F` / `G` / `X` | Focus Explorer, Search & Replace, Source Control, or Extensions in the Sidebar |
+| `Ctrl+Shift+T` | Reopen closed editor tab |
+| `Ctrl+K Enter` / `Ctrl+K Shift+Enter` | Keep preview tab open / Pin or unpin active editor tab |
 | `Ctrl+Shift+C` | Copy active path (tree selection, open file, terminal folder, or workspace) |
 | `Ctrl+Shift+N` | Open a new window |
 | `Ctrl+Shift+1` / `2` / `3` | Switch layout: Workspace, Terminal, Reader |
 | `Alt+Shift+P` | Toggle Always-on-Top window pin |
-| `Ctrl+B` | Show or hide sidebar (inside Markdown, toggles bold) |
-| `Ctrl+Shift+G` | Open the Source Control panel |
+| `Ctrl+B` | Show or hide primary sidebar (inside Markdown, toggles bold) |
 | `` Ctrl+` `` | Switch focus between terminal and editor |
 
 ### Terminal
@@ -199,7 +205,9 @@ On macOS, `Ctrl` combinations marked as primary shortcuts use `⌘`. Every bindi
 | `F8` / `Shift+F8` | Jump to next or previous problem |
 | `Ctrl+Shift+M` | Toggle Problems panel |
 | `Alt+Shift+O` | Toggle Document Outline |
-| `F12` | Go to definition (with an active Language Server extension) |
+| `F12` / `Ctrl+click` | Go to definition across files (built-in symbol & import resolver + active LSP) |
+| `Alt+F12` / `Shift+F12` | Inline Peek Definition / Peek References |
+| `F2` / `Ctrl+.` | Inline Rename Symbol / Open Quick Fix menu |
 | `Ctrl+E` / `Ctrl+\` | Toggle Visual / Source (Markdown, CSV Grid, SVG/Mermaid, Jupyter Notebook), or toggle Split preview |
 | `Ctrl+/` | Open the `/` block menu in Markdown |
 | `F5` / `Ctrl+Enter` | Start fullscreen Presenter mode in PPTist Presentation |

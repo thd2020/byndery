@@ -16,10 +16,10 @@ import {
 } from '../../shared/settings'
 import { api } from './bridge'
 
-const DEFAULT_DARK_ACCENT = '#2bb68b'
-const DEFAULT_LIGHT_ACCENT = '#1d9470'
-const LIGHT_SURFACE_REF = '#eae6df'
-const DARK_SURFACE_REF = '#232329'
+const DEFAULT_DARK_ACCENT = '#0078d4'
+const DEFAULT_LIGHT_ACCENT = '#0078d4'
+const LIGHT_SURFACE_REF = '#eaeaf0'
+const DARK_SURFACE_REF = '#222228'
 const TARGET_TEXT_CONTRAST = 4.6
 const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\([^;{}]+\)|hsla?\([^;{}]+\))$/i
 
@@ -42,19 +42,29 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${[clamp(r), clamp(g), clamp(b)].map((c) => c.toString(16).padStart(2, '0')).join('')}`
 }
 
+function relativeLuminance(rgb: [number, number, number]): number {
+  const chan = (c: number): number => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * chan(rgb[0]) + 0.7152 * chan(rgb[1]) + 0.0722 * chan(rgb[2])
+}
+
 /**
  * Computes a WCAG-AA (>= 4.6:1) contrast-safe text variant of `accentHex`
  * against chrome/subtle surfaces in both light and dark modes.
  */
 function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
   const rgb = parseHexColor(accentHex)
-  if (!rgb) return dark ? '#4fd6ac' : '#137356'
+  if (!rgb) return dark ? '#3794ff' : '#0066b8'
+
+  if (dark && accentHex.toLowerCase() === DEFAULT_DARK_ACCENT) {
+    return '#3794ff'
+  }
 
   const surface = dark ? DARK_SURFACE_REF : LIGHT_SURFACE_REF
   const baseRatio = contrastRatio(accentHex, surface)
   if (baseRatio != null && baseRatio >= TARGET_TEXT_CONTRAST) {
-    // Give dark-mode mint a crisp lift for small text while preserving custom colors.
-    if (dark && accentHex.toLowerCase() === DEFAULT_DARK_ACCENT) return '#4fd6ac'
     return accentHex
   }
 
@@ -81,15 +91,15 @@ function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
 }
 
 /**
- * Picks a WCAG-AA (>= 4.5:1) foreground text color (`#ffffff` vs dark ink)
- * for controls filled with `accentHex`.
+ * Computes foreground ink (`#ffffff` vs `#111114`) dynamically from relative
+ * luminance of `accentHex` so `#0078d4` steel-blue and mid-dark accents use
+ * crisp white text, switching to dark ink only on bright accents.
  */
 function computeAccessibleAccentFg(accentHex: string): string {
-  const onWhite = contrastRatio('#ffffff', accentHex) ?? 0
-  const onDark = contrastRatio('#0c1412', accentHex) ?? 0
-  if (onWhite >= onDark) return '#ffffff'
-  if (onDark >= 4.5) return '#0c1412'
-  return (contrastRatio('#080c0b', accentHex) ?? 0) >= 4.5 ? '#080c0b' : '#000000'
+  const rgb = parseHexColor(accentHex)
+  if (!rgb) return '#ffffff'
+  const lum = relativeLuminance(rgb)
+  return lum > 0.41 ? '#111114' : '#ffffff'
 }
 
 function applyAccentTokens(): void {
@@ -105,8 +115,8 @@ function applyAccentTokens(): void {
     root.style.setProperty('--accent-rgb', `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`)
     root.style.setProperty('--accent-text', computeAccessibleAccentText(accent, dark))
     root.style.setProperty('--accent-fg', computeAccessibleAccentFg(accent))
-    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.16 : 0.12})`)
-    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.2})`)
+    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.18 : 0.12})`)
+    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.18})`)
   } else {
     root.style.removeProperty('--accent-rgb')
     root.style.removeProperty('--accent-text')
@@ -184,8 +194,8 @@ export function resolveEffectiveMaterial(
 }
 
 /**
- * Unified, strictly monotonic surface alpha curve shared by CSS chrome tokens,
- * terminal pane floor, and Settings live preview.
+ * Unified, strictly monotonic surface alpha curve shared by CSS chrome tokens
+ * and terminal pane floor.
  */
 export function computeSurfaceAlpha(
   material: WindowMaterial,
@@ -204,8 +214,6 @@ export function computeSurfaceAlpha(
   const t = (op - 0.4) / 0.6
   let alpha: number
   if (effMat !== 'solid') {
-    // Strictly monotonic layered glass curve:
-    // terminal 0.36..0.92 < editor 0.38..0.94 < sidebar 0.40..0.95 < titlebar 0.42..0.96
     switch (surface) {
       case 'terminal':
         alpha = 0.36 + t * 0.56
@@ -221,7 +229,6 @@ export function computeSurfaceAlpha(
         break
     }
   } else {
-    // Solid material with lowered opacity: smooth monotonic ramp meeting 1.0 cleanly.
     switch (surface) {
       case 'terminal':
         alpha = 0.4 + t * 0.6
@@ -267,8 +274,6 @@ export function resolveBackgroundGradientCss(bg?: Partial<BackgroundSettings> | 
 
 /**
  * Resolves a terminal background image setting to a CSP-safe URL.
- * Expands `~/`, preserves safe schemes (`https:`, `data:`, `blob:`, `byndery-file:`),
- * and rejects insecure plain `http:` or unknown URI schemes.
  */
 export function resolveBackgroundImageUrl(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim()
@@ -311,12 +316,13 @@ export function applyAppAppearance(settings: Settings, opts?: { forceSolid?: boo
   // UI chrome font defaults to crisp native system sans; Source Serif 4 stays on Markdown prose.
   const uiMode = settings.general.uiFont
   let uiFamily = NATIVE_UI_FONT
-  if (uiMode === 'serif') uiFamily = "'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif"
-  else if (uiMode === 'mono') uiFamily = "'MesloLGS NF', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, monospace"
-  else if (uiMode === 'custom' && settings.general.uiFontFamily.trim()) uiFamily = settings.general.uiFontFamily.trim()
+  if (uiMode === 'mono') {
+    uiFamily = "'MesloLGS NF', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, monospace"
+  } else if (uiMode === 'custom' && settings.general.uiFontFamily.trim()) {
+    uiFamily = settings.general.uiFontFamily.trim()
+  }
   root.style.setProperty('--font-ui', uiFamily)
 
-  // Window chrome density & surface-only translucency hooks (text, icons, menus, dialogs stay opacity: 1).
   root.dataset.density = settings.window.tabBarDensity || 'comfortable'
   const materialInput: WindowMaterial = opts?.forceSolid ? 'solid' : settings.window.material
   const effectiveMaterial = resolveEffectiveMaterial(materialInput)
@@ -325,7 +331,6 @@ export function applyAppAppearance(settings: Settings, opts?: { forceSolid?: boo
     : Math.max(0.4, Math.min(1, Number.isFinite(settings.window.opacity) ? settings.window.opacity : 1))
   const hasTransparency = effectiveMaterial !== 'solid' || clampedOpacity < 0.99
   const winBuild = api.sys.windowsBuild
-  // Matches Rust `uses_win10_swca_acrylic`: Windows 10 and Windows 11 21H2 (< 22523) use SWCA Acrylic.
   const isWin10Acrylic =
     !opts?.forceSolid &&
     api.platform === 'win32' &&
@@ -383,11 +388,11 @@ export function terminalThemeForProfile(
     cursor: p.cursor,
     cursorAccent: p.cursorAccent,
     selectionBackground: p.selectionBackground,
-    selectionInactiveBackground: lightSurface ? 'rgba(28, 25, 22, 0.14)' : 'rgba(255, 255, 255, 0.14)',
-    overviewRulerBorder: lightSurface ? 'rgba(28, 25, 22, 0.14)' : 'rgba(255, 255, 255, 0.14)',
-    scrollbarSliderBackground: lightSurface ? 'rgba(28, 25, 22, 0.22)' : 'rgba(255, 255, 255, 0.20)',
-    scrollbarSliderHoverBackground: lightSurface ? 'rgba(28, 25, 22, 0.38)' : 'rgba(255, 255, 255, 0.36)',
-    scrollbarSliderActiveBackground: lightSurface ? 'rgba(28, 25, 22, 0.52)' : 'rgba(255, 255, 255, 0.52)',
+    selectionInactiveBackground: lightSurface ? 'rgba(30, 30, 34, 0.14)' : 'rgba(255, 255, 255, 0.14)',
+    overviewRulerBorder: lightSurface ? 'rgba(30, 30, 34, 0.14)' : 'rgba(255, 255, 255, 0.14)',
+    scrollbarSliderBackground: lightSurface ? 'rgba(30, 30, 34, 0.22)' : 'rgba(255, 255, 255, 0.20)',
+    scrollbarSliderHoverBackground: lightSurface ? 'rgba(30, 30, 34, 0.38)' : 'rgba(255, 255, 255, 0.36)',
+    scrollbarSliderActiveBackground: lightSurface ? 'rgba(30, 30, 34, 0.52)' : 'rgba(255, 255, 255, 0.52)',
     black: p.black,
     red: p.red,
     green: p.green,

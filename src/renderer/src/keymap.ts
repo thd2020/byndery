@@ -1,12 +1,9 @@
 import { isMac } from './bridge'
 
 /**
- * The app's key bindings as data. Every action has default keys and a
- * scope; Settings can replace the keys of any action. A key goes to the most
- * specific scope that binds it: the focused pane first, then the window.
- *
- * Keys use portable accelerator notation with Mod for Ctrl on Windows/Linux
- * and Cmd on macOS: "Mod+Shift+P", "Alt+Shift+Equal", "Alt+ArrowLeft", "F1".
+ * The app's key bindings as data. Supports both single chords ("Mod+Shift+P")
+ * and VS Code two-chord sequences ("Mod+K Enter", "Mod+K Shift+Enter",
+ * "Mod+K Mod+S", "Mod+K U", "Mod+K Mod+W").
  */
 
 /** Where focus has to be for an action's keys to work. */
@@ -119,7 +116,6 @@ const WIN_KEY_LABELS: Record<string, string> = {
   PageDown: 'PgDn'
 }
 
-/** The key of an event, from its physical position, so Shift and keyboard layouts do not change it. */
 function keyName(e: KeyboardEvent): string | null {
   const c = e.code
   if (/^Key[A-Z]$/.test(c)) return c.slice(3)
@@ -127,13 +123,14 @@ function keyName(e: KeyboardEvent): string | null {
   if (/^Numpad\d$/.test(c)) return c.slice(6)
   if (/^F\d{1,2}$/.test(c)) return c
   if (CODE_NAMES[c]) return CODE_NAMES[c]
-  if (['Tab', 'Enter', 'Escape', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'].includes(c)) return c
+  if (['Tab', 'Enter', 'Escape', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'].includes(c)) {
+    return c
+  }
   return null
 }
 
 /** "Mod+Shift+P" for a key event, or null for a bare modifier. */
 export function chordOf(e: KeyboardEvent): string | null {
-  // Ignore Windows/Super key combinations on non-macOS so OS shortcuts never collide.
   if (!isMac && e.metaKey) return null
   const key = keyName(e)
   if (!key) return null
@@ -146,7 +143,6 @@ export function chordOf(e: KeyboardEvent): string | null {
   return parts.join('+')
 }
 
-/** Alias used by Settings shortcut recorder. */
 export const comboFromEvent = chordOf
 
 function canonicalKey(raw: string): string {
@@ -157,8 +153,7 @@ function canonicalKey(raw: string): string {
   return raw[0] ? raw[0].toUpperCase() + raw.slice(1) : ''
 }
 
-/** Puts modifiers and key aliases in one canonical order so "Alt+Shift+Equal" and "Shift+Alt+=" compare equal. */
-export function normalizeChord(s: string): string {
+function normalizeSingleChord(s: string): string {
   const trimmed = s.trim()
   if (!trimmed) return ''
   let parts: string[]
@@ -199,9 +194,19 @@ export function normalizeChord(s: string): string {
   return out.join('+')
 }
 
-/** OS-aware shortcut label: "⇧⌘P" / "⌥←" on macOS, "Ctrl+Shift+P" / "Alt+←" elsewhere. */
-export function formatKey(combo: string): string {
-  const norm = normalizeChord(combo)
+/**
+ * Normalizes a single chord ("Shift+Alt+=") or a two-chord sequence
+ * ("Mod+K Shift+Enter") into canonical form.
+ */
+export function normalizeChord(s: string): string {
+  const trimmed = s.trim()
+  if (!trimmed) return ''
+  const collapsed = trimmed.replace(/([A-Za-z0-9])\s*\+\s*/g, '$1+')
+  const tokens = collapsed.split(/\s+/).filter(Boolean)
+  return tokens.map(normalizeSingleChord).filter(Boolean).join(' ')
+}
+
+function formatSingleChord(norm: string): string {
   if (!norm) return ''
   const parts = norm.split('+')
   const key = parts.pop() ?? ''
@@ -217,7 +222,13 @@ export function formatKey(combo: string): string {
   return [...mods, WIN_KEY_LABELS[key] ?? key].join('+')
 }
 
-/** Backwards-compatible alias for `formatKey`. */
+/** OS-aware shortcut label: "⇧⌘P" / "⌘K ⇧↩" on macOS, "Ctrl+Shift+P" / "Ctrl+K Shift+Enter" elsewhere. */
+export function formatKey(combo: string): string {
+  const norm = normalizeChord(combo)
+  if (!norm) return ''
+  return norm.split(' ').map(formatSingleChord).join(' ')
+}
+
 export const keyLabel = formatKey
 
 /** Native menu accelerator syntax (CmdOrCtrl). */
@@ -229,13 +240,13 @@ export class Keymap {
   private actions = new Map<string, Action>()
   private overrides: Record<string, string[]> = {}
   private index = new Map<string, Action[]>()
+  private prefixes = new Set<string>()
 
   define(list: Action[]): void {
     for (const a of list) this.actions.set(a.id, a)
     this.rebuild()
   }
 
-  /** Replaces the keys of the actions named in `keys`; an empty list unbinds. */
   setOverrides(keys: Record<string, string[]>): void {
     this.overrides = keys
     this.rebuild()
@@ -255,6 +266,7 @@ export class Keymap {
 
   private rebuild(): void {
     this.index.clear()
+    this.prefixes.clear()
     for (const a of this.actions.values()) {
       for (const k of this.keysOf(a.id)) {
         const c = normalizeChord(k)
@@ -262,24 +274,39 @@ export class Keymap {
         const list = this.index.get(c) ?? []
         list.push(a)
         this.index.set(c, list)
+        const spaceIdx = c.indexOf(' ')
+        if (spaceIdx > 0) {
+          this.prefixes.add(c.slice(0, spaceIdx))
+        }
       }
     }
   }
 
-  /** The action a key event runs with focus in `scope`, if any. */
-  match(e: KeyboardEvent, scope: Scope | null): Action | null {
-    const chord = chordOf(e)
-    if (!chord) return null
-    const list = this.index.get(chord)
+  /** True if `chord` is the first half of at least one registered two-chord sequence. */
+  isChordPrefix(chord: string, scope: Scope | null): boolean {
+    if (!this.prefixes.has(chord)) return false
+    const prefix = `${chord} `
+    for (const [key, list] of this.index) {
+      if (!key.startsWith(prefix)) continue
+      if (list.some((a) => a.scope === scope || a.scope === 'window')) return true
+    }
+    return false
+  }
+
+  /** Matches a normalized chord or two-chord sequence string (`"Mod+K Enter"`) in `scope`. */
+  matchSequence(normalizedSeq: string, scope: Scope | null): Action | null {
+    const list = this.index.get(normalizedSeq)
     if (!list) return null
     return list.find((a) => a.scope === scope) ?? list.find((a) => a.scope === 'window') ?? null
   }
 
-  /**
-   * Actions bound to the same keys in the same scope, for Settings to flag.
-   * A pane's binding over a window binding is not a clash: the pane's wins
-   * there on purpose, as Ctrl+T does in the editor.
-   */
+  /** The single-chord action a key event runs with focus in `scope`, if any. */
+  match(e: KeyboardEvent, scope: Scope | null): Action | null {
+    const chord = chordOf(e)
+    if (!chord) return null
+    return this.matchSequence(chord, scope)
+  }
+
   conflicts(id: string): Action[] {
     const a = this.actions.get(id)
     if (!a) return []
@@ -297,6 +324,6 @@ export function focusScope(): Scope | null {
   if (!el || el === document.body) return null
   if (el.closest('#terminals')) return 'terminal'
   if (el.closest('#editor')) return 'editor'
-  if (el.closest('#sidebar-files-pane')) return 'tree'
+  if (el.closest('#tree, #sidebar-files-pane')) return 'tree'
   return null
 }
