@@ -17,6 +17,7 @@ import {
   type ScopeAnalysis,
   type SymbolBinding
 } from './scope-analyzer.ts'
+import { runScriptLint } from './script-lint.ts'
 
 export interface SemanticDiagnostic extends Diagnostic {
   ruleId?: string
@@ -1450,6 +1451,20 @@ export function runSemanticLint(
     lintCssSemantic(state, fullText, analysis, out)
   } else if (normLang === 'html' || normLang === 'svg' || normLang === 'xml') {
     lintHtmlAndSvgSemantic(state, fullText, analysis, out)
+  } else if (
+    normLang === 'powershell' ||
+    normLang === 'bat' ||
+    normLang === 'vbscript' ||
+    normLang === 'wsf' ||
+    normLang === 'shellscript'
+  ) {
+    const scriptDiags = runScriptLint(state, path, normLang, analysis)
+    for (const sd of scriptDiags) {
+      const dup = out.some(
+        (existing) => existing.from === sd.from && existing.to === sd.to && existing.message === sd.message
+      )
+      if (!dup) out.push(sd)
+    }
   } else if (
     normLang === 'csv' ||
     normLang === 'tsv' ||

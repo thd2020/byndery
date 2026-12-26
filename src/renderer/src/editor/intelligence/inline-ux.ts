@@ -64,6 +64,82 @@ function ui<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+function makeSvgEl(size: number, cls: string, paths: string[], strokeWidth = '1.5'): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', strokeWidth)
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  if (cls) svg.setAttribute('class', cls)
+  for (const d of paths) {
+    const p = document.createElementNS(ns, 'path')
+    p.setAttribute('d', d)
+    svg.append(p)
+  }
+  return svg
+}
+
+function makeLightbulbSvg(): SVGSVGElement {
+  return makeSvgEl(
+    13,
+    'cm-lightbulb-ic',
+    [
+      'M8 2a4.2 4.2 0 0 0-2.6 7.5c.5.4.85 1 .95 1.65h3.3c.1-.65.45-1.25.95-1.65A4.2 4.2 0 0 0 8 2z',
+      'M6.4 13.2h3.2',
+      'M7 14.7h2'
+    ],
+    '1.35'
+  )
+}
+
+function makeSeveritySvg11(severity: 'error' | 'warning' | 'info'): SVGSVGElement {
+  if (severity === 'error') {
+    return makeSvgEl(11, 'cm-error-lens-ic', [
+      'M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z',
+      'M5.75 5.75l4.5 4.5',
+      'M10.25 5.75l-4.5 4.5'
+    ])
+  }
+  if (severity === 'warning') {
+    return makeSvgEl(11, 'cm-error-lens-ic', [
+      'M8 2.2 14 13.2H2L8 2.2z',
+      'M8 6.4v3.1',
+      'M8 11.4h.01'
+    ])
+  }
+  return makeSvgEl(11, 'cm-error-lens-ic', [
+    'M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z',
+    'M8 7.2v3.6',
+    'M8 5h.01'
+  ])
+}
+
+function makeQuickFixItemSvg(isClipboard: boolean): SVGSVGElement {
+  if (isClipboard) {
+    return makeSvgEl(
+      12,
+      'ci-qf-icon',
+      [
+        'M5.5 3.5h6.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z',
+        'M3.5 11H3a1 1 0 0 1-1-1V2.5a1 1 0 0 1 1-1h5.5a1 1 0 0 1 1 1V3'
+      ],
+      '1.35'
+    )
+  }
+  return makeSvgEl(
+    12,
+    'ci-qf-icon',
+    ['M9 1.8 4 8.6h4l-1 5.6 5-6.8H8l1-5.6z'],
+    '1.35'
+  )
+}
+
 function makeKindSvg(kind: SymbolKind | string): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg'
   const svg = document.createElementNS(ns, 'svg')
@@ -73,15 +149,23 @@ function makeKindSvg(kind: SymbolKind | string): SVGSVGElement {
   svg.setAttribute('fill', 'none')
   svg.setAttribute('stroke', 'currentColor')
   svg.setAttribute('stroke-width', '1.5')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
   svg.classList.add('ci-sym-ic', `is-${kind}`)
 
   const path = document.createElementNS(ns, 'path')
-  if (kind === 'class' || kind === 'struct' || kind === 'interface') {
+  if (kind === 'class' || kind === 'struct' || kind === 'interface' || kind === 'trait') {
     path.setAttribute('d', 'M3 4.5L8 2l5 2.5v7L8 14l-5-2.5v-7z')
   } else if (kind === 'function' || kind === 'method' || kind === 'arrow') {
     path.setAttribute('d', 'M5 3.5L2.5 8 5 12.5M11 3.5L13.5 8 11 12.5M9.5 3l-3 10')
   } else if (kind === 'heading' || kind === 'section') {
     path.setAttribute('d', 'M3.5 3v10M12.5 3v10M3.5 8h9')
+  } else if (kind === 'namespace') {
+    path.setAttribute('d', 'M3 4h4l1.2 1.5H13v7H3V4z')
+  } else if (kind === 'macro' || kind === 'decorator') {
+    path.setAttribute('d', 'M8 2.2v11.6M2.8 5.2l10.4 5.6M13.2 5.2 2.8 10.8')
+  } else if (kind === 'enum' || kind === 'enum-member') {
+    path.setAttribute('d', 'M3.5 4h9M3.5 8h9M3.5 12h6')
   } else {
     path.setAttribute('d', 'M4 8a4 4 0 1 0 8 0 4 4 0 0 0-8 0z')
   }
@@ -207,7 +291,7 @@ export function openQuickFixMenu(
     const btn = ui('button', idx === 0 ? 'ci-qf-item is-active' : 'ci-qf-item')
     btn.type = 'button'
     btn.append(
-      ui('span', 'ci-qf-icon', item.detail === 'clipboard' ? '⎘' : '⚡'),
+      makeQuickFixItemSvg(item.detail === 'clipboard'),
       ui('span', 'ci-qf-label', item.label),
       ui('span', 'ci-qf-detail', item.detail)
     )
@@ -276,9 +360,11 @@ class LightbulbWidget extends WidgetType {
   }
 
   override toDOM(view: EditorView): HTMLElement {
-    const btn = ui('button', 'cm-lightbulb-btn', '💡')
+    const btn = ui('button', 'cm-lightbulb-btn')
     btn.type = 'button'
     btn.title = 'Quick Fix available (Ctrl+.)'
+    btn.setAttribute('aria-label', 'Quick Fix available')
+    btn.append(makeLightbulbSvg())
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -384,15 +470,13 @@ class ErrorLensWidget extends WidgetType {
   }
 
   override toDOM(view: EditorView): HTMLElement {
-    const icon = this.severity === 'error' ? '✕' : this.severity === 'warning' ? '⚠' : 'ℹ'
     const cleanMsg = this.message.replace(/\s+/g, ' ').trim()
-    const displayMsg = cleanMsg.length > 92 ? `${cleanMsg.slice(0, 89)}…` : cleanMsg
-    const pill = ui(
-      'span',
-      `cm-error-lens is-${this.severity}`,
-      `${icon} ${displayMsg}${this.hasFixes ? ' · Quick Fix' : ''}`
-    )
-    pill.title = `${cleanMsg} — click for actions`
+    const displayMsg = cleanMsg.length > 120 ? `${cleanMsg.slice(0, 117)}…` : cleanMsg
+    const pill = ui('span', `cm-error-lens is-${this.severity}`)
+    pill.append(makeSeveritySvg11(this.severity), ui('span', 'cm-error-lens-msg', displayMsg))
+    pill.title = this.hasFixes
+      ? `${cleanMsg} — click for Quick Fix`
+      : `${cleanMsg} — click for actions`
     pill.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1204,19 +1288,58 @@ const CODELENS_KINDS = new Set<SymbolKind>([
   'enum'
 ])
 
+const NON_MODULE_SCRIPT_LANGS = new Set([
+  'powershell',
+  'shellscript',
+  'bat',
+  'batch',
+  'cmd',
+  'vbscript',
+  'vbs'
+])
+
+function isCodeLensSymbolExported(
+  binding: SymbolBinding,
+  langId: string,
+  docText: string
+): boolean {
+  if (!binding.exported) return false
+  if (NON_MODULE_SCRIPT_LANGS.has(langId)) {
+    if (langId === 'powershell') {
+      return /\bExport-ModuleMember\b/i.test(docText)
+    }
+    return false
+  }
+  if (langId === 'python') {
+    if (binding.name === 'main') return false
+    const allMatch = /\b__all__\s*=\s*[\[(]([\s\S]*?)[\])]/.exec(docText)
+    if (allMatch) {
+      return new RegExp(`['"]${binding.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(
+        allMatch[1]
+      )
+    }
+    // In standalone Python scripts with `if __name__ == "__main__":`, top-level defs are script internals
+    if (/if\s+__name__\s*==\s*['"]__main__['"]/.test(docText)) return false
+  }
+  return true
+}
+
 class CodeLensWidget extends WidgetType {
   readonly binding: SymbolBinding
   readonly indentSpaces: number
+  readonly showExported: boolean
   readonly opts: NavigationContextOptions
 
   constructor(
     binding: SymbolBinding,
     indentSpaces: number,
+    showExported: boolean,
     opts: NavigationContextOptions
   ) {
     super()
     this.binding = binding
     this.indentSpaces = indentSpaces
+    this.showExported = showExported
     this.opts = opts
   }
 
@@ -1225,7 +1348,7 @@ class CodeLensWidget extends WidgetType {
       other instanceof CodeLensWidget &&
       other.binding.name === this.binding.name &&
       other.binding.references.length === this.binding.references.length &&
-      other.binding.exported === this.binding.exported &&
+      other.showExported === this.showExported &&
       other.indentSpaces === this.indentSpaces
     )
   }
@@ -1237,11 +1360,14 @@ class CodeLensWidget extends WidgetType {
     }
 
     const count = this.binding.references.length
-    let label = `${count} reference${count === 1 ? '' : 's'}`
-    if (this.binding.exported) label += ' · exported'
-    else if (count === 0 && !this.binding.isAmbient) label += ' (unused)'
+    let label = `${count} ${count === 1 ? 'ref' : 'refs'}`
+    if (this.showExported) label += ' · exported'
 
-    const btn = ui('button', count === 0 && !this.binding.exported ? 'cm-codelens-btn is-muted' : 'cm-codelens-btn', label)
+    const btn = ui(
+      'button',
+      count === 0 && !this.showExported ? 'cm-codelens-btn is-muted' : 'cm-codelens-btn',
+      label
+    )
     btn.type = 'button'
     btn.title = `Peek references to '${this.binding.name}' (Shift+F12)`
     btn.addEventListener('mousedown', (e) => {
@@ -1321,13 +1447,15 @@ function buildCodeLensDecorations(
   if (targets.length === 0) return Decoration.none
   targets.sort((a, b) => a.lineFrom - b.lineFrom)
 
+  const docText = state.doc.toString()
   const builder = new RangeSetBuilder<Decoration>()
   for (const t of targets) {
+    const showExported = isCodeLensSymbolExported(t.binding, langId, docText)
     builder.add(
       t.lineFrom,
       t.lineFrom,
       Decoration.widget({
-        widget: new CodeLensWidget(t.binding, t.indent, opts),
+        widget: new CodeLensWidget(t.binding, t.indent, showExported, opts),
         block: true,
         side: -1
       })
@@ -1552,9 +1680,18 @@ function createHeaderChromePanel(view: EditorView, opts: InlineUxOptions): Panel
     const dirPart = dirname(cleanPath)
     const filePart = basename(cleanPath) || 'Untitled'
 
-    if (dirPart && dirPart !== '.' && dirPart !== '/') {
+    if (
+      cleanPath.includes('/') &&
+      dirPart &&
+      dirPart !== '.' &&
+      dirPart !== '/' &&
+      dirPart !== cleanPath &&
+      dirPart !== filePart
+    ) {
       const folderSeg = dirPart.split('/').filter(Boolean).slice(-2).join(' › ')
-      bcRow.append(ui('span', 'ci-bc-folder', folderSeg), ui('span', 'ci-bc-sep', '›'))
+      if (folderSeg && folderSeg !== filePart) {
+        bcRow.append(ui('span', 'ci-bc-folder', folderSeg), ui('span', 'ci-bc-sep', '›'))
+      }
     }
 
     const fileBtn = ui('button', 'ci-bc-crumb is-file', filePart)

@@ -7,7 +7,7 @@
 
 import { forceLinting, lintGutter, linter, nextDiagnostic, type Diagnostic } from '@codemirror/lint'
 import { Compartment, type Extension, type StateEffect } from '@codemirror/state'
-import { ViewPlugin, type EditorView } from '@codemirror/view'
+import { ViewPlugin, tooltips, type EditorView } from '@codemirror/view'
 import type { EditorSettings } from '../../../../shared/settings'
 import { api } from '../../bridge'
 import '../code-lint.css'
@@ -170,6 +170,21 @@ export function createLanguageIntelligence(
     }
     const settings = cfg.getSettings()
     const exts: Extension[] = []
+
+    // 0. Mount tooltips on document.body clamped to viewport so hover & signature cards never clip or stretch editor
+    if (typeof document !== 'undefined' && document.body) {
+      exts.push(
+        tooltips({
+          parent: document.body,
+          tooltipSpace: () => ({
+            top: 12,
+            left: 12,
+            bottom: Math.max(120, window.innerHeight - 12),
+            right: Math.max(240, window.innerWidth - 12)
+          })
+        })
+      )
+    }
 
     // 1. Optional standalone linter (for Markdown, SVG/Diagram, CSV/TSV, Notebook cells)
     if (manageLinter && settings.lintEnabled) {

@@ -480,6 +480,975 @@ const dotenvParser: StreamParser<DotenvState> = {
 export const dotenvLanguage = StreamLanguage.define(dotenvParser)
 export const dotenvSupport = new LanguageSupport(dotenvLanguage)
 
+// ── Built-in Windows Batch / CMD grammar ─────────────────────────────────────
+
+const BATCH_KEYWORDS = new Set([
+  'if',
+  'else',
+  'for',
+  'in',
+  'do',
+  'goto',
+  'call',
+  'exit',
+  'not',
+  'exist',
+  'defined',
+  'errorlevel',
+  'cmdextversion',
+  'equ',
+  'neq',
+  'lss',
+  'leq',
+  'gtr',
+  'geq',
+  'setlocal',
+  'endlocal',
+  'enabledelayedexpansion',
+  'disabledelayedexpansion',
+  'enableextensions',
+  'disableextensions',
+  'shift',
+  'eof'
+])
+
+const BATCH_COMMANDS = new Set([
+  'echo',
+  'set',
+  'cd',
+  'chdir',
+  'dir',
+  'copy',
+  'xcopy',
+  'robocopy',
+  'move',
+  'ren',
+  'rename',
+  'del',
+  'erase',
+  'rd',
+  'rmdir',
+  'md',
+  'mkdir',
+  'type',
+  'more',
+  'find',
+  'findstr',
+  'sort',
+  'cls',
+  'pause',
+  'title',
+  'color',
+  'chcp',
+  'pushd',
+  'popd',
+  'path',
+  'prompt',
+  'start',
+  'tasklist',
+  'taskkill',
+  'where',
+  'whoami',
+  'ver',
+  'vol',
+  'date',
+  'time',
+  'timeout',
+  'choice',
+  'ping',
+  'curl',
+  'net',
+  'netsh',
+  'sc',
+  'reg',
+  'icacls',
+  'attrib',
+  'assoc',
+  'ftype',
+  'mklink',
+  'subst',
+  'wmic',
+  'powershell',
+  'pwsh',
+  'cscript',
+  'wscript',
+  'cmd',
+  'forfiles',
+  'certutil',
+  'bitsadmin',
+  'tar',
+  'winget',
+  'schtasks',
+  'shutdown',
+  'systeminfo',
+  'hostname',
+  'ipconfig',
+  'nslookup',
+  'tracert',
+  'clip',
+  'tree',
+  'fc',
+  'comp'
+])
+
+interface BatchState {
+  cmdStart: boolean
+  inString: boolean
+  afterSet: boolean
+  afterGotoCall: boolean
+}
+
+const batchParser: StreamParser<BatchState> = {
+  name: 'bat',
+  startState: () => ({
+    cmdStart: true,
+    inString: false,
+    afterSet: false,
+    afterGotoCall: false
+  }),
+  copyState: (s) => ({ ...s }),
+  token(stream, state) {
+    if (stream.sol()) {
+      state.cmdStart = true
+      state.inString = false
+      state.afterSet = false
+      state.afterGotoCall = false
+    }
+
+    // Inside "..." string — highlight %VAR% / !VAR! / %~dp0 expansions inside strings
+    if (state.inString) {
+      if (stream.peek() === '"') {
+        stream.next()
+        state.inString = false
+        return 'string'
+      }
+      if (
+        stream.match(/^%%~[fdpnxsatz$]*[A-Za-z]/i) ||
+        stream.match(/^%%[A-Za-z]/) ||
+        stream.match(/^%~[fdpnxsatz$]*(?:\$[A-Za-z0-9_]+:)?[0-9*]/i) ||
+        stream.match(/^%[A-Za-z_][A-Za-z0-9_.-]*(?::[^%\r\n]+)?%/) ||
+        stream.match(/^%[0-9*]/) ||
+        stream.match(/^![A-Za-z_][A-Za-z0-9_.-]*(?::[^!\r\n]+)?!/)
+      ) {
+        return 'variableName.special'
+      }
+      while (!stream.eol()) {
+        const c = stream.peek()
+        if (c === '"' || c === '%' || c === '!') break
+        stream.next()
+      }
+      if (stream.pos === stream.start) stream.next()
+      return 'string'
+    }
+
+    if (stream.eatSpace()) return null
+
+    const ch = stream.peek()
+
+    // `::` label-style comment
+    if (state.cmdStart && stream.match(/^::.*$/)) {
+      state.cmdStart = false
+      return 'comment'
+    }
+
+    // `:label` definition at start of line
+    if (state.cmdStart && ch === ':' && stream.match(/^:[^\s:&|<>()]+/)) {
+      state.cmdStart = false
+      return 'labelName'
+    }
+
+    // `@` quiet prefix before command
+    if (state.cmdStart && ch === '@') {
+      stream.next()
+      return 'meta'
+    }
+
+    // `REM` comment at start of command
+    if (state.cmdStart && stream.match(/^rem(?=$|\s|[/.,;:=])/i)) {
+      stream.skipToEnd()
+      state.cmdStart = false
+      return 'comment'
+    }
+
+    // Label target after `goto` or `call :label`
+    if (state.afterGotoCall) {
+      if (stream.match(/^:[A-Za-z0-9_.-]+/)) {
+        state.afterGotoCall = false
+        state.cmdStart = false
+        return 'labelName'
+      }
+      if (stream.match(/^[A-Za-z0-9_.-]+(?=$|\s|[&|)])/)) {
+        const prevSlice = stream.string.slice(0, stream.start).trimEnd().toLowerCase()
+        if (prevSlice.endsWith('goto')) {
+          state.afterGotoCall = false
+          state.cmdStart = false
+          return 'labelName'
+        }
+      }
+      state.afterGotoCall = false
+    }
+
+    // Caret escape `^x`
+    if (ch === '^') {
+      stream.next()
+      if (!stream.eol()) stream.next()
+      state.cmdStart = false
+      return 'escape'
+    }
+
+    // Double-quoted string
+    if (ch === '"') {
+      stream.next()
+      state.inString = true
+      state.cmdStart = false
+      return 'string'
+    }
+
+    // Variable & FOR-loop expansions: %%~dpni, %%i, %~dp0, %VAR%, %1, !VAR!
+    if (
+      stream.match(/^%%~[fdpnxsatz$]*[A-Za-z]/i) ||
+      stream.match(/^%%[A-Za-z]/) ||
+      stream.match(/^%~[fdpnxsatz$]*(?:\$[A-Za-z0-9_]+:)?[0-9*]/i) ||
+      stream.match(/^%[A-Za-z_][A-Za-z0-9_.-]*(?::[^%\r\n]+)?%/) ||
+      stream.match(/^%[0-9*]/) ||
+      stream.match(/^![A-Za-z_][A-Za-z0-9_.-]*(?::[^!\r\n]+)?!/)
+    ) {
+      state.cmdStart = false
+      return 'variableName.special'
+    }
+
+    // Redirections and command chaining operators
+    if (stream.match(/^(?:[0-9]>&[0-9]|[0-9]?>>?|<|&&|\|\||[|&])/)) {
+      const op = stream.current()
+      if (op === '&&' || op === '||' || op === '|' || op === '&') {
+        state.cmdStart = true
+        state.afterSet = false
+        state.afterGotoCall = false
+      } else {
+        state.cmdStart = false
+      }
+      return 'operator'
+    }
+
+    if (ch === '(' || ch === ')') {
+      stream.next()
+      if (ch === '(') {
+        state.cmdStart = true
+        state.afterSet = false
+        state.afterGotoCall = false
+      } else {
+        state.cmdStart = false
+      }
+      return 'bracket'
+    }
+
+    // Command switches `/a`, `/p`, `/f`, `/mir`, `/s`, `/q`
+    if (
+      ch === '/' &&
+      (stream.pos === 0 || /[\s(]/.test(stream.string[stream.pos - 1])) &&
+      stream.match(/^\/[A-Za-z0-9?][A-Za-z0-9_-]*(?::[^\s"<>|&)]+)?/)
+    ) {
+      state.cmdStart = false
+      return 'meta'
+    }
+
+    // Variable name right after `set` (e.g. `set FOO=bar` or `set /a COUNT+=1`)
+    if (state.afterSet && stream.match(/^[A-Za-z_][A-Za-z0-9_.-]*(?=\s*(?:[+\-*/%&|^]?=))/)) {
+      state.afterSet = false
+      state.cmdStart = false
+      return 'variableName'
+    }
+
+    // Numeric literals
+    if (stream.match(/^(?:0x[0-9a-fA-F]+|\d+)(?=$|[\s=+\-*/(),&|<>])/)) {
+      state.cmdStart = false
+      return 'number'
+    }
+
+    // Operators
+    if (stream.match(/^(?:==|[+\-*/]=|=)/)) {
+      state.cmdStart = false
+      return 'operator'
+    }
+
+    // Words: keywords & built-in commands
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_.-]*/)) {
+      const word = stream.current()
+      const lower = word.toLowerCase()
+      const wasCmdStart = state.cmdStart
+      state.cmdStart = false
+
+      if (lower === 'goto' || lower === 'call') {
+        state.afterGotoCall = true
+        return 'keyword'
+      }
+      if (lower === 'set') {
+        state.afterSet = true
+        return 'macroName'
+      }
+      if (BATCH_KEYWORDS.has(lower)) {
+        if (lower === 'else' || lower === 'do') state.cmdStart = true
+        return 'keyword'
+      }
+      if (wasCmdStart && BATCH_COMMANDS.has(lower)) {
+        return 'macroName'
+      }
+      return null
+    }
+
+    stream.next()
+    state.cmdStart = false
+    return null
+  },
+  languageData: {
+    commentTokens: { line: 'REM ' }
+  }
+}
+
+export const batchLanguage = StreamLanguage.define(batchParser)
+export const batchSupport = new LanguageSupport(batchLanguage)
+
+// ── Built-in VBScript grammar (zero false error tokens) ──────────────────────
+
+const VBS_KEYWORDS = new Set([
+  'option',
+  'explicit',
+  'dim',
+  'redim',
+  'preserve',
+  'const',
+  'set',
+  'let',
+  'call',
+  'sub',
+  'function',
+  'class',
+  'property',
+  'get',
+  'end',
+  'if',
+  'then',
+  'else',
+  'elseif',
+  'select',
+  'case',
+  'for',
+  'to',
+  'step',
+  'each',
+  'in',
+  'next',
+  'do',
+  'while',
+  'until',
+  'loop',
+  'wend',
+  'with',
+  'exit',
+  'on',
+  'error',
+  'resume',
+  'goto',
+  'public',
+  'private',
+  'default',
+  'byval',
+  'byref',
+  'new',
+  'erase',
+  'execute',
+  'executeglobal',
+  'eval',
+  'randomize',
+  'and',
+  'or',
+  'not',
+  'xor',
+  'eqv',
+  'imp',
+  'mod',
+  'is',
+  'stop'
+])
+
+const VBS_ATOMS = new Set(['true', 'false', 'nothing', 'null', 'empty', 'me'])
+
+const VBS_OBJECTS = new Set(['wscript', 'err', 'regexp', 'dictionary'])
+
+const VBS_BUILTINS = new Set([
+  'createobject',
+  'getobject',
+  'getref',
+  'msgbox',
+  'inputbox',
+  'len',
+  'mid',
+  'left',
+  'right',
+  'instr',
+  'instrrev',
+  'replace',
+  'split',
+  'join',
+  'trim',
+  'ltrim',
+  'rtrim',
+  'ucase',
+  'lcase',
+  'strcomp',
+  'strreverse',
+  'space',
+  'string',
+  'chr',
+  'chrw',
+  'asc',
+  'ascw',
+  'now',
+  'date',
+  'time',
+  'timer',
+  'dateadd',
+  'datediff',
+  'datepart',
+  'dateserial',
+  'datevalue',
+  'year',
+  'month',
+  'day',
+  'hour',
+  'minute',
+  'second',
+  'weekday',
+  'weekdayname',
+  'monthname',
+  'formatdatetime',
+  'formatnumber',
+  'formatcurrency',
+  'formatpercent',
+  'cstr',
+  'cint',
+  'clng',
+  'cdbl',
+  'csng',
+  'cbool',
+  'cbyte',
+  'ccur',
+  'cdate',
+  'hex',
+  'oct',
+  'int',
+  'fix',
+  'abs',
+  'round',
+  'sqr',
+  'sgn',
+  'rnd',
+  'exp',
+  'log',
+  'sin',
+  'cos',
+  'tan',
+  'atn',
+  'isarray',
+  'isdate',
+  'isempty',
+  'isnull',
+  'isnumeric',
+  'isobject',
+  'typename',
+  'vartype',
+  'array',
+  'lbound',
+  'ubound',
+  'filter',
+  'scriptengine',
+  'scriptenginemajorversion',
+  'scriptengineminorversion',
+  'scriptenginebuildversion',
+  'rgb',
+  'escape',
+  'unescape'
+])
+
+const VBS_CONST_RE =
+  /^vb(?:crlf|cr|lf|newline|tab|nullstring|nullchar|verticaltab|formfeed|back|ok|cancel|abort|retry|ignore|yes|no|okonly|okcancel|abortretryignore|yesnocancel|yesno|retrycancel|critical|question|exclamation|information|defaultbutton[1-4]|applicationmodal|systemmodal|msgboxhelpbutton|msgboxsetforeground|msgboxright|msgboxrtlreading|binarycompare|textcompare|databasecompare|generaldate|longdate|shortdate|longtime|shorttime|empty|null|integer|long|single|double|currency|date|string|object|error|boolean|variant|dataobject|decimal|byte|array|objecterror|black|red|green|yellow|blue|magenta|cyan|white|sunday|monday|tuesday|wednesday|thursday|friday|saturday|usesystemdayofweek|firstjan1|firstfourdays|firstfullweek|tristateusedefault|tristatetrue|tristatefalse|true|false)$/i
+
+interface VBScriptState {
+  afterDot: boolean
+}
+
+const vbscriptParser: StreamParser<VBScriptState> = {
+  name: 'vbscript',
+  startState: () => ({ afterDot: false }),
+  copyState: (s) => ({ ...s }),
+  token(stream, state) {
+    if (stream.sol()) state.afterDot = false
+    if (stream.eatSpace()) return null
+
+    const ch = stream.peek()
+
+    // Single-quote comment
+    if (ch === "'") {
+      stream.skipToEnd()
+      return 'comment'
+    }
+
+    // REM line comment (whole word, not after dot)
+    if (!state.afterDot && stream.match(/^rem(?=$|\s|:)/i)) {
+      stream.skipToEnd()
+      return 'comment'
+    }
+
+    // String literal with doubled-quote `""` escape
+    if (ch === '"') {
+      state.afterDot = false
+      stream.next()
+      while (!stream.eol()) {
+        const c = stream.next()
+        if (c === '"') {
+          if (stream.peek() === '"') {
+            stream.next()
+          } else {
+            break
+          }
+        }
+      }
+      return 'string'
+    }
+
+    // Date literal `#2026-12-26#` or `#12/31/2026 10:30:00 AM#`
+    if (ch === '#' && stream.match(/^#[^#\r\n]+#/)) {
+      state.afterDot = false
+      return 'atom'
+    }
+
+    // Line continuation `_` at end of line
+    if (ch === '_' && stream.match(/^_(?=\s*(?:'|$))/)) {
+      state.afterDot = false
+      return 'operator'
+    }
+
+    // Statement separator `:`
+    if (ch === ':') {
+      stream.next()
+      state.afterDot = false
+      return 'punctuation'
+    }
+
+    // Hex / Octal literals `&HFF`, `&O77`
+    if (ch === '&' && stream.match(/^&[hH][0-9A-Fa-f]+&?|^&[oO][0-7]+&?/)) {
+      state.afterDot = false
+      return 'number'
+    }
+
+    // Decimal / floating-point numbers
+    if (stream.match(/^(?:\d+\.\d+|\d+|\.\d+)(?:[eE][+-]?\d+)?/)) {
+      state.afterDot = false
+      return 'number'
+    }
+
+    // Member access dot
+    if (ch === '.') {
+      stream.next()
+      state.afterDot = true
+      return 'punctuation'
+    }
+
+    if (ch === '(' || ch === ')') {
+      stream.next()
+      state.afterDot = false
+      return 'bracket'
+    }
+
+    if (ch === ',') {
+      stream.next()
+      state.afterDot = false
+      return 'punctuation'
+    }
+
+    // Operators
+    if (stream.match(/^(?:<=|>=|<>|[=<>+\-*/\\^&])/)) {
+      state.afterDot = false
+      return 'operator'
+    }
+
+    // Identifiers, keywords, built-ins, vb* constants
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+      const word = stream.current()
+      const lower = word.toLowerCase()
+      const wasAfterDot = state.afterDot
+      state.afterDot = false
+
+      if (wasAfterDot) {
+        return stream.peek() === '(' ? 'labelName' : 'propertyName'
+      }
+      if (VBS_KEYWORDS.has(lower)) return 'keyword'
+      if (VBS_ATOMS.has(lower) || VBS_CONST_RE.test(word)) return 'atom'
+      if (VBS_OBJECTS.has(lower)) return 'typeName'
+      if (VBS_BUILTINS.has(lower)) return 'macroName'
+      if (stream.peek() === '(') return 'labelName'
+      return 'variableName'
+    }
+
+    stream.next()
+    state.afterDot = false
+    return null
+  },
+  languageData: {
+    commentTokens: { line: "' " }
+  }
+}
+
+export const vbscriptLanguage = StreamLanguage.define(vbscriptParser)
+export const vbscriptSupport = new LanguageSupport(vbscriptLanguage)
+
+// ── Built-in PowerShell grammar (multiline strings, here-strings, <# #>, PS7) ─
+
+const PS_KEYWORDS = new Set([
+  'begin',
+  'break',
+  'catch',
+  'class',
+  'clean',
+  'continue',
+  'data',
+  'define',
+  'do',
+  'dynamicparam',
+  'else',
+  'elseif',
+  'end',
+  'enum',
+  'exit',
+  'filter',
+  'finally',
+  'for',
+  'foreach',
+  'from',
+  'function',
+  'hidden',
+  'if',
+  'in',
+  'inlinescript',
+  'parallel',
+  'param',
+  'process',
+  'return',
+  'sequence',
+  'static',
+  'switch',
+  'throw',
+  'trap',
+  'try',
+  'until',
+  'using',
+  'var',
+  'while',
+  'workflow'
+])
+
+const PS_DASH_OP_RE =
+  /^-(?:[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|and|or|xor|not|band|bor|bxor|bnot|shl|shr|is|isnot|as|join|f)(?=$|[\s([{'"$0-9])/i
+
+interface PowerShellState {
+  inBlockComment: boolean
+  stringMode: null | 'single' | 'double' | 'here-single' | 'here-double'
+  afterDot: boolean
+}
+
+const powershellParser: StreamParser<PowerShellState> = {
+  name: 'powershell',
+  startState: () => ({
+    inBlockComment: false,
+    stringMode: null,
+    afterDot: false
+  }),
+  copyState: (s) => ({ ...s }),
+  token(stream, state) {
+    // 1. Multi-line block comment `<# ... #>`
+    if (state.inBlockComment) {
+      while (!stream.eol()) {
+        if (stream.peek() === '#' && stream.string[stream.pos + 1] === '>') {
+          stream.pos += 2
+          state.inBlockComment = false
+          return 'comment'
+        }
+        stream.next()
+      }
+      return 'comment'
+    }
+
+    // 2. Here-strings `@'...'@` and `@"..."@`
+    if (state.stringMode === 'here-single') {
+      if (stream.sol() && stream.match(/^'@(?=\s*$)/)) {
+        state.stringMode = null
+        return 'string'
+      }
+      stream.skipToEnd()
+      return 'string'
+    }
+
+    if (state.stringMode === 'here-double') {
+      if (stream.sol() && stream.match(/^"@(?=\s*$)/)) {
+        state.stringMode = null
+        return 'string'
+      }
+      if (stream.peek() === '`') {
+        stream.next()
+        if (!stream.eol()) stream.next()
+        return 'escape'
+      }
+      if (
+        stream.match(/^\$\([^)"\r\n]*\)/) ||
+        stream.match(/^\$\{[^}\r\n]+\}/) ||
+        stream.match(/^\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_.-]+/) ||
+        stream.match(/^\$(?:[?^$]|[A-Za-z_][A-Za-z0-9_]*)/)
+      ) {
+        return 'variableName.special'
+      }
+      while (!stream.eol()) {
+        const c = stream.peek()
+        if (c === '`' || c === '$') break
+        stream.next()
+      }
+      if (stream.pos === stream.start) stream.next()
+      return 'string'
+    }
+
+    // 3. Multi-line single-quoted string `'...'` (`''` is escaped quote)
+    if (state.stringMode === 'single') {
+      if (stream.match(/^''/)) return 'escape'
+      if (stream.peek() === "'") {
+        stream.next()
+        state.stringMode = null
+        return 'string'
+      }
+      while (!stream.eol() && stream.peek() !== "'") stream.next()
+      if (stream.pos === stream.start) stream.next()
+      return 'string'
+    }
+
+    // 4. Multi-line double-quoted string `"..."` (backtick escape + `$var` interpolation)
+    if (state.stringMode === 'double') {
+      if (stream.peek() === '`') {
+        stream.next()
+        if (!stream.eol()) stream.next()
+        return 'escape'
+      }
+      if (stream.match(/^""/)) return 'escape'
+      if (stream.peek() === '"') {
+        stream.next()
+        state.stringMode = null
+        return 'string'
+      }
+      if (
+        stream.match(/^\$\([^)"\r\n]*\)/) ||
+        stream.match(/^\$\{[^}\r\n]+\}/) ||
+        stream.match(/^\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_.-]+/) ||
+        stream.match(/^\$(?:[?^$]|[A-Za-z_][A-Za-z0-9_]*)/)
+      ) {
+        return 'variableName.special'
+      }
+      while (!stream.eol()) {
+        const c = stream.peek()
+        if (c === '"' || c === '`' || c === '$') break
+        stream.next()
+      }
+      if (stream.pos === stream.start) stream.next()
+      return 'string'
+    }
+
+    if (stream.eatSpace()) return null
+
+    const ch = stream.peek()
+
+    // Block comment start `<#`
+    if (ch === '<' && stream.string[stream.pos + 1] === '#') {
+      stream.pos += 2
+      state.inBlockComment = true
+      state.afterDot = false
+      while (!stream.eol()) {
+        if (stream.peek() === '#' && stream.string[stream.pos + 1] === '>') {
+          stream.pos += 2
+          state.inBlockComment = false
+          break
+        }
+        stream.next()
+      }
+      return 'comment'
+    }
+
+    // Line comment `#`
+    if (ch === '#') {
+      stream.skipToEnd()
+      state.afterDot = false
+      return 'comment'
+    }
+
+    // Here-string start `@"` or `@'`
+    if (ch === '@' && stream.match(/^@"(?=\s*$)/)) {
+      state.stringMode = 'here-double'
+      state.afterDot = false
+      return 'string'
+    }
+    if (ch === '@' && stream.match(/^@'(?=\s*$)/)) {
+      state.stringMode = 'here-single'
+      state.afterDot = false
+      return 'string'
+    }
+
+    // Regular single / double quoted string start
+    if (ch === "'") {
+      stream.next()
+      state.stringMode = 'single'
+      state.afterDot = false
+      return 'string'
+    }
+    if (ch === '"') {
+      stream.next()
+      state.stringMode = 'double'
+      state.afterDot = false
+      return 'string'
+    }
+
+    // Array/hashtable/subexpression sigils `@(`, `@{`, `$(`
+    if ((ch === '@' || ch === '$') && (stream.string[stream.pos + 1] === '(' || stream.string[stream.pos + 1] === '{')) {
+      stream.pos += 2
+      state.afterDot = false
+      return 'bracket'
+    }
+
+    // Variables: ${var}, $env:VAR, $script:var, $true/$false/$null, $_, $?, $var
+    if (ch === '$') {
+      state.afterDot = false
+      if (
+        stream.match(/^\$\{[^}\r\n]+\}/) ||
+        stream.match(/^\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_.-]+/) ||
+        stream.match(/^\$(?:[?^$]|[A-Za-z_][A-Za-z0-9_]*)/)
+      ) {
+        const lower = stream.current().toLowerCase()
+        if (lower === '$true' || lower === '$false' || lower === '$null') return 'atom'
+        return 'variableName.special'
+      }
+      stream.next()
+      return 'variableName.special'
+    }
+
+    // Splatting variable `@params`
+    if (ch === '@' && stream.match(/^@[A-Za-z_][A-Za-z0-9_]*/)) {
+      state.afterDot = false
+      return 'variableName.special'
+    }
+
+    // Type accelerators & attributes: `[string]`, `[System.IO.Path]`, `[string[]]`, `[CmdletBinding()]`
+    if (ch === '[') {
+      state.afterDot = false
+      if (stream.match(/^\[[A-Za-z_][A-Za-z0-9_.]*(?:\[\])*\]/)) {
+        return 'typeName'
+      }
+      if (stream.match(/^\[(?=[A-Za-z_][A-Za-z0-9_.]*\()/)) {
+        return 'bracket'
+      }
+      stream.next()
+      return 'bracket'
+    }
+
+    // Dash operators (`-eq`, `-ne`, `-match`, ...) vs cmdlet parameters (`-Path`, `-Force`)
+    if (ch === '-') {
+      state.afterDot = false
+      if (stream.match(PS_DASH_OP_RE)) {
+        return 'operator'
+      }
+      if (stream.match(/^-[A-Za-z_][A-Za-z0-9_]*:?/)) {
+        return 'propertyName'
+      }
+    }
+
+    // Member access `.` or static `::`
+    if (ch === '.' && stream.string[stream.pos + 1] !== '.') {
+      stream.next()
+      state.afterDot = true
+      return 'punctuation'
+    }
+    if (ch === ':' && stream.string[stream.pos + 1] === ':') {
+      stream.pos += 2
+      state.afterDot = true
+      return 'operator'
+    }
+
+    // Brackets & punctuation
+    if (ch === '(' || ch === ')' || ch === ']' || ch === '{' || ch === '}') {
+      stream.next()
+      state.afterDot = false
+      return 'bracket'
+    }
+    if (ch === ',' || ch === ';') {
+      stream.next()
+      state.afterDot = false
+      return 'punctuation'
+    }
+
+    // Backtick line continuation / escape
+    if (ch === '`') {
+      stream.next()
+      state.afterDot = false
+      return 'escape'
+    }
+
+    // Numbers (hex, binary, decimal, size suffixes kb/mb/gb/tb/pb)
+    if (
+      stream.match(
+        /^(?:0[xX][0-9a-fA-F_]+[uUlL]*|0[bB][01_]+[uUlL]*|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?(?:kb|mb|gb|tb|pb|[dlsu])?)\b/i
+      )
+    ) {
+      state.afterDot = false
+      return 'number'
+    }
+
+    // PS7 & standard operators (`??=`, `??`, `?.`, `&&`, `||`, redirections, etc.)
+    if (stream.match(/^(?:\?\?=|\?\?|\?\.|&&|\|\||\.\.|\+=|-=|\*=|\/=|%=|\+\+|--|[0-9*]>&1|[0-9*]?>>?|[=<>!|&+\-*/%])/)) {
+      state.afterDot = false
+      return 'operator'
+    }
+
+    // Verb-Noun cmdlets & hyphenated functions (`Get-ChildItem`, `Write-SyncLog`)
+    if (!state.afterDot && stream.match(/^[A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/)) {
+      state.afterDot = false
+      return 'labelName'
+    }
+
+    // Keywords, attributes, properties, identifiers
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+      const word = stream.current()
+      const lower = word.toLowerCase()
+      const wasAfterDot = state.afterDot
+      state.afterDot = false
+
+      if (wasAfterDot) {
+        return stream.peek() === '(' ? 'labelName' : 'propertyName'
+      }
+      if (PS_KEYWORDS.has(lower)) return 'keyword'
+      if (stream.peek() === '(') {
+        // Attribute name right after `[` (e.g. `[CmdletBinding()]`, `[Parameter(...)]`)
+        const before = stream.string.slice(0, stream.start).trimEnd()
+        if (before.endsWith('[')) return 'typeName'
+        return 'labelName'
+      }
+      return 'variableName'
+    }
+
+    stream.next()
+    state.afterDot = false
+    return null
+  },
+  languageData: {
+    commentTokens: { line: '# ', block: { open: '<#', close: '#>' } }
+  }
+}
+
+export const powershellLanguage = StreamLanguage.define(powershellParser)
+export const powershellSupport = new LanguageSupport(powershellLanguage)
+
 // ── Built-in custom format lookup ────────────────────────────────────────────
 
 export interface ResolvedBuiltinLanguage {
@@ -515,6 +1484,18 @@ export function findBuiltinLanguageForPath(path: string): ResolvedBuiltinLanguag
     return { id: 'tsv', name: 'TSV', support: tsvSupport }
   }
 
+  if (lower.endsWith('.bat') || lower.endsWith('.cmd') || lower.endsWith('.btm')) {
+    return { id: 'bat', name: 'Batch', support: batchSupport }
+  }
+
+  if (lower.endsWith('.vbs') || lower.endsWith('.vbe')) {
+    return { id: 'vbscript', name: 'VBScript', support: vbscriptSupport }
+  }
+
+  if (lower.endsWith('.ps1') || lower.endsWith('.psm1') || lower.endsWith('.psd1')) {
+    return { id: 'powershell', name: 'PowerShell', support: powershellSupport }
+  }
+
   return null
 }
 
@@ -531,6 +1512,15 @@ export function findBuiltinLanguageByName(name: string): ResolvedBuiltinLanguage
   }
   if (token === 'dotenv' || token === 'env') {
     return { id: 'dotenv', name: 'Dotenv', support: dotenvSupport }
+  }
+  if (token === 'bat' || token === 'cmd' || token === 'batch' || token === 'dos' || token === 'btm') {
+    return { id: 'bat', name: 'Batch', support: batchSupport }
+  }
+  if (token === 'vbs' || token === 'vbe' || token === 'vbscript') {
+    return { id: 'vbscript', name: 'VBScript', support: vbscriptSupport }
+  }
+  if (token === 'ps1' || token === 'psm1' || token === 'psd1' || token === 'pwsh' || token === 'powershell') {
+    return { id: 'powershell', name: 'PowerShell', support: powershellSupport }
   }
   return null
 }
@@ -1021,6 +2011,15 @@ const EXT_TO_LANGUAGE_ID: Record<string, string> = {
   ps1: 'powershell',
   psm1: 'powershell',
   psd1: 'powershell',
+  ps1xml: 'xml',
+  cdxml: 'xml',
+  psc1: 'xml',
+  bat: 'bat',
+  cmd: 'bat',
+  btm: 'bat',
+  vbs: 'vbscript',
+  vbe: 'vbscript',
+  wsf: 'wsf',
   sql: 'sql',
   ddl: 'sql',
   dml: 'sql',
@@ -1101,7 +2100,7 @@ export function detectLanguageId(path: string): string {
     return 'jsonc'
   }
   if (lower === 'cargo.lock' || lower === 'pipfile' || lower === 'poetry.lock') return 'toml'
-  if (/^\.(bashrc|bash_profile|zshrc|zshenv|zprofile|profile|shrc)$/i.test(lower)) {
+  if (/^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc)$/i.test(lower)) {
     return 'shellscript'
   }
   if (lower === '.editorconfig' || lower === '.gitconfig' || lower === '.npmrc') return 'ini'

@@ -640,6 +640,7 @@ interface InternalPeekFieldValue {
 }
 
 const setPeekOptionsEffect = StateEffect.define<NavigationContextOptions>()
+const peekResizeCleanups = new WeakMap<HTMLElement, () => void>()
 
 class PeekSplitWidget extends WidgetType {
   readonly payload: PeekWidgetPayload
@@ -669,15 +670,37 @@ class PeekSplitWidget extends WidgetType {
     return true
   }
 
+  override destroy(dom: HTMLElement): void {
+    peekResizeCleanups.get(dom)?.()
+    peekResizeCleanups.delete(dom)
+  }
+
   override toDOM(view: EditorView): HTMLElement {
     const { payload, opts } = this
     let selectedIdx = Math.max(0, Math.min(payload.selectedIndex, payload.items.length - 1))
+    const singleMatch = payload.items.length <= 1
 
-    const root = makeEl('div', 'ci-peek')
+    const root = makeEl('div', singleMatch ? 'ci-peek is-single' : 'ci-peek')
     root.setAttribute('role', 'region')
     root.setAttribute('aria-label', `Peek ${payload.mode} for ${payload.symbolName}`)
     root.setAttribute('data-own-keys', '1')
     root.tabIndex = -1
+
+    // Dynamically pin Peek width to visible scroll viewport so wide lines never stretch `.cm-content`
+    const syncWidth = (): void => {
+      const gutterW = view.dom.querySelector('.cm-gutters')?.getBoundingClientRect().width ?? 48
+      const avail = view.scrollDOM.clientWidth - gutterW - 24
+      const maxW = Math.min(860, Math.max(220, Math.floor(avail)))
+      root.style.width = `${maxW}px`
+    }
+    syncWidth()
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (root.isConnected) syncWidth()
+      })
+      ro.observe(view.scrollDOM)
+      peekResizeCleanups.set(root, () => ro.disconnect())
+    }
 
     // Header Bar
     const header = makeEl('div', 'ci-peek-head')
@@ -703,12 +726,16 @@ class PeekSplitWidget extends WidgetType {
     actionsWrap.append(openTabBtn, closeBtn)
     header.append(titleWrap, actionsWrap)
 
-    // Body Split: Left 65% Code Preview | Right 35% Grouped File Matches
+    // Body Split: Left 65% Code Preview | Right 35% Grouped File Matches (collapsed for single match)
     const body = makeEl('div', 'ci-peek-body')
     const previewPane = makeEl('div', 'ci-peek-preview')
     const listPane = makeEl('div', 'ci-peek-list')
     listPane.tabIndex = 0
-    body.append(previewPane, listPane)
+    if (singleMatch) {
+      body.append(previewPane)
+    } else {
+      body.append(previewPane, listPane)
+    }
     root.append(header, body)
 
     const jumpToItem = (item: PeekLocationItem): void => {
@@ -728,6 +755,19 @@ class PeekSplitWidget extends WidgetType {
     closeBtn.addEventListener('click', () => {
       view.dispatch({ effects: setPeekWidgetEffect.of(null) })
       view.focus()
+    })
+
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        view.dispatch({ effects: setPeekWidgetEffect.of(null) })
+        view.focus()
+      } else if (singleMatch && e.key === 'Enter') {
+        e.preventDefault()
+        const it = payload.items[selectedIdx]
+        if (it) jumpToItem(it)
+      }
     })
 
     let renderSeq = 0
@@ -790,48 +830,50 @@ class PeekSplitWidget extends WidgetType {
       void renderCodePreview(payload.items[selectedIdx])
     }
 
-    // Group items by `relPath` in Right Pane
-    let lastGroup = ''
-    payload.items.forEach((item, idx) => {
-      if (item.relPath !== lastGroup) {
-        lastGroup = item.relPath
-        const groupCount = payload.items.filter((x) => x.relPath === item.relPath).length
-        const grp = makeEl('div', 'ci-peek-group')
-        grp.append(
-          makeEl('span', 'ci-peek-group-name', item.relPath),
-          makeEl('span', 'ci-peek-group-count', String(groupCount))
+    // Group items by `relPath` in Right Pane (only when multiple matches exist)
+    if (!singleMatch) {
+      let lastGroup = ''
+      payload.items.forEach((item, idx) => {
+        if (item.relPath !== lastGroup) {
+          lastGroup = item.relPath
+          const groupCount = payload.items.filter((x) => x.relPath === item.relPath).length
+          const grp = makeEl('div', 'ci-peek-group')
+          grp.append(
+            makeEl('span', 'ci-peek-group-name', item.relPath),
+            makeEl('span', 'ci-peek-group-count', String(groupCount))
+          )
+          listPane.append(grp)
+        }
+        const rowBtn = makeEl('button', idx === selectedIdx ? 'ci-peek-item is-active' : 'ci-peek-item')
+        rowBtn.type = 'button'
+        rowBtn.append(
+          makeEl('span', 'ci-peek-item-ln', `${item.line}`),
+          makeEl('span', 'ci-peek-item-txt', item.lineText || '(empty line)')
         )
-        listPane.append(grp)
-      }
-      const rowBtn = makeEl('button', idx === selectedIdx ? 'ci-peek-item is-active' : 'ci-peek-item')
-      rowBtn.type = 'button'
-      rowBtn.append(
-        makeEl('span', 'ci-peek-item-ln', `${item.line}`),
-        makeEl('span', 'ci-peek-item-txt', item.lineText || '(empty line)')
-      )
-      rowBtn.addEventListener('click', () => selectRow(idx))
-      rowBtn.addEventListener('dblclick', () => jumpToItem(item))
-      rowButtons.push(rowBtn)
-      listPane.append(rowBtn)
-    })
+        rowBtn.addEventListener('click', () => selectRow(idx))
+        rowBtn.addEventListener('dblclick', () => jumpToItem(item))
+        rowButtons.push(rowBtn)
+        listPane.append(rowBtn)
+      })
 
-    listPane.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        selectRow(Math.min(payload.items.length - 1, selectedIdx + 1))
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        selectRow(Math.max(0, selectedIdx - 1))
-      } else if (e.key === 'Enter') {
-        e.preventDefault()
-        const it = payload.items[selectedIdx]
-        if (it) jumpToItem(it)
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        view.dispatch({ effects: setPeekWidgetEffect.of(null) })
-        view.focus()
-      }
-    })
+      listPane.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          selectRow(Math.min(payload.items.length - 1, selectedIdx + 1))
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          selectRow(Math.max(0, selectedIdx - 1))
+        } else if (e.key === 'Enter') {
+          e.preventDefault()
+          const it = payload.items[selectedIdx]
+          if (it) jumpToItem(it)
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          view.dispatch({ effects: setPeekWidgetEffect.of(null) })
+          view.focus()
+        }
+      })
+    }
 
     if (payload.items[selectedIdx]) {
       void renderCodePreview(payload.items[selectedIdx])
@@ -914,6 +956,7 @@ export async function goToDefinitionAt(
 ): Promise<boolean> {
   const res = await collectDefinitionLocations(view.state, pos, opts)
   if (res.externalUrl) {
+    view.dispatch({ effects: closeHoverTooltips })
     opts.openExternal?.(res.externalUrl)
     return true
   }
@@ -929,6 +972,7 @@ export async function goToDefinitionAt(
     if (target.isCurrentBuffer || isSamePath(target.path, opts.getPath(), opts.bridge?.platform)) {
       jumpInView(view, target.line, target.col)
     } else if (opts.openFile && target.path) {
+      view.dispatch({ effects: closeHoverTooltips })
       await opts.openFile(target.path, { line: target.line, col: target.col, pin: false })
     }
     return true

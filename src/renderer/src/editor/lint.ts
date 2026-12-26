@@ -862,9 +862,9 @@ function lintToml(state: EditorState, out: Diagnostic[]): void {
 // ── 5. XML / SVG Validator (DOMParser) ───────────────────────────────────────
 
 function isXmlLikePath(path: string, langId: string): boolean {
-  if (langId === 'xml') return true
+  if (langId === 'xml' || langId === 'wsf') return true
   const lower = basename(path).toLowerCase()
-  return /\.(xml|svg|plist|csproj|fsproj|vbproj|xaml|xsd|xsl|xslt|rss|atom)$/.test(lower)
+  return /\.(xml|svg|plist|csproj|fsproj|vbproj|xaml|xsd|xsl|xslt|rss|atom|wsf|ps1xml|cdxml|psc1)$/.test(lower)
 }
 
 function lintXml(state: EditorState, out: Diagnostic[]): void {
@@ -2366,6 +2366,128 @@ function extractCFamilySymbols(state: EditorState): OutlineSymbol[] {
   return symbols
 }
 
+function extractPowerShellSymbols(state: EditorState): OutlineSymbol[] {
+  const doc = state.doc
+  const symbols: OutlineSymbol[] = []
+  let inBlockComment = false
+
+  for (let ln = 1; ln <= doc.lines && symbols.length < MAX_SYMBOLS; ln++) {
+    const text = doc.line(ln).text
+    const trimmed = text.trim()
+    if (!trimmed) continue
+
+    if (inBlockComment) {
+      if (trimmed.includes('#>')) inBlockComment = false
+      continue
+    }
+    if (trimmed.startsWith('<#')) {
+      if (!trimmed.includes('#>')) inBlockComment = true
+      continue
+    }
+
+    const indent = text.length - text.trimStart().length
+    const depth = indent >= 2 ? 1 : 0
+
+    let m: RegExpExecArray | null
+    if ((m = /^#region(?:\s+(.*))?$/i.exec(trimmed))) {
+      symbols.push({
+        name: m[1]?.trim() || 'region',
+        kind: 'section',
+        line: ln,
+        col: indent + 1,
+        depth: 0
+      })
+    } else if ((m = /^(function|filter)\s+(?:(?:global|script|local|private):)?([A-Za-z_][\w-]*)/i.exec(trimmed))) {
+      symbols.push({
+        name: m[2],
+        kind: 'function',
+        line: ln,
+        col: indent + 1,
+        depth,
+        detail: m[1].toLowerCase() === 'filter' ? 'filter' : undefined
+      })
+    } else if ((m = /^class\s+([A-Za-z_]\w*)/i.exec(trimmed))) {
+      symbols.push({ name: m[1], kind: 'class', line: ln, col: indent + 1, depth: 0 })
+    } else if ((m = /^enum\s+([A-Za-z_]\w*)/i.exec(trimmed))) {
+      symbols.push({ name: m[1], kind: 'type', line: ln, col: indent + 1, depth: 0 })
+    }
+  }
+  return symbols
+}
+
+function extractBatchSymbols(state: EditorState): OutlineSymbol[] {
+  const doc = state.doc
+  const symbols: OutlineSymbol[] = []
+  for (let ln = 1; ln <= doc.lines && symbols.length < MAX_SYMBOLS; ln++) {
+    const text = doc.line(ln).text
+    const trimmed = text.trim()
+    if (!trimmed || trimmed.startsWith('::') || /^@?rem(?=$|\s|[/.,;:=])/i.test(trimmed)) continue
+    const m = /^:([A-Za-z0-9_.-]+)(?:\s|$)/.exec(trimmed)
+    if (m) {
+      symbols.push({
+        name: `:${m[1]}`,
+        kind: 'function',
+        line: ln,
+        col: text.indexOf(':') + 1,
+        depth: 0
+      })
+    }
+  }
+  return symbols
+}
+
+function extractVBScriptSymbols(state: EditorState): OutlineSymbol[] {
+  const doc = state.doc
+  const symbols: OutlineSymbol[] = []
+  let inClass = false
+
+  for (let ln = 1; ln <= doc.lines && symbols.length < MAX_SYMBOLS; ln++) {
+    const text = doc.line(ln).text
+    const trimmed = text.trim()
+    if (!trimmed || trimmed.startsWith("'") || /^rem(?=$|\s|:)/i.test(trimmed)) continue
+    const indent = text.length - text.trimStart().length
+
+    if (/^end\s+class\b/i.test(trimmed)) {
+      inClass = false
+      continue
+    }
+
+    let m: RegExpExecArray | null
+    if ((m = /^class\s+([A-Za-z_]\w*)/i.exec(trimmed))) {
+      inClass = true
+      symbols.push({ name: m[1], kind: 'class', line: ln, col: indent + 1, depth: 0 })
+    } else if ((m = /^(?:(?:public|private)\s+)?(?:default\s+)?(sub|function)\s+([A-Za-z_]\w*)/i.exec(trimmed))) {
+      symbols.push({
+        name: m[2],
+        kind: 'function',
+        line: ln,
+        col: indent + 1,
+        depth: inClass ? 1 : 0,
+        detail: m[1]
+      })
+    } else if ((m = /^(?:(?:public|private)\s+)?(?:default\s+)?property\s+(get|let|set)\s+([A-Za-z_]\w*)/i.exec(trimmed))) {
+      symbols.push({
+        name: m[2],
+        kind: 'function',
+        line: ln,
+        col: indent + 1,
+        depth: inClass ? 1 : 0,
+        detail: `Property ${m[1]}`
+      })
+    } else if (!inClass && indent === 0 && (m = /^(?:(?:public|private)\s+)?const\s+([A-Za-z_]\w*)\s*=/i.exec(trimmed))) {
+      symbols.push({
+        name: m[1],
+        kind: 'key',
+        line: ln,
+        col: indent + 1,
+        depth: 0,
+        detail: 'Const'
+      })
+    }
+  }
+  return symbols
+}
+
 function extractMakefileSymbols(state: EditorState): OutlineSymbol[] {
   const doc = state.doc
   const symbols: OutlineSymbol[] = []
@@ -2474,5 +2596,8 @@ export function extractCodeSymbols(state: EditorState, langId: string): OutlineS
     return extractCFamilySymbols(state)
   }
   if (langId === 'makefile') return extractMakefileSymbols(state)
+  if (langId === 'powershell') return extractPowerShellSymbols(state)
+  if (langId === 'bat') return extractBatchSymbols(state)
+  if (langId === 'vbscript' || langId === 'wsf') return extractVBScriptSymbols(state)
   return extractGenericSymbols(state, langId)
 }

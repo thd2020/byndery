@@ -137,6 +137,18 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   psm1: 'powershell',
   psd1: 'powershell',
   pwsh: 'powershell',
+  bat: 'bat',
+  cmd: 'bat',
+  batch: 'bat',
+  dos: 'bat',
+  btm: 'bat',
+  vbs: 'vbscript',
+  vbe: 'vbscript',
+  vbscript: 'vbscript',
+  wsf: 'xml',
+  ps1xml: 'xml',
+  cdxml: 'xml',
+  psc1: 'xml',
   yml: 'yaml',
   md: 'markdown',
   mdx: 'markdown',
@@ -168,7 +180,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
 }
 
 const SPECIAL_FILENAMES: Array<[RegExp, string]> = [
-  [/^\.(bashrc|bash_profile|zshrc|zshenv|zprofile|profile|shrc)$/i, 'shell'],
+  [/^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc)$/i, 'shell'],
   [/^\.(editorconfig|gitconfig|npmrc)$/i, 'properties'],
   [/^(cargo\.lock|pipfile|poetry\.lock)$/i, 'toml'],
   [/^(dockerfile(\..+)?|containerfile)$/i, 'dockerfile'],
@@ -248,7 +260,11 @@ export async function resolveLanguageForPath(
     try {
       const support = await desc.load()
       const displayName =
-        desc.name === 'JSON' && base.toLowerCase().endsWith('.jsonc') ? 'JSONC' : desc.name
+        desc.name === 'JSON' && base.toLowerCase().endsWith('.jsonc')
+          ? 'JSONC'
+          : desc.name === 'XML' && base.toLowerCase().endsWith('.wsf')
+            ? 'WSF'
+            : desc.name
       return { name: displayName, support }
     } catch {
       // Fall through to extension grammars if built-in loader fails
@@ -472,7 +488,9 @@ export function baseThemeExtensions(dark: boolean, settings: EditorSettings): Ex
       },
       '.cm-tooltip': {
         backgroundColor: 'var(--bg-raised)',
-        color: 'var(--text)',
+        color: 'var(--text)'
+      },
+      '.cm-tooltip:not(.cm-tooltip-hover)': {
         border: '1px solid var(--line)',
         boxShadow: 'var(--shadow)',
         borderRadius: 'var(--radius)'

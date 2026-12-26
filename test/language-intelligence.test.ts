@@ -21,11 +21,15 @@ import {
   setPeekWidgetEffect
 } from '../src/renderer/src/editor/intelligence/navigation-peek.ts'
 import {
+  lookupBuiltinHover
+} from '../src/renderer/src/editor/intelligence/builtin-hover-catalog.ts'
+import {
   analyzeDocumentScope,
   extractColorLiteralsInRange,
   findEnclosingCallAt,
   findEnclosingScopesAt,
   formatColorPreservingStyle,
+  highlightCodeSnippet,
   resolveSymbolAt,
   type IntelligenceBridge
 } from '../src/renderer/src/editor/intelligence/scope-analyzer.ts'
@@ -33,7 +37,7 @@ import {
   lintMarkdownBrokenFileLinksAsync,
   type SemanticDiagnostic
 } from '../src/renderer/src/editor/intelligence/semantic-lint.ts'
-import { runStandardLint } from '../src/renderer/src/editor/lint.ts'
+import { extractCodeSymbols, runStandardLint } from '../src/renderer/src/editor/lint.ts'
 
 /** Lightweight mock `EditorView` sufficient to execute `Diagnostic.actions[i].apply(view, from, to)` in Node. */
 function applyDiagnosticAction(
@@ -571,4 +575,558 @@ test('hover-cards, 4-stage navigation, deduplicated Peek references, lexical ren
     effects: setPeekWidgetEffect.of(null)
   }).state
   assert.equal(isPeekOpen(peekEditorState), false)
+})
+
+test('Python multi-line keyword arguments produce zero unused-var warnings and do not record false writes', () => {
+  const pyCode = [
+    'class AgentRunner:',
+    '    def __init__(self, model: str):',
+    '        self.model = model',
+    '        self.opts = ClaudeAgentOptions(',
+    '            model=model,',
+    '            effort="high",',
+    '            max_turns=8,',
+    '        )',
+    '',
+    '    async def run(self, path: str) -> str:',
+    '        with open(path) as fh:',
+    '            data = fh.read()',
+    '        try:',
+    '            first, second = data.split(":", 1)',
+    '            return f"{first}-{second}-{self.model}"',
+    '        except ValueError as err:',
+    '            return str(err)'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: pyCode, extensions: [python()] })
+  const analysis = analyzeDocumentScope(state, 'python', '/repo/runner.py')
+  const diags = runStandardLint(state, '/repo/runner.py', 'python') as SemanticDiagnostic[]
+
+  // Keyword args `effort`, `max_turns` MUST NOT be declared as local variables or flagged unused!
+  assert.ok(!analysis.bindings.some((b) => b.name === 'effort'), 'keyword arg `effort` must not be declared as variable')
+  assert.ok(!analysis.bindings.some((b) => b.name === 'max_turns'), 'keyword arg `max_turns` must not be declared as variable')
+  assert.equal(
+    diags.filter((d) => d.ruleId === 'unused-var').length,
+    0,
+    `Expected zero unused-var diagnostics, got: ${JSON.stringify(diags.map((d) => d.message))}`
+  )
+
+  // `model=model` must count 0 writes to param `model` and >=1 read!
+  const modelParam = analysis.bindings.find((b) => b.name === 'model' && b.kind === 'parameter')
+  assert.ok(modelParam)
+  assert.equal(modelParam.references.filter((r) => r.kind === 'write').length, 0)
+  assert.ok(modelParam.references.filter((r) => r.kind === 'read').length >= 2)
+
+  // `self.model` property, `with ... as fh`, `except ... as err`, tuple unpacking `first, second`, and `isAsync`
+  const modelProp = analysis.bindings.find((b) => b.name === 'model' && b.kind === 'property')
+  assert.ok(modelProp && modelProp.containerName === 'AgentRunner')
+  assert.ok(analysis.bindings.some((b) => b.name === 'fh' && b.kind === 'variable'))
+  assert.ok(analysis.bindings.some((b) => b.name === 'err' && b.kind === 'variable'))
+  assert.ok(analysis.bindings.some((b) => b.name === 'first' && b.kind === 'variable'))
+  assert.ok(analysis.bindings.some((b) => b.name === 'second' && b.kind === 'variable'))
+  const runMethod = analysis.bindings.find((b) => b.name === 'run' && b.kind === 'method')
+  assert.ok(runMethod && runMethod.isAsync === true && runMethod.containerName === 'AgentRunner')
+})
+
+test('PowerShell scope analysis, hyphenated functions, backtick escapes, and PSScriptAnalyzer rules with Quick Fixes', () => {
+  const psCode = [
+    '<#',
+    '.SYNOPSIS',
+    'Syncs files and cleans old backups.',
+    '.PARAMETER Days',
+    'Retention window in days.',
+    '#>',
+    'param([string]$Password)',
+    '',
+    '$logDir = "C:\\Logs\\"',
+    '$cpolarPassword = "super-secret-value"',
+    '',
+    'function Write-SyncLog {',
+    '    param([string]$Message)',
+    '    Write-Host "[$logDir] $Message"',
+    '}',
+    '',
+    'function Cleanup-OldBackups {',
+    '    param([int]$Days = 7)',
+    '    try {',
+    '        write-synclog "Cleaning $Days days"',
+    '    } catch {}',
+    '}',
+    '',
+    'cleanup-oldbackups -Days 14',
+    'if ($Password -eq $null) { Write-Output "none" }'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: psCode })
+  const analysis = analyzeDocumentScope(state, 'powershell', '/repo/sync.ps1')
+
+  // Full hyphenated names & case-insensitive references
+  const writeLog = analysis.bindings.find((b) => b.name === 'Write-SyncLog')
+  const cleanup = analysis.bindings.find((b) => b.name === 'Cleanup-OldBackups')
+  assert.ok(writeLog && writeLog.kind === 'function')
+  assert.equal(writeLog.exported, false, '.ps1 script function must not be blindly marked exported')
+  assert.equal(writeLog.references.length, 1, 'case-insensitive call `write-synclog` must link to `Write-SyncLog`')
+  assert.equal(writeLog.references[0].kind, 'call')
+
+  assert.ok(cleanup && cleanup.kind === 'function')
+  assert.equal(cleanup.references.length, 1, 'case-insensitive call `cleanup-oldbackups` must link to `Cleanup-OldBackups`')
+
+  // `$logDir` interpolated inside `"[$logDir] $Message"` after `"C:\Logs\"` (backslash is NOT escape in PS!)
+  const logDir = analysis.bindings.find((b) => b.name === 'logDir')
+  assert.ok(logDir && logDir.references.length >= 1, '"C:\\Logs\\" must close cleanly and "$logDir" inside string must count as read ref')
+
+  // Diagnostics & Quick Fixes
+  const diags = runStandardLint(state, '/repo/sync.ps1', 'powershell') as SemanticDiagnostic[]
+  assert.ok(!diags.some((d) => d.ruleId === 'ps-syntax-unclosed'), 'valid Windows path "C:\\Logs\\" must not trigger unclosed string error')
+
+  const badVerb = diags.find((d) => d.ruleId === 'PSUseApprovedVerbs')
+  assert.ok(badVerb, 'Cleanup-OldBackups must trigger PSUseApprovedVerbs')
+  const renamed = applyDiagnosticAction(psCode, badVerb, 'Clear-OldBackups')
+  assert.ok(renamed.includes('function Clear-OldBackups'))
+  assert.ok(renamed.includes('Clear-OldBackups -Days 14'), 'Quick Fix should rename both declaration and call site')
+
+  const wh = diags.find((d) => d.ruleId === 'PSAvoidUsingWriteHost')
+  assert.ok(wh)
+  assert.ok(applyDiagnosticAction(psCode, wh, 'Write-Output').includes('Write-Output "[$logDir] $Message"'))
+
+  const emptyCatch = diags.find((d) => d.ruleId === 'PSAvoidUsingEmptyCatchBlock')
+  assert.ok(emptyCatch)
+  assert.ok(applyDiagnosticAction(psCode, emptyCatch, 'ignore').includes('# ignore'))
+
+  const plainPwDiags = diags.filter((d) => d.ruleId === 'PSAvoidUsingPlainTextForPassword')
+  assert.ok(plainPwDiags.length >= 2, 'must catch both [string]$Password and hardcoded $cpolarPassword = "..."')
+
+  const nullCmp = diags.find((d) => d.ruleId === 'PSPossibleIncorrectComparisonWithNull')
+  assert.ok(nullCmp)
+  assert.ok(applyDiagnosticAction(psCode, nullCmp, '$null -eq $Password').includes('$null -eq $Password'))
+
+  // Outline extraction
+  const outline = extractCodeSymbols(state, 'powershell')
+  assert.ok(outline.some((s) => s.name === 'Write-SyncLog'))
+  assert.ok(outline.some((s) => s.name === 'Cleanup-OldBackups'))
+})
+
+test('Batch static linter catches delayed expansion, :: in block, unquoted if, set spaces, unresolved label, and decodes %~dp0 hover', () => {
+  const batCode = [
+    '@echo off',
+    'set myVar = hello',
+    'if %myVar%==hello (',
+    '    :: broken comment in block',
+    '    set count=1',
+    '    echo %count%',
+    ')',
+    'cd %~dp0subdir',
+    'goto :missing_target',
+    ':done',
+    'echo finished'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: batCode })
+  const diags = runStandardLint(state, '/repo/build.bat', 'bat') as SemanticDiagnostic[]
+
+  const setSpaces = diags.find((d) => d.ruleId === 'bat-set-spaces')
+  assert.ok(setSpaces)
+  assert.ok(applyDiagnosticAction(batCode, setSpaces, 'set "myVar=hello"').includes('set "myVar=hello"'))
+
+  const unqIf = diags.find((d) => d.ruleId === 'bat-unquoted-if-var')
+  assert.ok(unqIf)
+  assert.ok(applyDiagnosticAction(batCode, unqIf, '"%myVar%"=="hello"').includes('"%myVar%"=="hello"'))
+
+  const dblColon = diags.find((d) => d.ruleId === 'bat-double-colon-in-block')
+  assert.ok(dblColon && dblColon.severity === 'error')
+  assert.ok(applyDiagnosticAction(batCode, dblColon, 'REM').includes('REM '))
+
+  const delayed = diags.find((d) => d.ruleId === 'bat-delayed-expansion')
+  assert.ok(delayed)
+  assert.ok(applyDiagnosticAction(batCode, delayed, '!count!').includes('echo !count!'))
+
+  assert.ok(diags.some((d) => d.ruleId === 'bat-unquoted-dp0'))
+  assert.ok(diags.some((d) => d.ruleId === 'bat-unresolved-label' && d.message.includes('missing_target')))
+
+  // Dynamic `%~dp0` hover resolution & catalog decoding
+  const analysis = analyzeDocumentScope(state, 'bat', '/repo/build.bat')
+  const dp0Pos = batCode.indexOf('%~dp0') + 2
+  const resolvedDp0 = resolveSymbolAt(analysis, state, dp0Pos)
+  assert.ok(resolvedDp0 && resolvedDp0.word === '%~dp0' && resolvedDp0.tokenCategory === 'batch-modifier')
+
+  const dp0Hover = lookupBuiltinHover('bat', resolvedDp0.word, { tokenCategory: resolvedDp0.tokenCategory })
+  assert.ok(dp0Hover && dp0Hover.isBuiltin)
+  assert.ok(dp0Hover.docSummary.includes('Drive letter'))
+  assert.ok(dp0Hover.docSummary.includes('Path only'))
+
+  // Outline excludes `::` comments and includes `:done`
+  const outline = extractCodeSymbols(state, 'bat')
+  assert.ok(outline.some((s) => s.name === ':done'))
+  assert.ok(!outline.some((s) => s.name.startsWith('::')))
+})
+
+test('VBScript & WSF linter catches missing Option Explicit, Call parens error, missing Set, = Nothing, On Error Resume Next, and ignores single-line If', () => {
+  const vbsCode = [
+    'On Error Resume Next',
+    'If x = 1 Then WScript.Echo "ok"',
+    'fso = CreateObject("Scripting.FileSystemObject")',
+    'If fso = Nothing Then WScript.Quit 1',
+    'MySub(a, b)',
+    'Sub MySub(x, y)',
+    '    WScript.Echo x & y',
+    'End Sub'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: vbsCode })
+  const diags = runStandardLint(state, '/repo/deploy.vbs', 'vbscript') as SemanticDiagnostic[]
+
+  assert.ok(diags.some((d) => d.ruleId === 'vbs-missing-option-explicit'))
+  assert.ok(diags.some((d) => d.ruleId === 'vbs-on-error-resume-next'))
+
+  const missSet = diags.find((d) => d.ruleId === 'vbs-missing-set')
+  assert.ok(missSet && missSet.severity === 'error')
+  assert.ok(applyDiagnosticAction(vbsCode, missSet, "Prefix with 'Set '").includes('Set fso = CreateObject'))
+
+  const nothingEq = diags.find((d) => d.ruleId === 'vbs-nothing-equality')
+  assert.ok(nothingEq && nothingEq.severity === 'error')
+  assert.ok(applyDiagnosticAction(vbsCode, nothingEq, 'fso Is Nothing').includes('fso Is Nothing'))
+
+  const badParens = diags.find((d) => d.ruleId === 'vbs-call-parens-error')
+  assert.ok(badParens && badParens.severity === 'error')
+  assert.ok(applyDiagnosticAction(vbsCode, badParens, 'Remove parentheses').includes('MySub a, b'))
+  assert.ok(applyDiagnosticAction(vbsCode, badParens, "Prefix with 'Call '").includes('Call MySub(a, b)'))
+
+  // Single-line `If x = 1 Then WScript.Echo "ok"` MUST NOT trigger `vbs-unclosed-block`!
+  assert.ok(!diags.some((d) => d.ruleId === 'vbs-unclosed-block'), 'single-line If...Then must not trigger vbs-unclosed-block')
+
+  // WSF `<script language="VBScript">` extraction
+  const wsfCode = '<job><script language="VBScript">\nfso = CreateObject("WScript.Shell")\n</script></job>'
+  const wsfDiags = runStandardLint(EditorState.create({ doc: wsfCode }), '/repo/task.wsf', 'wsf') as SemanticDiagnostic[]
+  assert.ok(wsfDiags.some((d) => d.ruleId === 'vbs-missing-set'))
+  assert.ok(wsfDiags.some((d) => d.ruleId === 'vbs-missing-option-explicit'))
+
+  // Outline extraction
+  const outline = extractCodeSymbols(state, 'vbscript')
+  assert.ok(outline.some((s) => s.name === 'MySub'))
+})
+
+test('Shell static linter catches SC2086, SC2164, SC2155, SC2115, SC3014 and tracks "$var" interpolation references', () => {
+  const shCode = [
+    '#!/bin/sh',
+    'run() {',
+    '  local out=$(date)',
+    '  greeting="hello"',
+    '  echo "$greeting"',
+    '  echo $out',
+    '  cd /tmp',
+    '  if [ "$greeting" == "hello" ]; then',
+    '    rm -rf "$BUILD_DIR/"',
+    '  fi',
+    '}'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: shCode })
+  const diags = runStandardLint(state, '/repo/deploy.sh', 'shellscript') as SemanticDiagnostic[]
+
+  assert.ok(diags.some((d) => d.ruleId === 'SC2155'), 'local out=$(date) should trigger SC2155')
+  assert.ok(diags.some((d) => d.ruleId === 'SC2086'), 'unquoted $out should trigger SC2086')
+  assert.ok(diags.some((d) => d.ruleId === 'SC2164'), 'cd /tmp without || exit should trigger SC2164')
+  assert.ok(diags.some((d) => d.ruleId === 'SC3014'), '[ ... == ... ] should trigger SC3014')
+  assert.ok(diags.some((d) => d.ruleId === 'SC2115'), 'rm -rf "$BUILD_DIR/" should trigger SC2115')
+
+  // `greeting` is read inside `"$greeting"` -> MUST NOT emit SC2034 unused variable!
+  assert.ok(
+    !diags.some((d) => d.ruleId === 'SC2034' && d.message.includes('greeting')),
+    'double-quoted "$greeting" must count as a read reference and suppress SC2034'
+  )
+
+  // Quick Fix checks
+  const sc2155 = diags.find((d) => d.ruleId === 'SC2155')!
+  assert.ok(applyDiagnosticAction(shCode, sc2155, 'Split').includes('local out\n  out=$(date)'))
+  const sc3014 = diags.find((d) => d.ruleId === 'SC3014')!
+  assert.ok(applyDiagnosticAction(shCode, sc3014, '=').includes('[ "$greeting" = "hello" ]'))
+})
+
+test('universal hover resolution & builtin catalog cover keywords, built-in types, decorators, cmdlets, aliases, literals, Rust traits/macros, and zero .tok- leaks', () => {
+  // 1. Keyword, built-in type, regex, number, color, and URL resolution in TS
+  const tsSrc = [
+    'const hex = "#2bb68b"',
+    'const mask = 0xFF',
+    'const re = /foo\\d+/gi',
+    '// See https://example.com/docs',
+    'async function fetchData(): Promise<Record<string, number>> {',
+    '  return { a: mask }',
+    '}'
+  ].join('\n')
+  const tsState = EditorState.create({ doc: tsSrc, extensions: [javascript({ typescript: true })] })
+  const tsAnalysis = analyzeDocumentScope(tsState, 'typescript', '/repo/demo.ts')
+
+  const kwRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('async') + 1)
+  assert.ok(kwRes && kwRes.tokenCategory === 'keyword' && kwRes.word === 'async')
+  const kwDoc = lookupBuiltinHover('typescript', 'async')
+  assert.ok(kwDoc && kwDoc.isBuiltin && kwDoc.kindChip === 'keyword')
+
+  const typeRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('Record') + 1)
+  assert.ok(typeRes && typeRes.word === 'Record')
+  const recDoc = lookupBuiltinHover('typescript', 'Record')
+  assert.ok(recDoc && recDoc.originLabel.includes('Utility Type'))
+
+  const colorRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('#2bb68b') + 2)
+  assert.ok(colorRes && colorRes.tokenCategory === 'color' && colorRes.colorLiteral?.raw === '#2bb68b')
+
+  const numRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('0xFF') + 2)
+  assert.ok(numRes && numRes.tokenCategory === 'number' && numRes.literalRaw === '0xFF')
+
+  const regexRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('/foo') + 2)
+  assert.ok(regexRes && regexRes.tokenCategory === 'regex' && regexRes.literalRaw === '/foo\\d+/gi')
+
+  const urlRes = resolveSymbolAt(tsAnalysis, tsState, tsSrc.indexOf('https://') + 5)
+  assert.ok(urlRes && urlRes.tokenCategory === 'url' && urlRes.literalRaw === 'https://example.com/docs')
+
+  // Verify highlightCodeSnippet / mapLezerClassToSyn leaks ZERO raw `.tok-*` classes!
+  const spans = highlightCodeSnippet(tsSrc, 'typescript', tsState, 0, tsSrc.length)
+  assert.ok(spans.length > 0)
+  assert.ok(
+    spans.every((s) => !s.cls.includes('tok-')),
+    `Expected zero raw tok-* classes, found: ${JSON.stringify(spans.filter((s) => s.cls.includes('tok-')))}`
+  )
+
+  // 2. Python decorator & language-tailored `with` keyword
+  const pySrc = '@dataclass\nclass Item:\n    name: str\nwith open("x") as f:\n    pass\n'
+  const pyState = EditorState.create({ doc: pySrc })
+  const pyAnalysis = analyzeDocumentScope(pyState, 'python', '/repo/item.py')
+  const decRes = resolveSymbolAt(pyAnalysis, pyState, 3)
+  assert.ok(decRes && decRes.tokenCategory === 'decorator' && decRes.word === '@dataclass')
+  assert.ok(lookupBuiltinHover('python', '@dataclass')?.docSummary.includes('__init__'))
+
+  const pyWith = lookupBuiltinHover('python', 'with')
+  const vbsWith = lookupBuiltinHover('vbscript', 'with')
+  assert.ok(pyWith && vbsWith && pyWith.docSummary !== vbsWith.docSummary, '`with` hover must be tailored per language')
+
+  // 3. Rust `trait`, `macro_rules!`, `#[derive]`, `println!`, and `enum-member`
+  const rsSrc = [
+    '#[derive(Debug)]',
+    'pub enum Mode { Fast, Safe }',
+    'pub trait Runner { fn run(&self); }',
+    'macro_rules! say { () => { println!("hi"); }; }'
+  ].join('\n')
+  const rsState = EditorState.create({ doc: rsSrc, extensions: [rust()] })
+  const rsAnalysis = analyzeDocumentScope(rsState, 'rust', '/repo/lib.rs')
+  assert.ok(rsAnalysis.bindings.some((b) => b.name === 'Runner' && b.kind === 'trait'), 'Rust trait must keep kind="trait"')
+  assert.ok(rsAnalysis.bindings.some((b) => b.name === 'say' && b.kind === 'macro'), 'macro_rules! must extract kind="macro"')
+  assert.ok(rsAnalysis.bindings.some((b) => b.name === 'Fast' && b.kind === 'enum-member' && b.containerName === 'Mode'))
+
+  const attrRes = resolveSymbolAt(rsAnalysis, rsState, rsSrc.indexOf('derive'))
+  assert.ok(attrRes && attrRes.tokenCategory === 'decorator' && attrRes.word === '#[derive]')
+  assert.ok(lookupBuiltinHover('rust', '#[derive]')?.kindChip === 'attr')
+  assert.ok(lookupBuiltinHover('rust', 'println!')?.kindChip === 'macro')
+
+  // 4. PowerShell cmdlet, alias auto-expansion, $env:NAME, and Shell ${var:-default}
+  assert.ok(lookupBuiltinHover('powershell', 'Get-ChildItem')?.parameters?.length)
+  const gci = lookupBuiltinHover('powershell', 'gci')
+  assert.ok(gci && gci.originLabel.includes('Get-ChildItem'))
+  const envPath = lookupBuiltinHover('powershell', '$env:PATH')
+  assert.ok(envPath && envPath.cardType === 'variable' && envPath.kindChip === 'env')
+  const shExp = lookupBuiltinHover('shellscript', '${FOO:-bar}')
+  assert.ok(shExp && shExp.docSummary.includes('default'))
+})
+
+test('script linter precision: shell heredocs/strings/RHS/arith/SC3014, batch echo/self-update/for/single-line/setlocal, vbs colon-if/comments/2D-array, secret boundaries', () => {
+  // 1. Shell: strings, comments, heredocs, bare RHS assignments, nested arithmetic, and Bash/Zsh SC3014 gating
+  const bashCode = [
+    '#!/usr/bin/env bash',
+    'name="world"',
+    'echo "waiting for server"',
+    'echo "check if we are done"',
+    'cat <<EOF',
+    'hello $name',
+    'waiting for if done',
+    'EOF',
+    'PATH=$HOME/.local/bin:$PATH',
+    'OUT=prefix/$name',
+    'echo "$OUT"',
+    'a=1; b=2',
+    'echo $(( ($a + 1) * ($b + 2) ))',
+    'if [ "$name" == "world" ]; then',
+    '  echo $(( ($a + 1) )) $name',
+    'fi'
+  ].join('\n')
+  const bashDiags = runStandardLint(EditorState.create({ doc: bashCode }), '/repo/run.sh', 'shellscript') as SemanticDiagnostic[]
+  assert.equal(
+    bashDiags.filter((d) => d.ruleId === 'sh-syntax-unclosed').length,
+    0,
+    `Expected zero sh-syntax-unclosed diagnostics, got: ${JSON.stringify(bashDiags.filter((d) => d.ruleId === 'sh-syntax-unclosed'))}`
+  )
+  assert.equal(
+    bashDiags.filter((d) => d.ruleId === 'SC3014').length,
+    0,
+    'SC3014 must not fire on #!/usr/bin/env bash scripts'
+  )
+  // Only the unquoted `$name` OUTSIDE `$(( ... ))` on line 15 should trigger SC2086!
+  const sc2086 = bashDiags.filter((d) => d.ruleId === 'SC2086')
+  assert.equal(
+    sc2086.length,
+    1,
+    `Expected exactly 1 SC2086 (for trailing unquoted $name), got: ${JSON.stringify(sc2086.map((d) => d.message))}`
+  )
+  assert.ok(sc2086[0].message.includes('$name'))
+
+  const zshCode = '#!/usr/bin/env zsh\nif [ "$a" == "b" ]; then echo ok; fi\n'
+  const zshDiags = runStandardLint(EditorState.create({ doc: zshCode }), '/repo/run.zsh', 'shellscript') as SemanticDiagnostic[]
+  assert.equal(zshDiags.filter((d) => d.ruleId === 'SC3014').length, 0, 'SC3014 must not fire on #!/usr/bin/env zsh')
+
+  // 2. Batch: echo/title/set /p parens, same-line self-updates, single-line blocks, for loops, and setlocal Quick Fix
+  const batMenusAndSelfUpdate = [
+    '@echo off',
+    'title My App (v1)',
+    'echo 1) Build',
+    'echo. (step 1',
+    'set "choice="',
+    'set /p "choice=Pick 1) or (2): "',
+    ':: top-level comment after echo parens',
+    'if exist "C:\\tools" (',
+    '  set "PATH=%PATH%;C:\\tools"',
+    ')'
+  ].join('\n')
+  const batCleanDiags = runStandardLint(EditorState.create({ doc: batMenusAndSelfUpdate }), '/repo/menu.bat', 'bat') as SemanticDiagnostic[]
+  assert.equal(batCleanDiags.filter((d) => d.ruleId === 'bat-syntax-unclosed').length, 0)
+  assert.equal(batCleanDiags.filter((d) => d.ruleId === 'bat-double-colon-in-block').length, 0)
+  assert.equal(batCleanDiags.filter((d) => d.ruleId === 'bat-delayed-expansion').length, 0)
+
+  // Single-line block + for loop read-before-write + for loop self-update + Quick Fix adds setlocal EnableDelayedExpansion
+  const batDelayedCases = [
+    '@echo off',
+    'if "%A%"=="1" (set X=1 & echo %X%)',
+    'for %%i in (a b) do (',
+    '  echo %acc%',
+    '  set acc=%%i',
+    ')',
+    'for %%i in (a b) do (',
+    '  set "list=%list% %%i"',
+    ')'
+  ].join('\n')
+  const batDelayedDiags = runStandardLint(EditorState.create({ doc: batDelayedCases }), '/repo/loop.bat', 'bat') as SemanticDiagnostic[]
+  const delayedVars = batDelayedDiags.filter((d) => d.ruleId === 'bat-delayed-expansion')
+  assert.equal(delayedVars.length, 3, `Expected 3 bat-delayed-expansion diags, got: ${JSON.stringify(delayedVars.map((d) => d.message))}`)
+  const fixedBat = applyDiagnosticAction(batDelayedCases, delayedVars[0], '!X!')
+  assert.ok(fixedBat.includes('setlocal EnableDelayedExpansion\n'), 'Quick Fix must insert setlocal EnableDelayedExpansion')
+  assert.ok(fixedBat.includes('echo !X!'))
+
+  // When EnableDelayedExpansion is already enabled, Quick Fix must not duplicate it
+  const batWithDelayed = '@echo off\nsetlocal EnableDelayedExpansion\nif "%A%"=="1" (set X=1 & echo %X%)\n'
+  const batWithDelayedDiag = (runStandardLint(EditorState.create({ doc: batWithDelayed }), '/repo/ok.bat', 'bat') as SemanticDiagnostic[])
+    .find((d) => d.ruleId === 'bat-delayed-expansion')!
+  const fixedNoDup = applyDiagnosticAction(batWithDelayed, batWithDelayedDiag, '!X!')
+  assert.equal(fixedNoDup.match(/EnableDelayedExpansion/gi)?.length, 1)
+
+  // 3. VBScript: single-line `If cond Then : a = 1 : b = 2`, comment secret suppression, and 2D fixed array ReDim
+  const vbsPrecision = [
+    'Option Explicit',
+    'Dim a, b, grid(10, 20), BypassCache, passed, compass, passport',
+    'If a = 1 Then : a = 2 : b = 3',
+    'If a = 2 Then a = 3 : b = 4',
+    "' password = \"not-a-real-secret\"",
+    'a = 5 \' apiKey = "also-a-comment"',
+    'BypassCache = "true"',
+    'passed = "yes"',
+    'compass = "north"',
+    'passport = "AB12345"',
+    'ReDim grid(5, 5)'
+  ].join('\n')
+  const vbsDiags = runStandardLint(EditorState.create({ doc: vbsPrecision }), '/repo/check.vbs', 'vbscript') as SemanticDiagnostic[]
+  assert.equal(vbsDiags.filter((d) => d.ruleId === 'vbs-unclosed-block').length, 0)
+  assert.equal(vbsDiags.filter((d) => d.ruleId === 'vbs-hardcoded-secret').length, 0)
+  const redimDiag = vbsDiags.find((d) => d.ruleId === 'vbs-redim-fixed-array')
+  assert.ok(redimDiag, 'Dim grid(10, 20) followed by ReDim grid(5, 5) must trigger vbs-redim-fixed-array')
+  assert.ok(applyDiagnosticAction(vbsPrecision, redimDiag, 'Dim grid()').includes('Dim a, b, grid(),'))
+
+  // 4. PowerShell secret var name boundary (no false positives on BypassCache/passed/compass/passport, still flags real secrets)
+  const psSecretBoundary = [
+    'param([string]$BypassCache, [string]$passed, [string]$compass, [string]$passport)',
+    '$BypassCache = "true"',
+    '$passed = "ok"',
+    '$compass = "N"',
+    '$passport = "P123"',
+    '$dbPass = "s3cr3t"',
+    'Write-Output "$BypassCache $passed $compass $passport $dbPass"'
+  ].join('\n')
+  const psSecDiags = (runStandardLint(EditorState.create({ doc: psSecretBoundary }), '/repo/sec.ps1', 'powershell') as SemanticDiagnostic[])
+    .filter((d) => d.ruleId === 'PSAvoidUsingPlainTextForPassword')
+  assert.equal(psSecDiags.length, 1, `Only $dbPass should trigger, got: ${JSON.stringify(psSecDiags.map((d) => d.message))}`)
+  assert.ok(psSecDiags[0].message.includes('$dbPass'))
+})
+
+test('scope-analyzer precision: masked script hovers suppressed, @echo & @params splatting handled, Python kwarg comments skipped', () => {
+  // 1. Masked script hovers suppressed inside comments/single-quotes while double-quoted interpolations keep working
+  const psHoverSrc = [
+    '# $env:PATH in comment',
+    "$lit = '$env:PATH'",
+    '$interp = "$env:PATH"',
+    '$params = @{ Path = "." }',
+    'Get-ChildItem @params',
+    'Invoke-Cmd @PSBoundParameters'
+  ].join('\n')
+  const psState = EditorState.create({ doc: psHoverSrc })
+  const psAnalysis = analyzeDocumentScope(psState, 'powershell', '/repo/hover.ps1')
+  assert.equal(resolveSymbolAt(psAnalysis, psState, psHoverSrc.indexOf('$env:PATH') + 2), null, 'comment $env:PATH must not resolve')
+  const singleIdx = psHoverSrc.indexOf("'$env:PATH'") + 3
+  assert.equal(resolveSymbolAt(psAnalysis, psState, singleIdx), null, 'single-quoted $env:PATH must not resolve')
+  const doubleIdx = psHoverSrc.indexOf('"$env:PATH"') + 3
+  const doubleHit = resolveSymbolAt(psAnalysis, psState, doubleIdx)
+  assert.ok(doubleHit && doubleHit.word === '$env:PATH' && doubleHit.tokenCategory === 'env-var')
+
+  // PowerShell `@params` splatting resolves to `$params` variable binding (NOT decorator!) and counts as a read
+  const splatPos = psHoverSrc.indexOf('@params') + 2
+  const splatHit = resolveSymbolAt(psAnalysis, psState, splatPos)
+  assert.ok(splatHit && splatHit.binding?.name === 'params' && splatHit.tokenCategory === 'symbol')
+  const splatAtPos = psHoverSrc.indexOf('@params')
+  const splatAtHit = resolveSymbolAt(psAnalysis, psState, splatAtPos)
+  assert.ok(splatAtHit && splatAtHit.binding?.name === 'params' && splatAtHit.tokenCategory === 'symbol')
+  const undeclSplat = resolveSymbolAt(psAnalysis, psState, psHoverSrc.indexOf('@PSBoundParameters') + 2)
+  assert.ok(undeclSplat && undeclSplat.word === '$PSBoundParameters' && undeclSplat.tokenCategory === 'symbol')
+
+  // Batch: REM / :: comments suppressed, `"%~dp0"` still resolves, `@echo` is NOT a decorator
+  const batHoverSrc = [
+    '@echo off',
+    'REM %~dp0 in rem',
+    ':: %PATH% in comment',
+    'cd "%~dp0subdir"'
+  ].join('\n')
+  const batState = EditorState.create({ doc: batHoverSrc })
+  const batAnalysis = analyzeDocumentScope(batState, 'bat', '/repo/hover.bat')
+  const atEchoHit = resolveSymbolAt(batAnalysis, batState, 2)
+  assert.ok(atEchoHit && atEchoHit.word === 'echo' && atEchoHit.tokenCategory !== 'decorator')
+  assert.equal(resolveSymbolAt(batAnalysis, batState, batHoverSrc.indexOf('%~dp0 in rem') + 2), null)
+  assert.equal(resolveSymbolAt(batAnalysis, batState, batHoverSrc.indexOf('%PATH% in comment') + 2), null)
+  const quotedDp0 = resolveSymbolAt(batAnalysis, batState, batHoverSrc.indexOf('"%~dp0subdir"') + 3)
+  assert.ok(quotedDp0 && quotedDp0.word === '%~dp0' && quotedDp0.tokenCategory === 'batch-modifier')
+
+  // Shell: `# $HOME` and `'${FOO:-bar}'` suppressed, `"$HOME"` still resolves
+  const shHoverSrc = [
+    '# $HOME in comment',
+    "echo '${FOO:-bar}'",
+    'echo "$HOME"'
+  ].join('\n')
+  const shState = EditorState.create({ doc: shHoverSrc })
+  const shAnalysis = analyzeDocumentScope(shState, 'shellscript', '/repo/hover.sh')
+  assert.equal(resolveSymbolAt(shAnalysis, shState, shHoverSrc.indexOf('$HOME') + 2), null)
+  assert.equal(resolveSymbolAt(shAnalysis, shState, shHoverSrc.indexOf('${FOO:-bar}') + 3), null)
+  const shDoubleHit = resolveSymbolAt(shAnalysis, shState, shHoverSrc.indexOf('"$HOME"') + 3)
+  assert.ok(shDoubleHit && shDoubleHit.word === '$HOME' && shDoubleHit.tokenCategory === 'env-var')
+
+  // 2. Python kwarg guard skipping `# ...` comments across lines
+  const pyCommentKwarg = [
+    'b = 0',
+    'foo(',
+    '  a=1, # comment',
+    '  # second comment',
+    '  b=2',
+    ')',
+    'print(b)'
+  ].join('\n')
+  const pyState = EditorState.create({ doc: pyCommentKwarg, extensions: [python()] })
+  const pyAnalysis = analyzeDocumentScope(pyState, 'python', '/repo/kw.py')
+  const bBinding = pyAnalysis.bindings.find((x) => x.name === 'b')
+  assert.ok(bBinding)
+  assert.equal(
+    bBinding.references.filter((r) => r.kind === 'write').length,
+    0,
+    'kwarg `b=2` after `# comment` must not be counted as a write to outer variable `b`'
+  )
+  assert.equal(bBinding.references.filter((r) => r.kind === 'read').length, 1)
 })
