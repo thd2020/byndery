@@ -233,6 +233,13 @@ export function createOfficeMode(
   let availablePackIds: OfficePackId[] = []
   let allowComplexUmo = false
 
+  // Per-tab embedded watermark visibility state (`settings.hideOfficeWatermarks ?? true`)
+  let watermarkHiddenOverride: boolean | null = null
+  let detectedWatermarks = 0
+  let loadedWithWatermarksHidden: boolean = settings.hideOfficeWatermarks ?? true
+  const isHideWatermarksEffective = (): boolean =>
+    watermarkHiddenOverride ?? (settings.hideOfficeWatermarks ?? true)
+
   const activeMeta = (): OfficePackMeta => getOfficePackMeta(activePackId, family)
 
   // Runtime state
@@ -400,6 +407,27 @@ export function createOfficeMode(
     await bootActiveView()
   }
 
+  async function toggleWatermarkVisibility(): Promise<void> {
+    if (isPackActive && isDirty) {
+      const choice = await api.confirm(
+        `Save changes to ${fileName()} before toggling embedded watermarks?`,
+        'Toggling embedded watermark visibility reloads the document from disk unless you save first.',
+        ['Save', 'Discard', 'Cancel']
+      )
+      if (choice === 2) return
+      if (choice === 0) {
+        await ctx.requestSave()
+        if (isDirty) return
+      } else {
+        isDirty = false
+        ctx.onDirtyChange(false)
+      }
+    }
+    watermarkHiddenOverride = !isHideWatermarksEffective()
+    renderChromeSlots()
+    await reloadIntoGuest(undefined, undefined, false)
+  }
+
   function renderChromeSlots(): void {
     if (!slots) return
     slots.rail.hidden = true
@@ -440,7 +468,25 @@ export function createOfficeMode(
         pill.append(svgIcon(curMeta.icon, 'ic-xs'), h('span', '', curMeta.displayName))
         slots.toolbar.append(pill)
       }
+    }
 
+    if (detectedWatermarks > 0 && !ctx.doc.untitled && (!isPackActive || curMeta.engineId !== 'univer-sheets')) {
+      const hidden = isPackActive && loadedOk ? loadedWithWatermarksHidden : isHideWatermarksEffective()
+      const wmBtn = h('button', `ed-tb-btn off-watermark-btn${hidden ? ' is-active' : ''}`)
+      wmBtn.type = 'button'
+      wmBtn.title = hidden
+        ? 'Embedded watermark hidden (saving writes without watermark; click to show original)'
+        : 'Embedded watermark shown — click to hide watermark'
+      wmBtn.setAttribute('aria-pressed', hidden ? 'true' : 'false')
+      wmBtn.append(
+        svgIcon('stamp', 'ed-tb-ic'),
+        h('span', '', hidden ? 'Watermark Hidden' : 'Watermark Shown')
+      )
+      wmBtn.addEventListener('click', () => void toggleWatermarkVisibility())
+      slots.toolbar.append(wmBtn)
+    }
+
+    if (isPackActive) {
       if (lossyRoundTrip || preferredSaveExt) {
         const saveCopy = h('button', 'ed-tb-btn')
         saveCopy.type = 'button'
@@ -540,6 +586,12 @@ export function createOfficeMode(
 
   function applyFidelityReport(report: OfficeFidelityReport | null, engineId: OfficePackMeta['engineId']): void {
     if (!report) return
+    if (typeof report.watermarkCount === 'number' && report.watermarkCount > 0) {
+      detectedWatermarks = Math.max(detectedWatermarks, report.watermarkCount)
+    }
+    if (engineId === 'univer-sheets') {
+      return
+    }
     if (engineId === 'onlyoffice') {
       // ONLYOFFICE natively edits OOXML + ODF + RTF; upgrade legacy/macro/template formats on Save.
       const ext = currentExt()
@@ -582,11 +634,16 @@ export function createOfficeMode(
   ): Promise<{ size: number; payload: OfficeLoadPayload }> {
     // Always release any previously registered blob before building a fresh payload (prevents leaks on reload).
     releaseActiveBlob()
+    const stripWatermarks = isHideWatermarksEffective()
+    loadedWithWatermarksHidden = stripWatermarks
     const sizeEstimate = overrideBytes?.byteLength ?? fileSizeBytes()
-    if (!overrideBytes && !overrideText && shouldStreamViaBlobUrl(engineId, ext, sizeEstimate, Boolean(ctx.doc.untitled))) {
+    if (!overrideText && shouldStreamViaBlobUrl(engineId, ext, sizeEstimate, Boolean(ctx.doc.untitled))) {
       try {
-        const blob = await api.office.registerFileBlob(ctx.doc.path)
+        const blob = await api.office.registerFileBlob(ctx.doc.path, { stripWatermarks })
         registeredBlobId = blob.blobId
+        if (typeof blob.watermarksStripped === 'number' && blob.watermarksStripped > 0) {
+          detectedWatermarks = Math.max(detectedWatermarks, blob.watermarksStripped)
+        }
         return {
           size: blob.size,
           payload: { format: 'url', ext, url: blob.url }
@@ -602,10 +659,22 @@ export function createOfficeMode(
         payload: { format: 'bytes', ext, buffer: encoded.buffer }
       }
     }
-    const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
+    let bytes: Uint8Array | null = null
+    if (!ctx.doc.untitled) {
+      try {
+        const clean = await api.office.readCleanBytes(ctx.doc.path, stripWatermarks)
+        if (clean.watermarksStripped > 0) {
+          detectedWatermarks = Math.max(detectedWatermarks, clean.watermarksStripped)
+        }
+        bytes = clean.bytes
+      } catch {
+        bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
+      }
+    }
+    const resolvedBytes = bytes ?? overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
     return {
-      size: bytes.byteLength,
-      payload: { format: 'bytes', ext, buffer: bytes.slice().buffer }
+      size: resolvedBytes.byteLength,
+      payload: { format: 'bytes', ext, buffer: resolvedBytes.slice().buffer }
     }
   }
 
@@ -690,7 +759,7 @@ export function createOfficeMode(
           ...(preferredSaveExt ? { preferredSaveExt } : {})
         },
         payload: { format: 'univer-json', ext, workbook: loaded.workbook },
-        runAsyncFidelity: false
+        runAsyncFidelity: !ctx.doc.untitled
       }
     }
 
@@ -740,13 +809,25 @@ export function createOfficeMode(
         preferredSaveExt = 'docx'
       }
 
-      const bytes = overrideBytes ?? ctx.doc.bytes ?? new Uint8Array(0)
-      const buf = bytes.slice().buffer
+      let bytes = overrideBytes ?? null
+      if (!bytes && !ctx.doc.untitled) {
+        try {
+          const clean = await api.office.readCleanBytes(ctx.doc.path, isHideWatermarksEffective())
+          if (clean.watermarksStripped > 0) {
+            detectedWatermarks = Math.max(detectedWatermarks, clean.watermarksStripped)
+          }
+          bytes = clean.bytes
+        } catch {
+          bytes = ctx.doc.bytes ?? new Uint8Array(0)
+        }
+      }
+      const resolvedBytes = bytes ?? ctx.doc.bytes ?? new Uint8Array(0)
+      const buf = resolvedBytes.slice().buffer
       return {
         file: {
           name,
           ext,
-          size: bytes.byteLength,
+          size: resolvedBytes.byteLength,
           readOnly: false,
           ...(preferredSaveExt ? { preferredSaveExt } : {})
         },
@@ -1122,12 +1203,32 @@ export function createOfficeMode(
       packStatus: familyStatus,
       suiteStatus,
       complexGuard,
+      hideWatermarks: () => isHideWatermarksEffective(),
+      onWatermarksDetected: (count) => {
+        if (count > 0 && count > detectedWatermarks) {
+          detectedWatermarks = count
+          renderChromeSlots()
+        }
+      },
       onInstalled: (installedPackId) => {
         preferredPackId = installedPackId
         void bootActiveView()
       }
     })
     fallbackCtrl.mount(rootEl)
+    if (!ctx.doc.untitled && detectedWatermarks === 0) {
+      const fbEpoch = mountEpoch
+      void api.office
+        .inspectFidelity(ctx.doc.path)
+        .then((report) => {
+          if (disposed || fbEpoch !== mountEpoch) return
+          if (typeof report.watermarkCount === 'number' && report.watermarkCount > 0) {
+            detectedWatermarks = Math.max(detectedWatermarks, report.watermarkCount)
+            renderChromeSlots()
+          }
+        })
+        .catch(() => {})
+    }
     renderChromeSlots()
   }
 
@@ -1166,6 +1267,9 @@ export function createOfficeMode(
     if (wouldUseUmo) {
       preFidelity = await api.office.inspectFidelity(ctx.doc.path).catch(() => null)
       if (disposed || epoch !== mountEpoch) return
+      if (typeof preFidelity?.watermarkCount === 'number' && preFidelity.watermarkCount > 0) {
+        detectedWatermarks = Math.max(detectedWatermarks, preFidelity.watermarkCount)
+      }
     }
 
     const decision = selectOfficeEngine({
@@ -1389,7 +1493,8 @@ export function createOfficeMode(
       const themeChanged =
         nextDark !== dark ||
         nextSettings.fontFamily !== settings.fontFamily ||
-        nextSettings.fontSize !== settings.fontSize
+        nextSettings.fontSize !== settings.fontSize ||
+        nextSettings.hideOfficeWatermarks !== settings.hideOfficeWatermarks
       if (themeChanged) {
         this.configure(nextSettings, nextDark)
       }
@@ -1584,6 +1689,15 @@ export function createOfficeMode(
             )
         })
       }
+      if (detectedWatermarks > 0 && !ctx.doc.untitled) {
+        const hidden = isHideWatermarksEffective()
+        cmds.push({
+          id: `office.${family}.toggleWatermark`,
+          label: hidden ? 'Office: Show Embedded Watermarks' : 'Office: Hide Embedded Watermarks',
+          category: 'Office',
+          run: () => void toggleWatermarkVisibility()
+        })
+      }
       if (!ctx.doc.untitled) {
         cmds.push({
           id: `office.${family}.openDesktop`,
@@ -1605,6 +1719,12 @@ export function createOfficeMode(
           type: 'theme',
           theme: readHostThemePayload(dark, settings)
         })
+      }
+      const desiredHideWm = isHideWatermarksEffective()
+      if (desiredHideWm !== loadedWithWatermarksHidden && detectedWatermarks > 0 && !isDirty) {
+        loadedWithWatermarksHidden = desiredHideWm
+        renderChromeSlots()
+        void reloadIntoGuest(undefined, undefined, false)
       }
     },
     handleAction(actionId) {

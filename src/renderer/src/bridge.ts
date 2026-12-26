@@ -237,8 +237,16 @@ function createTauriBridge(): Bridge {
       parseLegacyDoc: (path) => invoke('office_parse_legacy_doc', { path }),
       parseLegacyPpt: (path) => invoke('office_parse_legacy_ppt', { path }),
       packEntryUrl: (packId) => invoke('office_pack_entry_url', { packId }),
-      registerFileBlob: (path) => invoke('office_register_file_blob', { path }),
+      registerFileBlob: (path, opts) =>
+        invoke('office_register_file_blob', { path, stripWatermarks: opts?.stripWatermarks ?? false }),
       releaseFileBlob: (blobId) => invoke('office_release_file_blob', { blobId }),
+      readCleanBytes: async (path, stripWatermarks) => {
+        const res = await invoke<{ bytes: unknown; watermarksStripped: number }>('office_read_clean_bytes', {
+          path,
+          stripWatermarks
+        })
+        return { bytes: toUint8(res.bytes), watermarksStripped: res.watermarksStripped ?? 0 }
+      },
       loadUniver: (path) => invoke('office_load_univer', { path }),
       saveUniver: (path, originalPath, snapshotJson) =>
         invoke('office_save_univer', { path, originalPath, snapshotJson }),
@@ -311,8 +319,47 @@ function createTauriBridge(): Bridge {
       hover: (path, line, col) => invoke('lsp_hover', { path, line, col }),
       completion: (path, line, col) => invoke('lsp_completion', { path, line, col }),
       definition: (path, line, col) => invoke('lsp_definition', { path, line, col }),
+      references: (path, line, col) => invoke('lsp_references', { path, line, col }),
+      signatureHelp: (path, line, col) => invoke('lsp_signature_help', { path, line, col }),
+      rename: (path, line, col, newName) => invoke('lsp_rename', { path, line, col, newName }),
       documentSymbols: (path) => invoke('lsp_document_symbols', { path }),
       onDiagnostics: (cb) => listen('lsp:diagnostics', cb)
+    },
+    symbols: {
+      lookupDefinitions: (root, symbol, fromPath, limit) =>
+        invoke('symbols_lookup_definitions', {
+          root,
+          symbol,
+          fromPath: fromPath ?? null,
+          limit: limit ?? 24
+        }),
+      findReferences: (root, symbol, limit) =>
+        invoke('symbols_find_references', { root, symbol, limit: limit ?? 200 }),
+      resolveImport: (root, fromPath, specifier) =>
+        invoke('symbols_resolve_import', { root, fromPath, specifier }),
+      searchText: (root, query, opts) =>
+        invoke('workspace_search_text', {
+          root,
+          query,
+          caseSensitive: !!opts?.caseSensitive,
+          wholeWord: !!opts?.wholeWord,
+          regex: !!opts?.regex,
+          includeGlob: opts?.includeGlob ?? null,
+          excludeGlob: opts?.excludeGlob ?? null,
+          limit: opts?.limit ?? 1000
+        }),
+      replaceInFiles: (root, query, replacement, opts) =>
+        invoke('workspace_replace_in_files', {
+          root,
+          query,
+          replacement,
+          caseSensitive: !!opts?.caseSensitive,
+          wholeWord: !!opts?.wholeWord,
+          regex: !!opts?.regex,
+          includeGlob: opts?.includeGlob ?? null,
+          excludeGlob: opts?.excludeGlob ?? null,
+          paths: opts?.paths ?? null
+        })
     },
     fonts: {
       list: () => invoke('fonts_list')

@@ -23,6 +23,7 @@ mod pty;
 mod redact;
 mod settings;
 mod shell;
+mod symbols;
 mod updater;
 
 use ctl_ipc::{IntegrationHub, OpenEditorInfo, SelectionSnapshot, UiAction};
@@ -2270,19 +2271,23 @@ async fn office_pack_entry_url(
 async fn office_register_file_blob(
     st: State<'_, App>,
     path: String,
+    strip_watermarks: Option<bool>,
 ) -> R<office_server::OfficeBlobEndpoint> {
-    // Validate file exists, is readable, and <= MAX_BINARY_FILE BEFORE lazily binding loopback port.
+    // Validate & optionally strip OOXML watermarks off the async executor BEFORE binding loopback port.
     let check_path = path.clone();
-    tauri::async_runtime::spawn_blocking(move || office_server::validate_blob_file(&check_path))
-        .await
-        .map_err(|e| e.to_string())??;
+    let strip = strip_watermarks.unwrap_or(false);
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        office_server::prepare_file_blob(&check_path, strip)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     ensure_office_server_started(&st).await?;
     let srv = st.servers.lock().unwrap();
     srv.office
         .as_ref()
         .ok_or_else(|| "Office extension server unavailable".to_string())?
-        .register_file_blob(&path)
+        .insert_prepared_blob(prepared)
 }
 
 #[tauri::command]
@@ -2291,6 +2296,17 @@ async fn office_release_file_blob(st: State<'_, App>, blob_id: String) -> R<()> 
         srv.release_file_blob(&blob_id);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn office_read_clean_bytes(
+    path: String,
+    strip_watermarks: Option<bool>,
+) -> R<office::OfficeCleanBytesResult> {
+    let strip = strip_watermarks.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || office::read_clean_bytes(&path, strip))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2988,8 +3004,134 @@ async fn lsp_definition(
 }
 
 #[tauri::command]
+async fn lsp_references(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+) -> R<Vec<lsp::LspLocation>> {
+    st.lsp.references(&path, line, col).await
+}
+
+#[tauri::command]
+async fn lsp_signature_help(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+) -> R<Option<lsp::LspSignatureHelp>> {
+    st.lsp.signature_help(&path, line, col).await
+}
+
+#[tauri::command]
+async fn lsp_rename(
+    st: State<'_, App>,
+    path: String,
+    line: u32,
+    col: u32,
+    new_name: String,
+) -> R<Option<lsp::LspWorkspaceEdit>> {
+    st.lsp.rename(&path, line, col, &new_name).await
+}
+
+#[tauri::command]
 async fn lsp_document_symbols(st: State<'_, App>, path: String) -> R<Vec<lsp::LspDocumentSymbol>> {
     st.lsp.document_symbols(&path).await
+}
+
+// ---------- Cross-File Workspace Symbols & Text Search Commands ----------
+
+#[tauri::command]
+async fn symbols_lookup_definitions(
+    root: String,
+    symbol: String,
+    from_path: Option<String>,
+    limit: Option<usize>,
+) -> R<Vec<symbols::WorkspaceSymbolMatch>> {
+    let lim = limit.unwrap_or(24);
+    tauri::async_runtime::spawn_blocking(move || {
+        symbols::lookup_definitions(&root, &symbol, from_path.as_deref(), lim)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn symbols_find_references(
+    root: String,
+    symbol: String,
+    limit: Option<usize>,
+) -> R<Vec<symbols::WorkspaceReferenceMatch>> {
+    let lim = limit.unwrap_or(200);
+    tauri::async_runtime::spawn_blocking(move || symbols::find_references(&root, &symbol, lim))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn symbols_resolve_import(
+    root: String,
+    from_path: String,
+    specifier: String,
+) -> R<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        symbols::resolve_import(&root, &from_path, &specifier)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn workspace_search_text(
+    root: String,
+    query: String,
+    case_sensitive: Option<bool>,
+    whole_word: Option<bool>,
+    regex: Option<bool>,
+    include_glob: Option<String>,
+    exclude_glob: Option<String>,
+    limit: Option<usize>,
+) -> R<symbols::WorkspaceSearchResponse> {
+    let opts = symbols::WorkspaceSearchOpts {
+        case_sensitive: case_sensitive.unwrap_or(false),
+        whole_word: whole_word.unwrap_or(false),
+        regex: regex.unwrap_or(false),
+        include_glob,
+        exclude_glob,
+        limit: limit.unwrap_or(1000),
+    };
+    tauri::async_runtime::spawn_blocking(move || symbols::search_text(&root, &query, opts))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn workspace_replace_in_files(
+    root: String,
+    query: String,
+    replacement: String,
+    case_sensitive: Option<bool>,
+    whole_word: Option<bool>,
+    regex: Option<bool>,
+    include_glob: Option<String>,
+    exclude_glob: Option<String>,
+    paths: Option<Vec<String>>,
+) -> R<symbols::WorkspaceReplaceResult> {
+    let opts = symbols::WorkspaceSearchOpts {
+        case_sensitive: case_sensitive.unwrap_or(false),
+        whole_word: whole_word.unwrap_or(false),
+        regex: regex.unwrap_or(false),
+        include_glob,
+        exclude_glob,
+        limit: usize::MAX,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        symbols::replace_in_files(&root, &query, &replacement, opts, paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------- Fonts & Optional Packs Commands ----------
@@ -4510,6 +4652,7 @@ pub fn run() {
             office_pack_entry_url,
             office_register_file_blob,
             office_release_file_blob,
+            office_read_clean_bytes,
             office_load_univer,
             office_save_univer,
             office_inspect_fidelity,
@@ -4571,7 +4714,15 @@ pub fn run() {
             lsp_hover,
             lsp_completion,
             lsp_definition,
+            lsp_references,
+            lsp_signature_help,
+            lsp_rename,
             lsp_document_symbols,
+            symbols_lookup_definitions,
+            symbols_find_references,
+            symbols_resolve_import,
+            workspace_search_text,
+            workspace_replace_in_files,
             fonts_list,
             packs_list,
             packs_read_grammars,

@@ -10,8 +10,9 @@ use calamine::{open_workbook_auto, Data, HeaderRow, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use umya_spreadsheet as umya;
 
 pub const MAX_BINARY_FILE: u64 = 200 * 1024 * 1024;
@@ -1455,6 +1456,15 @@ pub struct OfficeFidelityReport {
     pub section_count: usize,
     #[serde(default)]
     pub is_complex_for_html_editor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeCleanBytesResult {
+    pub bytes: Vec<u8>,
+    pub watermarks_stripped: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3766,6 +3776,8 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         || xml_scan.section_count > 2
         || xml_scan.has_track_changes;
 
+    let watermark_count = Some(inspect_ooxml_watermarks_bytes(bytes, "docx"));
+
     OfficeFidelityReport {
         ext: "docx".into(),
         warnings,
@@ -3778,6 +3790,7 @@ pub fn inspect_docx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         header_footer_count,
         section_count: xml_scan.section_count,
         is_complex_for_html_editor,
+        watermark_count,
     }
 }
 
@@ -3925,6 +3938,7 @@ pub fn inspect_pptx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
 
     let lossy_round_trip = !warnings.is_empty();
     let recommended_save_ext = has_macros.then(|| "pptx".to_string());
+    let watermark_count = Some(inspect_ooxml_watermarks_bytes(bytes, "pptx"));
 
     OfficeFidelityReport {
         ext: "pptx".into(),
@@ -3932,6 +3946,7 @@ pub fn inspect_pptx_fidelity(bytes: &[u8]) -> OfficeFidelityReport {
         has_macros,
         lossy_round_trip,
         recommended_save_ext,
+        watermark_count,
         ..Default::default()
     }
 }
@@ -3973,14 +3988,726 @@ pub fn inspect_xlsx_fidelity(bytes: &[u8], ext: &str) -> OfficeFidelityReport {
         warnings.push("Contains external workbook links — cached values shown.".into());
     }
 
+    let watermark_count = Some(inspect_ooxml_watermarks_bytes(bytes, ext));
+
     OfficeFidelityReport {
         ext: ext.to_string(),
         warnings,
         has_macros,
         lossy_round_trip: false,
         recommended_save_ext: None,
+        watermark_count,
         ..Default::default()
     }
+}
+
+// ── Embedded OOXML Watermark Detection & Lossless Stripping ────────────────
+
+pub const MAX_WATERMARK_STRIP_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn is_ooxml_watermark_ext(ext: &str) -> bool {
+    matches!(
+        ext.trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "pptx" | "pptm" | "ppsx" | "potx"
+    )
+}
+
+fn feishu_app_id_regex() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)\bcli_[0-9a-f]{12,24}\b").expect("feishu cli regex"))
+}
+
+fn has_feishu_watermark_id(xml: &str) -> bool {
+    feishu_app_id_regex().is_match(xml)
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| {
+        w.iter()
+            .zip(nb.iter())
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
+/// Scans past an XML tag starting at `start` (where `bytes[start] == b'<'`),
+/// respecting single- and double-quoted attribute values.
+/// Returns `(end_exclusive, is_self_closing)`.
+fn scan_xml_tag_end(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = b;
+            i += 1;
+            continue;
+        }
+        if b == b'>' {
+            let mut prev = i;
+            while prev > start + 1 && bytes[prev - 1].is_ascii_whitespace() {
+                prev -= 1;
+            }
+            let self_closing = prev > start + 1 && bytes[prev - 1] == b'/';
+            return Some((i + 1, self_closing));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_special_xml_construct(bytes: &[u8], pos: usize) -> Option<usize> {
+    let tail = &bytes[pos..];
+    if tail.starts_with(b"<!--") {
+        let rel = tail[4..].windows(3).position(|w| w == b"-->")?;
+        return Some(pos + 4 + rel + 3);
+    }
+    if tail.starts_with(b"<![CDATA[") {
+        let rel = tail[9..].windows(3).position(|w| w == b"]]>")?;
+        return Some(pos + 9 + rel + 3);
+    }
+    if tail.starts_with(b"<?") {
+        let rel = tail[2..].windows(2).position(|w| w == b"?>")?;
+        return Some(pos + 2 + rel + 2);
+    }
+    None
+}
+
+fn matches_open_tag_at(bytes: &[u8], pos: usize, tag_bytes: &[u8]) -> bool {
+    if pos + 1 + tag_bytes.len() >= bytes.len() || bytes[pos] != b'<' {
+        return false;
+    }
+    if &bytes[pos + 1..pos + 1 + tag_bytes.len()] != tag_bytes {
+        return false;
+    }
+    is_xml_tag_boundary(bytes[pos + 1 + tag_bytes.len()])
+}
+
+fn matches_close_tag_at(bytes: &[u8], pos: usize, tag_bytes: &[u8]) -> Option<usize> {
+    if pos + 2 + tag_bytes.len() >= bytes.len()
+        || bytes[pos] != b'<'
+        || bytes[pos + 1] != b'/'
+        || &bytes[pos + 2..pos + 2 + tag_bytes.len()] != tag_bytes
+    {
+        return None;
+    }
+    let mut i = pos + 2 + tag_bytes.len();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'>' {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+/// Balanced XML block remover supporting self-closing tags, quoted `>` / `/>`
+/// inside attributes, XML comments/CDATA, and nested tags of the same `tag_name`.
+pub fn remove_matching_xml_blocks<F>(xml: &str, tag_name: &str, mut predicate: F) -> (String, usize)
+where
+    F: FnMut(&str) -> bool,
+{
+    remove_matching_xml_blocks_inner(xml, tag_name.as_bytes(), &mut predicate)
+}
+
+fn remove_matching_xml_blocks_inner<F>(
+    xml: &str,
+    tag_bytes: &[u8],
+    predicate: &mut F,
+) -> (String, usize)
+where
+    F: FnMut(&str) -> bool,
+{
+    let bytes = xml.as_bytes();
+    let mut out = String::with_capacity(xml.len());
+    let mut removed = 0usize;
+    let mut last_copy = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if let Some(next_i) = skip_special_xml_construct(bytes, i) {
+            i = next_i;
+            continue;
+        }
+        if !matches_open_tag_at(bytes, i, tag_bytes) {
+            i += 1;
+            continue;
+        }
+
+        let block_start = i;
+        let Some((open_end, self_closing)) = scan_xml_tag_end(bytes, block_start) else {
+            break;
+        };
+
+        if self_closing {
+            let candidate = &xml[block_start..open_end];
+            if predicate(candidate) {
+                out.push_str(&xml[last_copy..block_start]);
+                last_copy = open_end;
+                removed += 1;
+            }
+            i = open_end;
+            continue;
+        }
+
+        // Find the balanced closing `</tag_name>` while tracking nested `<tag_name>`.
+        let mut depth = 1usize;
+        let mut has_nested_same_tag = false;
+        let mut cursor = open_end;
+        let mut matched_close: Option<(usize, usize)> = None;
+
+        while cursor < bytes.len() {
+            if bytes[cursor] != b'<' {
+                cursor += 1;
+                continue;
+            }
+            if let Some(next_c) = skip_special_xml_construct(bytes, cursor) {
+                cursor = next_c;
+                continue;
+            }
+            if let Some(close_end) = matches_close_tag_at(bytes, cursor, tag_bytes) {
+                depth -= 1;
+                if depth == 0 {
+                    matched_close = Some((cursor, close_end));
+                    break;
+                }
+                cursor = close_end;
+                continue;
+            }
+            if matches_open_tag_at(bytes, cursor, tag_bytes) {
+                let Some((nested_open_end, nested_self)) = scan_xml_tag_end(bytes, cursor) else {
+                    break;
+                };
+                has_nested_same_tag = true;
+                if !nested_self {
+                    depth += 1;
+                }
+                cursor = nested_open_end;
+                continue;
+            }
+            // Skip past other opening/closing tags cleanly so quoted `>` in unrelated tags never confuses us.
+            if let Some((other_end, _)) = scan_xml_tag_end(bytes, cursor) {
+                cursor = other_end;
+            } else {
+                break;
+            }
+        }
+
+        let Some((close_start, close_end)) = matched_close else {
+            break;
+        };
+
+        if has_nested_same_tag {
+            let inner = &xml[open_end..close_start];
+            let (clean_inner, inner_removed) =
+                remove_matching_xml_blocks_inner(inner, tag_bytes, predicate);
+            let rebuilt = format!(
+                "{}{}{}",
+                &xml[block_start..open_end],
+                clean_inner,
+                &xml[close_start..close_end]
+            );
+            if predicate(&rebuilt) {
+                out.push_str(&xml[last_copy..block_start]);
+                last_copy = close_end;
+                removed += inner_removed.max(1);
+            } else if inner_removed > 0 {
+                out.push_str(&xml[last_copy..block_start]);
+                out.push_str(&rebuilt);
+                last_copy = close_end;
+                removed += inner_removed;
+            }
+        } else {
+            let candidate = &xml[block_start..close_end];
+            if predicate(candidate) {
+                out.push_str(&xml[last_copy..block_start]);
+                last_copy = close_end;
+                removed += 1;
+            }
+        }
+
+        i = close_end;
+    }
+
+    if removed == 0 {
+        (xml.to_string(), 0)
+    } else {
+        out.push_str(&xml[last_copy..]);
+        (out, removed)
+    }
+}
+
+fn is_word_sdt_watermark(block: &str) -> bool {
+    let inspect_slice = if let Some(pos) = find_tag_start(block, "<w:sdtContent") {
+        &block[..pos]
+    } else {
+        block
+    };
+    contains_ascii_ci(inspect_slice, "docpartgallery")
+        && contains_ascii_ci(inspect_slice, "watermarks")
+}
+
+fn vml_style_has_centered_pos(lower: &str) -> bool {
+    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    compact.contains("mso-position-horizontal:center")
+        && compact.contains("mso-position-vertical:center")
+}
+
+fn is_word_header_pict_watermark(block: &str) -> bool {
+    if contains_ascii_ci(block, "powerpluswatermarkobject")
+        || contains_ascii_ci(block, "wordpicturewatermark")
+        || contains_ascii_ci(block, "watermark")
+        || has_feishu_watermark_id(block)
+        || contains_ascii_ci(block, "<v:textpath")
+    {
+        return true;
+    }
+    let lower = block.to_ascii_lowercase();
+    lower.contains("<v:shape")
+        && (lower.contains("rotation:") || vml_style_has_centered_pos(&lower))
+}
+
+fn has_behind_doc_anchor(block: &str) -> bool {
+    let mut offset = 0usize;
+    while let Some(rel) = block[offset..].find("<wp:anchor") {
+        let start = offset + rel;
+        let bytes = block.as_bytes();
+        if start + 10 < bytes.len() && is_xml_tag_boundary(bytes[start + 10]) {
+            if let Some((end, _)) = scan_xml_tag_end(bytes, start) {
+                let attrs = &block[start..end];
+                if let Some(val) = extract_xml_attr(attrs, "behindDoc") {
+                    let v = val.trim();
+                    if v == "1" || v.eq_ignore_ascii_case("true") {
+                        return true;
+                    }
+                }
+                offset = end;
+                continue;
+            }
+        }
+        offset = start + 10;
+    }
+    false
+}
+
+fn has_nonzero_rot_attr(block: &str) -> bool {
+    for quote in ['"', '\''] {
+        let needle = format!("rot={quote}");
+        let mut rest = block;
+        while let Some(pos) = rest.find(&needle) {
+            let after = &rest[pos + needle.len()..];
+            if let Some(end) = after.find(quote) {
+                let val = after[..end].trim();
+                if !val.is_empty() && val != "0" {
+                    return true;
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn has_large_extent_cx(block: &str, min_emu: u64) -> bool {
+    for quote in ['"', '\''] {
+        let needle = format!("cx={quote}");
+        let mut rest = block;
+        while let Some(pos) = rest.find(&needle) {
+            let after = &rest[pos + needle.len()..];
+            if let Some(end) = after.find(quote) {
+                if let Ok(cx) = after[..end].trim().parse::<u64>() {
+                    if cx >= min_emu {
+                        return true;
+                    }
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn is_word_header_drawing_watermark(block: &str) -> bool {
+    // Never touch inline `<wp:inline>` small header logos unless explicitly watermark-tagged.
+    let explicit = contains_ascii_ci(block, "powerpluswatermarkobject")
+        || contains_ascii_ci(block, "wordpicturewatermark")
+        || contains_ascii_ci(block, "watermark")
+        || has_feishu_watermark_id(block);
+    if explicit {
+        return true;
+    }
+    if !has_behind_doc_anchor(block) {
+        return false;
+    }
+    has_nonzero_rot_attr(block)
+        || contains_ascii_ci(block, "<wp:align>center</wp:align>")
+        || has_large_extent_cx(block, 2_500_000)
+}
+
+fn sanitize_word_header_xml(xml: &str) -> (String, usize) {
+    let mut total = 0usize;
+    let (s1, n1) = remove_matching_xml_blocks(xml, "w:sdt", is_word_sdt_watermark);
+    total += n1;
+    let (s2, n2) = remove_matching_xml_blocks(&s1, "w:pict", is_word_header_pict_watermark);
+    total += n2;
+    let (mut s3, n3) =
+        remove_matching_xml_blocks(&s2, "w:drawing", is_word_header_drawing_watermark);
+    total += n3;
+
+    // Ensure `<w:hdr>` keeps at least one `<w:p/>` child if an SDT was its sole element.
+    if total > 0
+        && find_tag_start(&s3, "<w:p").is_none()
+        && find_tag_start(&s3, "<w:tbl").is_none()
+        && find_tag_start(&s3, "<w:sdt").is_none()
+    {
+        if let Some(close_pos) = s3.rfind("</w:hdr>") {
+            s3.insert_str(close_pos, "<w:p/>");
+        }
+    }
+    (s3, total)
+}
+
+fn sanitize_word_document_xml(xml: &str) -> (String, usize) {
+    let mut total = 0usize;
+    let (s1, n1) = remove_matching_xml_blocks(xml, "w:background", |b| {
+        contains_ascii_ci(b, "<v:background") || contains_ascii_ci(b, "<v:fill")
+    });
+    total += n1;
+    let (s2, n2) = remove_matching_xml_blocks(&s1, "w:pict", |b| {
+        contains_ascii_ci(b, "powerpluswatermarkobject")
+            || contains_ascii_ci(b, "wordpicturewatermark")
+            || has_feishu_watermark_id(b)
+    });
+    total += n2;
+    let (s3, n3) = remove_matching_xml_blocks(&s2, "w:drawing", |b| {
+        contains_ascii_ci(b, "powerpluswatermarkobject")
+            || contains_ascii_ci(b, "wordpicturewatermark")
+            || (has_behind_doc_anchor(b) && has_feishu_watermark_id(b))
+    });
+    total += n3;
+    (s3, total)
+}
+
+fn cnvpr_has_watermark_meta(block: &str) -> bool {
+    for tag in ["<xdr:cNvPr", "<p:cNvPr", "<a:cNvPr", "<cNvPr", "<wp:docPr"] {
+        let mut offset = 0usize;
+        while let Some(rel) = block[offset..].find(tag) {
+            let start = offset + rel;
+            let bytes = block.as_bytes();
+            let after_idx = start + tag.len();
+            if after_idx < bytes.len() && is_xml_tag_boundary(bytes[after_idx]) {
+                if let Some((end, _)) = scan_xml_tag_end(bytes, start) {
+                    let attrs = &block[start..end];
+                    for attr in ["name", "descr", "title"] {
+                        if let Some(val) = extract_xml_attr(attrs, attr) {
+                            if contains_ascii_ci(val, "watermark") || has_feishu_watermark_id(val) {
+                                return true;
+                            }
+                        }
+                    }
+                    offset = end;
+                    continue;
+                }
+            }
+            offset = after_idx;
+        }
+    }
+    false
+}
+
+fn sanitize_excel_sheet_xml(xml: &str) -> (String, usize) {
+    let (s1, n1) = remove_matching_xml_blocks(xml, "picture", |_| true);
+    let (s2, n2) = remove_matching_xml_blocks(&s1, "x:picture", |_| true);
+    (s2, n1 + n2)
+}
+
+fn is_drawing_or_slide_shape_watermark(block: &str) -> bool {
+    cnvpr_has_watermark_meta(block) || has_feishu_watermark_id(block)
+}
+
+fn sanitize_excel_drawing_xml(xml: &str) -> (String, usize) {
+    let mut cur = xml.to_string();
+    let mut total = 0usize;
+    for tag in [
+        "xdr:twoCellAnchor",
+        "xdr:oneCellAnchor",
+        "xdr:absoluteAnchor",
+        "twoCellAnchor",
+        "oneCellAnchor",
+        "absoluteAnchor",
+    ] {
+        let (next, n) =
+            remove_matching_xml_blocks(&cur, tag, is_drawing_or_slide_shape_watermark);
+        if n > 0 {
+            cur = next;
+            total += n;
+        }
+    }
+    (cur, total)
+}
+
+fn sanitize_ppt_slide_xml(xml: &str) -> (String, usize) {
+    let mut cur = xml.to_string();
+    let mut total = 0usize;
+    for tag in ["p:sp", "p:pic", "sp", "pic"] {
+        let (next, n) =
+            remove_matching_xml_blocks(&cur, tag, is_drawing_or_slide_shape_watermark);
+        if n > 0 {
+            cur = next;
+            total += n;
+        }
+    }
+    (cur, total)
+}
+
+#[derive(Clone, Copy)]
+enum WatermarkPartKind {
+    WordHeader,
+    WordDocument,
+    ExcelSheet,
+    ExcelDrawing,
+    PptSlide,
+}
+
+fn classify_watermark_part(entry_name: &str, family: &str) -> Option<WatermarkPartKind> {
+    let lower = entry_name.replace('\\', "/").to_ascii_lowercase();
+    if !lower.ends_with(".xml") {
+        return None;
+    }
+    match family {
+        "word" => {
+            if lower.starts_with("word/header") {
+                Some(WatermarkPartKind::WordHeader)
+            } else if lower == "word/document.xml" {
+                Some(WatermarkPartKind::WordDocument)
+            } else {
+                None
+            }
+        }
+        "excel" => {
+            if lower.starts_with("xl/worksheets/sheet") {
+                Some(WatermarkPartKind::ExcelSheet)
+            } else if lower.starts_with("xl/drawings/drawing") {
+                Some(WatermarkPartKind::ExcelDrawing)
+            } else {
+                None
+            }
+        }
+        "ppt" => {
+            if lower.starts_with("ppt/slidemasters/slidemaster")
+                || lower.starts_with("ppt/slidelayouts/slidelayout")
+                || lower.starts_with("ppt/slides/slide")
+            {
+                Some(WatermarkPartKind::PptSlide)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn ooxml_watermark_family(ext: &str) -> Option<&'static str> {
+    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "docx" | "docm" | "dotx" | "dotm" => Some("word"),
+        "xlsx" | "xlsm" => Some("excel"),
+        "pptx" | "pptm" | "ppsx" | "potx" => Some("ppt"),
+        _ => None,
+    }
+}
+
+fn sanitize_watermark_part(xml: &str, kind: WatermarkPartKind) -> (String, usize) {
+    match kind {
+        WatermarkPartKind::WordHeader => sanitize_word_header_xml(xml),
+        WatermarkPartKind::WordDocument => sanitize_word_document_xml(xml),
+        WatermarkPartKind::ExcelSheet => sanitize_excel_sheet_xml(xml),
+        WatermarkPartKind::ExcelDrawing => sanitize_excel_drawing_xml(xml),
+        WatermarkPartKind::PptSlide => sanitize_ppt_slide_xml(xml),
+    }
+}
+
+/// Counts embedded OOXML watermarks across Word (`header*.xml`, `document.xml`),
+/// Excel (`sheet*.xml`, `drawing*.xml`), and PowerPoint (`slideMaster*.xml`,
+/// `slideLayout*.xml`, `slide*.xml`) without modifying the archive.
+pub fn inspect_ooxml_watermarks_bytes(bytes: &[u8], ext: &str) -> usize {
+    let Some(family) = ooxml_watermark_family(ext) else {
+        return 0;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return 0;
+    };
+    let mut targets: Vec<(usize, WatermarkPartKind)> = Vec::new();
+    for i in 0..archive.len() {
+        if let Ok(raw) = archive.by_index_raw(i) {
+            if let Ok(name) = raw.name() {
+                if let Some(kind) = classify_watermark_part(&name, family) {
+                    targets.push((i, kind));
+                }
+            }
+        }
+    }
+    let mut total = 0usize;
+    for (idx, kind) in targets {
+        let Ok(mut entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if entry.size() > 32 * 1024 * 1024 {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if (&mut entry).take(32 * 1024 * 1024).read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        let Ok(xml) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let (_, count) = sanitize_watermark_part(xml, kind);
+        total += count;
+    }
+    total
+}
+
+/// Losslessly strips embedded OOXML watermarks from `bytes`, copying every
+/// untouched ZIP entry via `ZipWriter::raw_copy_file` so images, media, macros,
+/// compression methods, and permissions suffer zero re-encoding.
+pub fn strip_ooxml_watermarks_bytes(bytes: &[u8], ext: &str) -> Result<(Vec<u8>, usize), String> {
+    let Some(family) = ooxml_watermark_family(ext) else {
+        return Ok((bytes.to_vec(), 0));
+    };
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("Invalid OOXML archive: {e}"))?;
+
+    // Pass 1: sanitize only targeted XML parts that actually contain watermarks.
+    let mut sanitized_parts: HashMap<usize, (String, zip::CompressionMethod, Option<u32>, Vec<u8>)> =
+        HashMap::new();
+    let mut total_stripped = 0usize;
+
+    let entry_count = archive.len();
+    for i in 0..entry_count {
+        let part_kind = {
+            let Ok(raw) = archive.by_index_raw(i) else {
+                continue;
+            };
+            let Ok(name) = raw.name() else {
+                continue;
+            };
+            classify_watermark_part(&name, family)
+        };
+        let Some(kind) = part_kind else {
+            continue;
+        };
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.size() > 32 * 1024 * 1024 {
+            continue;
+        }
+        let name = entry.name().map_err(|e| e.to_string())?.to_string();
+        let compression = match entry.compression() {
+            zip::CompressionMethod::Stored => zip::CompressionMethod::Stored,
+            _ => zip::CompressionMethod::Deflated,
+        };
+        let unix_mode = entry.unix_mode();
+        let mut buf = Vec::new();
+        (&mut entry)
+            .take(32 * 1024 * 1024)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed reading OOXML entry {name}: {e}"))?;
+        let Ok(xml) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let (cleaned, count) = sanitize_watermark_part(xml, kind);
+        if count > 0 {
+            total_stripped += count;
+            sanitized_parts.insert(i, (name, compression, unix_mode, cleaned.into_bytes()));
+        }
+    }
+
+    if total_stripped == 0 {
+        return Ok((bytes.to_vec(), 0));
+    }
+
+    // Pass 2: rebuild archive, raw-copying every untouched entry bit-for-bit.
+    let mut out_cursor = Cursor::new(Vec::with_capacity(bytes.len()));
+    {
+        let mut writer = zip::ZipWriter::new(&mut out_cursor);
+        for i in 0..entry_count {
+            if let Some((name, compression, unix_mode, clean_bytes)) = sanitized_parts.remove(&i) {
+                let mut opts =
+                    zip::write::SimpleFileOptions::default().compression_method(compression);
+                if let Some(mode) = unix_mode {
+                    opts = opts.unix_permissions(mode);
+                }
+                writer
+                    .start_file(&name, opts)
+                    .map_err(|e| format!("Failed writing sanitized OOXML entry {name}: {e}"))?;
+                writer
+                    .write_all(&clean_bytes)
+                    .map_err(|e| format!("Failed writing sanitized OOXML payload {name}: {e}"))?;
+            } else {
+                let raw_entry = archive
+                    .by_index_raw(i)
+                    .map_err(|e| format!("Failed reading raw OOXML entry #{i}: {e}"))?;
+                writer
+                    .raw_copy_file(raw_entry)
+                    .map_err(|e| format!("Failed raw-copying OOXML entry #{i}: {e}"))?;
+            }
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("Failed finalizing sanitized OOXML archive: {e}"))?;
+    }
+
+    Ok((out_cursor.into_inner(), total_stripped))
+}
+
+/// Reads file bytes from disk, optionally stripping embedded OOXML watermarks
+/// in memory without ever mutating the file on disk.
+pub fn read_clean_bytes(path: &str, strip_watermarks: bool) -> Result<OfficeCleanBytesResult, String> {
+    let bytes = read_bytes(path)?;
+    if !strip_watermarks {
+        return Ok(OfficeCleanBytesResult {
+            bytes,
+            watermarks_stripped: 0,
+        });
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_ooxml_watermark_ext(&ext) && (bytes.len() as u64) <= MAX_WATERMARK_STRIP_BYTES {
+        if let Ok((clean, stripped)) = strip_ooxml_watermarks_bytes(&bytes, &ext) {
+            return Ok(OfficeCleanBytesResult {
+                bytes: clean,
+                watermarks_stripped: stripped,
+            });
+        }
+    }
+    Ok(OfficeCleanBytesResult {
+        bytes,
+        watermarks_stripped: 0,
+    })
 }
 
 /// Unified fidelity inspector for all Office / ODF / legacy file formats.
@@ -5521,5 +6248,128 @@ mod tests {
         let rep_track = inspect_docx_fidelity(&tracked_docx);
         assert!(rep_track.is_complex_for_html_editor);
         assert!(rep_track.warnings.iter().any(|w| w == "Track Changes (revisions)"));
+    }
+
+    #[test]
+    fn ooxml_watermark_inspector_and_stripper_handle_feishu_word_excel_pptx_and_preserve_logos() {
+        // 1. Word DOCX with:
+        //    - Feishu VML `cli_a79dd66c67ad900d` watermark in header1.xml
+        //    - Feishu DrawingML `behindDoc="1"` rotated `cli_a79dd66c67ad900d` watermark in header2.xml
+        //    - MS Word `<w:sdt>` gallery watermark + `PowerPlusWaterMarkObject` + `WordPictureWatermark` in header3.xml
+        //    - Normal header text ("周报2024/5/17") AND inline `<wp:inline>` company logo in header1.xml (MUST remain 100% untouched!)
+        let word_bytes = make_zip_bytes(&[
+            (
+                "word/document.xml",
+                r#"<w:document><w:background w:color="FFFFFF"><v:background id="_x0000_s1025"><v:fill r:id="rId9" type="tile"/></v:background></w:background><w:body><w:p><w:r><w:t>周报2024/5/17 正文内容</w:t></w:r></w:p></w:body></w:document>"#.as_bytes(),
+            ),
+            (
+                "word/header1.xml",
+                r##"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                    <w:p><w:r><w:t>Acme Corp Weekly Header</w:t></w:r>
+                    <w:r><w:drawing><wp:inline distT="0" distB="0"><wp:extent cx="914400" cy="304800"/><wp:docPr id="1" name="CompanyLogo.png"/><a:graphic/></wp:inline></w:drawing></w:r>
+                    <w:r><w:pict><v:shape id="_x0000_s2050" style="position:absolute;width:468pt;height:117pt;rotation:315"><v:textpath string="cli_a79dd66c67ad900d"/></v:shape></w:pict></w:r></w:p>
+                </w:hdr>"##.as_bytes(),
+            ),
+            (
+                "word/header2.xml",
+                r##"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                    <w:p><w:r><w:drawing><wp:anchor behindDoc="1" distT="0"><wp:positionH><wp:align>center</wp:align></wp:positionH><wp:extent cx="4572000" cy="2286000"/><wp:docPr id="2" name="Picture 2"/><a:graphic><a:xfrm rot="18900000"/><a:t>cli_a79dd66c67ad900d</a:t></a:graphic></wp:anchor></w:drawing></w:r></w:p>
+                </w:hdr>"##.as_bytes(),
+            ),
+            (
+                "word/header3.xml",
+                r##"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                    <w:sdt><w:sdtPr><w:id w:val="12"/><w:docPartObj><w:docPartGallery w:val="Watermarks"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject357" style="mso-position-horizontal:center;mso-position-vertical:center"/></w:pict></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:p><w:r><w:pict><v:shape id="WordPictureWatermark881" type="#_x0000_t75"><v:imagedata r:id="rId2" o:title="washout"/></v:shape></w:pict></w:r></w:p>
+                </w:hdr>"##.as_bytes(),
+            ),
+            ("word/media/logo.png", b"\x89PNG\r\n\x1a\nRAW-BINARY-LOGO-BYTES"),
+        ]);
+
+        assert_eq!(inspect_ooxml_watermarks_bytes(&word_bytes, "docx"), 5);
+        let docx_rep = inspect_docx_fidelity(&word_bytes);
+        assert_eq!(docx_rep.watermark_count, Some(5));
+
+        let (clean_word, stripped_word) = strip_ooxml_watermarks_bytes(&word_bytes, "docx").unwrap();
+        assert_eq!(stripped_word, 5);
+        assert_eq!(inspect_ooxml_watermarks_bytes(&clean_word, "docx"), 0);
+
+        let mut z_word = zip::ZipArchive::new(Cursor::new(clean_word.as_slice())).unwrap();
+        let h1 = read_zip_entry_string(&mut z_word, "word/header1.xml", 1024 * 1024).unwrap();
+        assert!(h1.contains("Acme Corp Weekly Header"), "normal header text must remain intact");
+        assert!(h1.contains("CompanyLogo.png"), "inline <wp:inline> header logo must remain intact");
+        assert!(h1.contains("<wp:inline"), "inline <wp:inline> block must remain intact");
+        assert!(!h1.contains("cli_a79dd66c67ad900d"), "Feishu VML watermark must be stripped");
+
+        let h2 = read_zip_entry_string(&mut z_word, "word/header2.xml", 1024 * 1024).unwrap();
+        assert!(!h2.contains("cli_a79dd66c67ad900d"));
+        assert!(!h2.contains("<w:drawing>"));
+
+        let h3 = read_zip_entry_string(&mut z_word, "word/header3.xml", 1024 * 1024).unwrap();
+        assert!(!h3.contains("PowerPlusWaterMarkObject"));
+        assert!(!h3.contains("WordPictureWatermark"));
+        assert!(!h3.contains("Watermarks"));
+
+        let doc_xml = read_zip_entry_string(&mut z_word, "word/document.xml", 1024 * 1024).unwrap();
+        assert!(!doc_xml.contains("<w:background"));
+        assert!(doc_xml.contains("周报2024/5/17 正文内容"));
+
+        // Verify untouched binary entry survived raw_copy_file byte-for-bit
+        let mut logo_buf = Vec::new();
+        z_word.by_name("word/media/logo.png").unwrap().read_to_end(&mut logo_buf).unwrap();
+        assert_eq!(logo_buf, b"\x89PNG\r\n\x1a\nRAW-BINARY-LOGO-BYTES");
+
+        // 2. Nested <w:sdt>: outer content control holds normal header text + inner watermark <w:sdt>
+        let nested_sdt = r#"<w:hdr><w:sdt><w:sdtPr><w:alias w:val="HeaderZone"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Keep Header Title</w:t></w:r></w:p><w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Watermarks"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>DRAFT</w:t></w:r></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt></w:hdr>"#;
+        let (nested_clean, nested_n) = sanitize_word_header_xml(nested_sdt);
+        assert_eq!(nested_n, 1);
+        assert!(nested_clean.contains("Keep Header Title"));
+        assert!(!nested_clean.contains("Watermarks"));
+        assert!(!nested_clean.contains("DRAFT"));
+
+        // 3. Excel XLSX with `<picture r:id="rId1"/>` worksheet background + Feishu drawing anchor
+        let xlsx_bytes = make_zip_bytes(&[
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Data</t></is></c></row></sheetData><picture r:id="rId1"/></worksheet>"#,
+            ),
+            (
+                "xl/drawings/drawing1.xml",
+                br#"<xdr:wsDr><xdr:twoCellAnchor><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="Watermark 1"/></xdr:nvSpPr></xdr:sp></xdr:twoCellAnchor><xdr:oneCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3" name="ChartDiagram"/></xdr:nvPicPr></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#,
+            ),
+        ]);
+        assert_eq!(inspect_ooxml_watermarks_bytes(&xlsx_bytes, "xlsx"), 2);
+        assert_eq!(inspect_xlsx_fidelity(&xlsx_bytes, "xlsx").watermark_count, Some(2));
+        let (clean_xlsx, stripped_xlsx) = strip_ooxml_watermarks_bytes(&xlsx_bytes, "xlsx").unwrap();
+        assert_eq!(stripped_xlsx, 2);
+        let mut z_xlsx = zip::ZipArchive::new(Cursor::new(clean_xlsx.as_slice())).unwrap();
+        let sh1 = read_zip_entry_string(&mut z_xlsx, "xl/worksheets/sheet1.xml", 1024 * 1024).unwrap();
+        assert!(!sh1.contains("<picture"));
+        assert!(sh1.contains("Data"));
+        let dr1 = read_zip_entry_string(&mut z_xlsx, "xl/drawings/drawing1.xml", 1024 * 1024).unwrap();
+        assert!(!dr1.contains("Watermark 1"));
+        assert!(dr1.contains("ChartDiagram"));
+
+        // 4. PowerPoint PPTX with slideMaster watermark + normal slide title
+        let pptx_bytes = make_zip_bytes(&[
+            (
+                "ppt/slideMasters/slideMaster1.xml",
+                br#"<p:sldMaster><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="9" name="FeishuBg"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>cli_a79dd66c67ad900d</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:nvPicPr><p:cNvPr id="10" name="MasterBrandLogo"/></p:nvPicPr></p:pic></p:spTree></p:cSld></p:sldMaster>"#,
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                br#"<p:sld><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/></p:nvSpPr><p:txBody><a:p><a:r><a:t>Q4 Review</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+            ),
+        ]);
+        assert_eq!(inspect_ooxml_watermarks_bytes(&pptx_bytes, "pptx"), 1);
+        assert_eq!(inspect_pptx_fidelity(&pptx_bytes).watermark_count, Some(1));
+        let (clean_pptx, stripped_pptx) = strip_ooxml_watermarks_bytes(&pptx_bytes, "pptx").unwrap();
+        assert_eq!(stripped_pptx, 1);
+        let mut z_pptx = zip::ZipArchive::new(Cursor::new(clean_pptx.as_slice())).unwrap();
+        let sm1 = read_zip_entry_string(&mut z_pptx, "ppt/slideMasters/slideMaster1.xml", 1024 * 1024).unwrap();
+        assert!(!sm1.contains("cli_a79dd66c67ad900d"));
+        assert!(sm1.contains("MasterBrandLogo"));
+        let sl1 = read_zip_entry_string(&mut z_pptx, "ppt/slides/slide1.xml", 1024 * 1024).unwrap();
+        assert!(sl1.contains("Q4 Review"));
     }
 }

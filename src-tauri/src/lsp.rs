@@ -106,6 +106,56 @@ pub struct LspDocumentSymbol {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LspSignatureParameter {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSignatureInfo {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    pub parameters: Vec<LspSignatureParameter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_parameter: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>,
+    pub active_signature: u32,
+    pub active_parameter: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspTextEdit {
+    pub start_line: u32,
+    pub start_col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspFileEdit {
+    pub path: String,
+    pub edits: Vec<LspTextEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspWorkspaceEdit {
+    pub changes: Vec<LspFileEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LspServerStatus {
     pub pack_id: String,
     pub language_id: String,
@@ -270,19 +320,17 @@ fn is_safe_segment(s: &str) -> bool {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        path.is_file()
+            && std::fs::metadata(path)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
     }
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 
@@ -921,6 +969,203 @@ pub fn parse_symbols(val: &Value) -> Vec<LspDocumentSymbol> {
     out
 }
 
+fn extract_doc_string(val: Option<&Value>) -> Option<String> {
+    let v = val?;
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            v.get("value")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+}
+
+fn slice_utf16_range(s: &str, start_u16: usize, end_u16: usize) -> Option<String> {
+    if start_u16 > end_u16 {
+        return None;
+    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if end_u16 > units.len() {
+        return None;
+    }
+    String::from_utf16(&units[start_u16..end_u16]).ok()
+}
+
+/// Parses a `textDocument/signatureHelp` response supporting both string and
+/// `[startUtf16, endUtf16]` parameter labels.
+pub fn parse_signature_help(val: &Value) -> Option<LspSignatureHelp> {
+    if val.is_null() {
+        return None;
+    }
+    let sigs_arr = val.get("signatures")?.as_array()?;
+    if sigs_arr.is_empty() {
+        return None;
+    }
+
+    let mut signatures = Vec::with_capacity(sigs_arr.len());
+    for sig in sigs_arr {
+        let Some(sig_label) = sig.get("label").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if sig_label.is_empty() {
+            continue;
+        }
+        let documentation = extract_doc_string(sig.get("documentation"));
+        let mut parameters = Vec::new();
+        if let Some(params_arr) = sig.get("parameters").and_then(|v| v.as_array()) {
+            for p in params_arr {
+                let param_label = if let Some(s) = p.get("label").and_then(|v| v.as_str()) {
+                    Some(s.to_string())
+                } else if let Some(pair) = p.get("label").and_then(|v| v.as_array()) {
+                    if pair.len() == 2 {
+                        match (pair[0].as_u64(), pair[1].as_u64()) {
+                            (Some(s), Some(e)) => {
+                                slice_utf16_range(sig_label, s as usize, e as usize)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(lbl) = param_label {
+                    parameters.push(LspSignatureParameter {
+                        label: lbl,
+                        documentation: extract_doc_string(p.get("documentation")),
+                    });
+                }
+            }
+        }
+        let active_parameter = sig
+            .get("activeParameter")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32);
+        signatures.push(LspSignatureInfo {
+            label: sig_label.to_string(),
+            documentation,
+            parameters,
+            active_parameter,
+        });
+    }
+
+    if signatures.is_empty() {
+        return None;
+    }
+
+    let active_signature = val
+        .get("activeSignature")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).min(signatures.len() - 1) as u32)
+        .unwrap_or(0);
+    let active_parameter = val
+        .get("activeParameter")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32)
+        .or_else(|| {
+            signatures
+                .get(active_signature as usize)
+                .and_then(|s| s.active_parameter)
+        })
+        .unwrap_or(0);
+
+    Some(LspSignatureHelp {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
+fn parse_text_edit_item(item: &Value) -> Option<LspTextEdit> {
+    let range_val = item
+        .get("range")
+        .or_else(|| item.get("insert"))
+        .or_else(|| item.get("replace"))?;
+    let (start_line, start_col, end_line, end_col) = parse_range(range_val)?;
+    let new_text = item.get("newText")?.as_str()?.to_string();
+    Some(LspTextEdit {
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+        new_text,
+    })
+}
+
+/// Parses a `textDocument/rename` `WorkspaceEdit` response supporting both
+/// `WorkspaceEdit.documentChanges` and `WorkspaceEdit.changes`.
+pub fn parse_workspace_edit(val: &Value) -> Option<LspWorkspaceEdit> {
+    if val.is_null() {
+        return None;
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    let mut by_path: HashMap<String, Vec<LspTextEdit>> = HashMap::new();
+
+    let mut push_edits = |uri: &str, edits_arr: &[Value]| {
+        let Some(path) = file_uri_to_path(uri) else {
+            return;
+        };
+        let parsed: Vec<LspTextEdit> = edits_arr.iter().filter_map(parse_text_edit_item).collect();
+        if parsed.is_empty() {
+            return;
+        }
+        if !by_path.contains_key(&path) {
+            order.push(path.clone());
+        }
+        by_path.entry(path).or_default().extend(parsed);
+    };
+
+    if let Some(doc_changes) = val.get("documentChanges").and_then(|v| v.as_array()) {
+        for entry in doc_changes {
+            if entry.get("kind").is_some() {
+                // Skip CreateFile / RenameFile / DeleteFile resource ops
+                continue;
+            }
+            let Some(uri) = entry
+                .get("textDocument")
+                .and_then(|td| td.get("uri"))
+                .and_then(|u| u.as_str())
+            else {
+                continue;
+            };
+            let Some(edits) = entry.get("edits").and_then(|e| e.as_array()) else {
+                continue;
+            };
+            push_edits(uri, edits);
+        }
+    } else if let Some(changes_obj) = val.get("changes").and_then(|v| v.as_object()) {
+        let mut sorted_uris: Vec<&String> = changes_obj.keys().collect();
+        sorted_uris.sort();
+        for uri in sorted_uris {
+            if let Some(edits) = changes_obj.get(uri).and_then(|e| e.as_array()) {
+                push_edits(uri, edits);
+            }
+        }
+    }
+
+    if order.is_empty() {
+        return None;
+    }
+
+    let changes = order
+        .into_iter()
+        .filter_map(|path| {
+            by_path
+                .remove(&path)
+                .filter(|e| !e.is_empty())
+                .map(|edits| LspFileEdit { path, edits })
+        })
+        .collect::<Vec<_>>();
+
+    (!changes.is_empty()).then_some(LspWorkspaceEdit { changes })
+}
+
 // ---------------------------------------------------------------------------
 // Single stdio LSP client process
 // ---------------------------------------------------------------------------
@@ -1203,6 +1448,22 @@ impl LspClient {
                     "definition": {
                         "linkSupport": true
                     },
+                    "references": {
+                        "dynamicRegistration": false
+                    },
+                    "signatureHelp": {
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "parameterInformation": {
+                                "labelOffsetSupport": true
+                            },
+                            "activeParameterSupport": true
+                        }
+                    },
+                    "rename": {
+                        "dynamicRegistration": false,
+                        "prepareSupport": false
+                    },
                     "documentSymbol": {
                         "hierarchicalDocumentSymbolSupport": true
                     },
@@ -1212,7 +1473,10 @@ impl LspClient {
                 },
                 "workspace": {
                     "workspaceFolders": true,
-                    "configuration": true
+                    "configuration": true,
+                    "workspaceEdit": {
+                        "documentChanges": true
+                    }
                 }
             }
         });
@@ -1736,6 +2000,113 @@ impl LspManager {
         Ok(Vec::new())
     }
 
+    /// Requests symbol references (`includeDeclaration: true`) at 0-based `(line, col)` with a 3s timeout.
+    pub async fn references(
+        &self,
+        path: &str,
+        line: u32,
+        col: u32,
+    ) -> Result<Vec<LspLocation>, String> {
+        let Some((uri, clients)) = self.doc_clients(path).await else {
+            return Ok(Vec::new());
+        };
+        for client in clients {
+            if let Ok(val) = client
+                .request(
+                    "textDocument/references",
+                    json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": col },
+                        "context": { "includeDeclaration": true },
+                    }),
+                    REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                let locs = parse_locations(&val);
+                if !locs.is_empty() {
+                    return Ok(locs);
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Requests function call signature help at 0-based `(line, col)` with a 3s timeout.
+    pub async fn signature_help(
+        &self,
+        path: &str,
+        line: u32,
+        col: u32,
+    ) -> Result<Option<LspSignatureHelp>, String> {
+        let Some((uri, clients)) = self.doc_clients(path).await else {
+            return Ok(None);
+        };
+        for client in clients {
+            if let Ok(val) = client
+                .request(
+                    "textDocument/signatureHelp",
+                    json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": col },
+                    }),
+                    REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                if let Some(help) = parse_signature_help(&val) {
+                    return Ok(Some(help));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Requests a workspace-wide rename edit at 0-based `(line, col)` with a 3s timeout.
+    pub async fn rename(
+        &self,
+        path: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> Result<Option<LspWorkspaceEdit>, String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err("New symbol name cannot be empty".into());
+        }
+        let Some((uri, clients)) = self.doc_clients(path).await else {
+            return Ok(None);
+        };
+        let mut last_err: Option<String> = None;
+        for client in clients {
+            match client
+                .request(
+                    "textDocument/rename",
+                    json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": col },
+                        "newName": trimmed,
+                    }),
+                    REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                Ok(val) => {
+                    if let Some(edit) = parse_workspace_edit(&val) {
+                        return Ok(Some(edit));
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Ok(None)
+    }
+
     /// Requests flattened document symbols with a 3s timeout.
     pub async fn document_symbols(&self, path: &str) -> Result<Vec<LspDocumentSymbol>, String> {
         let Some((uri, clients)) = self.doc_clients(path).await else {
@@ -2179,5 +2550,69 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn parse_signature_help_and_workspace_edit_cover_changes_and_document_changes() {
+        let sig_val = json!({
+            "signatures": [
+                {
+                    "label": "fn connect(host: &str, port: u16) -> Result<()>",
+                    "documentation": { "kind": "markdown", "value": "Opens TCP socket." },
+                    "parameters": [
+                        { "label": [11, 21], "documentation": "Target hostname" },
+                        { "label": "port: u16" }
+                    ]
+                }
+            ],
+            "activeSignature": 0,
+            "activeParameter": 1
+        });
+        let sh = parse_signature_help(&sig_val).unwrap();
+        assert_eq!(sh.active_signature, 0);
+        assert_eq!(sh.active_parameter, 1);
+        assert_eq!(sh.signatures.len(), 1);
+        assert_eq!(sh.signatures[0].documentation.as_deref(), Some("Opens TCP socket."));
+        assert_eq!(sh.signatures[0].parameters[0].label, "host: &str");
+        assert_eq!(sh.signatures[0].parameters[0].documentation.as_deref(), Some("Target hostname"));
+        assert_eq!(sh.signatures[0].parameters[1].label, "port: u16");
+
+        // WorkspaceEdit.changes
+        let edit_changes = json!({
+            "changes": {
+                "file:///C:/repo/src/a.ts": [
+                    {
+                        "range": { "start": { "line": 2, "character": 6 }, "end": { "line": 2, "character": 9 } },
+                        "newText": "bar"
+                    }
+                ]
+            }
+        });
+        let we1 = parse_workspace_edit(&edit_changes).unwrap();
+        assert_eq!(we1.changes.len(), 1);
+        assert_eq!(we1.changes[0].path, "C:/repo/src/a.ts");
+        assert_eq!(we1.changes[0].edits[0].start_line, 2);
+        assert_eq!(we1.changes[0].edits[0].start_col, 6);
+        assert_eq!(we1.changes[0].edits[0].end_col, 9);
+        assert_eq!(we1.changes[0].edits[0].new_text, "bar");
+
+        // WorkspaceEdit.documentChanges
+        let edit_doc_changes = json!({
+            "documentChanges": [
+                {
+                    "textDocument": { "uri": "file:///C:/repo/src/b.rs", "version": 1 },
+                    "edits": [
+                        {
+                            "range": { "start": { "line": 10, "character": 4 }, "end": { "line": 10, "character": 11 } },
+                            "newText": "renamed"
+                        }
+                    ]
+                }
+            ]
+        });
+        let we2 = parse_workspace_edit(&edit_doc_changes).unwrap();
+        assert_eq!(we2.changes.len(), 1);
+        assert_eq!(we2.changes[0].path, "C:/repo/src/b.rs");
+        assert_eq!(we2.changes[0].edits[0].new_text, "renamed");
     }
 }

@@ -55,9 +55,11 @@ export function createOfficeFallbackView(opts: {
   packStatus: PackStatus | null
   suiteStatus: PackStatus | null
   complexGuard?: OfficeComplexGuardOptions | null
+  hideWatermarks?: () => boolean
+  onWatermarksDetected?: (count: number) => void
   onInstalled: (installedPackId: OfficePackId) => void
 }): OfficeFallbackController {
-  const { ctx, meta, suiteMeta, complexGuard, onInstalled } = opts
+  const { ctx, meta, suiteMeta, complexGuard, hideWatermarks, onWatermarksDetected, onInstalled } = opts
   let familyStatus = opts.packStatus
   let suiteStatus = opts.suiteStatus
   let disposed = false
@@ -333,13 +335,27 @@ export function createOfficeFallbackView(opts: {
     const ext = extensionOf(ctx.doc.untitled ?? ctx.doc.path)
     if (meta.family !== 'document' || !isStyledDocxPreviewExt(ext)) return false
 
-    let bytes = ctx.doc.bytes ?? null
-    if ((!bytes || bytes.byteLength === 0) && !ctx.doc.untitled) {
+    const effectiveHideWatermarks = hideWatermarks ? hideWatermarks() : (ctx.settings().hideOfficeWatermarks ?? true)
+    let bytes: Uint8Array | null = null
+    if (!ctx.doc.untitled) {
       try {
-        bytes = await api.fs.readBytes(ctx.doc.path)
+        const clean = await api.office.readCleanBytes(ctx.doc.path, effectiveHideWatermarks)
+        if (clean.watermarksStripped > 0) {
+          onWatermarksDetected?.(clean.watermarksStripped)
+        }
+        bytes = clean.bytes
       } catch {
-        return false
+        bytes = ctx.doc.bytes ?? null
+        if (!bytes || bytes.byteLength === 0) {
+          try {
+            bytes = await api.fs.readBytes(ctx.doc.path)
+          } catch {
+            return false
+          }
+        }
       }
+    } else {
+      bytes = ctx.doc.bytes ?? null
     }
     if (!bytes || bytes.byteLength === 0) return false
     if (disposed || epoch !== renderEpoch || !previewContainer) return true

@@ -361,6 +361,272 @@ export function installDynamicFontPickerGuard(win: Window): boolean {
   return true
 }
 
+// ── 3b. HarfBuzz Font Scale & FreeType DPI Guard (fixes CJK char overlap) ───
+
+type HbFontFileLike = {
+  m_pHBFont?: number
+  m_fSize?: number
+  m_unHorDpi?: number
+  m_unVerDpi?: number
+  m_pFace?: number
+  GetFace?: () => number
+  GetHBFont?: (() => number) & { __bynderyHbGuardedGetter?: boolean }
+  SetHBFont?: ((ptr: number) => void) & { __bynderyHbGuardedSetter?: boolean }
+  __bynderyHbSize?: number
+  __bynderyHbHDpi?: number
+  __bynderyHbVDpi?: number
+  __bynderyHbFace?: number
+}
+
+type HbAscFontsLike = {
+  HB_FontFree?: (ptr: number) => void
+  HB_ShapeText?: ((fontFile: HbFontFileLike, ...rest: unknown[]) => unknown) & {
+    __bynderyHbShapeGuarded?: boolean
+  }
+  FT_Set_Char_Size?: (face: number, charWidth: number, charHeight: number, horzRes: number, vertRes: number) => unknown
+  CFontFile?: {
+    prototype?: HbFontFileLike & { __bynderyHbProtoGuarded?: boolean }
+  }
+  __bynderyHbShapeGuarded?: boolean
+}
+
+type HbGuardWindow = Window & {
+  AscFonts?: HbAscFontsLike
+  Module?: {
+    _ASC_HB_FontFree?: (ptr: number) => void
+  }
+  WebAssembly?: typeof WebAssembly & { __bynderyFontsWasmSniffed?: boolean }
+  __bynderyHbFontFreeWasm?: (ptr: number) => void
+}
+
+function captureFontsWasmExports(fWin: HbGuardWindow, resolved: unknown): void {
+  if (!resolved || typeof resolved !== 'object') return
+  const inst = ('instance' in resolved ? (resolved as { instance?: unknown }).instance : resolved) as
+    | { exports?: Record<string, unknown> }
+    | undefined
+  const exp = inst?.exports
+  if (!exp) return
+  // ONLYOFFICE 9.3.0.133 fonts.wasm exports: $a = _ASC_HB_ShapeText (7 args),
+  // ab = _ASC_HB_FontFree (1 arg), Ua = _ASC_FT_Set_Char_Size (5 args).
+  const shape = exp.$a
+  const free = exp.ab
+  const setSize = exp.Ua
+  if (
+    typeof shape === 'function' &&
+    shape.length === 7 &&
+    typeof free === 'function' &&
+    free.length === 1 &&
+    typeof setSize === 'function' &&
+    setSize.length === 5
+  ) {
+    fWin.__bynderyHbFontFreeWasm = free as (ptr: number) => void
+    if (fWin.AscFonts && typeof fWin.AscFonts.HB_FontFree !== 'function') {
+      fWin.AscFonts.HB_FontFree = fWin.__bynderyHbFontFreeWasm
+    }
+  }
+}
+
+export function installFontsWasmExportSniffer(win: Window): void {
+  const fWin = win as HbGuardWindow
+  const wa = fWin.WebAssembly
+  if (!wa || wa.__bynderyFontsWasmSniffed) return
+  try {
+    if (typeof wa.instantiate === 'function') {
+      const origInstantiate = wa.instantiate.bind(wa)
+      wa.instantiate = ((...args: Parameters<typeof WebAssembly.instantiate>) =>
+        origInstantiate(...args).then((res) => {
+          captureFontsWasmExports(fWin, res)
+          return res
+        })) as typeof WebAssembly.instantiate
+    }
+    if (typeof wa.instantiateStreaming === 'function') {
+      const origStreaming = wa.instantiateStreaming.bind(wa)
+      wa.instantiateStreaming = ((...args: Parameters<typeof WebAssembly.instantiateStreaming>) =>
+        origStreaming(...args).then((res) => {
+          captureFontsWasmExports(fWin, res)
+          return res
+        })) as typeof WebAssembly.instantiateStreaming
+    }
+    wa.__bynderyFontsWasmSniffed = true
+  } catch {
+    // WebAssembly methods non-writable in restricted host; fallback to Module._ASC_HB_FontFree
+  }
+}
+
+function repairHbFontFree(fWin: HbGuardWindow): ((ptr: number) => void) | undefined {
+  const ascFonts = fWin.AscFonts
+  const mod = fWin.Module
+  if (ascFonts && typeof ascFonts.HB_FontFree !== 'function') {
+    if (typeof mod?._ASC_HB_FontFree === 'function') {
+      ascFonts.HB_FontFree = mod._ASC_HB_FontFree.bind(mod)
+    } else if (typeof fWin.__bynderyHbFontFreeWasm === 'function') {
+      ascFonts.HB_FontFree = fWin.__bynderyHbFontFreeWasm
+    }
+  }
+  if (typeof ascFonts?.HB_FontFree === 'function') return ascFonts.HB_FontFree
+  if (typeof mod?._ASC_HB_FontFree === 'function') return mod._ASC_HB_FontFree.bind(mod)
+  if (typeof fWin.__bynderyHbFontFreeWasm === 'function') return fWin.__bynderyHbFontFreeWasm
+  return undefined
+}
+
+function syncFreeTypeCharSize(fWin: HbGuardWindow, ff: HbFontFileLike): void {
+  if (
+    ff.m_pFace &&
+    typeof fWin.AscFonts?.FT_Set_Char_Size === 'function' &&
+    typeof ff.m_fSize === 'number' &&
+    ff.m_fSize > 0
+  ) {
+    fWin.AscFonts.FT_Set_Char_Size(
+      ff.m_pFace,
+      0,
+      (64 * ff.m_fSize) >> 0,
+      ff.m_unHorDpi || 72,
+      ff.m_unVerDpi || 72
+    )
+  }
+}
+
+function recordHbScaleSnapshot(ff: HbFontFileLike, ptr: number): void {
+  if (ptr) {
+    ff.__bynderyHbSize = ff.m_fSize
+    ff.__bynderyHbHDpi = ff.m_unHorDpi
+    ff.__bynderyHbVDpi = ff.m_unVerDpi
+    ff.__bynderyHbFace = ff.m_pFace
+  } else {
+    ff.__bynderyHbSize = undefined
+    ff.__bynderyHbHDpi = undefined
+    ff.__bynderyHbVDpi = undefined
+    ff.__bynderyHbFace = undefined
+  }
+}
+
+function validateAndGetHbFontPtr(
+  fWin: HbGuardWindow,
+  ff: HbFontFileLike,
+  readPtr: () => number,
+  writePtr: (ptr: number) => void
+): number {
+  const ptr = readPtr() || 0
+  if (ptr) {
+    if (
+      ff.__bynderyHbSize !== ff.m_fSize ||
+      ff.__bynderyHbHDpi !== ff.m_unHorDpi ||
+      ff.__bynderyHbVDpi !== ff.m_unVerDpi ||
+      ff.__bynderyHbFace !== ff.m_pFace
+    ) {
+      const freeFn = repairHbFontFree(fWin)
+      if (typeof freeFn === 'function') {
+        try {
+          freeFn(ptr)
+        } catch {
+          // ignore WASM free error on stale handle
+        }
+      }
+      writePtr(0)
+      recordHbScaleSnapshot(ff, 0)
+      syncFreeTypeCharSize(fWin, ff)
+      return 0
+    }
+    return ptr
+  }
+  syncFreeTypeCharSize(fWin, ff)
+  return 0
+}
+
+/**
+ * Prevents ONLYOFFICE 9.3.0.133's `CFontFile` from reusing a stale `hb_font_t*`
+ * across `SetSizeAndDpi` transitions (e.g. `22pt` canvas draw -> `576pt` `TextMeasurer`),
+ * which otherwise collapses CJK glyph advances (`22 / 576 = 3.8%` em) and stacks characters.
+ * Also repairs `AscFonts.HB_FontFree` (`Module["_ASC_HB_FontFree"]`).
+ */
+export function installHarfBuzzFontScaleGuard(win: Window): boolean {
+  const fWin = win as HbGuardWindow
+  installFontsWasmExportSniffer(win)
+  const ascFonts = fWin.AscFonts
+  if (!ascFonts) return false
+
+  repairHbFontFree(fWin)
+
+  const proto = ascFonts.CFontFile?.prototype
+  let protoGuarded = Boolean(proto?.__bynderyHbProtoGuarded)
+  if (proto && !proto.__bynderyHbProtoGuarded) {
+    const origGet = proto.GetHBFont
+    const origSet = proto.SetHBFont
+    if (typeof origGet === 'function' && typeof origSet === 'function') {
+      const guardedSet: HbFontFileLike['SetHBFont'] = function (this: HbFontFileLike, ptr: number) {
+        origSet.call(this, ptr)
+        recordHbScaleSnapshot(this, ptr)
+      }
+      guardedSet.__bynderyHbGuardedSetter = true
+
+      const guardedGet: HbFontFileLike['GetHBFont'] = function (this: HbFontFileLike): number {
+        return validateAndGetHbFontPtr(
+          fWin,
+          this,
+          () => origGet.call(this),
+          (nextPtr) => origSet.call(this, nextPtr)
+        )
+      }
+      guardedGet.__bynderyHbGuardedGetter = true
+
+      proto.SetHBFont = guardedSet
+      proto.GetHBFont = guardedGet
+      proto.__bynderyHbProtoGuarded = true
+      protoGuarded = true
+    }
+  }
+
+  let shapeGuarded = Boolean(ascFonts.__bynderyHbShapeGuarded || ascFonts.HB_ShapeText?.__bynderyHbShapeGuarded)
+  if (typeof ascFonts.HB_ShapeText === 'function' && !shapeGuarded) {
+    const origShapeText = ascFonts.HB_ShapeText
+    const wrappedShapeText: NonNullable<HbAscFontsLike['HB_ShapeText']> = function (
+      this: unknown,
+      fontFile: HbFontFileLike,
+      ...rest: unknown[]
+    ) {
+      repairHbFontFree(fWin)
+      const usesCustomWrapper =
+        Boolean(fontFile) &&
+        typeof fontFile === 'object' &&
+        !fontFile.GetHBFont?.__bynderyHbGuardedGetter
+
+      if (usesCustomWrapper) {
+        validateAndGetHbFontPtr(
+          fWin,
+          fontFile,
+          () => (typeof fontFile.GetHBFont === 'function' ? fontFile.GetHBFont() : fontFile.m_pHBFont ?? 0),
+          (nextPtr) => {
+            if (typeof fontFile.SetHBFont === 'function') fontFile.SetHBFont(nextPtr)
+            else fontFile.m_pHBFont = nextPtr
+          }
+        )
+      }
+
+      const out = origShapeText.call(this, fontFile, ...rest)
+
+      if (
+        Boolean(fontFile) &&
+        typeof fontFile === 'object' &&
+        !fontFile.SetHBFont?.__bynderyHbGuardedSetter
+      ) {
+        const afterPtr =
+          (typeof fontFile.GetHBFont === 'function' ? fontFile.GetHBFont() : fontFile.m_pHBFont) || 0
+        if (afterPtr) {
+          recordHbScaleSnapshot(fontFile, afterPtr)
+        }
+      }
+
+      return out
+    }
+    wrappedShapeText.__bynderyHbShapeGuarded = true
+    ascFonts.HB_ShapeText = wrappedShapeText
+    ascFonts.__bynderyHbShapeGuarded = true
+    shapeGuarded = true
+  }
+
+  return protoGuarded && shapeGuarded
+}
+
 // ── 4. FetchFonts Readiness Guard ────────────────────────────────────────────
 
 export function installFetchFontsGuard(win: Window): boolean {
@@ -1400,16 +1666,19 @@ export function registerBootstrapHost(hooks: FrameGuardHooks): void {
       shadowSharedWorker(frameWin)
       installUnloadGuards(frameWin)
       installWasmBinaryRelease(frameWin)
+      installFontsWasmExportSniffer(frameWin)
       if (frameWin.document) {
         injectBynderyFrameChromeCss(frameWin.document)
         installFrameShortcutAndFocusBridge(frameWin, frameWin.document, hooks)
       }
-      // Poll briefly to catch Common.UI.ComboBoxFonts before `fonts:load` fires.
+      // Poll briefly to catch Common.UI.ComboBoxFonts and AscFonts HarfBuzz hooks before `fonts:load` / shaping fires.
       let elapsed = 0
       const fastPoll = frameWin.setInterval(() => {
         elapsed += 30
         try {
-          if (installDynamicFontPickerGuard(frameWin) || elapsed > 15_000) {
+          const pickerOk = installDynamicFontPickerGuard(frameWin)
+          const hbOk = installHarfBuzzFontScaleGuard(frameWin)
+          if ((pickerOk && hbOk) || elapsed > 20_000) {
             frameWin.clearInterval(fastPoll)
           }
         } catch {
@@ -1439,6 +1708,7 @@ export function prepareEditorIframes(hooks: FrameGuardHooks): boolean {
       const sw = shadowSharedWorker(win)
       const unload = installUnloadGuards(win)
       const fontPicker = installDynamicFontPickerGuard(win)
+      const hbScale = installHarfBuzzFontScaleGuard(win)
       const fetchFonts = installFetchFontsGuard(win)
       const fontAccel = installFontLoadAcceleration(win)
       const imgPipe = installServerlessImagePipeline(win)
@@ -1451,7 +1721,18 @@ export function prepareEditorIframes(hooks: FrameGuardHooks): boolean {
       installCanvasLossGuard(win, doc)
       installWasmBinaryRelease(win)
 
-      if (sw && unload && fontPicker && fetchFonts && fontAccel && imgPipe && x2tWorker && saveSem && longAct) {
+      if (
+        sw &&
+        unload &&
+        fontPicker &&
+        hbScale &&
+        fetchFonts &&
+        fontAccel &&
+        imgPipe &&
+        x2tWorker &&
+        saveSem &&
+        longAct
+      ) {
         allReady = true
       }
     } catch {

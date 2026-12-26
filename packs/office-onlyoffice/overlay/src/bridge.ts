@@ -78,7 +78,9 @@ interface AscEditorApi {
   asc_setRange?: (range: string) => void
   StartDemonstrationFromCurrentSlide?: () => void
   DemonstrationGoToSlide?: (idx: number) => void
+  RemoveWatermark?: () => unknown
   WordControl?: {
+    m_oLogicDocument?: { SetWatermarkProps?: (props: unknown) => void }
     m_oDrawingDocument?: { GetPagesCount?: () => number }
   }
 }
@@ -87,6 +89,8 @@ interface EditorFrameWindow extends Window {
   Asc?: {
     editor?: AscEditorApi
     asc_CDownloadOptions?: new (fileType: number) => unknown
+    CAscWatermarkProperties?: new () => { put_Type?: (t: number) => void }
+    c_oAscWatermarkType?: { None?: number }
   }
   editor?: AscEditorApi
   Common?: {
@@ -794,6 +798,24 @@ export function startOnlyOfficeBridge(): void {
             win?.document.querySelector<HTMLElement>('#slot-btn-preview, #btn-preview')?.click()
           }
           break
+        case 'remove-watermark': {
+          if (typeof api.RemoveWatermark === 'function') {
+            api.RemoveWatermark()
+          } else {
+            const logicDoc = win?.Asc?.editor?.WordControl?.m_oLogicDocument
+            const WatermarkProps = win?.Asc?.CAscWatermarkProperties
+            if (typeof logicDoc?.SetWatermarkProps === 'function') {
+              if (WatermarkProps) {
+                const props = new WatermarkProps()
+                props.put_Type?.(win?.Asc?.c_oAscWatermarkType?.None ?? 0)
+                logicDoc.SetWatermarkProps(props)
+              } else {
+                logicDoc.SetWatermarkProps({ Type: 0 })
+              }
+            }
+          }
+          break
+        }
         case 'goto': {
           const payload = (args ?? {}) as { line?: number; anchor?: string; target?: string }
           const anchor = typeof payload.anchor === 'string' ? payload.anchor : typeof payload.target === 'string' ? payload.target : ''

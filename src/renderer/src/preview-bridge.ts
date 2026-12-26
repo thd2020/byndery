@@ -1027,6 +1027,10 @@ export function createBrowserPreviewBridge(): Bridge {
         throw new Error(`File blob streaming for '${path}' is unavailable in browser preview mode.`)
       },
       releaseFileBlob: async () => {},
+      readCleanBytes: async (path) => ({
+        bytes: binaryFiles.get(path) ?? enc.encode(files.get(path) ?? ''),
+        watermarksStripped: 0
+      }),
       loadUniver: async () => ({
         workbook: { id: 'preview', name: 'Workbook', sheetOrder: ['sheet1'], sheets: { sheet1: { id: 'sheet1', name: 'Sheet1', cellData: {} } } },
         warnings: [],
@@ -1232,8 +1236,154 @@ export function createBrowserPreviewBridge(): Bridge {
       hover: async () => null,
       completion: async () => [],
       definition: async () => [],
+      references: async () => [],
+      signatureHelp: async () => null,
+      rename: async () => null,
       documentSymbols: async () => [],
       onDiagnostics: () => () => {}
+    },
+    symbols: {
+      lookupDefinitions: async (root, symbol) => {
+        const out: import('../../shared/api').WorkspaceSymbolMatch[] = []
+        const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const defRe = new RegExp(`\\b(?:export\\s+)?(?:async\\s+)?(function|interface|type|class|const|let|enum)\\s+(${escaped})\\b`)
+        for (const [path, text] of files.entries()) {
+          const lines = text.split('\n')
+          for (let i = 0; i < lines.length; i++) {
+            const m = defRe.exec(lines[i])
+            if (m) {
+              const col = lines[i].indexOf(symbol) + 1
+              out.push({
+                name: symbol,
+                kind: m[1] === 'const' || m[1] === 'let' ? 'variable' : m[1],
+                path,
+                relPath: path.startsWith(root + '/') ? path.slice(root.length + 1) : path,
+                line: i + 1,
+                col,
+                endCol: col + symbol.length,
+                signature: lines[i].trim(),
+                exported: /\bexport\b/.test(lines[i])
+              })
+            }
+          }
+        }
+        return out
+      },
+      findReferences: async (root, symbol) => {
+        const out: import('../../shared/api').WorkspaceReferenceMatch[] = []
+        const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const re = new RegExp(`\\b${escaped}\\b`, 'g')
+        for (const [path, text] of files.entries()) {
+          const lines = text.split('\n')
+          for (let i = 0; i < lines.length; i++) {
+            re.lastIndex = 0
+            let m: RegExpExecArray | null
+            while ((m = re.exec(lines[i])) !== null) {
+              out.push({
+                path,
+                relPath: path.startsWith(root + '/') ? path.slice(root.length + 1) : path,
+                line: i + 1,
+                col: m.index + 1,
+                endCol: m.index + 1 + symbol.length,
+                lineText: lines[i],
+                isDefinition: /\b(?:function|interface|type|class|const|let|enum)\b/.test(lines[i])
+              })
+            }
+          }
+        }
+        return out
+      },
+      resolveImport: async (_root, fromPath, specifier) => {
+        if (!specifier.startsWith('.')) return null
+        const dir = fromPath.slice(0, Math.max(0, fromPath.lastIndexOf('/')))
+        const parts = `${dir}/${specifier}`.split('/')
+        const stack: string[] = []
+        for (const p of parts) {
+          if (!p || p === '.') continue
+          if (p === '..') stack.pop()
+          else stack.push(p)
+        }
+        const base = '/' + stack.join('/')
+        for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.md`, `${base}/index.ts`]) {
+          if (files.has(cand)) return cand
+        }
+        return null
+      },
+      searchText: async (root, query, opts) => {
+        if (!query) return { files: [], totalMatches: 0, totalFiles: 0, truncated: false }
+        const flags = opts?.caseSensitive ? 'g' : 'gi'
+        const src = opts?.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const pattern = opts?.wholeWord ? `\\b(?:${src})\\b` : src
+        let re: RegExp
+        try {
+          re = new RegExp(pattern, flags)
+        } catch {
+          return { files: [], totalMatches: 0, totalFiles: 0, truncated: false }
+        }
+        const resFiles: import('../../shared/api').WorkspaceSearchFileResult[] = []
+        let totalMatches = 0
+        const limit = opts?.limit ?? 1000
+        let truncated = false
+        for (const [path, text] of files.entries()) {
+          const lines = text.split('\n')
+          const matches: import('../../shared/api').WorkspaceSearchMatch[] = []
+          for (let i = 0; i < lines.length; i++) {
+            re.lastIndex = 0
+            let m: RegExpExecArray | null
+            while ((m = re.exec(lines[i])) !== null) {
+              if (m[0].length === 0) {
+                re.lastIndex++
+                continue
+              }
+              matches.push({
+                line: i + 1,
+                col: m.index + 1,
+                endCol: m.index + 1 + m[0].length,
+                lineText: lines[i]
+              })
+              totalMatches++
+              if (totalMatches >= limit) {
+                truncated = true
+                break
+              }
+            }
+            if (truncated) break
+          }
+          if (matches.length > 0) {
+            resFiles.push({
+              path,
+              relPath: path.startsWith(root + '/') ? path.slice(root.length + 1) : path,
+              matches
+            })
+          }
+          if (truncated) break
+        }
+        return { files: resFiles, totalMatches, totalFiles: resFiles.length, truncated }
+      },
+      replaceInFiles: async (_root, query, replacement, opts) => {
+        if (!query) return { filesChanged: 0, replacements: 0 }
+        const flags = opts?.caseSensitive ? 'g' : 'gi'
+        const src = opts?.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const pattern = opts?.wholeWord ? `\\b(?:${src})\\b` : src
+        const re = new RegExp(pattern, flags)
+        const filterSet = opts?.paths ? new Set(opts.paths) : null
+        let filesChanged = 0
+        let replacements = 0
+        for (const [path, text] of files.entries()) {
+          if (filterSet && !filterSet.has(path)) continue
+          let count = 0
+          const next = text.replace(re, () => {
+            count++
+            return replacement
+          })
+          if (count > 0 && next !== text) {
+            files.set(path, next)
+            filesChanged++
+            replacements += count
+          }
+        }
+        return { filesChanged, replacements }
+      }
     },
     fonts: {
       list: async () => [

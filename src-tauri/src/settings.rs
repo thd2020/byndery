@@ -257,6 +257,9 @@ pub fn migrate(mut raw: Value) -> Value {
             if gen.get("defaultLayout").and_then(|v| v.as_str()) == Some("companion") {
                 gen.insert("defaultLayout".into(), Value::String("workspace".into()));
             }
+            if gen.get("uiFont").and_then(|v| v.as_str()) == Some("serif") {
+                gen.insert("uiFont".into(), Value::String("sans".into()));
+            }
         }
 
         if let Some(Value::Bool(m)) = map.remove("memory") {
@@ -916,6 +919,7 @@ mod tests {
     fn migration_drops_commands_and_maps_legacy_keys() {
         let legacy = json!({
             "commands": { "order": ["linux", "powershell", "cmd"], "overrides": { "dir": "cmd" } },
+            "general": { "uiFont": "serif", "defaultLayout": "companion" },
             "memory": false,
             "integration": { "explorerMenu": false, "toolsOnPath": true },
             "editor": { "markdownPreview": false, "fontSize": 14 }
@@ -924,6 +928,8 @@ mod tests {
         assert!(migrated.get("commands").is_none());
         assert!(migrated.get("memory").is_none());
         assert!(migrated.get("integration").is_none());
+        assert_eq!(migrated["general"]["uiFont"], json!("sans"));
+        assert_eq!(migrated["general"]["defaultLayout"], json!("workspace"));
         assert_eq!(migrated["history"]["enabled"], json!(false));
         assert_eq!(migrated["integrations"]["explorerMenu"], json!(false));
         assert_eq!(migrated["integrations"]["toolsOnPath"], json!(true));

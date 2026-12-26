@@ -315,6 +315,116 @@ export interface LspDocumentSymbol {
   detail?: string
 }
 
+export interface LspSignatureParameter {
+  label: string
+  documentation?: string
+}
+
+export interface LspSignatureInfo {
+  label: string
+  documentation?: string
+  parameters: LspSignatureParameter[]
+  activeParameter?: number
+}
+
+export interface LspSignatureHelp {
+  signatures: LspSignatureInfo[]
+  activeSignature: number
+  activeParameter: number
+}
+
+export interface LspTextEdit {
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+  newText: string
+}
+
+export interface LspFileEdit {
+  path: string
+  edits: LspTextEdit[]
+}
+
+export interface LspWorkspaceEdit {
+  changes: LspFileEdit[]
+}
+
+export type WorkspaceSymbolKind =
+  | 'function'
+  | 'method'
+  | 'class'
+  | 'struct'
+  | 'interface'
+  | 'type'
+  | 'enum'
+  | 'trait'
+  | 'module'
+  | 'constant'
+  | 'variable'
+  | 'property'
+  | 'macro'
+  | 'heading'
+  | 'selector'
+  | 'key'
+
+export interface WorkspaceSymbolMatch {
+  name: string
+  kind: WorkspaceSymbolKind | string
+  path: string
+  relPath: string
+  line: number
+  col: number
+  endCol: number
+  signature: string
+  doc?: string | null
+  exported: boolean
+}
+
+export interface WorkspaceReferenceMatch {
+  path: string
+  relPath: string
+  line: number
+  col: number
+  endCol: number
+  lineText: string
+  isDefinition: boolean
+}
+
+export interface WorkspaceSearchMatch {
+  line: number
+  col: number
+  endCol: number
+  lineText: string
+}
+
+export interface WorkspaceSearchFileResult {
+  path: string
+  relPath: string
+  matches: WorkspaceSearchMatch[]
+}
+
+export interface WorkspaceSearchOptions {
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+  includeGlob?: string
+  excludeGlob?: string
+  limit?: number
+}
+
+export interface WorkspaceSearchResponse {
+  files: WorkspaceSearchFileResult[]
+  totalMatches: number
+  totalFiles: number
+  truncated: boolean
+}
+
+export interface WorkspaceReplaceResult {
+  filesChanged: number
+  replacements: number
+}
+
 export interface LspServerStatus {
   packId: string
   languageId: string
@@ -402,6 +512,12 @@ export interface OfficeBlobEndpoint {
   url: string
   blobId: string
   size: number
+  watermarksStripped?: number
+}
+
+export interface OfficeCleanBytesResult {
+  bytes: Uint8Array
+  watermarksStripped: number
 }
 
 export interface UniverLoadResult {
@@ -434,6 +550,7 @@ export interface OfficeFidelityReport {
   headerFooterCount?: number
   sectionCount?: number
   isComplexForHtmlEditor?: boolean
+  watermarkCount?: number
 }
 
 export interface OfficeFallbackPreviewSheet {
@@ -717,8 +834,9 @@ export interface Bridge {
     parseLegacyDoc(path: string): Promise<LegacyDocPayload>
     parseLegacyPpt(path: string): Promise<LegacyPptPayload>
     packEntryUrl(packId: string): Promise<OfficePackEndpoint>
-    registerFileBlob(path: string): Promise<OfficeBlobEndpoint>
+    registerFileBlob(path: string, opts?: { stripWatermarks?: boolean }): Promise<OfficeBlobEndpoint>
     releaseFileBlob(blobId: string): Promise<void>
+    readCleanBytes(path: string, stripWatermarks: boolean): Promise<OfficeCleanBytesResult>
     loadUniver(path: string): Promise<UniverLoadResult>
     saveUniver(path: string, originalPath: string | null, snapshotJson: string): Promise<BinaryWriteResult>
     inspectFidelity(path: string): Promise<OfficeFidelityReport>
@@ -770,8 +888,32 @@ export interface Bridge {
     hover(path: string, line: number, col: number): Promise<LspHoverResult | null>
     completion(path: string, line: number, col: number): Promise<LspCompletionItem[]>
     definition(path: string, line: number, col: number): Promise<LspLocation[]>
+    references(path: string, line: number, col: number): Promise<LspLocation[]>
+    signatureHelp(path: string, line: number, col: number): Promise<LspSignatureHelp | null>
+    rename(path: string, line: number, col: number, newName: string): Promise<LspWorkspaceEdit | null>
     documentSymbols(path: string): Promise<LspDocumentSymbol[]>
     onDiagnostics(cb: (ev: LspDiagnosticsEvent) => void): () => void
+  }
+  symbols: {
+    lookupDefinitions(
+      root: string,
+      symbol: string,
+      fromPath?: string | null,
+      limit?: number
+    ): Promise<WorkspaceSymbolMatch[]>
+    findReferences(root: string, symbol: string, limit?: number): Promise<WorkspaceReferenceMatch[]>
+    resolveImport(root: string, fromPath: string, specifier: string): Promise<string | null>
+    searchText(
+      root: string,
+      query: string,
+      opts?: WorkspaceSearchOptions
+    ): Promise<WorkspaceSearchResponse>
+    replaceInFiles(
+      root: string,
+      query: string,
+      replacement: string,
+      opts?: WorkspaceSearchOptions & { paths?: string[] }
+    ): Promise<WorkspaceReplaceResult>
   }
   fonts: {
     list(): Promise<SystemFont[]>

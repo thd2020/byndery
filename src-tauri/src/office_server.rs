@@ -16,7 +16,10 @@
 //! - Sends `X-Content-Type-Options: nosniff` on every response and a strict
 //!   offline-enforcing CSP header on `.html` responses.
 
-use crate::office::MAX_BINARY_FILE;
+use crate::office::{
+    is_ooxml_watermark_ext, strip_ooxml_watermarks_bytes, MAX_BINARY_FILE,
+    MAX_WATERMARK_STRIP_BYTES,
+};
 use crate::packs::{sanitize_rel_path, PackManager};
 use crate::paths::{native, Dirs};
 use base64::Engine as _;
@@ -72,9 +75,23 @@ pub struct OfficeBlobEndpoint {
     pub url: String,
     pub blob_id: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermarks_stripped: Option<usize>,
 }
 
-type BlobRegistry = Arc<Mutex<HashMap<String, PathBuf>>>;
+#[derive(Clone)]
+pub enum RegisteredBlob {
+    File(PathBuf),
+    Memory(Arc<Vec<u8>>),
+}
+
+pub struct PreparedOfficeBlob {
+    entry: RegisteredBlob,
+    size: u64,
+    watermarks_stripped: Option<usize>,
+}
+
+type BlobRegistry = Arc<Mutex<HashMap<String, RegisteredBlob>>>;
 
 pub struct OfficeServer {
     port: u16,
@@ -175,22 +192,40 @@ impl OfficeServer {
     }
 
     /// Registers an existing readable file (`<= MAX_BINARY_FILE`) for token-scoped
-    /// streaming via `/s/<token>/blob/<blob-id>`.
-    pub fn register_file_blob(&self, path: &str) -> Result<OfficeBlobEndpoint, String> {
-        let (canon, size) = validate_blob_file(path)?;
+    /// streaming via `/s/<token>/blob/<blob-id>`, optionally sanitizing embedded
+    /// OOXML watermarks into an in-memory blob (`<= 64 MiB`).
+    #[allow(dead_code)]
+    pub fn register_file_blob(
+        &self,
+        path: &str,
+        strip_watermarks: bool,
+    ) -> Result<OfficeBlobEndpoint, String> {
+        let prepared = prepare_file_blob(path, strip_watermarks)?;
+        self.insert_prepared_blob(prepared)
+    }
+
+    pub fn insert_prepared_blob(
+        &self,
+        prepared: PreparedOfficeBlob,
+    ) -> Result<OfficeBlobEndpoint, String> {
         let blob_id = uuid::Uuid::new_v4().simple().to_string();
         {
             let mut map = self.blobs.lock().unwrap();
             if map.len() >= MAX_REGISTERED_BLOBS {
                 return Err("Too many concurrent Office file blobs registered".into());
             }
-            map.insert(blob_id.clone(), canon);
+            map.insert(blob_id.clone(), prepared.entry);
         }
         let url = format!(
             "http://127.0.0.1:{}/s/{}/blob/{}",
             self.port, self.token, blob_id
         );
-        Ok(OfficeBlobEndpoint { url, blob_id, size })
+        Ok(OfficeBlobEndpoint {
+            url,
+            blob_id,
+            size: prepared.size,
+            watermarks_stripped: prepared.watermarks_stripped,
+        })
     }
 
     /// Releases a previously registered file blob ID.
@@ -221,6 +256,39 @@ pub fn validate_blob_file(path: &str) -> Result<(PathBuf, u64), String> {
     std::fs::File::open(&p).map_err(|e| format!("Cannot open file for reading: {e}"))?;
     let canon = std::fs::canonicalize(&p).map_err(|e| format!("Cannot resolve file path: {e}"))?;
     Ok((canon, size))
+}
+
+/// Validates `path` and, when `strip_watermarks` is requested on an OOXML file
+/// (`<= 64 MiB`), strips embedded watermarks in memory without modifying disk.
+pub fn prepare_file_blob(path: &str, strip_watermarks: bool) -> Result<PreparedOfficeBlob, String> {
+    let (canon, size) = validate_blob_file(path)?;
+    if strip_watermarks && size <= MAX_WATERMARK_STRIP_BYTES {
+        let ext = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if is_ooxml_watermark_ext(&ext) {
+            if let Ok(raw_bytes) = std::fs::read(&canon) {
+                if let Ok((clean_bytes, stripped)) = strip_ooxml_watermarks_bytes(&raw_bytes, &ext)
+                {
+                    if stripped > 0 {
+                        let clean_len = clean_bytes.len() as u64;
+                        return Ok(PreparedOfficeBlob {
+                            entry: RegisteredBlob::Memory(Arc::new(clean_bytes)),
+                            size: clean_len,
+                            watermarks_stripped: Some(stripped),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(PreparedOfficeBlob {
+        entry: RegisteredBlob::File(canon),
+        size,
+        watermarks_stripped: None,
+    })
 }
 
 impl Drop for OfficeServer {
@@ -513,51 +581,79 @@ async fn serve_registered_blob(
         let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
         return !close_conn;
     }
-    let path = { blobs.lock().unwrap().get(blob_id).cloned() };
-    let Some(file_path) = path else {
+    let entry = { blobs.lock().unwrap().get(blob_id).cloned() };
+    let Some(registered) = entry else {
         let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
         return !close_conn;
     };
 
-    let mut file = match tokio::fs::File::open(&file_path).await {
-        Ok(f) => f,
-        Err(_) => {
-            let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
-            return !close_conn;
-        }
-    };
-    let meta = match file.metadata().await {
-        Ok(m) if m.is_file() => m,
-        _ => {
-            let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
-            return !close_conn;
-        }
-    };
-    if meta.len() > MAX_BINARY_FILE {
-        let _ = write_error_response(stream, 413, "File Too Large", &[], true).await;
-        return false;
-    }
-
     let origin = format!("http://127.0.0.1:{listen_port}");
     let conn = if close_conn { "close" } else { "keep-alive" };
-    let head = format!(
-        "HTTP/1.1 200 OK\r\n\
-         Content-Type: application/octet-stream\r\n\
-         Content-Length: {}\r\n\
-         X-Content-Type-Options: nosniff\r\n\
-         Cache-Control: no-store\r\n\
-         Access-Control-Allow-Origin: {origin}\r\n\
-         Connection: {conn}\r\n\r\n",
-        meta.len()
-    );
 
-    if stream.write_all(head.as_bytes()).await.is_err() {
-        return false;
+    match registered {
+        RegisteredBlob::Memory(bytes) => {
+            if bytes.len() as u64 > MAX_BINARY_FILE {
+                let _ = write_error_response(stream, 413, "File Too Large", &[], true).await;
+                return false;
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/octet-stream\r\n\
+                 Content-Length: {}\r\n\
+                 X-Content-Type-Options: nosniff\r\n\
+                 Cache-Control: no-store\r\n\
+                 Access-Control-Allow-Origin: {origin}\r\n\
+                 Connection: {conn}\r\n\r\n",
+                bytes.len()
+            );
+            if stream.write_all(head.as_bytes()).await.is_err() {
+                return false;
+            }
+            if !is_head && stream.write_all(&bytes).await.is_err() {
+                return false;
+            }
+            stream.flush().await.is_ok()
+        }
+        RegisteredBlob::File(file_path) => {
+            let mut file = match tokio::fs::File::open(&file_path).await {
+                Ok(f) => f,
+                Err(_) => {
+                    let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
+                    return !close_conn;
+                }
+            };
+            let meta = match file.metadata().await {
+                Ok(m) if m.is_file() => m,
+                _ => {
+                    let _ = write_error_response(stream, 404, "Not Found", &[], close_conn).await;
+                    return !close_conn;
+                }
+            };
+            if meta.len() > MAX_BINARY_FILE {
+                let _ = write_error_response(stream, 413, "File Too Large", &[], true).await;
+                return false;
+            }
+
+            let head = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/octet-stream\r\n\
+                 Content-Length: {}\r\n\
+                 X-Content-Type-Options: nosniff\r\n\
+                 Cache-Control: no-store\r\n\
+                 Access-Control-Allow-Origin: {origin}\r\n\
+                 Connection: {conn}\r\n\r\n",
+                meta.len()
+            );
+
+            if stream.write_all(head.as_bytes()).await.is_err() {
+                return false;
+            }
+            if !is_head && tokio::io::copy(&mut file, stream).await.is_err() {
+                return false;
+            }
+            stream.flush().await.is_ok()
+        }
     }
-    if !is_head && tokio::io::copy(&mut file, stream).await.is_err() {
-        return false;
-    }
-    stream.flush().await.is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -972,8 +1068,10 @@ fn is_chinese_office_family(name: &str) -> bool {
             | "simhei"
             | "fangsong"
             | "fangsong_gb2312"
+            | "fangsong sc"
             | "kaiti"
             | "kaiti_gb2312"
+            | "kaiti sc"
             | "microsoft yahei"
             | "microsoft yahei ui"
             | "dengxian"
@@ -982,18 +1080,33 @@ fn is_chinese_office_family(name: &str) -> bool {
             | "stfangsong"
             | "stkaiti"
             | "stxihei"
+            | "stheiti"
             | "lisu"
             | "youyuan"
             | "fzxiaobiaosong-b05s"
             | "songti sc"
             | "heiti sc"
-            | "kaiti sc"
             | "pingfang sc"
+            | "pingfang tc"
+            | "pingfang hk"
+            | "hiragino sans gb"
+            | "source han sans"
+            | "source han sans sc"
+            | "source han sans cn"
+            | "source han serif sc"
+            | "source han serif cn"
+            | "noto sans sc"
             | "noto sans cjk sc"
+            | "noto serif sc"
             | "noto serif cjk sc"
             | "ar pl uming cn"
             | "ar pl ukai cn"
+            | "wenquanyi micro hei"
             | "wenquanyi zen hei"
+            | "misans"
+            | "harmonyos sans sc"
+            | "alibaba puhuiti"
+            | "larkhacksafarifont"
     )
 }
 
@@ -1198,8 +1311,8 @@ const RANGE_FALLBACK_FAMILIES: &[&str] = &[
     "DejaVu Sans",
     "Helvetica Neue",
     "Noto Sans",
-    "SimSun",
     "Microsoft YaHei",
+    "SimSun",
     "PingFang SC",
     "Noto Sans CJK SC",
     "Noto Serif CJK SC",
@@ -1472,12 +1585,52 @@ const OFFICE_FONT_ALIASES: &[(&str, &[&str])] = &[
     ("楷体", &["楷体", "KaiTi", "楷体_GB2312", "KaiTi_GB2312", "Kaiti SC", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC"]),
     ("楷体_GB2312", &["楷体_GB2312", "KaiTi_GB2312", "KaiTi", "楷体", "Kaiti SC", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC"]),
     ("KaiTi_GB2312", &["KaiTi_GB2312", "楷体_GB2312", "KaiTi", "楷体", "Kaiti SC", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC"]),
-    // Microsoft YaHei / DengXian
-    ("Microsoft YaHei", &["Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"]),
-    ("微软雅黑", &["微软雅黑", "Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"]),
-    ("Microsoft YaHei UI", &["Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC"]),
-    ("DengXian", &["DengXian", "等线", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC"]),
-    ("等线", &["等线", "DengXian", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC"]),
+    // Microsoft YaHei / DengXian & cross-platform Sans-Serif CJK (macOS / Feishu / WPS / Linux)
+    ("Microsoft YaHei", &["Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimHei", "黑体"]),
+    ("微软雅黑", &["微软雅黑", "Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimHei", "黑体"]),
+    ("Microsoft YaHei UI", &["Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimHei", "黑体"]),
+    ("DengXian", &["DengXian", "等线", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("等线", &["等线", "DengXian", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("PingFang SC", &["PingFang SC", "苹方-简", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimHei", "黑体"]),
+    ("苹方-简", &["苹方-简", "PingFang SC", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimHei", "黑体"]),
+    ("PingFang TC", &["PingFang TC", "苹方-繁", "Microsoft JhengHei", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK TC", "Noto Sans CJK SC", "SimHei"]),
+    ("苹方-繁", &["苹方-繁", "PingFang TC", "Microsoft JhengHei", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK TC", "Noto Sans CJK SC", "SimHei"]),
+    ("PingFang HK", &["PingFang HK", "Microsoft JhengHei", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK HK", "Noto Sans CJK SC", "SimHei"]),
+    ("Heiti SC", &["Heiti SC", "黑体-简", "Microsoft YaHei", "微软雅黑", "SimHei", "黑体", "Noto Sans CJK SC", "Noto Sans SC"]),
+    ("黑体-简", &["黑体-简", "Heiti SC", "Microsoft YaHei", "微软雅黑", "SimHei", "黑体", "Noto Sans CJK SC", "Noto Sans SC"]),
+    ("STHeiti", &["STHeiti", "华文黑体", "Microsoft YaHei", "微软雅黑", "SimHei", "黑体", "Heiti SC", "Noto Sans CJK SC"]),
+    ("Source Han Sans SC", &["Source Han Sans SC", "思源黑体", "Source Han Sans CN", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("Source Han Sans CN", &["Source Han Sans CN", "思源黑体 CN", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("Source Han Sans", &["Source Han Sans", "Source Han Sans SC", "思源黑体", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("思源黑体", &["思源黑体", "Source Han Sans SC", "Source Han Sans CN", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("思源黑体 CN", &["思源黑体 CN", "Source Han Sans CN", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("Noto Sans SC", &["Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("Noto Sans CJK SC", &["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei"]),
+    ("Hiragino Sans GB", &["Hiragino Sans GB", "冬青黑体简体中文", "PingFang SC", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "SimHei"]),
+    ("冬青黑体简体中文", &["冬青黑体简体中文", "Hiragino Sans GB", "PingFang SC", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "SimHei"]),
+    ("WenQuanYi Micro Hei", &["WenQuanYi Micro Hei", "文泉驿微米黑", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "WenQuanYi Zen Hei", "SimHei"]),
+    ("文泉驿微米黑", &["文泉驿微米黑", "WenQuanYi Micro Hei", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "WenQuanYi Zen Hei", "SimHei"]),
+    ("WenQuanYi Zen Hei", &["WenQuanYi Zen Hei", "文泉驿正黑", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "SimHei", "黑体"]),
+    ("文泉驿正黑", &["文泉驿正黑", "WenQuanYi Zen Hei", "Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "SimHei", "黑体"]),
+    ("MiSans", &["MiSans", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("HarmonyOS Sans SC", &["HarmonyOS Sans SC", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("Alibaba PuHuiTi", &["Alibaba PuHuiTi", "阿里巴巴普惠体", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("阿里巴巴普惠体", &["阿里巴巴普惠体", "Alibaba PuHuiTi", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    ("LarkHackSafariFont", &["LarkHackSafariFont", "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei"]),
+    // Cross-platform Serif CJK -> SimSun family
+    ("Songti SC", &["Songti SC", "宋体-简", "SimSun", "宋体", "NSimSun", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC"]),
+    ("宋体-简", &["宋体-简", "Songti SC", "SimSun", "宋体", "NSimSun", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC"]),
+    ("Source Han Serif SC", &["Source Han Serif SC", "思源宋体", "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", "宋体"]),
+    ("Source Han Serif CN", &["Source Han Serif CN", "思源宋体 CN", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", "宋体"]),
+    ("思源宋体", &["思源宋体", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", "宋体"]),
+    ("思源宋体 CN", &["思源宋体 CN", "Source Han Serif CN", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", "宋体"]),
+    ("Noto Serif SC", &["Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "宋体"]),
+    ("Noto Serif CJK SC", &["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", "宋体"]),
+    // Cross-platform Kaiti / Fangsong
+    ("Kaiti SC", &["Kaiti SC", "楷体-简", "KaiTi", "楷体", "楷体_GB2312", "STKaiti", "AR PL UKai CN", "SimSun", "宋体"]),
+    ("楷体-简", &["楷体-简", "Kaiti SC", "KaiTi", "楷体", "楷体_GB2312", "STKaiti", "AR PL UKai CN", "SimSun", "宋体"]),
+    ("Fangsong SC", &["Fangsong SC", "仿宋-简", "FangSong", "仿宋", "仿宋_GB2312", "STFangsong", "SimSun", "宋体"]),
+    ("仿宋-简", &["仿宋-简", "Fangsong SC", "FangSong", "仿宋", "仿宋_GB2312", "STFangsong", "SimSun", "宋体"]),
     // ST / FangZheng Chinese engineering & official document fonts
     ("STZhongsong", &["STZhongsong", "华文中宋", "STSong", "华文宋体", "SimSun", "宋体", "Songti SC", "Noto Serif CJK SC"]),
     ("华文中宋", &["华文中宋", "STZhongsong", "STSong", "华文宋体", "SimSun", "宋体", "Songti SC", "Noto Serif CJK SC"]),
@@ -2323,7 +2476,7 @@ mod tests {
         let sample_bytes = b"PK\x03\x04dummy-docx-stream-payload-1234567890";
         std::fs::write(&sample_doc, sample_bytes).unwrap();
         let blob_ep = server
-            .register_file_blob(&crate::paths::normalize_path(&sample_doc))
+            .register_file_blob(&crate::paths::normalize_path(&sample_doc), false)
             .unwrap();
         assert_eq!(blob_ep.size, sample_bytes.len() as u64);
         assert!(blob_ep.url.starts_with(&format!("http://127.0.0.1:{port}/s/{token}/blob/")));
@@ -3334,6 +3487,156 @@ mod tests {
                 "expected 400/404 for {bad_path}, got {status}"
             );
         }
+
+        server.shutdown();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn cross_platform_cjk_aliases_resolve_and_yahei_precedes_simsun_in_fallback_ranges() {
+        let yahei_pos = RANGE_FALLBACK_FAMILIES
+            .iter()
+            .position(|&f| f == "Microsoft YaHei")
+            .expect("Microsoft YaHei in RANGE_FALLBACK_FAMILIES");
+        let simsun_pos = RANGE_FALLBACK_FAMILIES
+            .iter()
+            .position(|&f| f == "SimSun")
+            .expect("SimSun in RANGE_FALLBACK_FAMILIES");
+        assert!(
+            yahei_pos < simsun_pos,
+            "Microsoft YaHei ({yahei_pos}) must precede SimSun ({simsun_pos}) in RANGE_FALLBACK_FAMILIES"
+        );
+
+        let entries = vec![
+            FontFaceEntry {
+                path: PathBuf::from("/fonts/msyh.ttc"),
+                face_index: 0,
+                weight: 400,
+                is_italic: false,
+                is_monospaced: false,
+                families: vec!["Microsoft YaHei".into()],
+            },
+            FontFaceEntry {
+                path: PathBuf::from("/fonts/simsun.ttc"),
+                face_index: 0,
+                weight: 400,
+                is_italic: false,
+                is_monospaced: false,
+                families: vec!["SimSun".into()],
+            },
+        ];
+
+        let reg = build_sys_font_registry_from_entries(&entries);
+        let sel_b64 = extract_js_string_var(&reg.all_fonts_js, "g_fonts_selection_bin");
+        let decoded = decode_sdk_selection_bin_v2(sel_b64);
+
+        for sans_alias in [
+            "PingFang SC",
+            "苹方-简",
+            "Noto Sans SC",
+            "Source Han Sans SC",
+            "思源黑体",
+            "LarkHackSafariFont",
+        ] {
+            let rec = decoded
+                .iter()
+                .find(|r| r.font_name == sans_alias)
+                .unwrap_or_else(|| panic!("missing sans-serif CJK alias {sans_alias}"));
+            assert_eq!(rec.font_path, "sys_0", "{sans_alias} should map to Microsoft YaHei (sys_0)");
+            assert_ne!(rec.code_page_ranges[0] & CP_CHINESE_MASK, 0);
+        }
+
+        for serif_alias in ["Songti SC", "宋体-简", "Source Han Serif SC", "Noto Serif SC"] {
+            let rec = decoded
+                .iter()
+                .find(|r| r.font_name == serif_alias)
+                .unwrap_or_else(|| panic!("missing serif CJK alias {serif_alias}"));
+            assert_eq!(rec.font_path, "sys_1", "{serif_alias} should map to SimSun (sys_1)");
+            assert_ne!(rec.code_page_ranges[0] & CP_CHINESE_MASK, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn office_server_serves_sanitized_memory_blob_and_untouched_file_blob() {
+        use std::io::Write;
+
+        let tmp = std::env::temp_dir().join(format!("byndery-wmblob-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dirs = test_dirs(&tmp);
+        let packs = Arc::new(PackManager::new());
+
+        let docx_path = tmp.join("feishu_weekly.docx");
+        {
+            let f = std::fs::File::create(&docx_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("word/document.xml", opts).unwrap();
+            z.write_all(b"<w:document><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>")
+                .unwrap();
+            z.start_file("word/header1.xml", opts).unwrap();
+            z.write_all(
+                br#"<w:hdr><w:p><w:r><w:t>HeaderText</w:t></w:r><w:r><w:pict><v:shape id="wm1" style="rotation:315"><v:textpath string="cli_a79dd66c67ad900d"/></v:shape></w:pict></w:r></w:p></w:hdr>"#,
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+        let raw_disk_bytes = std::fs::read(&docx_path).unwrap();
+        let docx_str = docx_path.to_string_lossy().to_string();
+
+        let mut server = OfficeServer::start(dirs, packs).await.unwrap();
+        let port = server.port();
+        let token = server.token().to_string();
+
+        // 1. strip_watermarks = true -> RegisteredBlob::Memory with watermarks_stripped = Some(1)
+        let clean_ep = server.register_file_blob(&docx_str, true).unwrap();
+        assert_eq!(clean_ep.watermarks_stripped, Some(1));
+
+        let (st_clean, _, body_clean) = send_http(
+            port,
+            &format!(
+                "GET /s/{token}/blob/{} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                clean_ep.blob_id
+            ),
+        )
+        .await;
+        assert_eq!(st_clean, 200);
+        assert_eq!(body_clean.len() as u64, clean_ep.size);
+        assert_eq!(
+            crate::office::inspect_ooxml_watermarks_bytes(&body_clean, "docx"),
+            0
+        );
+        // Verify original file on disk was NOT mutated!
+        assert_eq!(std::fs::read(&docx_path).unwrap(), raw_disk_bytes);
+
+        // Verify HEAD request on RegisteredBlob::Memory returns exact Content-Length with empty body
+        let (st_head, hdrs_head, body_head) = send_http(
+            port,
+            &format!(
+                "HEAD /s/{token}/blob/{} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                clean_ep.blob_id
+            ),
+        )
+        .await;
+        assert_eq!(st_head, 200);
+        assert!(body_head.is_empty());
+        assert_eq!(
+            hdrs_head.get("content-length").map(String::as_str),
+            Some(clean_ep.size.to_string().as_str())
+        );
+
+        // 2. strip_watermarks = false -> RegisteredBlob::File untouched
+        let raw_ep = server.register_file_blob(&docx_str, false).unwrap();
+        assert_eq!(raw_ep.watermarks_stripped, None);
+        let (st_raw, _, body_raw) = send_http(
+            port,
+            &format!(
+                "GET /s/{token}/blob/{} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                raw_ep.blob_id
+            ),
+        )
+        .await;
+        assert_eq!(st_raw, 200);
+        assert_eq!(body_raw, raw_disk_bytes);
 
         server.shutdown();
         let _ = std::fs::remove_dir_all(tmp);

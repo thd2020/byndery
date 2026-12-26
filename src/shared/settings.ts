@@ -14,7 +14,7 @@ export type PromptStyle = 'auto' | 'none' | 'starship' | 'rainbow' | 'lean'
 export type LayoutMode = 'workspace' | 'terminal' | 'reader'
 export type WindowMaterial = 'solid' | 'mica' | 'tabbed' | 'acrylic' | 'vibrancy'
 export type TabBarDensity = 'compact' | 'comfortable'
-export type UiFontMode = 'sans' | 'serif' | 'mono' | 'custom'
+export type UiFontMode = 'sans' | 'mono' | 'custom'
 export type ProseFontMode = 'serif' | 'sans' | 'mono'
 export type MarkdownViewMode = 'visual' | 'split' | 'source'
 export type BellStyle = 'none' | 'visual' | 'badge' | 'sound'
@@ -269,6 +269,13 @@ export interface EditorSettings {
   lspEnabled: boolean
   formatOnSave: boolean
   codeOutline: boolean
+  hideOfficeWatermarks: boolean
+  inlineDiagnostics: boolean
+  inlayHints: boolean
+  codeLens: boolean
+  breadcrumbs: boolean
+  stickyScroll: boolean
+  colorDecorators: boolean
   proseFont: ProseFontMode
   proseFontFamily: string
   proseFontSize: number
@@ -449,8 +456,11 @@ export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
     }
     delete out.integration
   }
-  if (isObject(out.general) && out.general.defaultLayout === 'companion') {
-    out.general = { ...out.general, defaultLayout: 'workspace' }
+  if (isObject(out.general)) {
+    const gen = { ...out.general }
+    if (gen.defaultLayout === 'companion') gen.defaultLayout = 'workspace'
+    if (gen.uiFont === 'serif') gen.uiFont = 'sans'
+    out.general = gen
   }
   if (isObject(out.window) && 'padding' in out.window) {
     const win = { ...out.window }
