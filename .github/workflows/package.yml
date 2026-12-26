@@ -6,6 +6,13 @@
 name: package
 
 on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Comma-separated target labels to build (empty builds all six)
+        required: false
+        type: string
+        default: ''
   workflow_call:
     inputs:
       tag:
