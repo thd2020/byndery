@@ -39,6 +39,7 @@ import {
   flashField,
   loadLanguageByName
 } from '../../cm-core'
+import { createLanguageIntelligence } from '../../intelligence'
 import type {
   EditorModeContribution,
   EditorModeInstance,
@@ -199,6 +200,18 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
   let currentText = ctx.doc.text ?? ''
   let savedText = ctx.doc.savedText ?? currentText
   let savedEol = ctx.doc.eol
+
+  const intelligence = createLanguageIntelligence({
+    modeKind: 'vector-diagram',
+    getPath: () => ctx.doc.path,
+    getLanguageId: () => (kind === 'svg' ? 'svg' : 'mermaid'),
+    getRoot: () => ctx.root(),
+    getSettings: () => settings,
+    isDark: () => dark,
+    openFile: (path, opts) => ctx.openFile(path, opts),
+    openExternal: (url) => ctx.openExternal(url),
+    notify: (msg, k) => ctx.notify(msg, k)
+  })
 
   let viewMode: VectorDiagramViewMode = 'split'
   let splitRatio = 0.46
@@ -664,6 +677,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       lineNumSlot.of(lineNumberExts(settings.lineNumbers)),
       wrapSlot.of(settings.wordWrap ? EditorView.lineWrapping : []),
       langSlot.of(loadedSupport ?? []),
+      intelligence.extension,
       keymap.of([
         ...closeBracketsKeymap,
         ...defaultKeymap,
@@ -1338,7 +1352,8 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
           effects: [
             themeSlot.reconfigure(baseThemeExtensions(dark, settings)),
             lineNumSlot.reconfigure(lineNumberExts(settings.lineNumbers)),
-            wrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : [])
+            wrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
+            intelligence.reconfigureEffect()
           ]
         })
       }
@@ -1371,6 +1386,13 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       if (actionId === 'editor.find' && view && viewMode !== 'visual') {
         openSearchPanel(view)
         return true
+      }
+      if (actionId === 'editor.gotoDefinition' && view && viewMode !== 'visual') {
+        void intelligence.goToDefinition(view)
+        return true
+      }
+      if (actionId === 'editor.nextProblem' && view && viewMode !== 'visual') {
+        return intelligence.nextProblem(view)
       }
       return false
     },

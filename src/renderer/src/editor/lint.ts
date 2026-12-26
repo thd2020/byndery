@@ -10,6 +10,10 @@ import type { EditorState } from '@codemirror/state'
 import { parseAllDocuments, parseDocument } from 'yaml'
 import { basename } from '../../../shared/paths.ts'
 import { stripComments } from '../../../shared/settings.ts'
+import {
+  lintMergeConflictsWithFixes,
+  runSemanticLint
+} from './intelligence/semantic-lint.ts'
 
 const MAX_LINT_BYTES = 1_500_000
 const MAX_LEZER_ERRORS = 50
@@ -69,28 +73,7 @@ function makeDiag(
 // ── 1. Universal Merge Conflict Marker Detection ─────────────────────────────
 
 function lintMergeConflicts(state: EditorState, out: Diagnostic[]): void {
-  const doc = state.doc
-  const maxLines = Math.min(doc.lines, 50_000)
-  let inConflict = false
-
-  for (let ln = 1; ln <= maxLines; ln++) {
-    const line = doc.line(ln)
-    const text = line.text
-    if (text.length < 7) continue
-    const c0 = text.charCodeAt(0)
-    if (c0 === 60 && /^<{7}(?:\s|$)/.test(text)) {
-      inConflict = true
-      out.push(makeDiag(state, line.from, line.to, 'error', 'Unresolved merge conflict start marker (<<<<<<<)', 'git'))
-    } else if (c0 === 124 && inConflict && /^\|{7}(?:\s|$)/.test(text)) {
-      out.push(makeDiag(state, line.from, line.to, 'error', 'Unresolved merge conflict base marker (|||||||)', 'git'))
-    } else if (c0 === 61 && inConflict && /^={7}\s*$/.test(text)) {
-      out.push(makeDiag(state, line.from, line.to, 'error', 'Unresolved merge conflict separator (=======)', 'git'))
-    } else if (c0 === 62 && /^>{7}(?:\s|$)/.test(text)) {
-      inConflict = false
-      out.push(makeDiag(state, line.from, line.to, 'error', 'Unresolved merge conflict end marker (>>>>>>>)', 'git'))
-    }
-    if (out.length >= 60) break
-  }
+  lintMergeConflictsWithFixes(state, out)
 }
 
 // ── 2. JSON & JSONC Linter ───────────────────────────────────────────────────
@@ -386,7 +369,19 @@ function scanJsonStructure(
           // Keep raw slice if escape was invalid
         }
         if (top.keys.has(keyName)) {
-          out.push(makeDiag(state, start, i, 'warning', `Duplicate object key "${keyName}"`, source))
+          const dupDiag = makeDiag(state, start, i, 'warning', `Duplicate object key "${keyName}"`, source)
+          dupDiag.actions = [
+            {
+              name: 'Remove duplicate',
+              apply(view, from) {
+                const ln = view.state.doc.lineAt(Math.min(from, view.state.doc.length))
+                view.dispatch({
+                  changes: { from: ln.from, to: Math.min(view.state.doc.length, ln.to + 1), insert: '' }
+                })
+              }
+            }
+          ]
+          out.push(dupDiag)
         } else {
           top.keys.add(keyName)
         }
@@ -811,16 +806,26 @@ function lintToml(state: EditorState, out: Diagnostic[]): void {
       const normKey = keySegs.map((s) => s.replace(/^["']|["']$/g, '')).join('.')
       const seen = sectionKeys.get(currentSection)!
       if (seen.has(normKey)) {
-        out.push(
-          makeDiag(
-            state,
-            lineObj.from + leadSpaces,
-            lineObj.from + eqIdx,
-            'error',
-            `Duplicate key "${normKey}" in section`,
-            'toml'
-          )
+        const dupToml = makeDiag(
+          state,
+          lineObj.from + leadSpaces,
+          lineObj.from + eqIdx,
+          'error',
+          `Duplicate key "${normKey}" in section`,
+          'toml'
         )
+        dupToml.actions = [
+          {
+            name: 'Remove duplicate',
+            apply(view, from) {
+              const ln = view.state.doc.lineAt(Math.min(from, view.state.doc.length))
+              view.dispatch({
+                changes: { from: ln.from, to: Math.min(view.state.doc.length, ln.to + 1), insert: '' }
+              })
+            }
+          }
+        ]
+        out.push(dupToml)
       } else {
         seen.add(normKey)
       }
@@ -1198,9 +1203,9 @@ function lintCssLike(state: EditorState, langId: string, out: Diagnostic[]): voi
 
 // ── 8. CSV / TSV Validator ───────────────────────────────────────────────────
 
-function lintDelimited(state: EditorState, delimiter: ',' | '\t', out: Diagnostic[]): void {
+function lintDelimited(state: EditorState, delimiter: ',' | '\t' | '|' | ';', out: Diagnostic[]): void {
   const text = state.doc.toString()
-  const source = delimiter === '\t' ? 'tsv' : 'csv'
+  const source = delimiter === '\t' ? 'tsv' : delimiter === '|' ? 'psv' : 'csv'
   const len = text.length
   if (len === 0) return
 
@@ -1265,13 +1270,14 @@ function lintDelimited(state: EditorState, delimiter: ',' | '\t', out: Diagnosti
       expectedCols = cols
     } else if (cols !== expectedCols && warnings < 50) {
       warnings++
+      const rowNum = state.doc.lineAt(Math.min(rowStart, state.doc.length)).number
       out.push(
         makeDiag(
           state,
           rowStart,
           Math.max(rowStart + 1, rowEnd),
           'warning',
-          `Column count mismatch: expected ${expectedCols} column${expectedCols === 1 ? '' : 's'}, found ${cols}`,
+          `Row ${rowNum} has ${cols} column${cols === 1 ? '' : 's'}, expected ${expectedCols}`,
           source
         )
       )
@@ -1354,16 +1360,26 @@ function lintEnvOrIni(state: EditorState, isDotenv: boolean, out: Diagnostic[]):
     const seen = seenBySection.get(section)!
     if (seen.has(normKey)) {
       const keyStart = lineObj.from + text.indexOf(rawKey)
-      out.push(
-        makeDiag(
-          state,
-          keyStart,
-          keyStart + rawKey.length,
-          'warning',
-          `Duplicate key "${rawKey}"`,
-          source
-        )
+      const dupIni = makeDiag(
+        state,
+        keyStart,
+        keyStart + rawKey.length,
+        'warning',
+        `Duplicate key "${rawKey}"`,
+        source
       )
+      dupIni.actions = [
+        {
+          name: 'Remove duplicate',
+          apply(view, from) {
+            const ln = view.state.doc.lineAt(Math.min(from, view.state.doc.length))
+            view.dispatch({
+              changes: { from: ln.from, to: Math.min(view.state.doc.length, ln.to + 1), insert: '' }
+            })
+          }
+        }
+      ]
+      out.push(dupIni)
     } else {
       seen.add(normKey)
     }
@@ -1649,6 +1665,10 @@ export function runStandardLint(
     lintDelimited(state, ',', out)
   } else if (langId === 'tsv') {
     lintDelimited(state, '\t', out)
+  } else if (langId === 'psv') {
+    lintDelimited(state, '|', out)
+  } else if (langId === 'ssv') {
+    lintDelimited(state, ';', out)
   } else if (langId === 'dotenv') {
     lintEnvOrIni(state, true, out)
   } else if (langId === 'ini') {
@@ -1657,6 +1677,19 @@ export function runStandardLint(
     lintMakefile(state, out)
   } else {
     lintLezerTree(state, langId, out)
+  }
+
+  // Run universal & language-specific semantic lint checks (unused vars/imports, @deprecated,
+  // duplicate CSS props/HTML IDs/JS keys, control-flow bugs, Trojan-Source Unicode, secrets,
+  // Markdown anchors/footnotes, CSS undefined vars/units, SVG broken url(#id), etc.)
+  const semantic = runSemanticLint(state, path, langId)
+  for (const d of semantic) {
+    const duplicateSameSpan = out.some(
+      (existing) => existing.from === d.from && existing.to === d.to && existing.message === d.message
+    )
+    if (!duplicateSameSpan) {
+      out.push(d)
+    }
   }
 
   out.sort((a, b) => a.from - b.from || a.to - b.to)

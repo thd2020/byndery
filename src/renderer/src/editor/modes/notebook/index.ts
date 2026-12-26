@@ -37,6 +37,10 @@ import {
   flashField,
   loadLanguageByName
 } from '../../cm-core'
+import {
+  createLanguageIntelligence,
+  type LanguageIntelligenceController
+} from '../../intelligence'
 import type {
   EditorModeContribution,
   EditorModeInstance,
@@ -138,12 +142,14 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
   // Active lazy-focused CodeMirror cell editor (at most 1 mounted at a time!)
   let activeCellView: EditorView | null = null
   let activeCellViewUid: string | null = null
+  let activeCellIntel: LanguageIntelligenceController | null = null
   const cellThemeSlot = new Compartment()
   const cellLangSlot = new Compartment()
   const cellWrapSlot = new Compartment()
 
   // Raw JSON CodeMirror view (mounted only when viewMode === 'json')
   let jsonView: EditorView | null = null
+  let jsonIntel: LanguageIntelligenceController | null = null
   const jsonThemeSlot = new Compartment()
   const jsonLangSlot = new Compartment()
   const jsonLineNumSlot = new Compartment()
@@ -217,6 +223,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       activeCellView = null
     }
     activeCellViewUid = null
+    activeCellIntel = null
   }
 
   function destroyJsonEditor(): void {
@@ -225,6 +232,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       jsonView.destroy()
       jsonView = null
     }
+    jsonIntel = null
   }
 
   function cellIndexOf(uid: string | null): number {
@@ -298,6 +306,24 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       return true
     }
 
+    const cellIntel = createLanguageIntelligence({
+      modeKind: 'notebook-cell',
+      getPath: () => ctx.doc.path,
+      getLanguageId: () =>
+        cell.cell_type === 'code'
+          ? codeLangId
+          : cell.cell_type === 'markdown'
+            ? 'markdown'
+            : 'plaintext',
+      getRoot: () => ctx.root(),
+      getSettings: () => settings,
+      isDark: () => dark,
+      openFile: (path, opts) => ctx.openFile(path, opts),
+      openExternal: (url) => ctx.openExternal(url),
+      notify: (msg, k) => ctx.notify(msg, k)
+    })
+    activeCellIntel = cellIntel
+
     const cmView = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -318,6 +344,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
           cellWrapSlot.of(
             cell.cell_type === 'markdown' || settings.wordWrap ? EditorView.lineWrapping : []
           ),
+          cellIntel.extension,
           keymap.of([
             {
               key: 'Shift-Enter',
@@ -952,6 +979,20 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       ? [lineNumbers(), highlightActiveLineGutter(), foldGutter()]
       : []
 
+    const rawIntel = createLanguageIntelligence({
+      modeKind: 'code',
+      manageLinter: true,
+      getPath: () => ctx.doc.path,
+      getLanguageId: () => 'json',
+      getRoot: () => ctx.root(),
+      getSettings: () => settings,
+      isDark: () => dark,
+      openFile: (path, opts) => ctx.openFile(path, opts),
+      openExternal: (url) => ctx.openExternal(url),
+      notify: (msg, k) => ctx.notify(msg, k)
+    })
+    jsonIntel = rawIntel
+
     jsonView = new EditorView({
       parent: jsonHostEl,
       state: EditorState.create({
@@ -976,6 +1017,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
           jsonLineNumSlot.of(lineNums),
           jsonWrapSlot.of(settings.wordWrap ? EditorView.lineWrapping : []),
           jsonLangSlot.of(jsonLangSupport ?? []),
+          rawIntel.extension,
           keymap.of([
             ...closeBracketsKeymap,
             ...defaultKeymap,
@@ -1415,7 +1457,8 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
             cellThemeSlot.reconfigure(baseThemeExtensions(dark, settings)),
             cellWrapSlot.reconfigure(
               cell?.cell_type === 'markdown' || settings.wordWrap ? EditorView.lineWrapping : []
-            )
+            ),
+            ...(activeCellIntel ? [activeCellIntel.reconfigureEffect()] : [])
           ]
         })
       }
@@ -1426,7 +1469,8 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
             jsonLineNumSlot.reconfigure(
               settings.lineNumbers ? [lineNumbers(), highlightActiveLineGutter(), foldGutter()] : []
             ),
-            jsonWrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : [])
+            jsonWrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
+            ...(jsonIntel ? [jsonIntel.reconfigureEffect()] : [])
           ]
         })
       }
@@ -1455,6 +1499,26 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
           searchInputEl.select()
           return true
         }
+      }
+      if (actionId === 'editor.gotoDefinition') {
+        if (viewMode === 'json' && jsonView && jsonIntel) {
+          void jsonIntel.goToDefinition(jsonView)
+          return true
+        }
+        if (viewMode === 'notebook' && activeCellView && activeCellIntel) {
+          void activeCellIntel.goToDefinition(activeCellView)
+          return true
+        }
+        return false
+      }
+      if (actionId === 'editor.nextProblem') {
+        if (viewMode === 'json' && jsonView && jsonIntel) {
+          return jsonIntel.nextProblem(jsonView)
+        }
+        if (viewMode === 'notebook' && activeCellView && activeCellIntel) {
+          return activeCellIntel.nextProblem(activeCellView)
+        }
+        return false
       }
       return false
     },

@@ -3,11 +3,13 @@
 
 /* ── Diagnostic Squiggles & Lint Gutter ─────────────────────────────────── */
 
+.cm-editor .cm-lintRange,
 .ed-code-root .cm-lintRange {
   background-image: none !important;
   padding-bottom: 0;
 }
 
+.cm-editor .cm-lintRange-error,
 .ed-code-root .cm-lintRange-error {
   text-decoration-line: underline;
   text-decoration-style: wavy;
@@ -16,6 +18,7 @@
   text-underline-offset: 2px;
 }
 
+.cm-editor .cm-lintRange-warning,
 .ed-code-root .cm-lintRange-warning {
   text-decoration-line: underline;
   text-decoration-style: wavy;
@@ -24,6 +27,7 @@
   text-underline-offset: 2px;
 }
 
+.cm-editor .cm-lintRange-info,
 .ed-code-root .cm-lintRange-info {
   text-decoration-line: underline;
   text-decoration-style: dotted;
@@ -32,6 +36,7 @@
   text-underline-offset: 2px;
 }
 
+.cm-editor .cm-lintRange-hint,
 .ed-code-root .cm-lintRange-hint {
   text-decoration-line: underline;
   text-decoration-style: dotted;
@@ -40,15 +45,18 @@
   text-underline-offset: 2px;
 }
 
+.cm-editor .cm-lintRange-active,
 .ed-code-root .cm-lintRange-active {
   background-color: color-mix(in srgb, var(--warn) 16%, transparent);
   border-radius: 2px;
 }
 
+.cm-editor .cm-gutter-lint,
 .ed-code-root .cm-gutter-lint {
   width: 14px;
 }
 
+.cm-editor .cm-gutter-lint .cm-gutterElement,
 .ed-code-root .cm-gutter-lint .cm-gutterElement {
   display: flex;
   align-items: center;
@@ -56,6 +64,7 @@
   padding: 0;
 }
 
+.cm-editor .cm-lint-marker,
 .ed-code-root .cm-lint-marker {
   width: 8px;
   height: 8px;
@@ -64,23 +73,27 @@
   cursor: pointer;
 }
 
+.cm-editor .cm-lint-marker-error,
 .ed-code-root .cm-lint-marker-error {
   content: none !important;
   background: var(--danger);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 20%, transparent);
 }
 
+.cm-editor .cm-lint-marker-warning,
 .ed-code-root .cm-lint-marker-warning {
   content: none !important;
   background: var(--warn);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 18%, transparent);
 }
 
+.cm-editor .cm-lint-marker-info,
 .ed-code-root .cm-lint-marker-info {
   content: none !important;
   background: var(--info, var(--accent));
 }
 
+.cm-editor .cm-lint-marker-hint,
 .ed-code-root .cm-lint-marker-hint {
   content: none !important;
   background: var(--text-3);
@@ -401,7 +414,7 @@
   align-items: center;
   gap: 5px;
   padding: 1px 7px;
-  border-radius: 99px;
+  border-radius: var(--radius-sm, 2px);
   font-size: 11.5px;
   font-weight: 500;
   color: var(--accent-text, var(--accent));
@@ -464,7 +477,7 @@
 .code-outline-count {
   font-size: 10.5px;
   padding: 0 5px;
-  border-radius: 99px;
+  border-radius: var(--radius-sm, 2px);
   background: var(--bg-active);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;

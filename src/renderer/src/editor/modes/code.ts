@@ -84,15 +84,14 @@ import {
   isLspActiveForPath,
   lspCompletionSource,
   lspDiagnosticsToCodeMirror,
-  lspHoverExtension,
   onLspStatusChanged,
   openLspDocument,
-  requestLspDefinition,
   requestLspDocumentSymbols,
   saveLspDocument,
   subscribeLspDiagnostics,
   type LspServerInfo
 } from '../lsp-client'
+import { createLanguageIntelligence } from '../intelligence'
 import type {
   EditorModeContribution,
   EditorModeInstance,
@@ -292,6 +291,19 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let savedText = ctx.doc.savedText ?? currentText
   let savedEol: '\n' | '\r\n' | '\r' = ctx.doc.eol
 
+  const intelligence = createLanguageIntelligence({
+    modeKind: 'code',
+    manageLinter: false,
+    getPath: () => ctx.doc.path,
+    getLanguageId: () => languageId,
+    getRoot: () => ctx.root(),
+    getSettings: () => currentSettings,
+    isDark: () => currentDark,
+    openFile: (path, opts) => ctx.openFile(path, opts),
+    openExternal: (url) => ctx.openExternal(url),
+    notify: (msg, kind) => ctx.notify(msg, kind)
+  })
+
   // Lint & LSP state
   let errorCount = 0
   let warningCount = 0
@@ -406,7 +418,9 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     }
     return [
       linter((v) => computeMergedDiagnostics(v.state), {
-        delay: currentSettings.lintOnType ? 420 : 1200
+        delay: currentSettings.lintOnType ? 420 : 1200,
+        // Pretty Diagnostic Cards are rendered by `intelligenceHoverExtension`
+        tooltipFilter: () => []
       }),
       lintGutter()
     ]
@@ -732,33 +746,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
   function gotoDefinition(): boolean {
     if (!view) return false
-    const path = ctx.doc.path
-    if (!currentSettings.lspEnabled || !isRealFilePath(path) || !isLspActiveForPath(path)) {
-      ctx.notify('Install a Language Extension with LSP to use Go to Definition', 'info')
-      return true
-    }
-    const pos = view.state.selection.main.head
-    const lineObj = view.state.doc.lineAt(pos)
-    const line = lineObj.number
-    const col = pos - lineObj.from + 1
-
-    void requestLspDefinition(path, line, col).then((locs) => {
-      if (disposed) return
-      if (locs.length === 0) {
-        ctx.notify('No definition found at cursor', 'info')
-        return
-      }
-      const target = locs[0]
-      const sameFile =
-        api.platform === 'win32'
-          ? normalize(target.path).toLowerCase() === normalize(path).toLowerCase()
-          : normalize(target.path) === normalize(path)
-      if (sameFile && view) {
-        applyGoto(view, target.line, target.col)
-      } else {
-        void ctx.openFile(target.path, { line: target.line, col: target.col, pin: true })
-      }
-    })
+    void intelligence.goToDefinition(view)
     return true
   }
 
@@ -794,7 +782,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       EditorState.languageData.of(() => [
         { autocomplete: lspCompletionSource(() => ctx.doc.path, () => currentSettings.lspEnabled) }
       ]),
-      lspHoverExtension(() => ctx.doc.path, () => currentSettings.lspEnabled),
+      intelligence.extension,
       rectangularSelection(),
       crosshairCursor(),
       highlightActiveLine(),
@@ -894,6 +882,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         else if (stashedState) stashedState = stashedState.update({ effects }).state
       }
       updateStatusBar(view?.state ?? stashedState ?? undefined)
+      intelligence.reconfigure(view)
       triggerLintNow(true)
       syncLspSession()
       if (outlineOpen) scheduleOutlineRefresh(true)
@@ -1298,6 +1287,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       currentText = instance.getText()
       ctx.onDirtyChange(isDirty())
       updateStatusBar(view?.state ?? stashedState ?? undefined)
+      intelligence.reconfigure(view)
       triggerLintNow(true)
       refreshGitGutter()
       const normPath = normalize(ctx.doc.path)
@@ -1385,6 +1375,42 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           }
         },
         {
+          id: 'code.peekDefinition',
+          label: 'Peek Definition',
+          category: 'Editor',
+          shortcut: 'Alt+F12',
+          run: () => {
+            if (view) void intelligence.peekDefinition(view)
+          }
+        },
+        {
+          id: 'code.peekReferences',
+          label: 'Peek References',
+          category: 'Editor',
+          shortcut: 'Shift+F12',
+          run: () => {
+            if (view) void intelligence.peekReferences(view)
+          }
+        },
+        {
+          id: 'code.renameSymbol',
+          label: 'Rename Symbol',
+          category: 'Editor',
+          shortcut: 'F2',
+          run: () => {
+            if (view) intelligence.renameSymbol(view)
+          }
+        },
+        {
+          id: 'code.quickFix',
+          label: 'Quick Fix…',
+          category: 'Editor',
+          shortcut: 'Mod+.',
+          run: () => {
+            if (view) intelligence.quickFix(view)
+          }
+        },
+        {
           id: 'code.toggleWrap',
           label: wordWrap ? 'Disable Word Wrap' : 'Enable Word Wrap',
           category: 'Editor',
@@ -1458,7 +1484,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       const effects = [
         themeSlot.reconfigure(baseThemeExtensions(dark, settings)),
         lineNumbersSlot.reconfigure(lineNumberExtensions(settings.lineNumbers)),
-        wrapSlot.reconfigure(wordWrap ? EditorView.lineWrapping : [])
+        wrapSlot.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+        intelligence.reconfigureEffect()
       ]
 
       if (

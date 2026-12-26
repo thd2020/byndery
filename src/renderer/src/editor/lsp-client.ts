@@ -13,8 +13,11 @@ import type {
   LspDiagnostic,
   LspDiagnosticsEvent,
   LspDocumentSymbol,
+  LspHoverResult,
   LspLocation,
-  LspServerStatus
+  LspServerStatus,
+  LspSignatureHelp,
+  LspWorkspaceEdit
 } from '../../../shared/api'
 import { normalize } from '../../../shared/paths'
 import { api, h } from '../bridge'
@@ -700,5 +703,93 @@ export async function requestLspDocumentSymbols(path: string): Promise<LspDocume
       }))
   } catch {
     return []
+  }
+}
+
+/**
+ * Requests Hover documentation from the active LSP server using 1-based editor `(line, col)`.
+ */
+export async function requestLspHover(
+  path: string,
+  line: number,
+  col: number
+): Promise<LspHoverResult | null> {
+  if (!path || !isLspActiveForPath(path)) return null
+  if (typeof api?.lsp?.hover !== 'function') return null
+  try {
+    const line0 = Math.max(0, Math.floor(line || 1) - 1)
+    const col0 = Math.max(0, Math.floor(col || 1) - 1)
+    return await api.lsp.hover(normalize(path), line0, col0)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Requests Reference locations (`Shift+F12`) from the active LSP server.
+ * Accepts 1-based `(line, col)` and returns 1-based `LspLocation[]`.
+ */
+export async function requestLspReferences(
+  path: string,
+  line: number,
+  col: number
+): Promise<LspLocation[]> {
+  if (!path || !isLspActiveForPath(path)) return []
+  if (typeof api?.lsp?.references !== 'function') return []
+  try {
+    const line0 = Math.max(0, Math.floor(line || 1) - 1)
+    const col0 = Math.max(0, Math.floor(col || 1) - 1)
+    const res = await api.lsp.references(normalize(path), line0, col0)
+    if (!Array.isArray(res)) return []
+    return res
+      .filter((loc) => loc && typeof loc.path === 'string' && loc.path.length > 0)
+      .map((loc) => ({
+        path: normalize(loc.path),
+        line: Math.max(1, Math.floor(loc.line || 0) + 1),
+        col: Math.max(1, Math.floor(loc.col || 0) + 1)
+      }))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Requests Signature Help (`Mod+Shift+Space` / `(` / `,`) from the active LSP server.
+ * Accepts 1-based editor `(line, col)`.
+ */
+export async function requestLspSignatureHelp(
+  path: string,
+  line: number,
+  col: number
+): Promise<LspSignatureHelp | null> {
+  if (!path || !isLspActiveForPath(path)) return null
+  if (typeof api?.lsp?.signatureHelp !== 'function') return null
+  try {
+    const line0 = Math.max(0, Math.floor(line || 1) - 1)
+    const col0 = Math.max(0, Math.floor(col || 1) - 1)
+    return await api.lsp.signatureHelp(normalize(path), line0, col0)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Requests Workspace Rename (`F2`) edits from the active LSP server.
+ * Accepts 1-based editor `(line, col)`.
+ */
+export async function requestLspRename(
+  path: string,
+  line: number,
+  col: number,
+  newName: string
+): Promise<LspWorkspaceEdit | null> {
+  if (!path || !newName.trim() || !isLspActiveForPath(path)) return null
+  if (typeof api?.lsp?.rename !== 'function') return null
+  try {
+    const line0 = Math.max(0, Math.floor(line || 1) - 1)
+    const col0 = Math.max(0, Math.floor(col || 1) - 1)
+    return await api.lsp.rename(normalize(path), line0, col0, newName.trim())
+  } catch {
+    return null
   }
 }

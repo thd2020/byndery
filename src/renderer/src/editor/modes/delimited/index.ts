@@ -31,6 +31,7 @@ import {
   flashEffect,
   flashField
 } from '../../cm-core.ts'
+import { createLanguageIntelligence } from '../../intelligence/index.ts'
 import {
   extensionOf,
   type EditorModeContribution,
@@ -207,6 +208,25 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
   const cmLineNumSlot = new Compartment()
   const cmWrapSlot = new Compartment()
   let cmView: EditorView | null = null
+
+  const intelligence = createLanguageIntelligence({
+    modeKind: 'delimited',
+    getPath: () => ctx.doc.path,
+    getLanguageId: () =>
+      model.delimiter === '\t'
+        ? 'tsv'
+        : model.delimiter === '|'
+          ? 'psv'
+          : model.delimiter === ';'
+            ? 'ssv'
+            : 'csv',
+    getRoot: () => ctx.root(),
+    getSettings: () => settings,
+    isDark: () => dark,
+    openFile: (path, opts) => ctx.openFile(path, opts),
+    openExternal: (url) => ctx.openExternal(url),
+    notify: (msg, k) => ctx.notify(msg, k)
+  })
   let stashedCmState: EditorState | null = null
   let syncingCmFromGrid = false
   let cmParseTimer: number | null = null
@@ -331,6 +351,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       cmThemeSlot.of(baseThemeExtensions(dark, settings)),
       cmLineNumSlot.of(settings.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
       cmWrapSlot.of(settings.wordWrap ? EditorView.lineWrapping : []),
+      intelligence.extension,
       keymap.of([
         {
           key: 'Mod-e',
@@ -2724,7 +2745,8 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const effects = [
       cmThemeSlot.reconfigure(baseThemeExtensions(dark, settings)),
       cmLineNumSlot.reconfigure(settings.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
-      cmWrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : [])
+      cmWrapSlot.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
+      intelligence.reconfigureEffect()
     ]
     if (cmView) cmView.dispatch({ effects })
     else if (stashedCmState) stashedCmState = stashedCmState.update({ effects }).state
@@ -2778,6 +2800,17 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         if (formulaStripEl) formulaStripEl.hidden = !formulaBarOpen || viewMode === 'source'
         gridView?.render()
         return true
+      case 'editor.gotoDefinition':
+        if (cmView && (viewMode === 'source' || viewMode === 'split')) {
+          void intelligence.goToDefinition(cmView)
+          return true
+        }
+        return false
+      case 'editor.nextProblem':
+        if (cmView && (viewMode === 'source' || viewMode === 'split')) {
+          return intelligence.nextProblem(cmView)
+        }
+        return false
       default:
         return false
     }

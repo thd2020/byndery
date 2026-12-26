@@ -39,6 +39,7 @@ import {
   flashField,
   loadLanguageByName
 } from '../../cm-core'
+import { createLanguageIntelligence } from '../../intelligence'
 import type {
   EditorModeContribution,
   EditorModeInstance,
@@ -133,6 +134,19 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   const themeSlot = new Compartment()
   const modeSlot = new Compartment()
   const wrapSlot = new Compartment()
+
+  const intelligence = createLanguageIntelligence({
+    modeKind: 'markdown',
+    getPath: () => ctx.doc.path,
+    getLanguageId: () => 'markdown',
+    getRoot: () => ctx.root(),
+    getSettings: () => settings,
+    isDark: () => dark,
+    openFile: (path, opts) => ctx.openFile(path, opts),
+    openExternal: (url) => ctx.openExternal(url),
+    notify: (msg, kind) => ctx.notify(msg, kind),
+    isActive: () => viewMode !== 'visual'
+  })
 
   // Cache for fenced-code languages resolved through cm-core `loadLanguageByName`
   const resolvedCodeLangs = new Map<string, Language>()
@@ -269,6 +283,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       themeSlot.of(baseThemeExtensions(dark, settings)),
       wrapSlot.of(wrapExtensionsFor(viewMode)),
       modeSlot.of(modeSpecificExtensions(viewMode)),
+      intelligence.extension,
       smartEditExtension({
         saveAsset: (bytes, name) => ctx.saveAsset(bytes, name),
         notify: (msg, kind) => ctx.notify(msg, kind)
@@ -347,7 +362,8 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     appliedViewMode = viewMode
     const effects = [
       modeSlot.reconfigure(modeSpecificExtensions(viewMode)),
-      wrapSlot.reconfigure(wrapExtensionsFor(viewMode))
+      wrapSlot.reconfigure(wrapExtensionsFor(viewMode)),
+      intelligence.reconfigureEffect()
     ]
 
     if (view) {
@@ -1246,6 +1262,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     const effects = [
       themeSlot.reconfigure(baseThemeExtensions(dark, settings)),
       wrapSlot.reconfigure(wrapExtensionsFor(viewMode)),
+      intelligence.reconfigureEffect(),
       ...(lineNumbersChanged && viewMode !== 'visual' ? [modeSlot.reconfigure(modeSpecificExtensions(viewMode))] : []),
       ...(viewMode === 'visual' ? [setMdDarkEffect.of(dark), setMdFocusModeEffect.of(focusMode)] : [])
     ]
@@ -1306,8 +1323,15 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
         if (view && viewMode === 'visual') view.dispatch({ effects: setMdFocusModeEffect.of(focusMode) })
         void api.settings.set(['editor', 'markdownFocus'], focusMode)
         return true
+      case 'editor.format':
       case 'markdown.formatTable':
         return view ? formatTableAtCursor(view) : false
+      case 'editor.gotoDefinition':
+        if (!view) return false
+        void intelligence.goToDefinition(view)
+        return true
+      case 'editor.nextProblem':
+        return view ? intelligence.nextProblem(view) : false
       case 'markdown.updateToc':
         runUpdateToc()
         return true
