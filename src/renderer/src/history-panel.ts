@@ -1,8 +1,18 @@
-import type { HistoryEntry, HistoryScope } from '../../shared/history'
+import {
+  formatByteSize,
+  formatDurationMs,
+  formatRelativeTime,
+  formatShellName,
+  isImportedEntry,
+  isValidTimestamp,
+  type HistoryEntry,
+  type HistoryScope
+} from '../../shared/history'
 import { basename } from '../../shared/paths'
 import { api, h, isMac } from './bridge'
 import { svgIcon } from './icons'
 import { chordOf, formatKey, normalizeChord } from './keymap'
+import { toOsPath } from './pathbar'
 import { showToast } from './toast'
 
 const SCOPES: { id: HistoryScope; label: string }[] = [
@@ -25,16 +35,19 @@ export interface HistoryPanelOptions {
 }
 
 /**
- * Command memory search dialog with scope filters, Failed-only chip, ARIA
- * combobox/listbox semantics, focus trap, and copyable output preview.
+ * Command memory search dialog with scope filters, Recorded / Failed-only chips,
+ * ARIA combobox/listbox semantics, focus trap, monospace command block, and
+ * honest imported / empty-output preview.
  */
 export class HistoryPanel {
   private backdrop = h('div', 'modal-backdrop')
   private el = h('div', 'history')
   private input = h('input', 'history-input')
   private scopeEl = h('div', 'history-scopes')
-  private failedBtn = h('button', 'history-scope history-failed', 'Failed only')
+  private recordedBtn = h('button', 'history-scope', 'Recorded')
+  private failedBtn = h('button', 'history-scope history-failed', 'Failed')
   private list = h('ul', 'history-list')
+  private cmdPreview = h('pre', 'history-cmd-preview')
   private preview = h('pre', 'history-output')
   private meta = h('div', 'history-meta')
   private copyCmdBtn = h('button', 'text-btn history-copy')
@@ -45,6 +58,7 @@ export class HistoryPanel {
   private entries: HistoryEntry[] = []
   private index = 0
   private scope: HistoryScope = 'all'
+  private recordedOnly = false
   private failedOnly = false
   private currentOutput = ''
   private target: HistoryTarget | null = null
@@ -71,18 +85,20 @@ export class HistoryPanel {
     this.list.setAttribute('role', 'listbox')
     this.list.setAttribute('aria-label', 'Matching commands')
 
+    this.recordedBtn.type = 'button'
+    this.recordedBtn.title = 'Show Byndery-recorded commands only (hide imported shell history)'
+    this.recordedBtn.setAttribute('aria-pressed', 'false')
+    this.recordedBtn.addEventListener('mousedown', (e) => e.preventDefault())
+    this.recordedBtn.addEventListener('click', () => this.toggleRecordedOnly())
+
     this.failedBtn.type = 'button'
     this.failedBtn.title = `Show failed commands only (${formatKey('Alt+F')})`
     this.failedBtn.setAttribute('aria-pressed', 'false')
-    this.failedBtn.addEventListener('mousedown', (e) => {
-      e.preventDefault()
-    })
-    this.failedBtn.addEventListener('click', () => {
-      this.toggleFailedOnly()
-    })
+    this.failedBtn.addEventListener('mousedown', (e) => e.preventDefault())
+    this.failedBtn.addEventListener('click', () => this.toggleFailedOnly())
 
     const filters = h('div', 'history-filters')
-    filters.append(this.scopeEl, h('span', 'history-sep'), this.failedBtn)
+    filters.append(this.scopeEl, h('span', 'history-sep'), this.recordedBtn, this.failedBtn)
 
     const head = h('div', 'history-head')
     head.append(svgIcon('clock', 'history-search-ic'), this.input, filters)
@@ -98,7 +114,7 @@ export class HistoryPanel {
     })
 
     this.copyOutBtn.type = 'button'
-    this.copyOutBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy output'))
+    this.copyOutBtn.append(svgIcon('clipboard', 'ic'), h('span', '', 'Copy output'))
     this.copyOutBtn.title = 'Copy command output to clipboard'
     this.copyOutBtn.addEventListener('click', () => {
       if (!this.currentOutput) return
@@ -112,9 +128,10 @@ export class HistoryPanel {
     metaRow.append(this.meta, metaActions)
 
     this.truncBanner.hidden = true
+    this.cmdPreview.hidden = true
 
     const right = h('div', 'history-right')
-    right.append(metaRow, this.truncBanner, this.preview)
+    right.append(this.cmdPreview, metaRow, this.truncBanner, this.preview)
 
     const body = h('div', 'history-body')
     body.append(this.list, right)
@@ -156,7 +173,7 @@ export class HistoryPanel {
       [formatKey('Enter'), 'Run'],
       [formatKey('Tab'), 'Edit at prompt'],
       [scopeKey, 'Scope'],
-      [failedKey, 'Failed only'],
+      [failedKey, 'Failed'],
       [forgetKey, 'Forget'],
       [formatKey('Escape'), 'Close']
     ]
@@ -191,6 +208,13 @@ export class HistoryPanel {
     if (restore) this.restoreFocus?.focus()
   }
 
+  private toggleRecordedOnly(): void {
+    this.recordedOnly = !this.recordedOnly
+    this.recordedBtn.setAttribute('aria-pressed', String(this.recordedOnly))
+    this.recordedBtn.classList.toggle('active', this.recordedOnly)
+    void this.refresh()
+  }
+
   private toggleFailedOnly(): void {
     this.failedOnly = !this.failedOnly
     this.failedBtn.setAttribute('aria-pressed', String(this.failedOnly))
@@ -204,9 +228,7 @@ export class HistoryPanel {
         const b = h('button', 'history-scope', s.label)
         b.type = 'button'
         b.setAttribute('aria-pressed', String(s.id === this.scope))
-        b.addEventListener('mousedown', (e) => {
-          e.preventDefault()
-        })
+        b.addEventListener('mousedown', (e) => e.preventDefault())
         b.addEventListener('click', () => {
           this.scope = s.id
           this.renderScopes()
@@ -215,6 +237,8 @@ export class HistoryPanel {
         return b
       })
     )
+    this.recordedBtn.setAttribute('aria-pressed', String(this.recordedOnly))
+    this.recordedBtn.classList.toggle('active', this.recordedOnly)
     this.failedBtn.setAttribute('aria-pressed', String(this.failedOnly))
     this.failedBtn.classList.toggle('active', this.failedOnly)
   }
@@ -226,6 +250,7 @@ export class HistoryPanel {
       rows = await api.history.search({
         text: this.input.value,
         scope: this.scope,
+        source: this.recordedOnly ? 'recorded' : 'all',
         cwd: this.target?.cwd,
         root: this.target?.root,
         session: this.target?.session,
@@ -252,9 +277,11 @@ export class HistoryPanel {
     if (!this.entries.length) {
       const msg = this.failedOnly
         ? 'No failed commands match'
-        : this.input.value
-          ? 'No matching commands'
-          : 'No commands recorded yet'
+        : this.recordedOnly
+          ? 'No Byndery-recorded commands yet'
+          : this.input.value
+            ? 'No matching commands'
+            : 'No commands recorded yet'
       const empty = h('li', 'empty', msg)
       empty.setAttribute('role', 'option')
       empty.setAttribute('aria-disabled', 'true')
@@ -271,9 +298,18 @@ export class HistoryPanel {
       const active = i === this.index
       li.setAttribute('aria-selected', String(active))
       if (active) li.classList.add('active')
-      const mark = h('span', `history-mark ${e.exit == null ? '' : e.exit === 0 ? 'ok' : 'fail'}`)
-      const cmd = h('span', 'history-cmd', e.command.split('\n')[0])
-      const when = h('span', 'history-when', ago(e.startedAt))
+
+      const imported = isImportedEntry(e)
+      const markCls = imported ? 'imported' : e.exit == null ? '' : e.exit === 0 ? 'ok' : 'fail'
+      const mark = h('span', `history-mark ${markCls}`)
+      const firstLine = (e.command.split('\n').find((l) => l.trim().length > 0) ?? e.command).trim()
+      const cmd = h('span', 'history-cmd', firstLine || e.command)
+      const whenLabel = isValidTimestamp(e.startedAt)
+        ? formatRelativeTime(e.startedAt)
+        : imported
+          ? 'imported'
+          : ''
+      const when = h('span', 'history-when', whenLabel)
       li.append(mark, cmd, when)
       frag.append(li)
     })
@@ -294,12 +330,25 @@ export class HistoryPanel {
     void this.showPreview()
   }
 
+  private emptyOutputMessage(e: HistoryEntry, truncated: boolean): string {
+    const shell = formatShellName(e.shell)
+    if (isImportedEntry(e)) {
+      return `Imported from ${shell || 'shell'} history. External history files only store commands, not output, duration, or working directory.`
+    }
+    if (truncated || e.outputTruncated) {
+      return 'Output was pruned to stay within your history storage limit.'
+    }
+    return "Command completed with no captured stdout/stderr (silent commands and full-screen TUI apps don't leave scrollback)."
+  }
+
   private async showPreview(): Promise<void> {
     const e = this.entries[this.index]
     const seq = ++this.previewSeq
     this.currentOutput = ''
     this.truncBanner.hidden = true
     if (!e) {
+      this.cmdPreview.hidden = true
+      this.cmdPreview.textContent = ''
       this.meta.replaceChildren()
       this.preview.classList.add('none')
       this.preview.textContent = ''
@@ -309,33 +358,60 @@ export class HistoryPanel {
     }
     this.copyCmdBtn.disabled = false
     this.copyOutBtn.disabled = true
+    this.cmdPreview.hidden = false
+    this.cmdPreview.textContent = e.command
 
+    const imported = isImportedEntry(e)
     const chips: HTMLElement[] = []
-    if (e.cwd) chips.push(h('span', 'history-chip', basename(e.cwd) || e.cwd))
-    if (e.exit != null) {
-      chips.push(h('span', `history-chip ${e.exit === 0 ? 'ok' : 'fail'}`, `exit ${e.exit}`))
-    }
-    if (e.durationMs >= 1000) chips.push(h('span', 'history-chip', `${(e.durationMs / 1000).toFixed(1)}s`))
-    if (e.startedAt) chips.push(h('span', 'history-chip', new Date(e.startedAt).toLocaleString()))
-    this.meta.replaceChildren(...chips)
-    this.meta.title = e.cwd
 
-    // Clear stale preview immediately while loading the selected entry's output.
+    if (imported) {
+      chips.push(h('span', 'history-chip', 'Imported'))
+    } else if (e.exit != null) {
+      chips.push(h('span', `history-chip ${e.exit === 0 ? 'ok' : 'fail'}`, `Exit ${e.exit}`))
+    }
+
+    const shell = formatShellName(e.shell)
+    if (shell) chips.push(h('span', 'history-chip', shell))
+
+    if (e.cwd) {
+      const cwdChip = h('span', 'history-chip', basename(e.cwd) || e.cwd)
+      cwdChip.title = toOsPath(e.cwd)
+      chips.push(cwdChip)
+    }
+
+    const dur = formatDurationMs(e.durationMs)
+    if (dur) chips.push(h('span', 'history-chip', dur))
+
+    // Guard timestamp strictly — NEVER render 1/1/1970!
+    if (isValidTimestamp(e.startedAt)) {
+      chips.push(h('span', 'history-chip', new Date(e.startedAt).toLocaleString()))
+    }
+
+    const sizeTxt = formatByteSize(e.outputBytes)
+    if (sizeTxt) chips.push(h('span', 'history-chip', sizeTxt))
+
+    this.meta.replaceChildren(...chips)
+    this.meta.title = e.cwd ? toOsPath(e.cwd) : ''
+
     this.preview.classList.add('none')
     this.preview.textContent = e.outputBytes
       ? 'Loading output…'
-      : e.session === 'imported'
-        ? 'Imported from shell history'
-        : 'No captured output'
+      : this.emptyOutputMessage(e, Boolean(e.outputTruncated))
 
     const out = e.outputBytes ? await api.history.output(e.id).catch(() => null) : null
     if (seq !== this.previewSeq) return
     const text = out?.text ?? ''
+    const truncated = Boolean(out?.truncated || e.outputTruncated)
     this.currentOutput = text
     this.copyOutBtn.disabled = !text
-    this.truncBanner.hidden = !out?.truncated
+    this.copyOutBtn.title = text
+      ? 'Copy command output to clipboard'
+      : imported
+        ? 'Imported shell history does not include command output'
+        : 'No captured output to copy'
+    this.truncBanner.hidden = !text || !truncated
     this.preview.classList.toggle('none', !text)
-    this.preview.textContent = text || (e.session === 'imported' ? 'Imported from shell history' : 'No captured output')
+    this.preview.textContent = text || this.emptyOutputMessage(e, truncated)
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -382,7 +458,6 @@ export class HistoryPanel {
       return
     }
     if (e.key === 'Tab') {
-      // Focus trap: cycle focus cleanly inside visible modal controls.
       const focusables = [...this.el.querySelectorAll<HTMLElement>('input, button:not([hidden]):not(:disabled)')].filter(
         (el) => el.offsetParent !== null
       )
@@ -405,7 +480,10 @@ export class HistoryPanel {
       if (entry) {
         void api.history
           .remove(entry.id)
-          .then(() => this.refresh(prevIdx))
+          .then(() => {
+            window.dispatchEvent(new CustomEvent('byndery:history-changed'))
+            return this.refresh(prevIdx)
+          })
           .catch((err) => showToast('Could not remove command', 'error', { detail: String(err) }))
       }
     }
@@ -418,14 +496,4 @@ export class HistoryPanel {
     if (!e || !target) return
     target.put(e.command, run)
   }
-}
-
-function ago(t: number): string {
-  if (!t || t < 1e11) return ''
-  const s = Math.max(0, (Date.now() - t) / 1000)
-  if (s < 60) return 'now'
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d`
-  return new Date(t).toLocaleDateString()
 }

@@ -1,17 +1,29 @@
 import type {
   DetectedIde,
   IntegrationStatus,
+  LspServerStatus,
   McpSnippet,
   WorkspaceSearchFileResult,
   WorkspaceSearchResponse
 } from '../../shared/api'
-import type { HistoryEntry, HistoryScope } from '../../shared/history'
-import type { PackKind, PackProgressEvent, PackStatus } from '../../shared/packs'
+import {
+  formatByteSize,
+  formatDurationMs,
+  formatRelativeTime,
+  formatShellName,
+  isImportedEntry,
+  isValidTimestamp,
+  type HistoryEntry,
+  type HistoryScope
+} from '../../shared/history'
+import type { PackProgressEvent, PackStatus } from '../../shared/packs'
 import { basename, dirname } from '../../shared/paths'
 import type { SettingsState } from '../../shared/settings'
 import { api, h } from './bridge'
-import { popupMenu, anchorFromElement, type RichMenuItem } from './context-menu'
+import { anchorFromElement, popupMenu, type RichMenuItem } from './context-menu'
 import { fileIconFor, svgIcon, type IconName } from './icons'
+import { toOsPath } from './pathbar'
+import { extensionBadgeSpec, renderExtensionEmblem } from './settings/packs-page'
 import { showToast } from './toast'
 
 // ============================================================================
@@ -75,7 +87,6 @@ export class SearchSidebarView {
 
     const fieldsCol = h('div', 'sb-search-fields-col')
 
-    // Search input with inline [Aa] [ab] [.*] toggles
     const searchBox = h('div', 'vs-input-box')
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
@@ -111,7 +122,6 @@ export class SearchSidebarView {
 
     searchBox.append(this.searchInput, this.caseBtn, this.wordBtn, this.regexBtn)
 
-    // Replace row
     this.replaceRow = h('div', 'sb-replace-row')
     this.replaceRow.hidden = true
     const replaceBox = h('div', 'vs-input-box')
@@ -140,7 +150,6 @@ export class SearchSidebarView {
     fieldsCol.append(searchBox, this.replaceRow)
     mainRow.append(this.replaceChevBtn, fieldsCol)
 
-    // Glob filter toggle + collapsible include/exclude inputs
     const filterMetaRow = h('div', 'sb-search-meta-bar')
     this.summaryEl.textContent = ''
     this.filterToggleBtn = h('button', 'icon-btn sb-glob-toggle')
@@ -415,6 +424,7 @@ export class SearchSidebarView {
 export interface HistoryViewCallbacks {
   getRoot: () => string
   getCwd: () => string
+  getSession?: () => string | undefined
   onOpenHistoryEntry: (entry: HistoryEntry, pin: boolean) => void
   onPasteToTerminal: (command: string, run: boolean) => void
 }
@@ -424,51 +434,88 @@ export class HistorySidebarView {
 
   private entries: HistoryEntry[] = []
   private scope: HistoryScope = 'all'
+  private recordedOnly = false
   private failedOnly = false
+  private selectedId: number | null = null
+  private sessionProvider: (() => string | undefined) | null = null
   private seq = 0
   private timer = 0
 
   private filterInput!: HTMLInputElement
-  private failedBtn!: HTMLButtonElement
+  private clearSearchBtn!: HTMLButtonElement
   private scopeSelect!: HTMLSelectElement
+  private recordedChip!: HTMLButtonElement
+  private failedChip!: HTMLButtonElement
   private listEl = h('div', 'sb-history-list')
 
   constructor(private readonly cb: HistoryViewCallbacks) {
     this.build()
+    window.addEventListener('byndery:history-changed', () => {
+      void this.refresh()
+    })
+  }
+
+  /** Optional live terminal session provider wired by main.ts for the "This Terminal" scope. */
+  setSessionProvider(fn: () => string | undefined): void {
+    this.sessionProvider = fn
+  }
+
+  private currentSession(): string | undefined {
+    return this.sessionProvider?.() || this.cb.getSession?.() || undefined
   }
 
   private build(): void {
-    const bar = h('div', 'sb-view-toolbar')
+    const bar = h('div', 'sb-view-toolbar sb-hist-toolbar')
+
     const box = h('div', 'vs-input-box')
+    box.append(svgIcon('search', 'ic vs-search-lead-ic'))
+
     this.filterInput = h('input', 'vs-input-inner')
     this.filterInput.type = 'text'
-    this.filterInput.placeholder = 'Filter command history…'
+    this.filterInput.placeholder = 'Filter commands & output…'
     this.filterInput.spellcheck = false
     this.filterInput.dataset.ownKeys = ''
     this.filterInput.addEventListener('input', () => {
+      this.clearSearchBtn.hidden = !this.filterInput.value
       window.clearTimeout(this.timer)
-      this.timer = window.setTimeout(() => void this.refresh(), 140)
+      this.timer = window.setTimeout(() => void this.refresh(), 130)
+    })
+    this.filterInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && this.entries.length > 0) {
+        e.preventDefault()
+        this.focusRowAt(0)
+      } else if (e.key === 'Escape' && this.filterInput.value) {
+        e.preventDefault()
+        this.filterInput.value = ''
+        this.clearSearchBtn.hidden = true
+        void this.refresh()
+      }
     })
 
-    this.failedBtn = h('button', 'vs-inline-toggle')
-    this.failedBtn.type = 'button'
-    this.failedBtn.title = 'Failed Commands Only'
-    this.failedBtn.setAttribute('aria-label', 'Failed Commands Only')
-    this.failedBtn.setAttribute('aria-pressed', 'false')
-    this.failedBtn.append(svgIcon('alertCircle', 'ic'))
-    this.failedBtn.addEventListener('click', () => {
-      this.failedOnly = !this.failedOnly
-      this.failedBtn.classList.toggle('active', this.failedOnly)
-      this.failedBtn.setAttribute('aria-pressed', String(this.failedOnly))
+    this.clearSearchBtn = h('button', 'vs-inline-toggle')
+    this.clearSearchBtn.type = 'button'
+    this.clearSearchBtn.hidden = true
+    this.clearSearchBtn.title = 'Clear Filter'
+    this.clearSearchBtn.append(svgIcon('close', 'ic'))
+    this.clearSearchBtn.addEventListener('click', () => {
+      this.filterInput.value = ''
+      this.clearSearchBtn.hidden = true
       void this.refresh()
+      this.filterInput.focus()
     })
-    box.append(this.filterInput, this.failedBtn)
+
+    box.append(this.filterInput, this.clearSearchBtn)
+
+    // Filter bar: Scope dropdown + Recorded & Failed toggle chips
+    const filterBar = h('div', 'sb-hist-filter-bar')
 
     this.scopeSelect = h('select', 'vs-select sb-history-scope-sel')
+    this.scopeSelect.setAttribute('aria-label', 'History scope')
     for (const [val, label] of [
       ['all', 'All Folders'],
       ['workspace', 'Workspace'],
-      ['folder', 'Current Folder']
+      ['folder', 'Current Folder'],
+      ['session', 'This Terminal']
     ] as [HistoryScope, string][]) {
       const opt = h('option', '', label)
       opt.value = val
@@ -479,7 +526,33 @@ export class HistorySidebarView {
       void this.refresh()
     })
 
-    bar.append(box, this.scopeSelect)
+    this.recordedChip = h('button', 'sb-filter-chip', 'Recorded')
+    this.recordedChip.type = 'button'
+    this.recordedChip.title = 'Show commands recorded by Byndery (hide imported shell history)'
+    this.recordedChip.setAttribute('aria-pressed', 'false')
+    this.recordedChip.addEventListener('click', () => {
+      this.recordedOnly = !this.recordedOnly
+      this.recordedChip.classList.toggle('is-active', this.recordedOnly)
+      this.recordedChip.setAttribute('aria-pressed', String(this.recordedOnly))
+      void this.refresh()
+    })
+
+    this.failedChip = h('button', 'sb-filter-chip is-danger-chip', 'Failed')
+    this.failedChip.type = 'button'
+    this.failedChip.title = 'Show failed commands only (non-zero exit code)'
+    this.failedChip.setAttribute('aria-pressed', 'false')
+    this.failedChip.addEventListener('click', () => {
+      this.failedOnly = !this.failedOnly
+      this.failedChip.classList.toggle('is-active', this.failedOnly)
+      this.failedChip.setAttribute('aria-pressed', String(this.failedOnly))
+      void this.refresh()
+    })
+
+    filterBar.append(this.scopeSelect, this.recordedChip, this.failedChip)
+    bar.append(box, filterBar)
+
+    this.listEl.setAttribute('role', 'listbox')
+    this.listEl.setAttribute('aria-label', 'Command history')
     this.el.append(bar, this.listEl)
   }
 
@@ -507,10 +580,12 @@ export class HistorySidebarView {
       const rows = await api.history.search({
         text: this.filterInput.value.trim(),
         scope: this.scope,
+        source: this.recordedOnly ? 'recorded' : 'all',
         cwd: this.cb.getCwd(),
         root: this.cb.getRoot(),
+        session: this.currentSession(),
         failedOnly: this.failedOnly || undefined,
-        limit: 150
+        limit: 180
       })
       if (seq !== this.seq) return
       this.entries = rows
@@ -521,45 +596,137 @@ export class HistorySidebarView {
     }
   }
 
+  private focusRowAt(idx: number): void {
+    const rows = this.listEl.querySelectorAll<HTMLElement>('.sb-hist-row')
+    if (!rows.length) return
+    const clamped = Math.max(0, Math.min(idx, rows.length - 1))
+    const target = rows[clamped]
+    const id = Number(target.dataset.entryId)
+    if (Number.isFinite(id)) this.setSelected(id)
+    target.focus()
+    target.scrollIntoView({ block: 'nearest' })
+  }
+
+  private setSelected(id: number): void {
+    this.selectedId = id
+    for (const r of this.listEl.querySelectorAll<HTMLElement>('.sb-hist-row')) {
+      const active = Number(r.dataset.entryId) === id
+      r.classList.toggle('is-selected', active)
+      r.setAttribute('aria-selected', String(active))
+    }
+  }
+
   private render(): void {
     this.listEl.replaceChildren()
     if (!this.entries.length) {
-      this.listEl.append(
-        h('div', 'sb-empty-msg', this.filterInput.value.trim() ? 'No matching commands.' : 'No commands recorded yet.')
-      )
+      const emptyMsg = this.failedOnly
+        ? 'No failed commands match.'
+        : this.recordedOnly
+          ? 'No Byndery-recorded commands yet.'
+          : this.filterInput.value.trim()
+            ? 'No matching commands.'
+            : 'No commands recorded yet.'
+      this.listEl.append(h('div', 'sb-empty-msg', emptyMsg))
       return
     }
 
     const frag = document.createDocumentFragment()
-    for (const entry of this.entries) {
-      const row = h('div', 'sb-hist-row')
+    this.entries.forEach((entry, idx) => {
+      const imported = isImportedEntry(entry)
+      const isSelected = this.selectedId === entry.id
+      const row = h('div', `sb-hist-row${isSelected ? ' is-selected' : ''}${imported ? ' is-imported' : ''}`)
       row.tabIndex = 0
+      row.dataset.entryId = String(entry.id)
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(isSelected))
 
-      const status = h('span', 'sb-hist-exit')
-      if (entry.exit === 0) {
-        status.classList.add('ok')
-        status.textContent = '✓'
-        status.title = 'Exit 0'
+      // 18px left status rail
+      const rail = h('div', 'sb-hist-rail')
+      if (imported) {
+        const imp = h('span', 'sb-hist-import-ic')
+        imp.append(svgIcon('history', 'ic'))
+        imp.title = 'Imported from shell history'
+        rail.append(imp)
+      } else if (entry.exit === 0) {
+        const ok = h('span', 'sb-hist-exit ok', '✓')
+        ok.title = 'Exit 0'
+        rail.append(ok)
       } else if (entry.exit != null) {
-        status.classList.add('fail')
-        status.textContent = String(entry.exit)
-        status.title = `Exit ${entry.exit}`
+        const fail = h('span', 'sb-hist-exit fail', '×')
+        fail.title = `Exit code ${entry.exit}`
+        fail.setAttribute('aria-label', `Exit code ${entry.exit}`)
+        rail.append(fail)
       } else {
-        status.textContent = '•'
+        const dot = h('span', 'sb-hist-exit', '•')
+        rail.append(dot)
       }
 
+      // Main 2-line column
       const main = h('div', 'sb-hist-main')
-      const cmdText = entry.command.split('\n')[0] || entry.command
-      const cmdEl = h('div', 'sb-hist-cmd', cmdText)
-      const metaBits: string[] = []
-      if (entry.cwd) metaBits.push(basename(entry.cwd) || entry.cwd)
-      if (entry.durationMs >= 100) metaBits.push(`${(entry.durationMs / 1000).toFixed(1)}s`)
-      const relTime = shortAgo(entry.startedAt)
-      if (relTime) metaBits.push(relTime)
-      const metaEl = h('div', 'sb-hist-meta', metaBits.join(' · '))
-      main.append(cmdEl, metaEl)
 
+      // Line 1: monospace command + right-aligned output size chip
+      const topLine = h('div', 'sb-hist-top')
+      const firstLine = (entry.command.split('\n').find((l) => l.trim().length > 0) ?? entry.command).trim()
+      const cmdEl = h('span', 'sb-hist-cmd', firstLine || entry.command)
+      topLine.append(cmdEl)
+
+      const sizeText = formatByteSize(entry.outputBytes)
+      if (sizeText) {
+        topLine.append(h('span', 'sb-hist-size', sizeText))
+      }
+
+      // Line 2: readable muted metadata (NEVER blank, NEVER 1970)
+      const metaBits: string[] = []
+      const shellName = formatShellName(entry.shell)
+      const relTime = formatRelativeTime(entry.startedAt)
+
+      if (imported) {
+        metaBits.push('Imported')
+        if (shellName) metaBits.push(shellName)
+        if (relTime) metaBits.push(relTime)
+      } else {
+        if (entry.cwd) metaBits.push(basename(entry.cwd) || entry.cwd)
+        const dur = formatDurationMs(entry.durationMs)
+        if (dur) metaBits.push(dur)
+        if (relTime) metaBits.push(relTime)
+        if (shellName) metaBits.push(shellName)
+        if (!metaBits.length && (entry.exit == null || entry.exit === 0)) metaBits.push('Recorded')
+      }
+
+      const metaEl = h('div', 'sb-hist-meta')
+      if (!imported && entry.exit != null && entry.exit !== 0) {
+        const exitChip = h('span', 'sb-hist-exit-chip', `exit ${entry.exit}`)
+        exitChip.title = `Exit code ${entry.exit}`
+        metaEl.append(exitChip)
+      }
+      if (metaBits.length) {
+        metaEl.append(h('span', 'sb-hist-meta-text', metaBits.join(' · ')))
+      }
+      main.append(topLine, metaEl)
+
+      // Smooth hover action strip (Run, Paste, Copy)
       const actions = h('div', 'sb-hist-actions')
+
+      const runBtn = h('button', 'icon-btn sb-hist-act-run')
+      runBtn.type = 'button'
+      runBtn.title = 'Run in Terminal'
+      runBtn.setAttribute('aria-label', 'Run in Terminal')
+      runBtn.append(svgIcon('play', 'ic'))
+      runBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.cb.onPasteToTerminal(entry.command, true)
+      })
+
+      const pasteBtn = h('button', 'icon-btn')
+      pasteBtn.type = 'button'
+      pasteBtn.title = 'Paste to Terminal'
+      pasteBtn.setAttribute('aria-label', 'Paste to Terminal')
+      pasteBtn.append(svgIcon('terminal', 'ic'))
+      pasteBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.cb.onPasteToTerminal(entry.command, false)
+      })
+
       const copyBtn = h('button', 'icon-btn')
       copyBtn.type = 'button'
       copyBtn.title = 'Copy Command'
@@ -571,54 +738,125 @@ export class HistorySidebarView {
         showToast('Copied command', 'info', { durationMs: 1500 })
       })
 
-      const pasteBtn = h('button', 'icon-btn')
-      pasteBtn.type = 'button'
-      pasteBtn.title = 'Paste into Terminal'
-      pasteBtn.setAttribute('aria-label', 'Paste into Terminal')
-      pasteBtn.append(svgIcon('terminal', 'ic'))
-      pasteBtn.addEventListener('click', (e) => {
-        e.stopPropagation()
-        this.cb.onPasteToTerminal(entry.command, false)
-      })
-      actions.append(copyBtn, pasteBtn)
+      actions.append(runBtn, pasteBtn, copyBtn)
+      row.append(rail, main, actions)
 
-      row.append(status, main, actions)
-      row.title = entry.command
+      // Exact full tooltip (command + exit code + full cwd + valid timestamp)
+      const tipParts = [entry.command]
+      if (!imported && entry.exit != null && entry.exit !== 0) tipParts.push(`Exit code ${entry.exit}`)
+      if (entry.cwd) tipParts.push(toOsPath(entry.cwd))
+      if (isValidTimestamp(entry.startedAt)) tipParts.push(new Date(entry.startedAt).toLocaleString())
+      row.title = tipParts.join('\n')
+
       row.addEventListener('click', (e) => {
         if ((e.target as HTMLElement).closest('button')) return
         if (e.detail > 1) return
+        this.setSelected(entry.id)
         this.cb.onOpenHistoryEntry(entry, false)
       })
       row.addEventListener('dblclick', (e) => {
         if ((e.target as HTMLElement).closest('button')) return
         e.preventDefault()
+        this.setSelected(entry.id)
         this.cb.onOpenHistoryEntry(entry, true)
       })
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        this.setSelected(entry.id)
+        void this.openRowContextMenu(entry, { x: e.clientX, y: e.clientY })
+      })
       row.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'ArrowDown') {
           e.preventDefault()
-          this.cb.onOpenHistoryEntry(entry, true)
+          this.focusRowAt(idx + 1)
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          if (idx === 0) this.filterInput.focus()
+          else this.focusRowAt(idx - 1)
+        } else if (e.key === 'Enter') {
+          e.preventDefault()
+          this.setSelected(entry.id)
+          if (e.ctrlKey || e.metaKey || e.shiftKey) {
+            this.cb.onPasteToTerminal(entry.command, true)
+          } else {
+            this.cb.onOpenHistoryEntry(entry, true)
+          }
+        } else if (e.key === 'Delete' || (e.key === 'Backspace' && e.shiftKey)) {
+          e.preventDefault()
+          void this.deleteEntry(entry)
         }
       })
+
       frag.append(row)
-    }
+    })
+
     this.listEl.append(frag)
+  }
+
+  private async openRowContextMenu(entry: HistoryEntry, anchor: { x: number; y: number }): Promise<void> {
+    const hasOutput = entry.outputBytes > 0
+    const items: RichMenuItem[] = [
+      { id: 'run', label: 'Run in Terminal', icon: 'play' },
+      { id: 'paste', label: 'Paste to Terminal', icon: 'terminal' },
+      { separator: true },
+      { id: 'copy-cmd', label: 'Copy Command', icon: 'copy' },
+      ...(hasOutput ? [{ id: 'copy-out', label: 'Copy Output', icon: 'clipboard' } satisfies RichMenuItem] : []),
+      { id: 'details', label: 'Open Details', icon: 'eye' },
+      { separator: true },
+      { id: 'delete', label: 'Delete', icon: 'trash', danger: true }
+    ]
+
+    const picked = await popupMenu(items, anchor)
+    if (!picked) return
+    if (picked === 'run') {
+      this.cb.onPasteToTerminal(entry.command, true)
+    } else if (picked === 'paste') {
+      this.cb.onPasteToTerminal(entry.command, false)
+    } else if (picked === 'copy-cmd') {
+      api.clipboard.write(entry.command)
+      showToast('Copied command', 'info', { durationMs: 1500 })
+    } else if (picked === 'copy-out') {
+      const out = await api.history.output(entry.id).catch(() => null)
+      if (out?.text) {
+        api.clipboard.write(out.text)
+        showToast('Copied output', 'success', { durationMs: 1500 })
+      } else {
+        showToast('No captured output available', 'info', { durationMs: 1500 })
+      }
+    } else if (picked === 'details') {
+      this.cb.onOpenHistoryEntry(entry, true)
+    } else if (picked === 'delete') {
+      await this.deleteEntry(entry)
+    }
+  }
+
+  private async deleteEntry(entry: HistoryEntry): Promise<void> {
+    try {
+      await api.history.remove(entry.id)
+      if (this.selectedId === entry.id) this.selectedId = null
+      await this.refresh()
+      showToast('Deleted command from history', 'info', { durationMs: 1500 })
+    } catch (err) {
+      showToast('Could not delete command', 'error', { detail: String(err) })
+    }
   }
 }
 
 // ============================================================================
-// 3. VS Code Extensions Sidebar View (Mod+Shift+X)
+// 3. Modern Extensions Sidebar View (Mod+Shift+X)
 // ============================================================================
 
-const EXT_KIND_ICONS: Record<PackKind, IconName> = {
-  language: 'code',
-  'office-editor': 'fileDoc',
-  'shell-env': 'terminal',
-  prompt: 'sparkle',
-  font: 'font',
-  'cli-tools': 'extensions',
-  'theme-bundle': 'palette'
-}
+type ExtCategoryFilter = 'all' | 'languages' | 'office' | 'shells' | 'fonts' | 'tools'
+
+const EXT_CATEGORY_PILLS: { id: ExtCategoryFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'languages', label: 'Languages' },
+  { id: 'office', label: 'Office' },
+  { id: 'shells', label: 'Shells' },
+  { id: 'fonts', label: 'Fonts' },
+  { id: 'tools', label: 'Tools' }
+]
 
 export interface ExtensionsViewCallbacks {
   onOpenExtensionTab: (packId: string, pin: boolean) => void
@@ -631,7 +869,9 @@ export class ExtensionsSidebarView {
   readonly el = h('div', 'sb-view sb-extensions-view')
 
   private packs: PackStatus[] = []
+  private lspStatuses: LspServerStatus[] = []
   private query = ''
+  private category: ExtCategoryFilter = 'all'
   private installedOpen = true
   private availableOpen = true
   private activeJobs = new Map<string, PackProgressEvent>()
@@ -639,6 +879,7 @@ export class ExtensionsSidebarView {
 
   private searchInput!: HTMLInputElement
   private clearBtn!: HTMLButtonElement
+  private pillsEl = h('div', 'sb-ext-pills')
   private listEl = h('div', 'sb-ext-sections')
 
   constructor(private readonly cb: ExtensionsViewCallbacks) {
@@ -646,11 +887,14 @@ export class ExtensionsSidebarView {
   }
 
   private build(): void {
-    const bar = h('div', 'sb-view-toolbar')
+    const bar = h('div', 'sb-view-toolbar sb-ext-toolbar')
+
     const box = h('div', 'vs-input-box')
+    box.append(svgIcon('search', 'ic vs-search-lead-ic'))
+
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search Extensions'
+    this.searchInput.placeholder = 'Search Extensions…'
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
 
@@ -674,14 +918,33 @@ export class ExtensionsSidebarView {
     })
 
     box.append(this.searchInput, this.clearBtn)
-    bar.append(box)
+
+    this.renderCategoryPills()
+    bar.append(box, this.pillsEl)
     this.el.append(bar, this.listEl)
+  }
+
+  private renderCategoryPills(): void {
+    this.pillsEl.replaceChildren()
+    for (const cat of EXT_CATEGORY_PILLS) {
+      const btn = h('button', `sb-filter-chip${this.category === cat.id ? ' is-active' : ''}`, cat.label)
+      btn.type = 'button'
+      btn.setAttribute('aria-pressed', String(this.category === cat.id))
+      btn.addEventListener('click', () => {
+        if (this.category === cat.id) return
+        this.category = cat.id
+        this.renderCategoryPills()
+        this.render()
+      })
+      this.pillsEl.append(btn)
+    }
   }
 
   focus(): void {
     this.searchInput.focus()
     this.searchInput.select()
     if (!this.packs.length) void this.load(false)
+    else void this.refreshLspStatuses()
   }
 
   setPacks(packs: PackStatus[]): void {
@@ -689,16 +952,45 @@ export class ExtensionsSidebarView {
     const actionable = packs.filter((p) => p.installed && (!p.healthy || p.updateAvailable)).length
     this.cb.onBadgeChange?.(actionable)
     this.render()
+    void this.refreshLspStatuses()
+  }
+
+  private async refreshLspStatuses(): Promise<void> {
+    try {
+      const lsps = await api.lsp.statuses()
+      this.lspStatuses = lsps
+      this.render()
+    } catch {
+      // Ignore transient LSP query failures
+    }
   }
 
   async load(userInitiated = false): Promise<void> {
     try {
-      const list = await api.packs.list()
-      this.setPacks(list)
+      const [list, lsps] = await Promise.all([
+        api.packs.list(),
+        api.lsp.statuses().catch(() => this.lspStatuses)
+      ])
+      this.lspStatuses = lsps
+      this.packs = list
+      const actionable = list.filter((p) => p.installed && (!p.healthy || p.updateAvailable)).length
+      this.cb.onBadgeChange?.(actionable)
+      this.render()
       if (userInitiated) showToast('Extensions refreshed.', 'info', { durationMs: 1600 })
     } catch (err) {
       if (userInitiated) showToast('Could not refresh extensions.', 'error', { detail: String(err) })
     }
+  }
+
+  private matchesCategory(p: PackStatus): boolean {
+    if (this.category === 'all') return true
+    const k = p.manifest.kind
+    if (this.category === 'languages') return k === 'language'
+    if (this.category === 'office') return k === 'office-editor'
+    if (this.category === 'shells') return k === 'shell-env' || k === 'prompt'
+    if (this.category === 'fonts') return k === 'font'
+    if (this.category === 'tools') return k === 'cli-tools' || k === 'theme-bundle'
+    return true
   }
 
   private matchesQuery(p: PackStatus): boolean {
@@ -710,20 +1002,93 @@ export class ExtensionsSidebarView {
       m.summary,
       m.description,
       m.kind,
+      m.publisher ?? '',
+      ...(m.tags ?? []),
       ...(m.provides.bins ?? []),
-      ...(m.provides.lsp ?? []).map((l) => `${l.name} ${l.command} ${l.languageIds.join(' ')}`),
+      ...(m.provides.lsp ?? []).map((l) => `${l.name} ${l.command} ${l.languageIds.join(' ')} ${l.extensions.join(' ')}`),
       ...(m.provides.grammars ?? []).map((g) => `${g.name} ${g.extensions.join(' ')}`),
       ...(m.provides.fonts ?? []).map((f) => f.family),
-      m.provides.editorEngine?.name ?? ''
+      m.provides.editorEngine?.name ?? '',
+      ...(m.provides.editorEngine?.extensions ?? [])
     ]
       .join(' ')
       .toLowerCase()
     return hay.includes(this.query)
   }
 
+  private getLspReadiness(status: PackStatus): 'none' | 'running' | 'ready' | 'missing' {
+    const specs = status.manifest.provides.lsp
+    if (!specs?.length) return 'none'
+    const matched = specs.map(
+      (sp) =>
+        this.lspStatuses.find((s) => s.packId === status.manifest.id && s.command === sp.command) ??
+        this.lspStatuses.find((s) => s.command === sp.command)
+    )
+    if (matched.some((s) => s?.running)) return 'running'
+    if (matched.every((s) => s?.available)) return 'ready'
+    if (matched.some((s) => s && !s.available)) return 'missing'
+    // If statuses loaded and none found for this pack, mark missing when installed
+    if (this.lspStatuses.length > 0 && status.installed) return 'missing'
+    return 'none'
+  }
+
+  private buildMicroMeta(status: PackStatus, lspState: 'none' | 'running' | 'ready' | 'missing'): string {
+    const m = status.manifest
+    const p = m.provides
+    const bytes = status.installedSizeBytes || status.downloadSizeBytes || estimateManifestBytes(status)
+    const sizeStr = bytes > 0 ? formatByteSize(bytes) : ''
+    const bits: string[] = []
+
+    if (p.lsp?.length) {
+      bits.push('LSP')
+      const exts = [...new Set(p.lsp.flatMap((l) => l.extensions))].slice(0, 3)
+      if (exts.length) bits.push(exts.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(' '))
+      if (status.installed) {
+        if (lspState === 'running') bits.push('Running')
+        else if (lspState === 'ready') bits.push('Ready')
+        else if (lspState === 'missing') bits.push('Binary needed')
+      } else {
+        bits.push('Instant')
+      }
+    } else if (p.grammars?.length) {
+      bits.push('Grammars')
+      bits.push(`${p.grammars.length} langs`)
+      bits.push('Offline')
+    } else if (p.editorEngine) {
+      bits.push('Office')
+      const exts = p.editorEngine.extensions.slice(0, 3)
+      if (exts.length) bits.push(exts.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(' '))
+      if (sizeStr) bits.push(sizeStr)
+    } else if (p.bins?.length && m.kind === 'cli-tools') {
+      bits.push('CLI')
+      bits.push(p.bins.slice(0, 3).join(' '))
+      if (sizeStr) bits.push(sizeStr)
+    } else if (p.fonts?.length) {
+      bits.push('Font')
+      const n = p.fonts.length
+      bits.push(n > 1 ? `${n} weights` : '1 face')
+      if (sizeStr) bits.push(sizeStr)
+    } else if (m.kind === 'prompt') {
+      bits.push('Prompt')
+      if (p.prompt === 'p10k') bits.push('Powerlevel10k')
+      else if (p.prompt === 'starship') bits.push('Starship')
+      if (sizeStr) bits.push(sizeStr)
+    } else if (m.kind === 'shell-env') {
+      bits.push('Shell')
+      if (p.profiles?.length) bits.push(p.profiles.join(', '))
+      if (sizeStr) bits.push(sizeStr)
+    } else {
+      bits.push(extensionBadgeSpec(m).categoryLabel)
+      if (sizeStr) bits.push(sizeStr)
+    }
+
+    if (!m.official) bits.push('Third-Party')
+    return bits.join(' · ')
+  }
+
   private render(): void {
     this.listEl.replaceChildren()
-    const filtered = this.packs.filter((p) => this.matchesQuery(p))
+    const filtered = this.packs.filter((p) => this.matchesCategory(p) && this.matchesQuery(p))
     const installed = filtered.filter((p) => p.installed)
     const available = filtered.filter((p) => !p.installed)
 
@@ -743,14 +1108,14 @@ export class ExtensionsSidebarView {
     initialOpen: boolean,
     onToggle: (open: boolean) => void
   ): HTMLElement {
-    const sec = h('section', `sb-accordion${initialOpen ? ' is-open' : ''}`)
-    const head = h('button', 'sb-accordion-head')
+    const sec = h('section', `sb-accordion sb-ext-accordion${initialOpen ? ' is-open' : ''}`)
+    const head = h('button', 'sb-accordion-head sb-ext-acc-head')
     head.type = 'button'
     head.setAttribute('aria-expanded', String(initialOpen))
     head.append(
       svgIcon('chevronRight', 'sb-accordion-chev'),
       h('span', 'sb-accordion-title', title),
-      h('span', 'vs-count-badge', String(items.length))
+      h('span', 'sb-ext-acc-count', String(items.length))
     )
 
     const body = h('div', 'sb-accordion-body')
@@ -765,7 +1130,7 @@ export class ExtensionsSidebarView {
     })
 
     if (!items.length) {
-      body.append(h('div', 'sb-empty-msg', this.query ? 'No matching extensions.' : 'None.'))
+      body.append(h('div', 'sb-empty-msg', this.query || this.category !== 'all' ? 'No matching extensions.' : 'None.'))
     } else {
       for (const p of items) {
         body.append(this.buildExtensionRow(p))
@@ -778,33 +1143,36 @@ export class ExtensionsSidebarView {
 
   private buildExtensionRow(status: PackStatus): HTMLElement {
     const m = status.manifest
-    const row = h('div', `sb-ext-row${this.selectedPackId === m.id ? ' is-selected' : ''}`)
+    const job = this.activeJobs.get(m.id)
+    const busy = Boolean(job && job.stage !== 'done' && job.stage !== 'error' && job.stage !== 'cancelled')
+    const lspState = this.getLspReadiness(status)
+    const lspMissing = status.installed && lspState === 'missing'
+    const needsAttn = status.installed && (!status.healthy || status.updateAvailable || lspMissing)
+
+    const row = h('div', `sb-ext-row${this.selectedPackId === m.id ? ' is-selected' : ''}${busy ? ' is-busy' : ''}`)
     row.tabIndex = 0
 
-    const iconBox = h('div', 'sb-ext-icon')
-    iconBox.append(svgIcon(EXT_KIND_ICONS[m.kind] ?? 'extensions', 'ic'))
+    // Left 34x34 tinted squircle emblem with 8px live status dot overlay
+    const emblem = renderExtensionEmblem(m, {
+      size: 'sm',
+      installed: status.installed,
+      statusDot: status.installed ? (needsAttn ? 'warn' : 'ok') : null
+    })
 
     const info = h('div', 'sb-ext-info')
+
+    // Line 1: 13px semibold title + quiet right action
     const topLine = h('div', 'sb-ext-top')
-    topLine.append(
-      h('span', 'sb-ext-name', m.name),
-      h('span', 'sb-ext-ver', `v${status.installedVersion || m.version}`)
-    )
-
-    const sumLine = h('div', 'sb-ext-summary', m.summary)
-
-    const footLine = h('div', 'sb-ext-foot')
-    footLine.append(h('span', 'sb-ext-pub', m.official ? 'Byndery' : 'Third-Party'))
+    topLine.append(h('span', 'sb-ext-name', m.name))
 
     const actSlot = h('div', 'sb-ext-act')
-    const job = this.activeJobs.get(m.id)
-    if (job && job.stage !== 'done' && job.stage !== 'error' && job.stage !== 'cancelled') {
+    if (busy && job) {
       const pct = Math.max(0, Math.min(100, Math.round((job.fraction || 0) * 100)))
       actSlot.append(h('span', 'sb-ext-prog', `${pct}%`))
     } else if (!status.supported) {
       actSlot.append(h('span', 'sb-ext-badge-muted', 'Other OS'))
     } else if (!status.installed) {
-      const btn = h('button', 'vs-btn vs-btn-primary vs-btn-xs', 'Install')
+      const btn = h('button', 'sb-ext-install-btn', 'Install')
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -827,21 +1195,47 @@ export class ExtensionsSidebarView {
         void this.installOrRepair(status, false)
       })
       actSlot.append(btn)
+    } else if (lspMissing) {
+      const btn = h('button', 'vs-btn vs-btn-warn vs-btn-xs', 'Setup')
+      btn.type = 'button'
+      btn.title = 'Language server binary not found on PATH — open details for setup'
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.selectedPackId = m.id
+        this.cb.onOpenExtensionTab(m.id, true)
+      })
+      actSlot.append(btn)
     } else {
+      const verSpan = h('span', 'sb-ext-ver-quiet', `v${status.installedVersion || m.version}`)
       const gearBtn = h('button', 'icon-btn sb-ext-gear')
       gearBtn.type = 'button'
       gearBtn.title = 'Manage Extension'
+      gearBtn.setAttribute('aria-label', `Manage ${m.name}`)
       gearBtn.append(svgIcon('gear', 'ic'))
       gearBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.openPackContextMenu(status, gearBtn)
       })
-      actSlot.append(gearBtn)
+      actSlot.append(verSpan, gearBtn)
     }
+    topLine.append(actSlot)
 
-    footLine.append(actSlot)
-    info.append(topLine, sumLine, footLine)
-    row.append(iconBox, info)
+    // Line 2: 1-line summary
+    const sumLine = h('div', 'sb-ext-summary', m.summary)
+
+    // Line 3: High-signal micro-meta
+    const microLine = h('div', 'sb-ext-micro', this.buildMicroMeta(status, lspState))
+
+    info.append(topLine, sumLine, microLine)
+    row.append(emblem, info)
+
+    // Bottom-edge 2px accent progress bar when installing
+    if (busy && job) {
+      const pct = Math.max(4, Math.min(100, Math.round((job.fraction || 0) * 100)))
+      const bar = h('div', 'sb-ext-progress-bar')
+      bar.style.width = `${pct}%`
+      row.append(bar)
+    }
 
     row.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('button')) return
@@ -957,6 +1351,11 @@ export class ExtensionsSidebarView {
   }
 }
 
+function estimateManifestBytes(status: PackStatus): number {
+  const first = Object.values(status.manifest.platforms ?? {})[0]
+  return (first?.artifacts ?? []).reduce((acc, a) => acc + (a.size || 0), 0)
+}
+
 // ============================================================================
 // 4. Integrations Sidebar View (Bridges, MCP Snippets, External IDE, OS Hooks)
 // ============================================================================
@@ -1024,7 +1423,6 @@ export class IntegrationsSidebarView {
     this.el.replaceChildren()
     const scroll = h('div', 'sb-int-scroll')
 
-    // 1. Agent Bridges
     const bridgeSec = h('section', 'sb-int-section')
     bridgeSec.append(h('div', 'sb-int-title', 'AGENT BRIDGES'))
 
@@ -1060,7 +1458,6 @@ export class IntegrationsSidebarView {
       )
     )
 
-    // Snippets list
     const validSnippets = this.snippets.filter(
       (s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet)
     )
@@ -1083,7 +1480,6 @@ export class IntegrationsSidebarView {
       bridgeSec.append(snipList)
     }
 
-    // 2. External IDE
     const ideSec = h('section', 'sb-int-section')
     ideSec.append(h('div', 'sb-int-title', 'EXTERNAL IDE'))
 
@@ -1113,7 +1509,6 @@ export class IntegrationsSidebarView {
 
     ideSec.append(ideSel, openIdeBtn)
 
-    // 3. Operating System Hooks
     const osSec = h('section', 'sb-int-section')
     osSec.append(h('div', 'sb-int-title', 'SYSTEM HOOKS'))
     if (api.platform === 'win32') {
@@ -1176,13 +1571,4 @@ export class IntegrationsSidebarView {
     row.append(box, h('span', '', label))
     return row
   }
-}
-
-function shortAgo(t: number): string {
-  if (!t || t < 1e11) return ''
-  const s = Math.max(0, (Date.now() - t) / 1000)
-  if (s < 60) return 'now'
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  return `${Math.floor(s / 86400)}d`
 }

@@ -575,7 +575,7 @@ export class EditorArea {
       rootEl = view.el
       focusFn = () => view.focus()
       syncFn = () => view.syncAll()
-      disposeFn = () => view.flushPendingWrites()
+      disposeFn = () => view.dispose()
       actionFn = (act) => {
         if (act.startsWith('navigate:')) {
           view.navigate(act.slice(9))

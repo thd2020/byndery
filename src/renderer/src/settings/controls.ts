@@ -9,7 +9,7 @@ import { formatFontStackCss } from './preview'
 export type SettingPath = string[]
 
 export const VS_ACCENT_PRESETS = [
-  '#0078d4', // VS Code Blue
+  '#0078d4', // Byndery Blue
   '#2bb68b', // Teal
   '#4f8fe6', // Steel Sky
   '#8b5cf6', // Violet
@@ -42,6 +42,54 @@ export interface SettingItemHandle {
   sync: (st: SettingsState) => void
 }
 
+export interface SettingGroupHandle {
+  el: HTMLElement
+  labelEl: HTMLElement | null
+  bandEl: HTMLElement
+  items: SettingItemHandle[]
+}
+
+/**
+ * Groups 2–6 logically related setting rows inside one calm hairline-bordered
+ * elevated surface band (`.by-setting-group`).
+ */
+export function createSettingGroup(
+  label?: string,
+  items: SettingItemHandle[] = []
+): SettingGroupHandle {
+  const el = h('div', 'by-group-wrap')
+  let labelEl: HTMLElement | null = null
+  if (label) {
+    labelEl = h('div', 'by-group-label', label)
+    el.append(labelEl)
+  }
+  const bandEl = h('div', 'by-setting-group')
+  for (const item of items) {
+    bandEl.append(item.el)
+  }
+  el.append(bandEl)
+  return { el, labelEl, bandEl, items }
+}
+
+/**
+ * Refreshes `.is-last-visible` across visible rows inside a `.by-setting-group`
+ * so filtered bands never show a dangling hairline divider at the bottom.
+ */
+export function syncGroupDividers(bandEl: HTMLElement): number {
+  let visible = 0
+  let lastVisible: HTMLElement | null = null
+  for (const child of bandEl.children) {
+    const node = child as HTMLElement
+    node.classList.remove('is-last-visible')
+    if (!node.hidden) {
+      visible++
+      lastVisible = node
+    }
+  }
+  if (lastVisible) lastVisible.classList.add('is-last-visible')
+  return visible
+}
+
 function expandHex(v: string): string | null {
   const trimmed = v.trim()
   if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed
@@ -58,28 +106,66 @@ function createItemBase(
     category: string
     name: string
     description: string
+    layout?: 'split' | 'stacked'
     keywords?: string[]
     onReset?: () => void
   }
 ): {
   el: HTMLElement
-  bodyEl: HTMLElement
+  infoEl: HTMLElement
+  controlSlotEl: HTMLElement
+  stackedBodyEl: HTMLElement
   inputId: string
   syncBase: (st: SettingsState) => void
 } {
   const settingId = spec.path.join('.')
-  const inputId = `vs-set-${settingId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
-  const el = h('div', 'vs-setting-item')
+  const inputId = `vs-set-${spec.sectionId}-${settingId}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const stacked = spec.layout === 'stacked'
+  const el = h('div', `vs-setting-item by-setting-row${stacked ? ' is-stacked' : ' is-split'}`)
   el.dataset.settingPath = settingId
   el.dataset.section = spec.sectionId
 
-  // Hover gear button (Reset Setting / Copy Setting ID / Copy Setting as JSON)
-  const gearBtn = h('button', 'vs-setting-gear')
-  gearBtn.type = 'button'
-  gearBtn.title = 'More Actions…'
-  gearBtn.setAttribute('aria-label', `Actions for ${spec.category}: ${spec.name}`)
-  gearBtn.append(svgIcon('gear', 'ic'))
-  gearBtn.addEventListener('click', async (e) => {
+  // Left: label + inherited pill + description
+  const infoEl = h('div', 'by-setting-info')
+
+  const headLine = h('div', 'vs-setting-title-row')
+  const titleLbl = h('label', 'vs-setting-title')
+  titleLbl.htmlFor = inputId
+  titleLbl.append(
+    h('span', 'vs-setting-cat', `${spec.category} › `),
+    h('span', 'vs-setting-name', spec.name)
+  )
+
+  const inheritedNote = h('span', 'vs-setting-inherited')
+  inheritedNote.hidden = true
+
+  headLine.append(titleLbl, inheritedNote)
+  infoEl.append(headLine)
+
+  if (spec.description) {
+    infoEl.append(h('div', 'vs-setting-desc', spec.description))
+  }
+
+  // Inline 1-click Reset button (visible whenever modified)
+  const resetBtn = h('button', 'by-setting-reset')
+  resetBtn.type = 'button'
+  resetBtn.hidden = true
+  resetBtn.title = 'Reset to default'
+  resetBtn.setAttribute('aria-label', `Reset ${spec.name} to default`)
+  resetBtn.append(svgIcon('reset', 'ic'))
+  resetBtn.addEventListener('click', (e) => {
+    e.stopPropagation()
+    if (spec.onReset) spec.onReset()
+    else ctx.resetValue(spec.path)
+  })
+
+  // Quiet hover overflow menu (Copy Setting ID / Copy JSON / Reset)
+  const moreBtn = h('button', 'by-setting-more')
+  moreBtn.type = 'button'
+  moreBtn.title = 'More Actions…'
+  moreBtn.setAttribute('aria-label', `Actions for ${spec.category}: ${spec.name}`)
+  moreBtn.append(svgIcon('more', 'ic'))
+  moreBtn.addEventListener('click', async (e) => {
     e.stopPropagation()
     const st = ctx.getState()
     const mod = ctx.isModified(st, spec.path)
@@ -90,7 +176,7 @@ function createItemBase(
       { id: 'copy-id', label: 'Copy Setting ID', icon: 'copy' },
       { id: 'copy-json', label: 'Copy Setting as JSON', icon: 'json' }
     ]
-    const picked = await api.menu(items, anchorFromElement(gearBtn, { align: 'left' }))
+    const picked = await api.menu(items, anchorFromElement(moreBtn, { align: 'right' }))
     if (picked === 'reset') {
       if (spec.onReset) spec.onReset()
       else ctx.resetValue(spec.path)
@@ -103,25 +189,24 @@ function createItemBase(
     }
   })
 
-  const headLine = h('div', 'vs-setting-title-row')
-  const titleLbl = h('label', 'vs-setting-title')
-  titleLbl.htmlFor = inputId
-  titleLbl.append(
-    h('span', 'vs-setting-cat', `${spec.category}: `),
-    h('span', 'vs-setting-name', spec.name)
-  )
+  const controlSlotEl = h('div', 'by-setting-ctrl')
+  const rightCol = h('div', 'by-setting-actions-col')
+  rightCol.append(resetBtn, controlSlotEl, moreBtn)
 
-  const inheritedNote = h('span', 'vs-setting-inherited')
-  inheritedNote.hidden = true
+  const stackedBodyEl = h('div', 'by-setting-stacked-body')
 
-  headLine.append(titleLbl, inheritedNote)
-
-  const bodyEl = h('div', 'vs-setting-body')
-  el.append(gearBtn, headLine, bodyEl)
+  if (stacked) {
+    const topRow = h('div', 'by-setting-stacked-head')
+    topRow.append(infoEl, rightCol)
+    el.append(topRow, stackedBodyEl)
+  } else {
+    el.append(infoEl, rightCol)
+  }
 
   const syncBase = (st: SettingsState): void => {
     const mod = ctx.isModified(st, spec.path)
     el.classList.toggle('is-modified', mod)
+    resetBtn.hidden = !mod
     const note = !mod && ctx.getInheritedNote ? ctx.getInheritedNote(st, spec.path) : null
     if (note) {
       inheritedNote.textContent = note
@@ -131,14 +216,13 @@ function createItemBase(
     }
   }
 
-  return { el, bodyEl, inputId, syncBase }
+  return { el, infoEl, controlSlotEl, stackedBodyEl, inputId, syncBase }
 }
 
 /**
- * VS Code Boolean Setting:
- * 16x16px 3px-radius checkbox placed directly to the LEFT of the concise 1-sentence description.
+ * Tactile 34×19px Toggle Switch Setting (horizontal split row).
  */
-export function createCheckboxSetting(
+export function createToggleSetting(
   ctx: SettingRowContext,
   spec: {
     sectionId: string
@@ -150,21 +234,25 @@ export function createCheckboxSetting(
     disabledWhen?: (st: SettingsState) => boolean
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
+  const { el, controlSlotEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'split' })
 
-  const checkLine = h('label', 'vs-setting-check-line')
-  checkLine.htmlFor = inputId
+  const toggleBtn = h('button', 'by-toggle')
+  toggleBtn.type = 'button'
+  toggleBtn.id = inputId
+  toggleBtn.setAttribute('role', 'switch')
+  toggleBtn.setAttribute('aria-checked', 'false')
+  toggleBtn.setAttribute('aria-label', spec.name)
+  toggleBtn.append(h('span', 'by-toggle-thumb'))
 
-  const input = h('input', 'vs-checkbox')
-  input.type = 'checkbox'
-  input.id = inputId
-  input.addEventListener('change', () => {
-    ctx.setValue(spec.path, input.checked, 0)
+  toggleBtn.addEventListener('click', () => {
+    if (toggleBtn.disabled) return
+    const next = toggleBtn.getAttribute('aria-checked') !== 'true'
+    toggleBtn.setAttribute('aria-checked', String(next))
+    toggleBtn.classList.toggle('is-on', next)
+    ctx.setValue(spec.path, next, 0)
   })
 
-  const desc = h('span', 'vs-setting-desc', spec.description)
-  checkLine.append(input, desc)
-  bodyEl.append(checkLine)
+  controlSlotEl.append(toggleBtn)
 
   return {
     el,
@@ -177,10 +265,96 @@ export function createCheckboxSetting(
     keywords: spec.keywords ?? [],
     sync: (st) => {
       const disabled = spec.disabledWhen ? spec.disabledWhen(st) : false
-      input.disabled = disabled
+      toggleBtn.disabled = disabled
       el.classList.toggle('is-disabled', disabled)
-      if (document.activeElement !== input) {
-        input.checked = Boolean(ctx.getValue(st, spec.path))
+      const checked = Boolean(ctx.getValue(st, spec.path))
+      toggleBtn.setAttribute('aria-checked', String(checked))
+      toggleBtn.classList.toggle('is-on', checked)
+      syncBase(st)
+    }
+  }
+}
+
+/** Alias preserving backward compatibility with existing callers. */
+export const createCheckboxSetting = createToggleSetting
+
+export interface SegmentedOption {
+  value: string | number
+  label: string
+  prefix?: string
+  title?: string
+  fontFamily?: string
+}
+
+/**
+ * Precision Segmented Control Setting:
+ * Recessed 28px track with raised active segment for 2–4 option enums.
+ */
+export function createSegmentedSetting(
+  ctx: SettingRowContext,
+  spec: {
+    sectionId: string
+    path: SettingPath
+    category: string
+    name: string
+    description: string
+    options: SegmentedOption[]
+    parse?: (raw: string) => unknown
+    keywords?: string[]
+    disabledWhen?: (st: SettingsState) => boolean
+  }
+): SettingItemHandle {
+  const { el, controlSlotEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'split' })
+
+  const group = h('div', 'by-segmented')
+  group.id = inputId
+  group.setAttribute('role', 'radiogroup')
+  group.setAttribute('aria-label', spec.name)
+
+  const btns = new Map<string, HTMLButtonElement>()
+  for (const opt of spec.options) {
+    const btn = h('button', 'by-seg-btn')
+    btn.type = 'button'
+    btn.setAttribute('role', 'radio')
+    btn.setAttribute('aria-checked', 'false')
+    if (opt.title) btn.title = opt.title
+    if (opt.prefix) {
+      btn.append(h('span', 'by-seg-prefix', opt.prefix))
+    }
+    const lbl = h('span', 'by-seg-label', opt.label)
+    if (opt.fontFamily) lbl.style.fontFamily = opt.fontFamily
+    btn.append(lbl)
+
+    const strVal = String(opt.value)
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return
+      const parsed = spec.parse ? spec.parse(strVal) : opt.value
+      ctx.setValue(spec.path, parsed, 0)
+    })
+    btns.set(strVal, btn)
+    group.append(btn)
+  }
+
+  controlSlotEl.append(group)
+
+  return {
+    el,
+    id: spec.path.join('.'),
+    sectionId: spec.sectionId,
+    category: spec.category,
+    name: spec.name,
+    description: spec.description,
+    path: spec.path,
+    keywords: spec.keywords ?? [],
+    sync: (st) => {
+      const disabled = spec.disabledWhen ? spec.disabledWhen(st) : false
+      el.classList.toggle('is-disabled', disabled)
+      const cur = String(ctx.getValue(st, spec.path) ?? '')
+      for (const [val, btn] of btns) {
+        const active = val === cur
+        btn.disabled = disabled
+        btn.classList.toggle('is-active', active)
+        btn.setAttribute('aria-checked', String(active))
       }
       syncBase(st)
     }
@@ -188,8 +362,101 @@ export function createCheckboxSetting(
 }
 
 /**
- * VS Code Select Dropdown Setting:
- * Concise 1-sentence description above a crisp 26px tall, 3px-radius <select>.
+ * Inline Range Slider + Tabular Readout Setting (horizontal split row).
+ */
+export function createRangeSetting(
+  ctx: SettingRowContext,
+  spec: {
+    sectionId: string
+    path: SettingPath
+    category: string
+    name: string
+    description: string
+    min: number
+    max: number
+    step: number
+    formatValue?: (n: number) => string
+    keywords?: string[]
+    disabledWhen?: (st: SettingsState) => boolean
+  }
+): SettingItemHandle {
+  const { el, controlSlotEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'split' })
+
+  const wrap = h('div', 'by-range-wrap')
+  const slider = h('input', 'by-range')
+  slider.type = 'range'
+  slider.id = inputId
+  slider.min = String(spec.min)
+  slider.max = String(spec.max)
+  slider.step = String(spec.step)
+
+  const readout = h('span', 'by-range-readout')
+
+  const fmt = (n: number): string =>
+    spec.formatValue ? spec.formatValue(n) : Number.isInteger(spec.step) ? String(Math.round(n)) : n.toFixed(2)
+
+  const paintTrack = (val: number): void => {
+    const span = Math.max(1e-9, spec.max - spec.min)
+    const pct = Math.max(0, Math.min(100, ((val - spec.min) / span) * 100))
+    slider.style.setProperty('--range-pct', `${pct.toFixed(2)}%`)
+    readout.textContent = fmt(val)
+  }
+
+  let dragging = false
+  slider.addEventListener('pointerdown', () => {
+    dragging = true
+  })
+  const endDrag = (): void => {
+    dragging = false
+  }
+  slider.addEventListener('pointerup', endDrag)
+  slider.addEventListener('pointercancel', endDrag)
+
+  slider.addEventListener('input', () => {
+    const n = Number(slider.value)
+    if (!Number.isFinite(n)) return
+    const clamped = Math.max(spec.min, Math.min(spec.max, n))
+    paintTrack(clamped)
+    ctx.setValue(spec.path, clamped, 90)
+  })
+  slider.addEventListener('change', () => {
+    dragging = false
+    const n = Number(slider.value)
+    if (!Number.isFinite(n)) return
+    const clamped = Math.max(spec.min, Math.min(spec.max, n))
+    paintTrack(clamped)
+    ctx.setValue(spec.path, clamped, 0)
+  })
+
+  wrap.append(slider, readout)
+  controlSlotEl.append(wrap)
+
+  return {
+    el,
+    id: spec.path.join('.'),
+    sectionId: spec.sectionId,
+    category: spec.category,
+    name: spec.name,
+    description: spec.description,
+    path: spec.path,
+    keywords: spec.keywords ?? [],
+    sync: (st) => {
+      const disabled = spec.disabledWhen ? spec.disabledWhen(st) : false
+      slider.disabled = disabled
+      el.classList.toggle('is-disabled', disabled)
+      if (!dragging && document.activeElement !== slider) {
+        const raw = Number(ctx.getValue(st, spec.path))
+        const val = Number.isFinite(raw) ? Math.max(spec.min, Math.min(spec.max, raw)) : spec.min
+        slider.value = String(val)
+        paintTrack(val)
+      }
+      syncBase(st)
+    }
+  }
+}
+
+/**
+ * Crisp Dropdown Select Setting (horizontal split row).
  */
 export function createSelectSetting(
   ctx: SettingRowContext,
@@ -202,20 +469,18 @@ export function createSelectSetting(
     options: [string | number, string][] | ((st: SettingsState) => [string | number, string][])
     parse?: (raw: string) => unknown
     keywords?: string[]
+    disabledWhen?: (st: SettingsState) => boolean
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
+  const { el, controlSlotEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'split' })
 
-  const select = h('select', 'vs-select vs-setting-select')
+  const select = h('select', 'vs-select by-setting-select')
   select.id = inputId
   select.addEventListener('change', () => {
     const val = spec.parse ? spec.parse(select.value) : select.value
     ctx.setValue(spec.path, val, 0)
   })
-  bodyEl.append(select)
+  controlSlotEl.append(select)
 
   return {
     el,
@@ -227,6 +492,9 @@ export function createSelectSetting(
     path: spec.path,
     keywords: spec.keywords ?? [],
     sync: (st) => {
+      const disabled = spec.disabledWhen ? spec.disabledWhen(st) : false
+      select.disabled = disabled
+      el.classList.toggle('is-disabled', disabled)
       const opts = typeof spec.options === 'function' ? spec.options(st) : spec.options
       const sig = opts.map(([v, l]) => `${v}:${l}`).join('|')
       if (select.dataset.sig !== sig) {
@@ -247,8 +515,7 @@ export function createSelectSetting(
 }
 
 /**
- * VS Code Numeric Input Setting:
- * Concise 1-sentence description above a crisp 26px tall, 110px wide numeric input.
+ * Compact 28px Stepper + Inline Unit Number Setting (horizontal split row).
  */
 export function createNumberSetting(
   ctx: SettingRowContext,
@@ -266,39 +533,70 @@ export function createNumberSetting(
     disabledWhen?: (st: SettingsState) => boolean
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
+  const { el, controlSlotEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'split' })
+  const step = spec.step ?? 1
+  const decimals = String(step).includes('.') ? String(step).split('.')[1].length : 0
 
-  const row = h('div', 'vs-setting-control-row')
-  const input = h('input', 'vs-input vs-setting-number')
+  const stepper = h('div', 'by-stepper')
+
+  const decBtn = h('button', 'by-stepper-btn', '−')
+  decBtn.type = 'button'
+  decBtn.tabIndex = -1
+  decBtn.title = `Decrease by ${step}`
+
+  const input = h('input', 'by-stepper-input')
   input.type = 'number'
   input.id = inputId
   input.min = String(spec.min)
   input.max = String(spec.max)
-  input.step = String(spec.step ?? 1)
+  input.step = String(step)
 
-  const commit = (): void => {
+  const incBtn = h('button', 'by-stepper-btn', '+')
+  incBtn.type = 'button'
+  incBtn.tabIndex = -1
+  incBtn.title = `Increase by ${step}`
+
+  const roundStep = (n: number): number => {
+    const clamped = Math.max(spec.min, Math.min(spec.max, n))
+    return decimals > 0 ? Number(clamped.toFixed(decimals)) : Math.round(clamped)
+  }
+
+  const commitValue = (n: number): void => {
+    const next = roundStep(n)
+    input.value = String(next)
+    ctx.setValue(spec.path, next, 0)
+  }
+
+  const commitInput = (): void => {
     const raw = input.value.trim()
     const n = Number(raw)
     if (!raw || !Number.isFinite(n)) {
       input.value = String(ctx.getValue(ctx.getState(), spec.path) ?? spec.min)
       return
     }
-    const clamped = Math.max(spec.min, Math.min(spec.max, n))
-    input.value = String(clamped)
-    ctx.setValue(spec.path, clamped, 0)
+    commitValue(n)
   }
 
-  input.addEventListener('change', commit)
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') commit()
+  decBtn.addEventListener('click', () => {
+    if (input.disabled) return
+    const cur = Number(input.value)
+    commitValue((Number.isFinite(cur) ? cur : spec.min) - step)
+  })
+  incBtn.addEventListener('click', () => {
+    if (input.disabled) return
+    const cur = Number(input.value)
+    commitValue((Number.isFinite(cur) ? cur : spec.min) + step)
   })
 
-  row.append(input)
-  if (spec.unit) row.append(h('span', 'vs-setting-unit', spec.unit))
-  bodyEl.append(row)
+  input.addEventListener('change', commitInput)
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') commitInput()
+  })
+
+  stepper.append(decBtn, input)
+  if (spec.unit) stepper.append(h('span', 'by-stepper-unit', spec.unit))
+  stepper.append(incBtn)
+  controlSlotEl.append(stepper)
 
   return {
     el,
@@ -312,10 +610,15 @@ export function createNumberSetting(
     sync: (st) => {
       const disabled = spec.disabledWhen ? spec.disabledWhen(st) : false
       input.disabled = disabled
+      decBtn.disabled = disabled
+      incBtn.disabled = disabled
       el.classList.toggle('is-disabled', disabled)
       if (document.activeElement !== input) {
         const val = Number(ctx.getValue(st, spec.path))
-        input.value = String(Number.isFinite(val) ? val : spec.min)
+        const resolved = Number.isFinite(val) ? val : spec.min
+        input.value = String(resolved)
+        decBtn.disabled = disabled || resolved <= spec.min
+        incBtn.disabled = disabled || resolved >= spec.max
       }
       syncBase(st)
     }
@@ -323,9 +626,9 @@ export function createNumberSetting(
 }
 
 /**
- * VS Code Text / Path / Font Input Setting:
- * Concise 1-sentence description above a crisp 26px tall, 320px wide text input
- * (with optional Browse Folder/File or installed system font picker).
+ * Text / Path / Font Input Setting.
+ * Uses horizontal split for compact single inputs, or stacked geometry for
+ * font pickers, file/folder browsers, and wide command templates.
  */
 export function createTextSetting(
   ctx: SettingRowContext,
@@ -339,6 +642,7 @@ export function createTextSetting(
     browseFolder?: boolean
     browseFile?: { name: string; extensions: string[] }[]
     fontPicker?: 'mono' | 'any'
+    stacked?: boolean
     format?: (v: unknown) => string
     parse?: (s: string) => unknown
     onCommitValue?: (val: unknown) => void
@@ -346,16 +650,15 @@ export function createTextSetting(
     keywords?: string[]
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, {
+  const isStacked = Boolean(spec.stacked || spec.fontPicker || spec.browseFolder || spec.browseFile)
+  const { el, controlSlotEl, stackedBodyEl, inputId, syncBase } = createItemBase(ctx, {
     ...spec,
+    layout: isStacked ? 'stacked' : 'split',
     onReset: spec.onReset
   })
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
 
-  const row = h('div', 'vs-setting-control-row')
-  const input = h('input', 'vs-input vs-setting-text')
+  const row = h('div', `vs-setting-control-row${isStacked ? ' is-wide' : ''}`)
+  const input = h('input', `vs-input ${isStacked ? 'by-setting-text-wide' : 'by-setting-text-inline'}`)
   input.type = 'text'
   input.id = inputId
   input.spellcheck = false
@@ -422,7 +725,8 @@ export function createTextSetting(
     row.append(btn)
   }
 
-  bodyEl.append(row)
+  if (isStacked) stackedBodyEl.append(row)
+  else controlSlotEl.append(row)
 
   return {
     el,
@@ -452,9 +756,8 @@ export function createTextSetting(
 }
 
 /**
- * VS Code Square Color Swatch Setting:
- * 18x18px 3px-radius square swatches + #hex text input + square native color swatch
- * (ZERO conic-gradient rainbow wheels!).
+ * Upgraded 22×22px Rounded Swatch Color Picker Setting (stacked row)
+ * with crisp centered checkmark on active swatch + compact #hex input.
  */
 export function createColorSetting(
   ctx: SettingRowContext,
@@ -469,10 +772,7 @@ export function createColorSetting(
     keywords?: string[]
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
+  const { el, stackedBodyEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'stacked' })
 
   const row = h('div', 'vs-color-row')
   const swatchBtns = new Map<string, HTMLButtonElement>()
@@ -484,6 +784,8 @@ export function createColorSetting(
     sw.style.background = hex
     sw.title = hex
     sw.setAttribute('aria-label', hex)
+    sw.setAttribute('aria-pressed', 'false')
+    sw.append(svgIcon('check', 'by-swatch-check'))
     sw.addEventListener('click', () => {
       ctx.setValue(spec.path, hex, 0)
     })
@@ -526,8 +828,8 @@ export function createColorSetting(
     }
   })
 
-  row.append(nativeWrap, hexInput)
-  bodyEl.append(row)
+  row.append(h('span', 'by-color-sep'), nativeWrap, hexInput)
+  stackedBodyEl.append(row)
 
   return {
     el,
@@ -542,7 +844,9 @@ export function createColorSetting(
       const val = String(ctx.getValue(st, spec.path) ?? '')
       const low = val.toLowerCase()
       for (const [k, btn] of swatchBtns) {
-        btn.classList.toggle('is-active', k === low)
+        const active = k === low
+        btn.classList.toggle('is-active', active)
+        btn.setAttribute('aria-pressed', String(active))
       }
       const exp = expandHex(val)
       if (exp) {
@@ -560,7 +864,7 @@ export function createColorSetting(
 }
 
 /**
- * VS Code String Array Table Setting (for Fallback Fonts & Additional PATH Directories).
+ * String Array Table Setting (Fallback Fonts & Additional PATH Directories).
  */
 export function createStringListSetting(
   ctx: SettingRowContext,
@@ -575,14 +879,11 @@ export function createStringListSetting(
     keywords?: string[]
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
+  const { el, stackedBodyEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'stacked' })
 
   const listEl = h('div', 'vs-table-list')
-  const addRow = h('div', 'vs-setting-control-row')
-  const addInput = h('input', 'vs-input vs-setting-text')
+  const addRow = h('div', 'vs-setting-control-row is-wide')
+  const addInput = h('input', 'vs-input by-setting-text-wide')
   addInput.type = 'text'
   addInput.id = inputId
   addInput.placeholder = spec.placeholder
@@ -608,7 +909,7 @@ export function createStringListSetting(
   })
 
   addRow.append(addInput, addBtn)
-  bodyEl.append(listEl, addRow)
+  stackedBodyEl.append(listEl, addRow)
 
   let lastSig = '\u0000'
   return {
@@ -664,7 +965,7 @@ export function createStringListSetting(
 }
 
 /**
- * VS Code Key-Value Table Setting (for Shell Aliases & Environment Variables).
+ * Key-Value Table Setting (Shell Aliases & Environment Variables).
  */
 export function createKeyValueSetting(
   ctx: SettingRowContext,
@@ -681,13 +982,10 @@ export function createKeyValueSetting(
     keywords?: string[]
   }
 ): SettingItemHandle {
-  const { el, bodyEl, inputId, syncBase } = createItemBase(ctx, spec)
-  if (spec.description) {
-    bodyEl.append(h('div', 'vs-setting-desc', spec.description))
-  }
+  const { el, stackedBodyEl, inputId, syncBase } = createItemBase(ctx, { ...spec, layout: 'stacked' })
 
   const listEl = h('div', 'vs-table-list')
-  const addRow = h('div', 'vs-setting-control-row')
+  const addRow = h('div', 'vs-setting-control-row is-wide')
   const keyIn = h('input', 'vs-input vs-kv-key-input')
   keyIn.type = 'text'
   keyIn.id = inputId
@@ -722,7 +1020,7 @@ export function createKeyValueSetting(
   })
 
   addRow.append(keyIn, valIn, addBtn)
-  bodyEl.append(listEl, addRow)
+  stackedBodyEl.append(listEl, addRow)
 
   let lastSig = '\u0000'
   return {

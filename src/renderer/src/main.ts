@@ -597,6 +597,8 @@ function bootWorkspaceWindow(): void {
     (profileId, cwd) => void api.win.newWindow({ profileId, cwd })
   )
 
+  sidebar.historyView.setSessionProvider(() => terms.getActiveSessionKey() ?? '')
+
   const editor = new EditorArea(
     $('#editor'),
     $('#editor-tabs .tabs'),
@@ -2096,6 +2098,20 @@ function bootWorkspaceWindow(): void {
   window.addEventListener('byndery:open-settings', (ev) => {
     const page = (ev as CustomEvent<{ page?: string }>).detail?.page
     void openSettings(page)
+  })
+
+  window.addEventListener('byndery:run-command', (ev) => {
+    const detail = (ev as CustomEvent<{ command?: string; run?: boolean }>).detail
+    const cmd = detail?.command
+    if (!cmd) return
+    ensureTerminalVisible()
+    terms.clearPromptLine()
+    if (detail.run !== false) {
+      sendTerminalCommand(cmd)
+    } else {
+      terms.insert(cmd)
+      terms.focus()
+    }
   })
 
   // ---- Optional Pack Dynamic Font Loader ----
