@@ -35,8 +35,10 @@ jobs:
           const all = [
             { runner: 'windows-latest', label: 'windows-x64', rust: 'x86_64-pc-windows-msvc', attest: 'dist/*.exe' },
             { runner: 'windows-11-arm', label: 'windows-arm64', rust: 'aarch64-pc-windows-msvc', attest: 'dist/*.exe' },
-            { runner: 'macos-15-intel', label: 'macos-x64', rust: 'x86_64-apple-darwin', attest: 'dist/*.dmg' },
-            { runner: 'macos-latest', label: 'macos-arm64', rust: 'aarch64-apple-darwin', attest: 'dist/*.dmg' },
+            { runner: 'macos-15-intel', label: 'macos-x64', rust: 'x86_64-apple-darwin', cross: false, attest: 'dist/*.dmg' },
+            // Cross-compile arm64 on macos-15-intel: macos-latest (macos-26 arm64) drops queued
+            // jobs after 15 min without acquiring a runner under GitHub's ARM64 capacity shortage.
+            { runner: 'macos-15-intel', label: 'macos-arm64', rust: 'aarch64-apple-darwin', cross: true, attest: 'dist/*.dmg' },
             { runner: 'ubuntu-22.04', label: 'linux-x64', rust: 'x86_64-unknown-linux-gnu', attest: 'dist/*.AppImage\ndist/*.deb\ndist/*.rpm' },
             { runner: 'ubuntu-22.04-arm', label: 'linux-arm64', rust: 'aarch64-unknown-linux-gnu', attest: 'dist/*.AppImage\ndist/*.deb\ndist/*.rpm' },
           ]
@@ -106,12 +108,37 @@ jobs:
       # One step, so a failure leaves one log for the pull request comment below.
       - name: Install, prepare resources, build and package
         shell: bash
+        env:
+          BYNDERY_TARGET: ${{ matrix.cross && matrix.rust || '' }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           {
             npm ci
-            npm run package
+            if [ -n "${BYNDERY_TARGET:-}" ]; then
+              npm run package:assets
+              npm run build
+              cargo build --release --target "$BYNDERY_TARGET" --bin byndery-cli --manifest-path src-tauri/Cargo.toml
+              node scripts/bundle-config.mjs
+              npx tauri build --target "$BYNDERY_TARGET" --config build/tauri.bundle.json
+              node scripts/collect-packages.mjs
+            else
+              npm run package
+            fi
           } 2>&1 | tee "$RUNNER_TEMP/package.log"
+      - name: Check the macOS package architecture
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          BYNDERY_TARGET: ${{ matrix.cross && matrix.rust || '' }}
+          WANT_ARCH: ${{ matrix.rust == 'aarch64-apple-darwin' && 'arm64' || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          rel="src-tauri/target/${BYNDERY_TARGET:+$BYNDERY_TARGET/}release"
+          for bin in "$rel/bundle/macos/Byndery.app/Contents/MacOS/Byndery" "$rel/bundle/macos/Byndery.app/Contents/Resources/byndery-cli"; do
+            info="$(file -b "$bin")"
+            echo "$bin: $info"
+            echo "$info" | grep -q "$WANT_ARCH" || { echo "::error::$bin is not $WANT_ARCH ($info)"; exit 1; }
+          done
       - name: Check the Windows package
         if: runner.os == 'Windows'
         shell: bash

@@ -9,9 +9,12 @@ import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
-const bundle = join(root, 'src-tauri', 'target', 'release', 'bundle')
+const target = (process.env.BYNDERY_TARGET || '').trim()
+const bundle = target
+  ? join(root, 'src-tauri', 'target', target, 'release', 'bundle')
+  : join(root, 'src-tauri', 'target', 'release', 'bundle')
 const dist = join(root, 'dist')
-const arm = process.arch === 'arm64'
+const arm = target ? target.startsWith('aarch64') : process.arch === 'arm64'
 const kinds = [
   ['nsis', /\.exe$/, `byndery-${version}-win-${arm ? 'arm64' : 'x64'}.exe`],
   ['dmg', /\.dmg$/, `byndery-${version}-mac-${arm ? 'arm64' : 'x64'}.dmg`],

@@ -9,6 +9,10 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync }
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
+const target = (process.env.BYNDERY_TARGET || '').trim()
+const releaseDir = target
+  ? join(root, 'src-tauri', 'target', target, 'release')
+  : join(root, 'src-tauri', 'target', 'release')
 const fromTauri = (p) => '../' + p
 
 const resources = {
@@ -36,7 +40,7 @@ for (const [src, dst] of optional) {
 // byndery.exe on Windows ($INSTDIR\byndery-cli.exe), under Contents/Resources/
 // on macOS, and under the package resource dir on Linux.
 const cliBin = process.platform === 'win32' ? 'byndery-cli.exe' : 'byndery-cli'
-const cliRelease = join(root, 'src-tauri', 'target', 'release', cliBin)
+const cliRelease = join(releaseDir, cliBin)
 const cliStagedRel = `build/cli/${cliBin}`
 const cliStaged = join(root, cliStagedRel)
 if (existsSync(cliRelease)) {
@@ -54,7 +58,7 @@ if (existsSync(cliRelease)) {
 const targets = { win32: ['nsis'], darwin: ['dmg'], linux: ['appimage', 'deb', 'rpm'] }[process.platform]
 // Clear stale bundles (e.g. restored from CI caches under a previous productName or version)
 // so collect-packages.mjs always finds exactly one newly built installer per target.
-rmSync(join(root, 'src-tauri', 'target', 'release', 'bundle'), { recursive: true, force: true })
+rmSync(join(releaseDir, 'bundle'), { recursive: true, force: true })
 mkdirSync(join(root, 'build'), { recursive: true })
 writeFileSync(join(root, 'build', 'tauri.bundle.json'), JSON.stringify({ bundle: { targets, resources } }, null, 2) + '\n')
 console.log(`[bundle-config] ${Object.keys(resources).length} resources, targets ${targets.join(', ')}`)
