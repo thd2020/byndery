@@ -103,7 +103,7 @@ const OFFICE_PACKS = [
   {
     id: 'office-onlyoffice',
     name: 'ONLYOFFICE Suite',
-    version: OFFICE_PACK_VERSION,
+    version: '1.0.1',
     summary:
       'Full-fidelity 3-in-1 MS Office suite (Word, Excel, PowerPoint, ODF, RTF) powered by unmodified ONLYOFFICE Web Editors + local x2t-wasm.',
     description:

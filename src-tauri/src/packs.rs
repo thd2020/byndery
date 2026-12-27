@@ -1689,7 +1689,7 @@ pub fn official_catalog() -> Vec<PackManifest> {
         PackManifest {
             id: "office-onlyoffice".into(),
             name: "ONLYOFFICE Suite".into(),
-            version: "1.0.0".into(),
+            version: "1.0.1".into(),
             kind: PackKind::OfficeEditor,
             summary: "Full-fidelity 3-in-1 MS Office suite (Word, Excel, PowerPoint, ODF, RTF) powered by unmodified ONLYOFFICE Web Editors + local x2t-wasm.".into(),
             description: "Installs the unmodified offline ONLYOFFICE 3-in-1 editor suite into Byndery's local data directory. Handles massive multi-section Word documents, complex tables, Track Changes, Excel charts/formulas, PowerPoint decks, and local system fonts with lossless OOXML round-trip.".into(),
@@ -1718,10 +1718,10 @@ pub fn official_catalog() -> Vec<PackManifest> {
                     artifacts: vec![gh_release_artifact(GhArtifactSpec {
                         repo: BYNDERY_REPO,
                         tag: PACKS_RELEASE_TAG,
-                        asset: "byndery-office-onlyoffice-1.0.0-any.tar.zst",
-                        filename: "byndery-office-onlyoffice-1.0.0-any.tar.zst",
-                        sha256: "",
-                        size: 35_025_272,
+                        asset: "byndery-office-onlyoffice-1.0.1-any.tar.zst",
+                        filename: "byndery-office-onlyoffice-1.0.1-any.tar.zst",
+                        sha256: "018743963b743402de492a6981b1b52919ec5b9977f5293e6b29e69d7299becd",
+                        size: 35_067_312,
                         format: PackArchiveFormat::TarZst,
                         target_subdir: None,
                     })],
