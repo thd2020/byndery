@@ -3225,15 +3225,21 @@ export class EditorArea {
     if (!tab.virtualUri && !tab.doc.untitled && !isDiff) {
       const rel = relative(this.root(), tab.doc.path)
       if (rel) {
-        const d = dirname(rel)
-        if (d && d !== '.') parentSub = d
+        const slash = rel.lastIndexOf('/')
+        if (slash > 0) parentSub = rel.slice(0, slash)
       } else {
         const d = dirname(tab.doc.path)
-        parentSub = basename(d) || d
+        if (d !== tab.doc.path) parentSub = basename(d) || d
       }
     } else if (isDiff && tab.doc.diff?.filePath) {
-      const d = dirname(relative(this.root(), tab.doc.diff.filePath) ?? tab.doc.diff.filePath)
-      if (d && d !== '.') parentSub = d
+      const rel = relative(this.root(), tab.doc.diff.filePath)
+      if (rel) {
+        const slash = rel.lastIndexOf('/')
+        if (slash > 0) parentSub = rel.slice(0, slash)
+      } else {
+        const d = dirname(tab.doc.diff.filePath)
+        if (d !== tab.doc.diff.filePath) parentSub = basename(d) || d
+      }
     }
 
     if (parentSub) {

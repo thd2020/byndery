@@ -1113,7 +1113,7 @@ body.mac #titlebar {
   gap: 4px;
   padding: 0 8px;
   flex: 0 1 auto;
-  max-width: 48%;
+  max-width: min(72%, calc(100% - 140px));
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1628,13 +1628,16 @@ body[data-layout='reader'] #editor {
   transform: rotate(90deg);
 }
 
+:where(.row-ic) {
+  color: var(--text-3);
+}
+
 .row-ic {
   width: 19px;
   height: 19px;
   flex: 0 0 19px;
   display: grid;
   place-items: center;
-  color: var(--text-3);
   user-select: none;
 }
 
