@@ -712,6 +712,13 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     if boot_disable_shadow {
         st.window_shadow_disabled.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone());
     }
+    #[cfg(windows)]
+    {
+        let w_sub = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            install_maximized_workarea_subclass(&w_sub);
+        });
+    }
     let dark = is_dark_theme(&settings_val);
     let material = settings_val["window"]["material"].as_str().unwrap_or("solid");
     let opacity = settings_val["window"]["opacity"].as_f64().unwrap_or(1.0);
@@ -799,6 +806,225 @@ fn apply_theme(app: &AppHandle, s: &Value) {
     }
 }
 
+/// Computes `(max_pos_x, max_pos_y, max_size_x, max_size_y)` for Win32 `WM_GETMINMAXINFO`
+/// given a monitor's `rcWork` and `rcMonitor` rectangles `(left, top, right, bottom)`.
+/// Clamping maximized undecorated windows (both `shadow(true)` and `shadow(false)` SWCA Acrylic)
+/// strictly to `rcWork` guarantees zero blur/frame invasion into top bars (e.g. Seelen UI) or docks.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compute_win32_max_minmax(
+    work: (i32, i32, i32, i32),
+    monitor: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let work_w = work.2 - work.0;
+    let work_h = work.3 - work.1;
+    if work_w <= 0 || work_h <= 0 {
+        return None;
+    }
+    Some((work.0 - monitor.0, work.1 - monitor.1, work_w, work_h))
+}
+
+#[cfg(windows)]
+const WORKAREA_SUBCLASS_ID: usize = 0x4259_4E44;
+
+#[cfg(windows)]
+fn has_autohide_appbar(edge: u32) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAR, APPBARDATA};
+    let mut data: APPBARDATA = unsafe { std::mem::zeroed() };
+    data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+    data.uEdge = edge;
+    unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAR, &mut data) != 0 }
+}
+
+#[cfg(windows)]
+fn monitor_work_and_full_rect(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<(
+    windows_sys::Win32::Foundation::RECT,
+    windows_sys::Win32::Foundation::RECT,
+)> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
+
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_null() {
+        return None;
+    }
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+        return None;
+    }
+    let mut work = mi.rcWork;
+    let mon = mi.rcMonitor;
+    // Match tao's WM_NCCALCSIZE 1px auto-hide taskbar allowance ONLY on edges where rcWork touches rcMonitor
+    // (never subtracting from fixed AppBars like Seelen UI top bar / bottom dock).
+    if work.bottom == mon.bottom && has_autohide_appbar(ABE_BOTTOM) {
+        work.bottom -= 1;
+    }
+    if work.top == mon.top && has_autohide_appbar(ABE_TOP) {
+        work.top += 1;
+    }
+    if work.left == mon.left && has_autohide_appbar(ABE_LEFT) {
+        work.left += 1;
+    }
+    if work.right == mon.right && has_autohide_appbar(ABE_RIGHT) {
+        work.right -= 1;
+    }
+    Some((work, mon))
+}
+
+#[cfg(windows)]
+fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsZoomed, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+
+    if unsafe { IsZoomed(hwnd) } == 0 {
+        return;
+    }
+    let Some((work, _)) = monitor_work_and_full_rect(hwnd) else {
+        return;
+    };
+    let work_w = work.right - work.left;
+    let work_h = work.bottom - work.top;
+    if work_w <= 0 || work_h <= 0 {
+        return;
+    }
+    let mut wr = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        if GetWindowRect(hwnd, &mut wr) == 0
+            || wr.left != work.left
+            || wr.top != work.top
+            || wr.right != work.right
+            || wr.bottom != work.bottom
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                work.left,
+                work.top,
+                work_w,
+                work_h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn maximized_workarea_subclass_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    uid_subclass: usize,
+    _ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, MINMAXINFO, SPI_SETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
+        WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE,
+        WM_WINDOWPOSCHANGING,
+    };
+
+    match msg {
+        WM_GETMINMAXINFO => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if lparam != 0 {
+                if let Some((work, mon)) = monitor_work_and_full_rect(hwnd) {
+                    if let Some((px, py, sx, sy)) = compute_win32_max_minmax(
+                        (work.left, work.top, work.right, work.bottom),
+                        (mon.left, mon.top, mon.right, mon.bottom),
+                    ) {
+                        let mmi = &mut *(lparam as *mut MINMAXINFO);
+                        mmi.ptMaxPosition.x = px;
+                        mmi.ptMaxPosition.y = py;
+                        mmi.ptMaxSize.x = sx;
+                        mmi.ptMaxSize.y = sy;
+                        if mmi.ptMaxTrackSize.x < sx {
+                            mmi.ptMaxTrackSize.x = sx;
+                        }
+                        if mmi.ptMaxTrackSize.y < sy {
+                            mmi.ptMaxTrackSize.y = sy;
+                        }
+                    }
+                }
+            }
+            res
+        }
+        WM_WINDOWPOSCHANGING => {
+            if lparam != 0 && IsZoomed(hwnd) != 0 {
+                let wp = &mut *(lparam as *mut WINDOWPOS);
+                let changing_pos = (wp.flags & SWP_NOMOVE) == 0;
+                let changing_size = (wp.flags & SWP_NOSIZE) == 0;
+                if changing_pos && changing_size {
+                    if let Some((work, _)) = monitor_work_and_full_rect(hwnd) {
+                        let work_w = work.right - work.left;
+                        let work_h = work.bottom - work.top;
+                        // Only clamp oversized maximized rects (e.g. full rcMonitor or +8px WS_THICKFRAME
+                        // overflow); never interfere with SW_RESTORE / unmaximize drag to smaller bounds.
+                        let overflows = wp.x < work.left
+                            || wp.y < work.top
+                            || wp.x + wp.cx > work.right
+                            || wp.y + wp.cy > work.bottom;
+                        if work_w > 0 && work_h > 0 && overflows && wp.cx >= work_w && wp.cy >= work_h {
+                            wp.x = work.left;
+                            wp.y = work.top;
+                            wp.cx = work_w;
+                            wp.cy = work_h;
+                        }
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if IsZoomed(hwnd) != 0 {
+                clamp_maximized_window_to_work_area(hwnd);
+            }
+            res
+        }
+        WM_DISPLAYCHANGE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if IsZoomed(hwnd) != 0 {
+                clamp_maximized_window_to_work_area(hwnd);
+            }
+            res
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(maximized_workarea_subclass_proc), uid_subclass);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(windows)]
+fn install_maximized_workarea_subclass(window: &WebviewWindow) {
+    if window.label() == "settings" {
+        return;
+    }
+    let Ok(hwnd) = window.hwnd() else { return };
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    unsafe {
+        let _ = SetWindowSubclass(
+            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+            Some(maximized_workarea_subclass_proc),
+            WORKAREA_SUBCLASS_ID,
+            0,
+        );
+    }
+}
+
 /// On Windows 10 / 11 21H2 (`build < 22523`), Acrylic uses `SetWindowCompositionAttribute`
 /// (`ACCENT_ENABLE_ACRYLICBLURBEHIND`), which paints over the full `WindowRect` including
 /// tao's invisible `WS_THICKFRAME` shadow/resize insets (`+14px` width, `+7px` height).
@@ -827,15 +1053,18 @@ fn apply_windows_backdrop_inner(
         GetClientRect, GetWindowRect, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
     };
 
+    install_maximized_workarea_subclass(window);
     set_windows_immersive_dark(window, dark);
     let hwnd = window
         .hwnd()
         .ok()
         .map(|h| h.0 as windows_sys::Win32::Foundation::HWND);
     let build = windows_build().unwrap_or(0);
+    let is_undecorated = window.label() != "settings";
 
     // Toggle undecorated shadow while keeping the visible client screen rect identical
-    // (0px shift, 0px width/height jump) on unmaximized windows.
+    // (0px shift, 0px width/height jump) on unmaximized windows, and strictly clamped to
+    // monitor `rcWork` on maximized windows.
     if let Some(want_shadow) = set_shadow_to {
         let maximized = window.is_maximized().unwrap_or(false);
         let before = if !maximized {
@@ -844,7 +1073,13 @@ fn apply_windows_backdrop_inner(
             None
         };
         let _ = window.set_shadow(want_shadow);
-        if let (Some(h), Some((cli_pos, cli_size))) = (hwnd, before) {
+        if maximized {
+            if let Some(h) = hwnd {
+                if is_undecorated {
+                    clamp_maximized_window_to_work_area(h);
+                }
+            }
+        } else if let (Some(h), Some((cli_pos, cli_size))) = (hwnd, before) {
             let mut wr = RECT {
                 left: 0,
                 top: 0,
@@ -958,6 +1193,14 @@ fn apply_windows_backdrop_inner(
             set_windows_corner_preference(h, maximized);
         }
         let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
+    }
+
+    // Re-clamp maximized undecorated windows after any backdrop/frame change so Acrylic
+    // or Mica blur NEVER overflows `rcWork` into top bars or docks by even 1 pixel.
+    if maximized && is_undecorated {
+        if let Some(h) = hwnd {
+            clamp_maximized_window_to_work_area(h);
+        }
     }
 }
 
@@ -1545,7 +1788,25 @@ fn win_toggle_maximize(window: WebviewWindow) {
     if window.is_maximized().unwrap_or(false) {
         let _ = window.unmaximize();
     } else {
+        #[cfg(windows)]
+        {
+            let w_sub = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                install_maximized_workarea_subclass(&w_sub);
+            });
+        }
         let _ = window.maximize();
+        #[cfg(windows)]
+        if window.label() != "settings" {
+            let w_clamp = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if let Ok(hwnd) = w_clamp.hwnd() {
+                    clamp_maximized_window_to_work_area(
+                        hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    );
+                }
+            });
+        }
     }
 }
 
@@ -1712,7 +1973,25 @@ async fn win_ready(window: WebviewWindow, app: AppHandle, st: State<'_, App>) ->
     if label == "main" {
         let should_max = st.cached_state.lock().unwrap_or_else(|e| e.into_inner())["maximized"] == json!(true);
         if should_max {
+            #[cfg(windows)]
+            {
+                let w_sub = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    install_maximized_workarea_subclass(&w_sub);
+                });
+            }
             let _ = window.maximize();
+            #[cfg(windows)]
+            {
+                let w_clamp = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    if let Ok(hwnd) = w_clamp.hwnd() {
+                        clamp_maximized_window_to_work_area(
+                            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                        );
+                    }
+                });
+            }
         }
     }
     let _ = window.show();
@@ -5586,5 +5865,27 @@ mod tests {
             clamp_bounds_rect((120.0, 80.0, 1280.0, 800.0), work),
             (120.0, 80.0, 1280.0, 800.0)
         );
+    }
+
+    #[test]
+    fn win32_max_minmax_clamps_to_work_area_for_primary_and_secondary_monitors() {
+        // Primary 1080p monitor with Seelen UI top bar (28px) and bottom dock (60px):
+        // rcMonitor = (0, 0, 1920, 1080), rcWork = (0, 28, 1920, 1020)
+        assert_eq!(
+            compute_win32_max_minmax((0, 28, 1920, 1020), (0, 0, 1920, 1080)),
+            Some((0, 28, 1920, 992))
+        );
+        // Secondary monitor to the left at (-2560, 0, 0, 1440) with top bar (32px) and bottom dock (48px)
+        assert_eq!(
+            compute_win32_max_minmax((-2560, 32, 0, 1392), (-2560, 0, 0, 1440)),
+            Some((0, 32, 2560, 1360))
+        );
+        // Secondary monitor to the right at (1920, -200, 3840, 880) with left dock (40px)
+        assert_eq!(
+            compute_win32_max_minmax((1960, -200, 3840, 840), (1920, -200, 3840, 880)),
+            Some((40, 0, 1880, 1040))
+        );
+        // Degenerate empty rect rejected safely
+        assert_eq!(compute_win32_max_minmax((0, 0, 0, 100), (0, 0, 1920, 1080)), None);
     }
 }
