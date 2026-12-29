@@ -1,5 +1,5 @@
-/* Source Control panel, Status Bar Branch Switcher & Sync Pill,
-   and Diff Mode hunk/context controls — unified Acrylic × Material Design 3. */
+/* Source Control panel, Status Bar Branch Switcher & Sync Control,
+   and Diff Mode hunk/context controls — Crisp Fluent 2. */
 
 .sidebar-tabs {
   min-width: 0;
@@ -141,15 +141,15 @@ svg.is-spinning {
 .gp-sync-btn {
   flex: 1 1 0;
   min-width: 0;
-  height: 28px;
-  padding: 0 9px;
+  height: 26px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-chrome);
   color: var(--text-2);
   font-size: 12px;
   font-weight: 550;
@@ -215,9 +215,9 @@ svg.is-spinning {
 .gp-op-badge {
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 2px 7px;
-  border-radius: var(--radius-pill);
+  letter-spacing: 0.03em;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--md-warn) 22%, transparent);
   color: var(--md-on-warn-container);
   flex: 0 0 auto;
@@ -244,11 +244,11 @@ svg.is-spinning {
 }
 
 .gp-mini-btn {
-  height: 27px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline);
-  background: var(--md-surface-container-lowest);
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-surface);
   color: var(--text);
   font-size: 12px;
   font-weight: 550;
@@ -336,9 +336,9 @@ svg.is-spinning {
 .gp-empty-repo-sub { font-size: 13px; color: var(--text-2); line-height: 1.48; }
 
 .gp-primary-btn {
-  height: 34px;
-  padding: 0 16px;
-  border-radius: var(--radius-pill);
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--accent);
   background: var(--accent);
   color: var(--accent-fg);
@@ -442,7 +442,7 @@ svg.is-spinning {
   align-items: stretch;
   flex: 1 1 auto;
   max-width: 170px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   overflow: hidden;
   border: 1px solid var(--accent);
   background: var(--accent);
@@ -523,7 +523,7 @@ svg.is-spinning {
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   color: currentColor;
   opacity: 0.8;
   cursor: pointer;
@@ -567,13 +567,13 @@ svg.is-spinning {
 
 .gp-filter-input {
   width: 100%;
-  height: 30px;
-  padding: 0 28px 0 30px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container);
+  height: 28px;
+  padding: 0 26px 0 28px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-surface);
   color: var(--text);
-  font: 13px var(--font-ui);
+  font: 12.5px var(--font-ui);
   outline: none;
   user-select: text;
   transition: border-color var(--dur-fast) var(--ease-standard);
@@ -585,11 +585,11 @@ svg.is-spinning {
 .gp-filter-clear {
   position: absolute;
   right: 4px;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   color: var(--text-3);
   cursor: pointer;
 }
@@ -655,9 +655,8 @@ svg.is-spinning {
 
 .gp-section-title {
   font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -665,16 +664,16 @@ svg.is-spinning {
 }
 
 .gp-section-count {
-  min-width: 20px;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
   display: inline-grid;
   place-items: center;
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background: var(--md-surface-container-high);
+  background: var(--fl-subtle-active);
   color: var(--text-2);
   flex: 0 0 auto;
 }
@@ -717,11 +716,11 @@ svg.is-spinning {
 .gp-act-btn.ok:hover { color: var(--md-on-success-container); background: var(--md-success-container); }
 
 .gp-act-pill {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-surface);
   color: var(--text-2);
   font-size: 11.5px;
   font-weight: 600;
@@ -898,10 +897,10 @@ svg.is-spinning {
 .gp-ref-pill {
   font-size: 11px;
   font-weight: 600;
-  padding: 0 7px;
+  padding: 0 6px;
   height: 18px;
   line-height: 18px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   white-space: nowrap;
   flex: 0 0 auto;
   max-width: 104px;
@@ -956,12 +955,12 @@ svg.is-spinning {
 
 .gp-load-more {
   margin: 5px 6px 3px;
-  height: 30px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container);
+  height: 28px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-chrome);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
@@ -1004,10 +1003,8 @@ svg.is-spinning {
 
 .gp-subhead {
   padding: 6px 10px 3px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-3);
 }
 
@@ -1063,9 +1060,9 @@ svg.is-spinning {
 .sb-op-badge {
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
   background: var(--md-warn-container);
   color: var(--md-on-warn-container);
   flex: 0 0 auto;
@@ -1084,12 +1081,12 @@ svg.is-spinning {
   max-height: 390px;
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--md-outline);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--fl-line-strong);
   background: var(--glass-surface-strong);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-elevated);
+  box-shadow: var(--glass-rim), var(--shadow-elevated);
   overflow: hidden;
   color: var(--text);
   animation: sb-pop-in 140ms var(--ease-emphasized);
@@ -1142,10 +1139,8 @@ svg.is-spinning {
 
 .sb-pop-group {
   padding: 6px 10px 3px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-3);
 }
 
@@ -1193,10 +1188,10 @@ svg.is-spinning {
 }
 
 .sb-pop-foot-btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  font-size: 12.5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
   font-weight: 550;
   color: var(--text-2);
   display: inline-flex;
@@ -1216,10 +1211,10 @@ svg.is-spinning {
   gap: 5px;
   font-size: 12px;
   font-weight: 600;
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-high);
-  border: 1px solid var(--md-outline-variant);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--fl-chrome);
+  border: 1px solid var(--fl-line);
   color: var(--text-2);
   white-space: nowrap;
   max-width: 260px;
@@ -1233,13 +1228,13 @@ svg.is-spinning {
 }
 
 .diff-tool-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-chrome);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
   display: inline-flex;
   align-items: center;
@@ -1297,11 +1292,11 @@ svg.is-spinning {
 }
 
 .diff-hunk-btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-chrome);
   color: var(--text);
   font-size: 12px;
   font-weight: 550;

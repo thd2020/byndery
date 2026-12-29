@@ -58,7 +58,7 @@ export class FileTree {
   private cancelActiveRename: (() => void) | null = null
   private cancelActiveCreate: (() => void) | null = null
   private frame = 0
-  private rowH = 30
+  private rowH = 28
   private suppressNextClick = false
 
   readonly open = new Emitter<TreeOpenRequest>()
@@ -107,7 +107,7 @@ export class FileTree {
 
   private syncRowHeight(): void {
     const raw = parseFloat(getComputedStyle(this.el).getPropertyValue('--row'))
-    const next = Number.isFinite(raw) && raw >= 20 ? Math.round(raw) : 30
+    const next = Number.isFinite(raw) && raw >= 20 ? Math.round(raw) : 28
     if (next !== this.rowH) {
       this.rowH = next
       this.spacer.style.height = `${this.rows.length * this.rowH}px`

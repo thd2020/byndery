@@ -169,7 +169,7 @@ export class SearchSidebarView {
     this.filtersBox.hidden = true
 
     const incWrap = h('div', 'sb-glob-field')
-    incWrap.append(h('label', 'sb-glob-label', 'files to include'))
+    incWrap.append(h('label', 'sb-glob-label', 'Files to include'))
     this.includeInput = h('input', 'vs-input')
     this.includeInput.type = 'text'
     this.includeInput.placeholder = 'e.g. *.ts, src/**'
@@ -179,7 +179,7 @@ export class SearchSidebarView {
     incWrap.append(this.includeInput)
 
     const excWrap = h('div', 'sb-glob-field')
-    excWrap.append(h('label', 'sb-glob-label', 'files to exclude'))
+    excWrap.append(h('label', 'sb-glob-label', 'Files to exclude'))
     this.excludeInput = h('input', 'vs-input')
     this.excludeInput.type = 'text'
     this.excludeInput.placeholder = 'e.g. dist/**, *.lock'

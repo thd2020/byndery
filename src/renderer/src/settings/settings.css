@@ -1,8 +1,8 @@
 /* ==========================================================================
    Byndery Settings, Extensions Detail, Command History Inspector,
-   Keybindings & Color Schemes — Acrylic × Material Design 3
-   Elevated tonal container cards · Unified 13.5px desktop ergonomics
-   Zero VS Code blue hairlines · Full Acrylic translucent surface support
+   Keybindings & Color Schemes — Crisp Fluent 2 Craft
+   Clean elevated surface groups · Architectural 4/6/8px radii
+   Zero cartoonish pill soup · Full Solid + optional Acrylic support
    ========================================================================== */
 
 .vs-standalone-host {
@@ -147,11 +147,11 @@
 }
 
 .vs-inline-tag-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
   border: 1px solid transparent;
-  font: 550 12px var(--font-mono);
+  font: 550 11.5px var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   cursor: pointer;
@@ -249,20 +249,24 @@
 }
 
 .vs-btn {
-  height: 32px;
-  padding: 0 14px;
+  height: 30px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  gap: 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-surface);
   color: var(--text);
-  font: 550 13px var(--font-ui);
+  font: 550 12.5px var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-theme='dark'] .vs-btn {
+  background: var(--md-surface-container-highest);
 }
 
 .vs-btn .ic {
@@ -320,26 +324,26 @@
 }
 
 .vs-count-badge {
-  min-width: 21px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-high);
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--fl-subtle-active);
   color: var(--text-2);
-  font: 600 11px / 20px var(--font-mono);
+  font: 600 11px / 18px var(--font-mono);
   font-variant-numeric: tabular-nums;
   text-align: center;
   flex: 0 0 auto;
 }
 
 .vs-meta-tag {
-  height: 23px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
   background: var(--md-surface-container-high);
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid var(--fl-line);
   color: var(--text-2);
-  font: 600 11.5px / 21px var(--font-mono);
+  font: 600 11px / 20px var(--font-mono);
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -384,9 +388,9 @@
 }
 
 .by-settings-search {
-  height: 36px;
-  border-radius: var(--radius-pill);
-  padding: 0 8px 0 13px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  padding: 0 8px 0 11px;
 }
 
 .vs-search-count {
@@ -411,8 +415,8 @@
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
   color: var(--text-2);
   font-weight: 550;
 }
@@ -423,7 +427,7 @@
 }
 
 .by-scope-back:hover {
-  background: var(--md-state-hover);
+  background: var(--fl-subtle-hover);
   color: var(--text);
 }
 
@@ -432,10 +436,10 @@
 }
 
 .by-scope-pill {
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
   background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
+  color: var(--accent-text);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -492,15 +496,16 @@
 }
 
 .vs-toc-item {
+  position: relative;
   width: 100%;
-  height: 34px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 10px 0 11px;
   display: flex;
   align-items: center;
   gap: 8px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -509,15 +514,27 @@
 }
 
 .vs-toc-item:hover {
-  background: var(--md-state-hover);
+  background: var(--fl-subtle-hover);
   color: var(--text);
 }
 
-/* Expressive M3 Tonal Pill Active Indicator (ZERO VS Code blue left border!) */
+/* Signature Fluent 2 NavigationView Active Item (neutral fill + 3px left accent marker) */
 .vs-toc-item.is-active {
-  background: var(--md-secondary-container);
-  color: var(--md-on-primary-container);
+  background: var(--fl-subtle-active);
+  color: var(--text);
   font-weight: 600;
+}
+
+.vs-toc-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 3px;
+  height: 15px;
+  transform: translateY(-50%);
+  border-radius: var(--radius-dot);
+  background: var(--accent);
 }
 
 .vs-toc-parent {
@@ -561,7 +578,7 @@
 .by-toc-mod-dot {
   width: 6px;
   height: 6px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-dot);
   background: var(--accent);
   flex: 0 0 6px;
   opacity: 0;
@@ -777,11 +794,11 @@
 }
 
 .vs-setting-inherited {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-3);
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-high);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--fl-subtle-active);
 }
 
 .vs-setting-desc {
@@ -807,13 +824,13 @@
 
 .by-setting-reset,
 .by-setting-more {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-pill);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
   display: grid;
   place-items: center;
   color: var(--text-3);
-  flex: 0 0 28px;
+  flex: 0 0 26px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
 }
@@ -853,18 +870,18 @@
 
 /* ── Material Design 3 Precision Control Kit ── */
 
-/* 1. Expressive M3 Switch (44×24px) */
+/* 1. Crisp Fluent Toggle Switch (40×20px) */
 .by-toggle {
-  width: 44px;
-  height: 24px;
-  padding: 3px;
-  border-radius: var(--radius-pill);
+  width: 40px;
+  height: 20px;
+  padding: 2px;
+  border-radius: var(--radius-dot);
   border: 1.5px solid var(--md-outline);
   background: var(--vs-track-bg);
   display: inline-flex;
   align-items: center;
   cursor: pointer;
-  flex: 0 0 44px;
+  flex: 0 0 40px;
   transition: background var(--dur-med) var(--ease-emphasized), border-color var(--dur-med) var(--ease-emphasized);
 }
 
@@ -888,9 +905,9 @@
 }
 
 .by-toggle-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-pill);
+  width: 13px;
+  height: 13px;
+  border-radius: var(--radius-dot);
   background: var(--text-2);
   transform: translateX(0);
   transition: transform var(--dur-med) var(--ease-emphasized), background var(--dur-med) var(--ease-standard);
@@ -901,26 +918,26 @@
   transform: translateX(19px);
 }
 
-/* 2. Pill Segmented Control (34px) */
+/* 2. Crisp Fluent Segmented Control (6px track, 4px active segment) */
 .by-segmented {
   display: inline-flex;
   align-items: stretch;
-  height: 34px;
-  padding: 3px;
-  gap: 3px;
+  height: 30px;
+  padding: 2px;
+  gap: 2px;
   background: var(--vs-track-bg);
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--radius-pill);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--radius-sm);
 }
 
 .by-seg-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 0 13px;
-  border-radius: var(--radius-pill);
-  font-size: 13px;
+  gap: 5px;
+  padding: 0 11px;
+  border-radius: var(--radius-xs);
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
@@ -961,8 +978,8 @@
   -webkit-appearance: none;
   appearance: none;
   width: 148px;
-  height: 5px;
-  border-radius: var(--radius-pill);
+  height: 4px;
+  border-radius: var(--radius-dot);
   background: linear-gradient(
     to right,
     var(--accent) 0%,
@@ -977,27 +994,27 @@
 .by-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-lowest);
+  width: 15px;
+  height: 15px;
+  border-radius: var(--radius-dot);
+  background: var(--fl-surface);
   border: 2.5px solid var(--accent);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   cursor: pointer;
   transition: transform var(--dur-fast) var(--ease-emphasized);
 }
 
 .by-range::-webkit-slider-thumb:hover {
-  transform: scale(1.14);
+  transform: scale(1.12);
 }
 
 .by-range::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-lowest);
+  width: 15px;
+  height: 15px;
+  border-radius: var(--radius-dot);
+  background: var(--fl-surface);
   border: 2.5px solid var(--accent);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   cursor: pointer;
 }
 
@@ -1092,20 +1109,20 @@
 .vs-setting-control-row.is-wide { width: 100%; }
 .vs-setting-unit, .vs-inline-note { font-size: 12.5px; color: var(--text-3); }
 
-/* 6. Accent Swatches (26×26px M3 Circular Chips) */
+/* 6. Accent Swatches (Crisp 24×24px Fluent Architectural Color Tiles) */
 .vs-color-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .vs-color-swatch,
 .vs-color-native-box {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  border-radius: var(--radius-pill);
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: var(--radius-xs);
   border: 1px solid rgba(128, 128, 128, 0.35);
   cursor: pointer;
   position: relative;
@@ -1403,10 +1420,11 @@
 .vs-schemes-group-head { padding: 10px 10px 4px; font: 650 11px var(--font-ui); letter-spacing: 0.05em; color: var(--text-3); }
 
 .vs-scheme-row {
+  position: relative;
   width: 100%;
-  height: 32px;
-  padding: 0 10px 0 8px;
-  border-radius: var(--radius-pill);
+  height: 30px;
+  padding: 0 10px 0 10px;
+  border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1417,8 +1435,18 @@
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
-.vs-scheme-row:hover { background: var(--md-state-hover); color: var(--text); }
-.vs-scheme-row.is-selected { background: var(--md-secondary-container); color: var(--md-on-primary-container); font-weight: 600; }
+.vs-scheme-row:hover { background: var(--fl-subtle-hover); color: var(--text); }
+.vs-scheme-row.is-selected { background: var(--fl-subtle-active); color: var(--text); font-weight: 600; }
+.vs-scheme-row.is-selected::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: var(--radius-dot);
+  background: var(--accent);
+}
 .vs-scheme-check { width: 15px; flex: 0 0 15px; text-align: center; color: var(--accent-text); font-weight: 700; }
 .vs-scheme-row-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -1533,21 +1561,21 @@
 }
 
 .by-ext-ver-pill {
-  height: 23px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
   background: var(--md-surface-container-high);
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid var(--fl-line);
   color: var(--text-2);
-  font: 550 11.5px / 21px var(--font-mono);
+  font: 550 11.5px / 20px var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .by-ext-state-pill {
-  height: 23px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  font: 600 11.5px / 21px var(--font-ui);
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  font: 600 11px / 20px var(--font-ui);
   display: inline-flex;
   align-items: center;
   border: 1px solid transparent;
@@ -1564,7 +1592,7 @@
 .by-ext-homepage-btn { color: var(--text-2); }
 .by-ext-progress { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 500px; }
 .by-ext-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 12px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-2); }
-.vs-progress-track { height: 5px; background: var(--md-surface-container-highest); border-radius: var(--radius-pill); overflow: hidden; }
+.vs-progress-track { height: 4px; background: var(--md-surface-container-highest); border-radius: var(--radius-dot); overflow: hidden; }
 .vs-progress-fill { height: 100%; background: var(--accent); transition: width 120ms cubic-bezier(0.2, 0, 0, 1); }
 
 /* 4-Cell Spec Strip */
@@ -1592,49 +1620,50 @@
 .by-spec-ok-ic { width: 15px; height: 15px; color: var(--ok); flex: 0 0 auto; }
 .by-spec-warn-ic { width: 15px; height: 15px; color: var(--warn); flex: 0 0 auto; }
 
-/* M3 Tonal Pill Tab Strip (replaces VS Code blue bottom underline!) */
+/* Crisp Fluent Segmented Tab Strip */
 .by-ext-tabs {
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container);
-  border: 1px solid var(--md-outline-variant);
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--fl-chrome);
+  border: 1px solid var(--fl-line);
 }
 
 .by-ext-tab-btn {
-  height: 32px;
-  padding: 0 15px;
-  border-radius: var(--radius-pill);
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13.5px;
+  gap: 6px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-2);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
-.by-ext-tab-btn:hover { color: var(--text); background: var(--md-state-hover); }
+.by-ext-tab-btn:hover { color: var(--text); background: var(--fl-subtle-hover); }
 
 .by-ext-tab-btn.is-active {
-  color: var(--md-on-primary-container);
-  background: var(--md-secondary-container);
+  color: var(--text);
+  background: var(--vs-seg-active-bg);
+  box-shadow: var(--vs-seg-shadow);
   font-weight: 600;
 }
 
 .by-ext-tab-count {
   font: 600 11px var(--font-mono);
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--md-on-surface) 9%, transparent);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--fl-subtle-active);
   color: inherit;
 }
 
-.by-ext-tab-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--warn); }
+.by-ext-tab-dot { width: 6px; height: 6px; border-radius: var(--radius-dot); background: var(--warn); }
 
 .by-ext-panel { display: flex; flex-direction: column; gap: 24px; }
 .by-ext-sec { display: flex; flex-direction: column; gap: 11px; }
@@ -1648,14 +1677,14 @@
 .by-ext-chip-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 
 .by-ext-chip {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container);
-  border: 1px solid var(--md-outline-variant);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  background: var(--fl-chrome);
+  border: 1px solid var(--fl-line);
   color: var(--text-2);
   font-size: 12px;
-  line-height: 24px;
+  line-height: 22px;
   display: inline-flex;
   align-items: center;
 }
@@ -1699,7 +1728,7 @@
 
 .by-lsp-card-head, .by-domain-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .by-lsp-card-title { display: inline-flex; align-items: center; gap: 9px; font-size: 14px; }
-.by-lsp-cmd-tag { padding: 3px 9px; border-radius: var(--radius-pill); background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant); font: 12px var(--font-mono); color: var(--text-2); }
+.by-lsp-cmd-tag { padding: 2px 7px; border-radius: var(--radius-xs); background: var(--md-surface-container-high); border: 1px solid var(--fl-line); font: 12px var(--font-mono); color: var(--text-2); }
 .by-lsp-meta-line { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; font-size: 13px; }
 .by-lsp-meta-key { font-size: 12px; color: var(--text-3); min-width: 82px; }
 .by-lsp-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -1766,12 +1795,12 @@
 
 .by-ext-rt-row { display: flex; align-items: flex-start; gap: 11px; padding: 12px 16px; border-bottom: 1px solid var(--md-outline-variant); }
 .by-ext-rt-row:last-child { border-bottom: 0; }
-.by-rt-dot { width: 8px; height: 8px; border-radius: var(--radius-pill); flex: 0 0 8px; margin-top: 6px; }
+.by-rt-dot { width: 7px; height: 7px; border-radius: var(--radius-dot); flex: 0 0 7px; margin-top: 6px; }
 .by-rt-dot.is-ok { background: var(--ok); }
 .by-rt-dot.is-warn { background: var(--warn); }
 .by-ext-rt-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .by-ext-rt-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
-.by-ext-rt-kind { font: 600 11px var(--font-mono); text-transform: uppercase; padding: 2px 7px; border-radius: var(--radius-pill); background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant); color: var(--text-2); }
+.by-ext-rt-kind { font: 600 10.5px var(--font-mono); text-transform: uppercase; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--md-surface-container-high); border: 1px solid var(--fl-line); color: var(--text-2); }
 
 .by-ext-missing-box {
   padding: 14px 16px;
@@ -1858,10 +1887,10 @@
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
-  height: 23px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  font: 600 11.5px / 21px var(--font-mono);
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  font: 600 11px / 20px var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1906,11 +1935,11 @@
 .by-hist-out-title { font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
 
 .by-chip-btn {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line);
+  background: var(--fl-chrome);
   color: var(--text-2);
   font-size: 12px;
   font-weight: 550;

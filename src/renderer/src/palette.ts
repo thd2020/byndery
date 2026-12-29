@@ -14,15 +14,36 @@ export interface Command {
   run: () => void
 }
 
-export type PaletteMode = 'files' | 'commands' | 'line' | 'symbols' | 'help'
+export interface QuickPickItem<T = string> {
+  id: T
+  label: string
+  description?: string
+  detail?: string
+  keywords?: string[]
+  icon?: IconName
+  badge?: string
+  active?: boolean
+  disabled?: boolean
+}
+
+export interface QuickPickOptions<T = string> {
+  title?: string
+  subtitle?: string
+  placeholder?: string
+  items: readonly QuickPickItem<T>[]
+}
+
+export type PaletteMode = 'files' | 'commands' | 'line' | 'symbols' | 'help' | 'quickpick'
 
 interface PaletteItem {
   label: string
   category?: string
   dir?: string
   key?: string
+  badge?: string
   icon?: IconName
   hits?: number[]
+  disabled?: boolean
   run: (opts?: { background?: boolean }) => void
   /** Keeps Quick Open open even on plain Enter (e.g. '?' prefix switcher). */
   stayOpen?: boolean
@@ -54,6 +75,11 @@ export class Palette {
   private emptyMessage = ''
   private restoreFocus: HTMLElement | null = null
   private backdrop: HTMLDivElement | null = null
+  private qpHeaderEl: HTMLDivElement | null = null
+  private activePick: {
+    options: QuickPickOptions<unknown>
+    resolve: (value: unknown | null) => void
+  } | null = null
   private seq = 0
 
   constructor(
@@ -78,6 +104,10 @@ export class Palette {
     this.backdrop = document.getElementById('palette-backdrop') as HTMLDivElement | null
     this.backdrop?.addEventListener('mousedown', () => this.close())
 
+    this.qpHeaderEl = h('div', 'palette-qp-header')
+    this.qpHeaderEl.hidden = true
+    this.el.prepend(this.qpHeaderEl)
+
     input.addEventListener('input', () => void this.refresh())
     el.addEventListener('keydown', (e) => this.onKey(e))
     list.addEventListener('mousedown', (e) => {
@@ -99,6 +129,8 @@ export class Palette {
   }
 
   show(prefix = ''): void {
+    this.cancelActivePick()
+    if (this.qpHeaderEl) this.qpHeaderEl.hidden = true
     if (!this.isOpen) this.restoreFocus = document.activeElement as HTMLElement | null
     if (this.backdrop) this.backdrop.hidden = false
     this.el.hidden = false
@@ -110,8 +142,57 @@ export class Palette {
     void this.refresh()
   }
 
+  /**
+   * Opens a VS Code-style searchable Quick-Pick list inside the frosted
+   * `#palette` overlay (used for Change File Encoding, Reopen/Save with
+   * Encoding, and Change End of Line Sequence).
+   */
+  pick<T = string>(options: QuickPickOptions<T>): Promise<T | null> {
+    this.cancelActivePick()
+    if (!this.isOpen) this.restoreFocus = document.activeElement as HTMLElement | null
+
+    return new Promise<T | null>((resolve) => {
+      this.activePick = {
+        options: options as QuickPickOptions<unknown>,
+        resolve: resolve as (value: unknown | null) => void
+      }
+
+      if (this.qpHeaderEl) {
+        if (options.title || options.subtitle) {
+          this.qpHeaderEl.replaceChildren(
+            h('span', 'palette-qp-title', options.title ?? ''),
+            ...(options.subtitle ? [h('span', 'palette-qp-sub', options.subtitle)] : [])
+          )
+          this.qpHeaderEl.hidden = false
+        } else {
+          this.qpHeaderEl.hidden = true
+        }
+      }
+
+      if (this.backdrop) this.backdrop.hidden = false
+      this.el.hidden = false
+      this.input.value = ''
+      this.input.placeholder = options.placeholder ?? 'Type to filter…'
+      this.input.setAttribute('aria-expanded', 'true')
+      this.input.focus()
+      void this.refresh()
+    })
+  }
+
+  private cancelActivePick(): void {
+    if (!this.activePick) return
+    const pending = this.activePick
+    this.activePick = null
+    if (this.qpHeaderEl) this.qpHeaderEl.hidden = true
+    pending.resolve(null)
+  }
+
   close(restore = true): void {
-    if (!this.isOpen) return
+    if (!this.isOpen) {
+      this.cancelActivePick()
+      return
+    }
+    this.cancelActivePick()
     this.el.hidden = true
     if (this.backdrop) this.backdrop.hidden = true
     this.input.setAttribute('aria-expanded', 'false')
@@ -120,6 +201,7 @@ export class Palette {
   }
 
   private mode(): PaletteMode {
+    if (this.activePick) return 'quickpick'
     const v = this.input.value
     if (v.startsWith('>')) return 'commands'
     if (v.startsWith(':')) return 'line'
@@ -136,6 +218,10 @@ export class Palette {
   }
 
   private syncPlaceholder(): void {
+    if (this.activePick) {
+      this.input.placeholder = this.activePick.options.placeholder ?? 'Type to filter…'
+      return
+    }
     const m = this.mode()
     if (m === 'commands') this.input.placeholder = 'Type the name of a command to run…'
     else if (m === 'line') this.input.placeholder = 'Type a line number to go to…'
@@ -149,6 +235,58 @@ export class Palette {
     const v = this.input.value
     const mode = this.mode()
     this.syncPlaceholder()
+
+    if (mode === 'quickpick' && this.activePick) {
+      const pickSession = this.activePick
+      const q = v.trim()
+      const scored: { item: QuickPickItem<unknown>; score: number; hits: number[]; origIdx: number }[] = []
+
+      pickSession.options.items.forEach((item, origIdx) => {
+        if (!q) {
+          scored.push({ item, score: 0, hits: [], origIdx })
+          return
+        }
+        const labelRes = score(q, item.label)
+        if (labelRes) {
+          scored.push({ item, score: labelRes.score + 40, hits: labelRes.hits, origIdx })
+          return
+        }
+        const haystack = [item.description ?? '', item.detail ?? '', ...(item.keywords ?? [])].join(' ')
+        const metaRes = score(q, haystack)
+        if (metaRes) {
+          scored.push({ item, score: metaRes.score, hits: [], origIdx })
+        }
+      })
+
+      if (q) {
+        scored.sort((a, b) => b.score - a.score || a.origIdx - b.origIdx)
+      }
+
+      this.items = scored.map(({ item, hits }) => ({
+        label: item.label,
+        dir: item.description ?? item.detail,
+        badge: item.badge,
+        icon: item.icon,
+        hits,
+        disabled: item.disabled,
+        run: () => {
+          if (item.disabled) return
+          const resolver = pickSession.resolve
+          if (this.activePick === pickSession) {
+            this.activePick = null
+          }
+          if (this.qpHeaderEl) this.qpHeaderEl.hidden = true
+          resolver(item.id)
+        }
+      }))
+
+      this.emptyMessage = 'No matching options'
+      const activeIdx = !q ? scored.findIndex((s) => s.item.active && !s.item.disabled) : -1
+      const firstEnabled = scored.findIndex((s) => !s.item.disabled)
+      this.index = activeIdx >= 0 ? activeIdx : firstEnabled >= 0 ? firstEnabled : 0
+      this.render()
+      return
+    }
 
     if (mode === 'help') {
       this.items = [
@@ -330,6 +468,11 @@ export class Palette {
       li.setAttribute('aria-selected', String(active))
       if (active) li.classList.add('active')
 
+      if (it.disabled) {
+        li.classList.add('empty')
+        li.setAttribute('aria-disabled', 'true')
+      }
+
       if (it.icon) {
         li.append(svgIcon(it.icon, `pal-ic ic-${it.icon} ${fileIconToneClass(it.icon)}`))
       }
@@ -360,6 +503,7 @@ export class Palette {
       li.append(name)
 
       if (it.dir) li.append(h('span', 'dir', it.dir))
+      if (it.badge) li.append(h('span', 'pal-badge-current', it.badge))
       if (it.key) li.append(h('kbd', 'key', it.key))
       frag.append(li)
     })
@@ -445,7 +589,20 @@ export class Palette {
 
   private accept(background = false): void {
     const it = this.items[this.index]
-    if (!it) return
+    if (!it || it.disabled) return
+    if (this.activePick) {
+      const restoreTarget = this.restoreFocus
+      this.el.hidden = true
+      if (this.backdrop) this.backdrop.hidden = true
+      this.input.setAttribute('aria-expanded', 'false')
+      this.input.removeAttribute('aria-activedescendant')
+      it.run({ background: false })
+      // If the handler didn't immediately chain another pick(), restore focus cleanly.
+      queueMicrotask(() => {
+        if (!this.isOpen) restoreTarget?.focus()
+      })
+      return
+    }
     if (background || it.stayOpen) {
       it.run({ background: true })
       this.input.focus()

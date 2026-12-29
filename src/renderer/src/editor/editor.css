@@ -1,19 +1,19 @@
-/* Editor host chrome, floating MD3 horizontal & Arc vertical tabs,
+/* Editor host chrome, crisp Fluent 2 horizontal & vertical tabs,
    notice bars, CodeMirror 6 theme, agent flash, and merge diff review. */
 
 :root {
-  --syn-keyword: #0d746c;
+  --syn-keyword: #0d6b7c;
   --syn-string: #945d0e;
   --syn-regexp: #b04628;
   --syn-number: #b34f1e;
   --syn-comment: var(--text-3);
-  --syn-function: #2058a6;
+  --syn-function: #0f6cbd;
   --syn-type: #6d3fa0;
   --syn-property: #1f6678;
   --syn-operator: var(--text-2);
 
-  --changed: rgba(14, 124, 134, 0.16);
-  --changed-border: rgba(14, 124, 134, 0.65);
+  --changed: rgba(15, 108, 189, 0.14);
+  --changed-border: rgba(15, 108, 189, 0.65);
 
   --diff-add-bg: rgba(24, 148, 96, 0.12);
   --diff-add-word: rgba(24, 148, 96, 0.28);
@@ -210,19 +210,60 @@
 .ed-mode-switcher {
   display: flex;
   align-items: center;
-  padding-left: 6px;
-  border-left: 1px solid var(--md-outline-variant);
+  gap: 3px;
+  padding-left: 5px;
+  border-left: 1px solid var(--fl-line);
+}
+
+.ed-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--fl-subtle-hover);
+  border: 1px solid var(--fl-line);
+}
+
+.ed-mode-seg-btn {
+  width: 24px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.ed-mode-seg-btn .ic {
+  width: 15px;
+  height: 15px;
+}
+
+.ed-mode-seg-btn:hover {
+  color: var(--text);
+  background: var(--fl-subtle-hover);
+}
+
+.ed-mode-seg-btn[aria-pressed='true'] {
+  background: var(--vs-seg-active-bg);
+  color: var(--accent-text);
+  box-shadow: var(--vs-seg-shadow);
 }
 
 .ed-mode-btn,
-.ed-tb-btn {
+.ed-tb-btn,
+.ed-more-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: var(--ctrl-h);
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  font-size: 12.5px;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-2);
   background: transparent;
@@ -235,41 +276,51 @@
     border-color var(--dur-fast) var(--ease-standard);
 }
 
-.ed-mode-btn:hover,
-.ed-tb-btn:hover {
-  background: var(--md-state-hover);
-  color: var(--text);
+.ed-tb-btn.is-icon-only,
+.ed-more-btn {
+  width: 26px;
+  padding: 0;
 }
 
 .ed-mode-btn {
-  border-color: var(--md-outline-variant);
-  background: var(--md-surface-container-high);
+  padding: 0 6px;
+  gap: 3px;
+  border-color: var(--fl-line);
+  background: var(--fl-subtle-hover);
+}
+
+.ed-mode-btn:hover,
+.ed-tb-btn:hover,
+.ed-more-btn:hover {
+  background: var(--fl-subtle-hover);
+  color: var(--text);
 }
 
 .ed-mode-btn:hover {
-  border-color: var(--md-outline);
+  border-color: var(--fl-line-strong);
 }
 
 .ed-tb-btn[aria-pressed='true'] {
-  background: var(--md-secondary-container);
-  color: var(--md-on-primary-container);
+  background: var(--fl-subtle-active);
+  color: var(--accent-text);
+  border-color: var(--fl-line);
   font-weight: 600;
 }
 
 .ed-tb-ic,
 .ed-mode-caret {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
 .ed-mode-caret {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   opacity: 0.72;
 }
 
-/* ── Horizontal MD3 Floating Capsule Tabs (zero VS Code hairlines!) ──────── */
+/* ── Horizontal Crisp Fluent 2 Tabs ─────────────────────────────────────── */
 
 #editor .tab {
   position: relative;
@@ -277,17 +328,16 @@
 }
 
 #editor .tab-ic-badge {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border-radius: var(--radius-xs);
 }
 
 #editor .tab .tab-ic {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
@@ -308,11 +358,11 @@
 }
 
 #editor .tab .tab-badge {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1.25;
-  padding: 2px 7px;
-  border-radius: var(--radius-pill);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
   flex: 0 0 auto;
@@ -367,8 +417,8 @@
   position: absolute;
   top: 4px;
   bottom: 4px;
-  width: 2.5px;
-  border-radius: var(--radius-pill);
+  width: 2px;
+  border-radius: var(--radius-dot);
   background: var(--accent);
   z-index: 4;
   pointer-events: none;
@@ -399,11 +449,11 @@
   border-color: color-mix(in srgb, var(--md-warn) 30%, transparent);
 }
 
-/* ── Arc / MD3 Vertical Navigation-Rail Tab Cards ───────────────────────── */
+/* ── Crisp Fluent 2 Vertical Navigation-View Tabs ───────────────────────── */
 
 #editor.is-vertical-tabs {
   display: grid;
-  grid-template-columns: clamp(164px, 26%, 224px) minmax(0, 1fr);
+  grid-template-columns: clamp(160px, 24%, 216px) minmax(0, 1fr);
   grid-template-rows: var(--pane-head) minmax(0, 1fr);
   grid-template-areas:
     'vtabs toolbar'
@@ -422,32 +472,24 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
   grid-area: vtabs;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   height: auto;
   min-width: 0;
-  padding: 8px 8px 14px;
+  padding: 6px 6px 12px;
   overflow-y: auto;
   overflow-x: hidden;
   background: var(--tab-well-bg);
-  border-right: 1px solid var(--md-outline-variant);
+  border-right: 1px solid var(--fl-line);
 }
 
 #editor.is-vertical-tabs > #editor-tabs > #editor-toolbar {
   grid-area: toolbar;
   max-width: none;
   height: var(--pane-head);
-  padding: 0 10px 0 46px;
+  padding: 0 8px;
   background: var(--tab-well-bg);
-  border-bottom: 1px solid var(--md-outline-variant);
+  border-bottom: 1px solid var(--fl-line);
   justify-content: flex-end;
-}
-
-#editor.is-vertical-tabs > #editor-tabs > .ed-tabs-layout-btn {
-  grid-area: toolbar;
-  justify-self: start;
-  align-self: center;
-  margin-left: 8px;
-  z-index: 3;
 }
 
 #editor.is-vertical-tabs > #editor-body {
@@ -456,46 +498,66 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 
 #editor.is-vertical-tabs .tab {
   height: auto;
-  min-height: 44px;
+  min-height: 34px;
   max-width: none;
   width: 100%;
-  padding: 7px 8px;
-  gap: 10px;
+  padding: 5px 8px 5px 11px;
+  gap: 8px;
   border-radius: var(--radius-sm);
   align-items: center;
+  border: 1px solid transparent;
 }
 
 #editor.is-vertical-tabs .tab.active,
 #editor.is-vertical-tabs .tab.is-active {
-  background: var(--md-secondary-container);
-  border-color: color-mix(in srgb, var(--accent) 24%, var(--md-outline-variant));
-  box-shadow: var(--glass-rim);
+  background: var(--fl-subtle-active);
+  border-color: transparent;
+  box-shadow: none;
 }
 
+#editor.is-vertical-tabs .tab.active::after,
+#editor.is-vertical-tabs .tab.is-active::after {
+  display: none;
+}
+
+/* Signature Fluent 3px left accent marker for active vertical tab */
+#editor.is-vertical-tabs .tab.active::before,
+#editor.is-vertical-tabs .tab.is-active::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  transform: translateY(-50%);
+  border-radius: var(--radius-dot);
+  background: var(--accent);
+}
+
+/* Prominent full-bleed icon directly — NO pastel squircle box! */
 #editor.is-vertical-tabs .tab-ic-badge {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, currentColor 11%, transparent);
+  width: 17px;
+  height: 17px;
+  background: transparent;
 }
 
 #editor.is-vertical-tabs .tab-text {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 1px;
+  gap: 0;
   flex: 1 1 0;
   min-width: 0;
 }
 
 #editor.is-vertical-tabs .tab .tab-title {
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.3;
 }
 
 #editor.is-vertical-tabs .tab-sub {
   display: block;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.25;
   color: var(--text-3);
   overflow: hidden;
@@ -571,9 +633,9 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .ed-notice-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-dot);
   background: var(--accent);
   flex: 0 0 auto;
 }
@@ -586,13 +648,13 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .ed-notice-btn {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  font-size: 12.5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
   font-weight: 550;
-  border: 1px solid var(--md-outline);
-  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-surface);
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
@@ -601,7 +663,7 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .ed-notice-btn:hover {
-  background: var(--md-state-hover);
+  background: var(--fl-subtle-hover);
   border-color: var(--text-3);
 }
 
@@ -618,25 +680,25 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .ed-notice-link {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--accent-text);
   cursor: pointer;
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
+  padding: 3px 7px;
+  border-radius: var(--radius-xs);
   white-space: nowrap;
 }
 
 .ed-notice-link:hover {
-  background: var(--md-state-hover);
+  background: var(--fl-subtle-hover);
 }
 
 .ed-notice-dismiss {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   color: currentColor;
   opacity: 0.72;
   cursor: pointer;
@@ -704,15 +766,15 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 .ed-empty-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 16px;
-  border-radius: var(--radius-pill);
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-xs);
   font-size: var(--ui-size);
   font-weight: 550;
   color: var(--text);
-  background: var(--md-surface-container-high);
-  border: 1px solid var(--md-outline-variant);
+  background: var(--fl-chrome);
+  border: 1px solid var(--fl-line-strong);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
@@ -899,11 +961,11 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 .ed-mode-mount .cm-button,
 #editor-host .cm-button {
   font: inherit;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--md-outline);
-  background: var(--md-surface-container-high);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-surface);
   background-image: none;
   color: var(--text);
   margin: 0;
@@ -929,9 +991,9 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
   position: absolute;
   top: 8px;
   right: 8px;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-pill);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
   border: 0;
   background: transparent;
   color: var(--text-3);
@@ -965,8 +1027,8 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .ed-status-btn {
-  padding: 2px 7px;
-  border-radius: var(--radius-pill);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   color: var(--text-2);
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
@@ -1041,10 +1103,10 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .diff-source {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
   white-space: nowrap;
   border: 1px solid transparent;
 }
@@ -1141,16 +1203,16 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--md-surface-container-high);
-  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--fl-chrome);
+  border: 1px solid var(--fl-line);
 }
 
 .diff-seg-btn {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  font-size: 12.5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-2);
   cursor: pointer;
@@ -1179,10 +1241,10 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 13px;
-  border-radius: var(--radius-pill);
-  font-size: 13px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-xs);
+  font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
@@ -1331,14 +1393,14 @@ body[data-layout='reader'] #editor.is-vertical-tabs {
 }
 
 .diff-body .cm-editor .cm-deletedChunk button.diff-chunk-btn {
-  height: 25px;
-  padding: 0 11px;
+  height: 24px;
+  padding: 0 10px;
   margin: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   font: 550 12px / 1 var(--font-ui);
   cursor: pointer;
-  border: 1px solid var(--md-outline);
-  background: var(--md-surface-container-high);
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-surface);
   color: var(--text);
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }

@@ -9,14 +9,14 @@ import { formatFontStackCss } from './preview'
 export type SettingPath = string[]
 
 export const VS_ACCENT_PRESETS = [
-  '#0e7c86', // Fjord Teal (Default)
-  '#1b8a6b', // Mineral Jade
-  '#2c6fb8', // Nordic Cobalt
-  '#5e6ad2', // Linear Slate-Indigo
-  '#c47619', // Warm Ochre
-  '#c73b56', // Crimson Rose
-  '#2d7d5a', // Pine
-  '#56657a'  // Graphite Slate
+  '#0f6cbd', // Fluent Azure (Default)
+  '#1d64d8', // Sapphire Slate
+  '#0e7c86', // Mineral Teal
+  '#15805d', // Emerald Pine
+  '#7c4ddb', // Amethyst Slate
+  '#b86b14', // Warm Bronze
+  '#c23b50', // Carmine Rose
+  '#4f5d73'  // Architectural Graphite
 ]
 
 export interface SettingRowContext {

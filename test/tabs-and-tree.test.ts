@@ -205,15 +205,19 @@ test('ClosedEditorsStack: LIFO reopen order, deduplication, and 30-entry cap', (
   assert.equal(stack.isEmpty, true)
 })
 
-test('Workbench & Settings UX hygiene: Acrylic × MD3 tokens, Navigation Rail, Material Symbols, vertical tabs, zero VS Code hairlines', () => {
+test('Workbench & Settings UX hygiene: crisp Fluent 2 tokens, Solid default + Acrylic overlays, sharp icons, vertical tabs, encoding picker, zero pill soup', () => {
   const indexHtml = readFileSync(resolve('src/renderer/index.html'), 'utf8')
   const stylesCss = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
   const settingsCss = readFileSync(resolve('src/renderer/src/settings/settings.css'), 'utf8')
   const terminalCss = readFileSync(resolve('src/renderer/src/terminal/terminal.css'), 'utf8')
   const editorCss = readFileSync(resolve('src/renderer/src/editor/editor.css'), 'utf8')
+  const gitPanelCss = readFileSync(resolve('src/renderer/src/git-panel.css'), 'utf8')
   const iconsTs = readFileSync(resolve('src/renderer/src/icons.ts'), 'utf8')
   const settingsIndex = readFileSync(resolve('src/renderer/src/settings/index.ts'), 'utf8')
   const hostSrc = readFileSync(resolve('src/renderer/src/editor/host.ts'), 'utf8')
+  const statusBarSrc = readFileSync(resolve('src/renderer/src/statusbar.ts'), 'utf8')
+  const paletteSrc = readFileSync(resolve('src/renderer/src/palette.ts'), 'utf8')
+  const mainSrc = readFileSync(resolve('src/renderer/src/main.ts'), 'utf8')
 
   // Activity rail + 3 titlebar pane toggles + top-right notification center trigger
   assert.equal(indexHtml.includes('id="activitybar"'), true)
@@ -230,14 +234,31 @@ test('Workbench & Settings UX hygiene: Acrylic × MD3 tokens, Navigation Rail, M
   const settingsRules = stripComments(settingsCss)
   const terminalRules = stripComments(terminalCss)
   const editorRules = stripComments(editorCss)
+  const gitRules = stripComments(gitPanelCss)
 
-  // Material Design 3 tonal surface tokens + Acrylic glass tokens + harmonized radii
+  // Crisp Fluent 2 architectural radii (4/6/8/10px) + Acrylic-as-Philosophy glass tokens + legacy aliases
+  assert.equal(stylesRules.includes('--radius-xs: 4px'), true)
+  assert.equal(stylesRules.includes('--radius-sm: 6px'), true)
+  assert.equal(stylesRules.includes('--radius-md: 8px'), true)
+  assert.equal(stylesRules.includes('--radius-lg: 10px'), true)
+  assert.equal(stylesRules.includes('--fl-surface: #ffffff'), true)
+  assert.equal(stylesRules.includes('--fl-surface: #16191f'), true)
   assert.equal(stylesRules.includes('--md-surface-container-low'), true)
   assert.equal(stylesRules.includes('--md-secondary-container'), true)
-  assert.equal(stylesRules.includes('--glass-blur'), true)
-  assert.equal(stylesRules.includes('--radius-pill: 999px'), true)
+  assert.equal(stylesRules.includes('--glass-blur: blur(18px) saturate(1.25)'), true)
 
-  // Zero unscoped global `svg { fill: none;` that corrupts filled Material Symbols
+  // Zero cartoonish --radius-pill soup across core stylesheets
+  for (const [name, rules] of [
+    ['styles.css', stylesRules],
+    ['editor.css', editorRules],
+    ['git-panel.css', gitRules],
+    ['terminal.css', terminalRules],
+    ['settings.css', settingsRules]
+  ] as const) {
+    assert.equal(rules.includes('--radius-pill'), false, `Unexpected --radius-pill in ${name}`)
+  }
+
+  // Zero unscoped global `svg { fill: none;` that corrupts filled sharp icons
   assert.equal(/(?:^|\n)svg\s*\{[^}]*fill:\s*none/.test(stylesRules), false)
   assert.equal(iconsTs.includes('fill="currentColor" stroke="none"'), true)
   assert.equal(iconsTs.includes('export function symbolIconFor'), true)
@@ -250,9 +271,25 @@ test('Workbench & Settings UX hygiene: Acrylic × MD3 tokens, Navigation Rail, M
   assert.equal(settingsRules.includes('.st-switch'), false)
   assert.equal(settingsRules.includes('conic-gradient'), false)
 
-  // Arc / MD3 Vertical tabs support in EditorArea & editor.css
+  // Vertical tabs & uncluttered icon-first editor header + More menu
   assert.equal(hostSrc.includes('is-vertical-tabs'), true)
   assert.equal(editorRules.includes('#editor.is-vertical-tabs'), true)
+  assert.equal(hostSrc.includes('ed-mode-seg'), true)
+  assert.equal(hostSrc.includes('ed-more-btn'), true)
+
+  // VS Code-style interactive Encoding & EOL quick-pick wiring
+  assert.equal(statusBarSrc.includes('sb-encoding-btn'), true)
+  assert.equal(statusBarSrc.includes('sb-eol-btn'), true)
+  assert.equal(paletteSrc.includes('pick<T = string>'), true)
+  assert.equal(hostSrc.includes('async reopenWithEncoding('), true)
+  assert.equal(hostSrc.includes('async saveWithEncoding('), true)
+  assert.equal(hostSrc.includes('setActiveEol('), true)
+  assert.equal(mainSrc.includes("'editor.changeEncoding'"), true)
+  assert.equal(mainSrc.includes('Reopen with Encoding'), true)
+  assert.equal(mainSrc.includes('Save with Encoding'), true)
+  for (const encId of ['utf-8', 'utf-8-bom', 'utf-16le', 'utf-16be', 'gb18030', 'gbk', 'big5', 'shift-jis', 'windows-1252', 'iso-8859-1']) {
+    assert.equal(hostSrc.includes(`id: '${encId}'`), true, `Expected encoding ${encId} in host.ts`)
+  }
 
   // All 7 new EditorSettings keys exposed in Settings stream
   for (const key of [
@@ -279,7 +316,7 @@ test('Workbench & Settings UX hygiene: Acrylic × MD3 tokens, Navigation Rail, M
   }
 })
 
-test('Material Symbols Rounded icons: rich folder/file tree categories, tonal classes, and code-intel symbols', () => {
+test('Sharp Architectural icons: rich folder/file tree categories, tonal classes, Wave 2 icons, and code-intel symbols', () => {
   // Special semantic folders (closed & open)
   assert.equal(fileIconFor('src', true, false), 'folderSrc')
   assert.equal(fileIconFor('src', true, true), 'folderSrcOpen')
@@ -308,10 +345,11 @@ test('Material Symbols Rounded icons: rich folder/file tree categories, tonal cl
   assert.equal(fileIconFor('analysis.ipynb', false), 'fileNotebook')
   assert.equal(fileIconFor('package-lock.json', false), 'fileLock')
 
-  // Every returned icon maps to a valid Material Symbols Rounded filled SVG and M3 tone class
+  // Every returned icon maps to a valid Sharp Architectural filled SVG and tone class
   for (const name of [
     'folderSrc', 'fileShell', 'fileLog', 'fileCert', 'filePy',
-    'notifications', 'viewTabsVertical', 'symbolFunction', 'symbolClass'
+    'notifications', 'viewTabsVertical', 'symbolFunction', 'symbolClass',
+    'encoding', 'wordWrap', 'inspector', 'command', 'filterOff'
   ] as const) {
     assert.ok(SVG_ICONS[name], `Missing icon path for ${name}`)
     const markup = svgIconHtml(name, 'ic')
