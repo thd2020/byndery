@@ -400,6 +400,19 @@ export interface ExternalSymbolMember {
   line?: number | null
 }
 
+export interface ExternalSymbolParam {
+  name: string
+  typeName?: string | null
+  defaultValue?: string | null
+  description?: string | null
+  mandatory?: boolean | null
+  position?: string | null
+  pipeline?: string | null
+  aliases?: string[]
+  validValues?: string[]
+  parameterSets?: string[]
+}
+
 export interface ExternalSymbolDoc {
   name: string
   qualifiedName: string
@@ -409,8 +422,10 @@ export interface ExternalSymbolDoc {
   packageName?: string | null
   version?: string | null
   signature?: string | null
+  returnType?: string | null
   summary?: string | null
   doc?: string | null
+  parameters?: ExternalSymbolParam[]
   members: ExternalSymbolMember[]
   sourcePath?: string | null
   line?: number | null

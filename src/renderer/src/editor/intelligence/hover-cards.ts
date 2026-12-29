@@ -1,30 +1,37 @@
-// Acrylic × Material Design 3 Quick Documentation & Code Intelligence Hover Cards
-// Inspired by JetBrains Quick Documentation, Xcode Quick Help, and Zed.
+// Formal IDE Quick Documentation & Code Intelligence Hover Cards
+// Modeled after Pylance, JetBrains Quick Documentation, Rust-Analyzer, and Xcode Quick Help
+// on crisp Fluent 2 layered surfaces.
 //
 // 4-Tier Hover Resolution Pipeline (merges richest data without duplicates):
 //   Tier 1: Live LSP Hover (parsed into structured signature, kind, params, returns, prose)
-//   Tier 2: Live Backend External Library Inspector (`symbols_lookup_external` — real Python
-//           stdlib & site-packages, Node node_modules/@types, Rust crates/std, Go stdlib)
-//   Tier 3: Local Scope & Exact-Match Workspace Symbol / Import Graph (zero prefix hijacks!)
-//   Tier 4: Deep Curated Built-in Library & Language Reference Catalog
-//
-// 3-Zone Sticky Card Anatomy:
-//   - Sticky Header: Material Symbol kind badge, bold symbol title, provenance pill, Back/Forward
-//     drill-down history, Copy Signature, and Pin-to-Floating-Window toggle
-//   - Scrollable Body: Inline Diagnostics banner, syntax-highlighted signature well, Markdown
-//     docs (lists/tables/callouts/code), structured Parameters grid, Returns/Raises callouts,
-//     Notes, interactive clickable Exports/Members chips, and copyable Usage Example
-//   - Sticky Action Footer: Contextual M3 tonal buttons (Go to Source / Def, Peek, References,
-//     Rename, Docs ↗) with keyboard shortcut hints
+//   Tier 2: Live Backend External Library & PowerShell Reflection Inspector
+//           (`symbols_lookup_external` — multi-hop Python stdlib & site-packages, Node, Rust,
+//           Go, PowerShell Get-Command/Get-Help, and executable PATH resolution)
+//   Tier 3: Local Scope, Multi-Hop Type Inference & Exact-Match Workspace Symbol Graph
+//   Tier 4: Formal Curated Standard Library, Standard Type & Contextual CLI Reference Catalog
 
 import { forEachDiagnostic, type Action, type Diagnostic } from '@codemirror/lint'
 import type { EditorState, Extension, Text } from '@codemirror/state'
 import { EditorView, closeHoverTooltips, hoverTooltip, type Tooltip } from '@codemirror/view'
-import type { ExternalSymbolDoc, WorkspaceSymbolMatch } from '../../../../shared/api.ts'
+import type { ExternalSymbolDoc, ExternalSymbolParam, WorkspaceSymbolMatch } from '../../../../shared/api.ts'
 import { basename } from '../../../../shared/paths.ts'
 import {
+  getPowerShellCmdletPositionalParamName,
+  inferChainReceiverType,
+  isPowerShellSwitchParam,
+  lookupBatchCommandContext,
   lookupBuiltinHover,
   lookupBuiltinMember,
+  lookupCommonExecutable,
+  lookupPowerShellAttribute,
+  lookupPowerShellCmdletParam,
+  lookupPowerShellDotNet,
+  lookupPowerShellParamValue,
+  lookupPowerShellPositionalArg,
+  lookupShellCommandContext,
+  resolveBuiltinMemberChain,
+  resolveBuiltinTypeMethod,
+  resolvePowerShellCanonicalCmdlet,
   type BuiltinHoverExport,
   type BuiltinHoverInfo,
   type BuiltinHoverParam
@@ -125,7 +132,7 @@ export interface VariableCardData {
   highlightedSignature: HighlightTokenSpan[]
   docSummary: string | null
   exampleCode?: string
-  notes?: string[]
+  metadataLine?: string
   docsUrl?: string
   aliases?: string[]
   deprecated: boolean | string
@@ -142,6 +149,7 @@ export interface DefinitionCardData {
   containerName?: string
   originLabel: string
   provenancePill?: string
+  provenancePath?: string
   originLocation?: { path: string; line: number; col: number }
   packageName?: string
   packageVersion?: string
@@ -159,7 +167,7 @@ export interface DefinitionCardData {
   throwsDoc?: string | null
   docSummary: string | null
   exampleCode?: string
-  notes?: string[]
+  metadataLine?: string
   exports?: HoverCardExportItem[]
   docsUrl?: string
   aliases?: string[]
@@ -816,22 +824,41 @@ export function probeImportContextAt(
   return null
 }
 
+export interface MemberChainSegment {
+  name: string
+  called: boolean
+  indexed: boolean
+}
+
 export interface QualifiedAccessInfo {
   rootIdent: string
+  /** Full segment list up to and including the hovered segment (e.g. `['os', 'environ', 'pop']`) */
+  segments: MemberChainSegment[]
+  /** Segments normalized with any import alias expanded at root (e.g. `['asyncio', 'gather']`, `['os', 'environ', 'pop']`) */
+  resolvedSegments: string[]
   chain: string
   memberName: string
+  /** Root module for backend multi-hop lookup (e.g. `'os'`, `'os.path'`, `'std::collections'`, `'claude_agent_sdk'`) */
   resolvedModule?: string
+  /** Multi-hop symbol path relative to `resolvedModule` (e.g. `'environ.pop'`, `'join'`, `'Path.read_text'`) */
+  resolvedSymbolChain?: string
   resolvedQualified: string
 }
 
 /**
- * Preserves dotted/scoped qualifier chains around `spanFrom..spanTo`:
- *   - `asyncio.run` -> `{ rootIdent: 'asyncio', memberName: 'run', resolvedModule: 'asyncio', resolvedQualified: 'asyncio.run' }`
- *   - `aio.gather` (with `import asyncio as aio`) -> `{ resolvedModule: 'asyncio', resolvedQualified: 'asyncio.gather' }`
- *   - `os.path.join` -> `{ resolvedModule: 'os.path', resolvedQualified: 'os.path.join' }`
- *   - `std::fs::read_to_string` -> `{ resolvedModule: 'std::fs', resolvedQualified: 'std::fs::read_to_string' }`
+ * Walks backward from `relFrom` across `.` / `?.` (or `::` in Rust/C++), cleanly skipping
+ * balanced `(...)` call argument lists and `[...]` subscripts, to parse arbitrary-depth
+ * chains such as:
+ *   - `os.environ.pop` -> `['os', 'environ', 'pop']`
+ *   - `os.path.dirname` -> `['os', 'path', 'dirname']`
+ *   - `urllib.parse.urljoin` -> `['urllib', 'parse', 'urljoin']`
+ *   - `Path("cfg.toml").parent.read_text` -> `['Path', 'parent', 'read_text']`
+ *   - `a.b().c` -> `['a', 'b', 'c']`
+ *   - `std::collections::HashMap::insert` -> `['std', 'collections', 'HashMap', 'insert']`
+ *   - `fs.promises.readFile` -> `['fs', 'promises', 'readFile']`
+ *   - `self.client.query` -> `['self', 'client', 'query']`
  */
-function extractQualifiedAccessAt(
+export function extractMemberChainAt(
   state: EditorState,
   spanFrom: number,
   spanTo: number,
@@ -846,29 +873,128 @@ function extractQualifiedAccessAt(
 
   const useColon = langId === 'rust' || langId === 'cpp'
   const sep = useColon ? '::' : '.'
-  const before = line.text.slice(0, relFrom)
-  const chainRe = useColon
-    ? /([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::$/
-    : /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.$/
-  const m = chainRe.exec(before)
-  if (!m) return null
+  const text = line.text
+  const segments: MemberChainSegment[] = [{ name: memberName, called: false, indexed: false }]
 
-  const prefixChain = m[1]
-  const parts = prefixChain.split(sep)
-  const rootIdent = parts[0]
+  const skipBalancedBackward = (idx: number, closeCh: string, openCh: string): number => {
+    let depth = 1
+    let p = idx - 1
+    let quote: string | null = null
+    while (p >= 0 && depth > 0) {
+      const ch = text[p]
+      if (quote) {
+        if (ch === quote && text[p - 1] !== '\\') quote = null
+        p--
+        continue
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch
+        p--
+        continue
+      }
+      if (ch === closeCh) depth++
+      else if (ch === openCh) depth--
+      p--
+    }
+    return depth === 0 ? p : -1
+  }
+
+  let cursor = relFrom - 1
+  let hops = 0
+  while (cursor >= 0 && hops < 12) {
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
+    if (useColon) {
+      if (cursor < 1 || text[cursor] !== ':' || text[cursor - 1] !== ':') break
+      cursor -= 2
+    } else {
+      if (cursor < 0 || text[cursor] !== '.') break
+      cursor--
+      // Support optional chaining `?.` in JS/TS
+      if (cursor >= 0 && text[cursor] === '?') cursor--
+    }
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
+
+    let called = false
+    let indexed = false
+    // Skip any trailing `(...)` or `[...]` before the dot (e.g. `a.b().c`, `sys.argv[0].endswith`)
+    let skipped = true
+    while (skipped && cursor >= 0) {
+      skipped = false
+      if (text[cursor] === ')') {
+        const nextIdx = skipBalancedBackward(cursor, ')', '(')
+        if (nextIdx < -1) break
+        cursor = nextIdx
+        called = true
+        skipped = true
+      } else if (text[cursor] === ']') {
+        const nextIdx = skipBalancedBackward(cursor, ']', '[')
+        if (nextIdx < -1) break
+        cursor = nextIdx
+        indexed = true
+        skipped = true
+      }
+      while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
+    }
+    // Skip Rust turbofish `::<T>` or TS generic `<T>` if immediately before `(`
+    if (cursor >= 0 && text[cursor] === '>') {
+      const nextIdx = skipBalancedBackward(cursor, '>', '<')
+      if (nextIdx >= -1) {
+        cursor = nextIdx
+        if (useColon && cursor >= 1 && text[cursor] === ':' && text[cursor - 1] === ':') {
+          cursor -= 2
+        }
+      }
+    }
+
+    const endId = cursor + 1
+    while (cursor >= 0 && /[A-Za-z0-9_$]/.test(text[cursor])) cursor--
+    const segName = text.slice(cursor + 1, endId)
+    if (!segName || /^\d/.test(segName)) break
+    segments.unshift({ name: segName, called, indexed })
+    hops++
+  }
+
+  if (segments.length < 2) return null
+
+  const rootIdent = segments[0].name
+  const rawNames = segments.map((s) => s.name)
   const imp = importMap.get(rootIdent)
 
   let resolvedModule: string | undefined
-  let resolvedQualified = `${prefixChain}${sep}${memberName}`
+  let resolvedSymbolChain: string | undefined
+  let resolvedSegments = [...rawNames]
+
   if (imp && !imp.isRelative) {
-    const restPrefix = parts.slice(1)
-    resolvedModule =
-      restPrefix.length > 0 ? `${imp.moduleName}${sep}${restPrefix.join(sep)}` : imp.moduleName
-    const shortMod = imp.moduleName.includes('/')
-      ? imp.moduleName.split('/').pop()!
-      : imp.moduleName.replace(/^node:/, '')
-    const qualBase = restPrefix.length > 0 ? `${shortMod}${sep}${restPrefix.join(sep)}` : shortMod
-    resolvedQualified = `${qualBase}${sep}${memberName}`
+    const cleanMod = imp.moduleName.replace(/^node:/, '')
+    const restAfterRoot = rawNames.slice(1)
+    if (imp.importedName) {
+      // `from pathlib import Path` -> `Path.read_text` => module: `pathlib`, symbolChain: `Path.read_text`
+      resolvedModule = imp.moduleName
+      resolvedSymbolChain = [imp.importedName, ...restAfterRoot].join(sep)
+      const modParts = cleanMod.split(sep).filter(Boolean)
+      resolvedSegments = [...modParts, imp.importedName, ...restAfterRoot]
+    } else {
+      // Handle both aliased imports (`import asyncio as aio` -> `aio.gather`)
+      // and dotted imports (`import urllib.parse` -> `urllib.parse.urljoin` without duplicating `parse`!)
+      const shortMod = cleanMod.includes('/') ? cleanMod.split('/').pop()! : cleanMod
+      const modParts = shortMod.split(sep).filter(Boolean)
+      if (modParts.length > 1 && modParts[0] === rootIdent) {
+        const matchesPrefix = modParts.every((mp, idx) => rawNames[idx] === mp)
+        if (matchesPrefix) {
+          resolvedModule = imp.moduleName
+          resolvedSymbolChain = rawNames.slice(modParts.length).join(sep)
+          resolvedSegments = [...rawNames]
+        } else {
+          resolvedModule = rootIdent
+          resolvedSymbolChain = restAfterRoot.join(sep)
+          resolvedSegments = [...rawNames]
+        }
+      } else {
+        resolvedModule = imp.moduleName
+        resolvedSymbolChain = restAfterRoot.join(sep)
+        resolvedSegments = [...modParts, ...restAfterRoot]
+      }
+    }
   } else if (
     rootIdent === 'std' ||
     rootIdent === 'tokio' ||
@@ -878,18 +1004,203 @@ function extractQualifiedAccessAt(
     rootIdent === 'Object' ||
     rootIdent === 'Math' ||
     rootIdent === 'JSON' ||
-    rootIdent === 'Array'
+    rootIdent === 'Array' ||
+    rootIdent === 'Path' ||
+    rootIdent === 'os' ||
+    rootIdent === 'sys' ||
+    rootIdent === 'urllib' ||
+    rootIdent === 'pathlib' ||
+    rootIdent === 'fs' ||
+    rootIdent === 'http'
   ) {
-    resolvedModule = prefixChain
+    resolvedModule = rootIdent
+    resolvedSymbolChain = rawNames.slice(1).join(sep)
   }
 
   return {
     rootIdent,
-    chain: `${prefixChain}${sep}${memberName}`,
+    segments,
+    resolvedSegments,
+    chain: rawNames.join(sep),
     memberName,
     resolvedModule,
-    resolvedQualified
+    resolvedSymbolChain,
+    resolvedQualified: resolvedSegments.join(sep)
   }
+}
+
+interface InferredReceiverInfo {
+  typeName?: string
+  externalModule?: string
+  externalClass?: string
+}
+
+/**
+ * Infers the receiver type or imported class of a local variable or `self.<attr>` property
+ * from explicit annotations, literal/constructor initializers (`d = {}`, `items = []`,
+ * `s = ""`, `p = Path(...)`, `env = os.environ`, `f = open(...)`, `rx = re.compile(...)`,
+ * `self.client = ClaudeSDKClient(...)`), and import aliases!
+ */
+function inferLocalBindingReceiverType(
+  state: EditorState,
+  analysis: ScopeAnalysis,
+  chain: QualifiedAccessInfo,
+  pos: number,
+  langId: string,
+  importMap: Map<string, ImportedBindingInfo>
+): InferredReceiverInfo | null {
+  const rootName = chain.rootIdent
+
+  // Handle `self.<attr>.<method>` in Python (or `this.<attr>.<method>` in JS/TS)
+  let targetBinding: SymbolBinding | null = null
+  let consumedPrefixCount = 1
+
+  if ((rootName === 'self' || rootName === 'this') && chain.segments.length >= 3) {
+    const propName = chain.segments[1].name
+    const scopes = findEnclosingScopesAt(analysis, pos)
+    const classScope = [...scopes].reverse().find((s) => s.kind === 'class')
+    targetBinding =
+      analysis.bindings.find(
+        (b) =>
+          b.name === propName &&
+          b.kind === 'property' &&
+          (!classScope || b.scopeId === classScope.id || b.containerName === classScope.name)
+      ) ?? null
+    if (targetBinding) consumedPrefixCount = 2
+  }
+
+  if (!targetBinding && rootName !== 'self' && rootName !== 'this') {
+    const scopes = findEnclosingScopesAt(analysis, pos)
+    const scopeIds = new Set(scopes.map((s) => s.id))
+    const candidates = analysis.bindings.filter(
+      (b) =>
+        b.name === rootName &&
+        b.kind !== 'import' &&
+        (scopeIds.has(b.scopeId) || b.scopeId === 0) &&
+        b.declFrom <= pos
+    )
+    if (candidates.length > 0) {
+      targetBinding = candidates[candidates.length - 1]
+    }
+  }
+
+  if (!targetBinding) return null
+
+  const result: InferredReceiverInfo = {}
+  // 1. Check explicit or scope-analyzer-inferred typeAnnotation
+  if (targetBinding.typeAnnotation) {
+    const cleanAnn = targetBinding.typeAnnotation
+      .trim()
+      .replace(/^Optional\[(.+)\]$/, '$1')
+      .replace(/\s*\|\s*(?:None|null|undefined)\b/g, '')
+      .trim()
+    const baseType = cleanAnn.split(/[<[]/)[0].trim()
+    const impForType = importMap.get(baseType)
+    if (impForType && !impForType.isRelative) {
+      result.externalModule = impForType.moduleName
+      result.externalClass = impForType.importedName || baseType
+    }
+    result.typeName = cleanAnn
+  }
+
+  // 2. Inspect RHS of the declaration statement in the document for constructor/literal/attribute calls
+  if (!result.typeName || result.typeName === 'Object' || result.typeName === 'unknown' || result.typeName === 'any') {
+    const sFrom = Math.max(0, Math.min(targetBinding.statementFrom, state.doc.length))
+    const sTo = Math.max(sFrom, Math.min(targetBinding.statementTo, state.doc.length))
+    const stmt = state.doc.sliceString(sFrom, Math.min(sTo, sFrom + 280))
+    const eqIdx = stmt.indexOf('=')
+    if (eqIdx >= 0 && stmt[eqIdx + 1] !== '=') {
+      const rhs = stmt.slice(eqIdx + 1).replace(/#.*$/, '').replace(/\/\/.*$/, '').trim()
+      if (langId === 'python') {
+        if (/^\{/.test(rhs)) {
+          result.typeName = rhs === '{}' || rhs.includes(':') ? 'dict' : 'set'
+        } else if (/^\[/.test(rhs)) {
+          result.typeName = 'list'
+        } else if (/^(?:[fFrRuU]{0,2}["'])|str\s*\(/.test(rhs)) {
+          result.typeName = 'str'
+        } else if (/^[bB]["']|bytes\s*\(/.test(rhs)) {
+          result.typeName = 'bytes'
+        } else if (/^(?:dict|set|list)\s*\(/.test(rhs)) {
+          result.typeName = /^(dict|set|list)/.exec(rhs)![1]
+        } else if (/^(?:pathlib\.)?Path\s*\(/.test(rhs)) {
+          result.typeName = 'Path'
+        } else if (/^open\s*\(/.test(rhs)) {
+          result.typeName = 'TextIO'
+        } else if (/^re\.compile\s*\(/.test(rhs)) {
+          result.typeName = 're.Pattern'
+        } else if (/^os\.environ\b/.test(rhs)) {
+          result.typeName = 'os._Environ'
+        } else if (/^sys\.(?:stdout|stderr|stdin)\b/.test(rhs)) {
+          result.typeName = 'TextIO'
+        } else if (/^sys\.argv\b/.test(rhs)) {
+          result.typeName = 'list'
+        } else if (/^datetime\.(?:now|fromtimestamp|fromisoformat|strptime)\s*\(/.test(rhs)) {
+          result.typeName = 'datetime'
+        } else if (/^asyncio\.create_task\s*\(/.test(rhs)) {
+          result.typeName = 'Task'
+        } else {
+          // Imported constructor call e.g. `ClaudeSDKClient(...)` or `aio.Queue(...)`
+          const ctorM = /^(?:await\s+)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\(/.exec(rhs)
+          if (ctorM) {
+            const calleeParts = ctorM[1].split('.')
+            const impCtor = importMap.get(calleeParts[0])
+            if (impCtor && !impCtor.isRelative) {
+              result.externalModule = impCtor.moduleName
+              result.externalClass =
+                calleeParts.length > 1
+                  ? calleeParts.slice(1).join('.')
+                  : impCtor.importedName || calleeParts[0]
+              result.typeName = result.externalClass
+            }
+          } else {
+            // Direct attribute copy e.g. `env = operating_sys.environ`
+            const attrM = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)$/.exec(rhs)
+            if (attrM) {
+              const segs = attrM[1].split('.')
+              const impAttr = importMap.get(segs[0])
+              const normSegs = impAttr && !impAttr.isRelative ? [impAttr.moduleName, ...segs.slice(1)] : segs
+              const inferredAttr = inferChainReceiverType(langId, normSegs)
+              if (inferredAttr) result.typeName = inferredAttr
+            }
+          }
+        }
+      } else if (
+        langId === 'javascript' ||
+        langId === 'javascriptreact' ||
+        langId === 'typescript' ||
+        langId === 'typescriptreact'
+      ) {
+        if (/^\[/.test(rhs) || /^Array\./.test(rhs)) result.typeName = 'Array'
+        else if (/^new\s+Map\b/.test(rhs)) result.typeName = 'Map'
+        else if (/^new\s+Set\b/.test(rhs)) result.typeName = 'Set'
+        else if (/^new\s+URL\b/.test(rhs)) result.typeName = 'URL'
+        else if (/^new\s+RegExp\b|^\/[^/*]/.test(rhs)) result.typeName = 'RegExp'
+        else if (/^await\s+fetch\s*\(/.test(rhs)) result.typeName = 'Response'
+        else if (/^["'`]/.test(rhs)) result.typeName = 'String'
+        else if (/^\{/.test(rhs)) result.typeName = 'Object'
+      } else if (langId === 'rust') {
+        if (/^Vec::|^vec!/.test(rhs)) result.typeName = 'Vec'
+        else if (/^HashMap::/.test(rhs)) result.typeName = 'HashMap'
+        else if (/^String::|\.to_string\(\)|\.to_owned\(\)/.test(rhs)) result.typeName = 'String'
+        else if (/^(?:Path|PathBuf)::/.test(rhs)) result.typeName = 'Path'
+        else if (/^Some\s*\(/.test(rhs)) result.typeName = 'Option'
+        else if (/^Ok\s*\(/.test(rhs)) result.typeName = 'Result'
+      }
+    }
+  }
+
+  // Walk any intermediate hops between the local variable and the final hovered segment
+  const intermediateHops = chain.segments.slice(consumedPrefixCount, -1).map((s) => s.name)
+  if (intermediateHops.length > 0 && result.typeName) {
+    const stepped = inferChainReceiverType(langId, [result.typeName, ...intermediateHops], result.typeName)
+    if (stepped) {
+      result.typeName = stepped
+      result.externalModule = undefined
+      result.externalClass = undefined
+    }
+  }
+
+  return result.typeName || result.externalModule ? result : null
 }
 
 // ── Classification, Signature Highlighting & Smart LSP Markdown Parser ───────
@@ -1475,6 +1786,108 @@ function buildUrlCardData(raw: string): UrlCardData | null {
   }
 }
 
+// ── Docstring Specification Distiller (Strips CPython/Sphinx/License Boilerplate) ──
+
+export interface DistilledDocstring {
+  summary: string
+  params: Record<string, string>
+  returns?: string
+  throws?: string
+  deprecated?: boolean | string
+  isLowSignal: boolean
+}
+
+const LOW_SIGNAL_DOC_RE =
+  /^(?:OS routines for NT or Posix|This (?:module )?exports:|Programs that import and use\b|Copyright\s*\(c\)|Licensed under|SPDX-License-Identifier|See PEP\s+\d+|-\*-\s*coding|#!\/usr\/bin)/i
+
+/**
+ * Strips raw file-header boilerplate (`"OS routines for NT or Posix..."`, `"This exports:"`
+ * walls, license headers, Sphinx `:class:` / ```` `` ```` markup, reST underlines) and
+ * extracts clean structured `Parameters` / `Returns` / `Raises` specs.
+ */
+export function distillExternalDocstring(raw: string): DistilledDocstring {
+  if (!raw || !raw.trim()) {
+    return { summary: '', params: {}, isLowSignal: true }
+  }
+
+  let text = raw.replace(/\r\n/g, '\n').trim()
+  const isLowSignal = LOW_SIGNAL_DOC_RE.test(text)
+
+  // Drop license/copyright preamble lines and encoding markers cleanly
+  text = text
+    .replace(/^#!\/[^\n]*\n?/gm, '')
+    .replace(/^#?\s*-\*-\s*coding:[^-\n]+-\*-\s*\n?/gim, '')
+    .replace(
+      /^(?:[ \t]*(?:#|\/\/|\*)*[ \t]*(?:Copyright\b|SPDX-License-Identifier:|Licensed under\b|Permission is hereby\b|All rights reserved\b)[^\n]*\n?)+/i,
+      ''
+    )
+    .trim()
+
+  // Truncate verbose `"This exports:\n  - ..."` module boilerplate walls
+  const exportsWallIdx = text.search(/\n\s*This (?:module )?exports\s*:/i)
+  if (exportsWallIdx > 0) {
+    text = text.slice(0, exportsWallIdx).trim()
+  }
+
+  // Clean Sphinx / reST inline roles & directives
+  text = text
+    .replace(/:(?:py:)?(?:class|func|meth|mod|exc|attr|data|const|obj|ref|type|envvar|file|option):`~?([^`]+)`/g, (_m, ref: string) => {
+      const clean = ref.includes('<') ? ref.replace(/<[^>]+>/g, '').trim() : ref
+      const short = clean.startsWith('.') ? clean.slice(1) : clean
+      return `\`${short}\``
+    })
+    .replace(/``([^`\n]+)``/g, '`$1`')
+    .replace(/^\s*\.\.\s+(?:versionadded|versionchanged|deprecated|note|seealso|warning)::\s*/gim, '')
+    .replace(/^[=~-]{4,}\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  const parsed = parseDocCommentText(text)
+  let summary = (parsed.summary || text).trim()
+
+  // Condense rambling multi-paragraph header walls to crisp 1-3 authoritative sentences
+  if (summary.length > 460 && !summary.includes('```') && !summary.includes('\n|')) {
+    const firstPara = summary.split(/\n\s*\n/)[0].trim()
+    if (firstPara.length >= 40) {
+      summary = firstPara
+    }
+    if (summary.length > 460) {
+      const cut = summary.slice(0, 440)
+      const lastPeriod = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'))
+      summary = lastPeriod > 120 ? cut.slice(0, lastPeriod + 1) : `${cut.trimEnd()}…`
+    }
+  }
+
+  return {
+    summary,
+    params: parsed.params,
+    returns: parsed.returns,
+    throws: parsed.throws,
+    deprecated: parsed.deprecated,
+    isLowSignal: isLowSignal || !summary
+  }
+}
+
+function formatCompactSourcePath(sourcePath?: string | null, line?: number | null): string | undefined {
+  if (!sourcePath) return undefined
+  const norm = sourcePath.replace(/\\/g, '/')
+  const marker = /(?:^|\/)(Lib\/.+|site-packages\/.+|node_modules\/.+|src\/.+|library\/.+)$/i.exec(norm)
+  const short = marker ? marker[1] : basename(norm)
+  return line && line > 1 ? `${short}:${line}` : short
+}
+
+function formatExternalParamMetadata(p: ExternalSymbolParam): string | undefined {
+  const bits: string[] = []
+  if (typeof p.mandatory === 'boolean') bits.push(`Required: ${p.mandatory ? 'true' : 'false'}`)
+  if (p.position) bits.push(`Position: ${p.position}`)
+  if (p.pipeline) bits.push(`Pipeline: ${p.pipeline}`)
+  if (p.validValues && p.validValues.length > 0) {
+    const shown = p.validValues.slice(0, 8).join(', ')
+    bits.push(`Values: ${shown}${p.validValues.length > 8 ? ', …' : ''}`)
+  }
+  return bits.length > 0 ? bits.join(' · ') : undefined
+}
+
 // ── External Library + Builtin + LSP Card Constructors & Smart Merger ────────
 
 function builtinToHoverCard(info: BuiltinHoverInfo, langId: string): VariableCardData | DefinitionCardData {
@@ -1499,7 +1912,7 @@ function builtinToHoverCard(info: BuiltinHoverInfo, langId: string): VariableCar
       highlightedSignature: highlighted,
       docSummary: info.docSummary,
       exampleCode: info.exampleCode,
-      notes: info.notes,
+      metadataLine: info.metadataLine,
       docsUrl: info.docsUrl,
       aliases: info.aliases,
       deprecated: info.deprecated ?? false,
@@ -1533,10 +1946,11 @@ function builtinToHoverCard(info: BuiltinHoverInfo, langId: string): VariableCar
     throwsDoc: info.throwsDoc ?? null,
     docSummary: info.docSummary,
     exampleCode: info.exampleCode,
-    notes: info.notes,
+    metadataLine: info.metadataLine,
     exports: info.exports?.map((ex: BuiltinHoverExport) => ({
       name: ex.name,
       kind: ex.kind,
+      signature: ex.signature,
       summary: ex.summary,
       target: ex.target
     })),
@@ -1562,7 +1976,7 @@ function externalDocToDefinitionCard(
   const provenancePill = provenanceParts.join(' · ') || 'External Library'
 
   const rawDoc = ext.doc?.trim() || ext.summary?.trim() || ''
-  const parsedExtDoc = rawDoc ? parseDocCommentText(rawDoc) : null
+  const distilled = distillExternalDocstring(rawDoc)
 
   const signature =
     lspParsed?.codeBlock ||
@@ -1570,62 +1984,132 @@ function externalDocToDefinitionCard(
     builtinFallback?.signature ||
     `${ext.kind || 'module'} ${ext.qualifiedName || ext.name}`
 
-  const rawParams =
-    lspParsed && lspParsed.parameters.length > 0
-      ? lspParsed.parameters
-      : parseParamsFromSignature(signature, parsedExtDoc?.params)
-  const fallbackParams =
-    rawParams.length > 0
-      ? rawParams
-      : builtinFallback?.parameters?.map((p) => ({
-          name: p.name,
-          type: p.type,
-          defaultValue: p.defaultValue,
-          doc: p.doc
-        })) ?? []
+  // Structured parameters: prefer live backend `ext.parameters` (e.g. PowerShell reflection / Python AST),
+  // enriched with builtin descriptions when backend description is empty, then LSP, then signature parse!
+  const builtinParamByName = new Map<string, BuiltinHoverParam>()
+  for (const bp of builtinFallback?.parameters ?? []) {
+    builtinParamByName.set(bp.name.toLowerCase(), bp)
+    builtinParamByName.set(bp.name.replace(/^-/, '').toLowerCase(), bp)
+  }
 
-  // Merge doc summary cleanly without duplicate paragraphs
-  const docSummary =
-    parsedExtDoc?.summary ||
-    rawDoc ||
-    lspParsed?.prose ||
-    builtinFallback?.docSummary ||
-    null
+  let finalParams: SymbolParameter[] = []
+  let singleParamMeta: string | undefined
+
+  if (ext.kind === 'parameter' && ext.parameters && ext.parameters.length === 1) {
+    singleParamMeta = formatExternalParamMetadata(ext.parameters[0])
+  } else if (ext.parameters && ext.parameters.length > 0) {
+    finalParams = ext.parameters.slice(0, 14).map((p) => {
+      const bp =
+        builtinParamByName.get(p.name.toLowerCase()) ??
+        builtinParamByName.get(p.name.replace(/^-/, '').toLowerCase())
+      return {
+        name: p.name,
+        type: p.typeName ?? bp?.type,
+        defaultValue: p.defaultValue ?? bp?.defaultValue,
+        doc: p.description?.trim() || bp?.doc
+      }
+    })
+  } else if (lspParsed && lspParsed.parameters.length > 0) {
+    finalParams = lspParsed.parameters
+  } else {
+    const parsedFromSig = parseParamsFromSignature(signature, distilled.params)
+    finalParams =
+      parsedFromSig.length > 0
+        ? parsedFromSig
+        : builtinFallback?.parameters?.map((p) => ({
+            name: p.name,
+            type: p.type,
+            defaultValue: p.defaultValue,
+            doc: p.doc
+          })) ?? []
+  }
+
+  // Authoritative specification selection:
+  // When a formal stdlib/core catalog entry exists and `ext` comes from stdlib/PowerShell
+  // OR `ext`'s raw docstring is low-signal boilerplate (like `os.py`'s "OS routines for NT or Posix..."),
+  // prefer our authoritative formal specification while keeping live version, sourcePath, signature & members!
+  const isStdlibOrBuiltinSource =
+    /stdlib|standard library|built-in|powershell|python\s+\d/i.test(ext.sourceLabel || '') ||
+    ext.language === 'powershell'
+
+  const preferCatalogSummary =
+    !!builtinFallback?.docSummary &&
+    (distilled.isLowSignal ||
+      !distilled.summary ||
+      (isStdlibOrBuiltinSource && ext.kind !== 'class' && ext.kind !== 'method'
+        ? true
+        : isStdlibOrBuiltinSource && builtinFallback.docSummary.length >= 40))
+
+  const docSummary = preferCatalogSummary
+    ? builtinFallback!.docSummary
+    : distilled.summary || lspParsed?.prose || builtinFallback?.docSummary || null
 
   // Merge members from live disk inspection + curated builtin exports (deduplicated)
   const memberMap = new Map<string, HoverCardExportItem>()
+  // Seed curated authoritative members first for stdlib modules so top APIs appear cleanly at top
+  if (isStdlibOrBuiltinSource && builtinFallback?.exports) {
+    for (const ex of builtinFallback.exports) {
+      memberMap.set(ex.name, {
+        name: ex.name,
+        kind: ex.kind,
+        signature: ex.signature,
+        summary: ex.summary,
+        target: ex.target
+      })
+    }
+  }
   for (const m of ext.members ?? []) {
     if (!m.name) continue
-    memberMap.set(m.name, {
-      name: m.name,
-      kind: m.kind,
-      signature: m.signature ?? undefined,
-      summary: m.summary ?? undefined,
-      line: m.line ?? undefined,
-      sourcePath: ext.sourcePath ?? undefined
-    })
+    const existing = memberMap.get(m.name)
+    if (!existing) {
+      memberMap.set(m.name, {
+        name: m.name,
+        kind: m.kind,
+        signature: m.signature ?? undefined,
+        summary: m.summary ?? undefined,
+        line: m.line ?? undefined,
+        sourcePath: ext.sourcePath ?? undefined
+      })
+    } else {
+      if (!existing.signature && m.signature) existing.signature = m.signature
+      if (!existing.summary && m.summary) existing.summary = m.summary
+      if (!existing.line && m.line) existing.line = m.line
+      if (!existing.sourcePath && ext.sourcePath) existing.sourcePath = ext.sourcePath
+    }
   }
-  if (builtinFallback?.exports) {
+  if (!isStdlibOrBuiltinSource && builtinFallback?.exports) {
     for (const ex of builtinFallback.exports) {
       const existing = memberMap.get(ex.name)
       if (!existing) {
         memberMap.set(ex.name, {
           name: ex.name,
           kind: ex.kind,
+          signature: ex.signature,
           summary: ex.summary,
           target: ex.target
         })
       } else {
         if (!existing.target && ex.target) existing.target = ex.target
+        if (!existing.signature && ex.signature) existing.signature = ex.signature
         if (!existing.summary && ex.summary) existing.summary = ex.summary
       }
     }
   }
 
   const symbolKind = ext.kind || lspParsed?.inferredKind || builtinFallback?.symbolKind || 'namespace'
+  const compactPath = formatCompactSourcePath(ext.sourcePath, ext.line)
   const originLabel = ext.sourcePath
     ? `${basename(ext.sourcePath)}${ext.line ? ` · L${ext.line}` : ''}`
     : provenancePill
+
+  const containerFromQualified =
+    ext.qualifiedName && ext.qualifiedName !== ext.name
+      ? ext.qualifiedName.includes('.')
+        ? ext.qualifiedName.slice(0, ext.qualifiedName.lastIndexOf('.'))
+        : ext.qualifiedName.includes(' ')
+          ? ext.qualifiedName.slice(0, ext.qualifiedName.lastIndexOf(' '))
+          : undefined
+      : undefined
 
   return {
     cardType: 'definition',
@@ -1633,13 +2117,12 @@ function externalDocToDefinitionCard(
     symbolKind,
     name: ext.name,
     containerName:
-      ext.qualifiedName && ext.qualifiedName !== ext.name && ext.qualifiedName.includes('.')
-        ? ext.qualifiedName.slice(0, ext.qualifiedName.lastIndexOf('.'))
-        : ext.packageName && ext.packageName !== ext.name
-          ? ext.packageName
-          : undefined,
+      containerFromQualified ??
+      builtinFallback?.containerName ??
+      (ext.packageName && ext.packageName !== ext.name ? ext.packageName : undefined),
     originLabel,
     provenancePill,
+    provenancePath: compactPath,
     originLocation: ext.sourcePath
       ? { path: ext.sourcePath, line: Math.max(1, ext.line ?? 1), col: 1 }
       : undefined,
@@ -1650,19 +2133,742 @@ function externalDocToDefinitionCard(
       : ext.packageName || ext.name,
     signature,
     highlightedSignature: highlightCodeSnippet(signature, langId),
-    parameters: fallbackParams,
-    returnsDoc: parsedExtDoc?.returns ?? lspParsed?.returnsDoc ?? builtinFallback?.returnsDoc ?? null,
-    throwsDoc: parsedExtDoc?.throws ?? lspParsed?.throwsDoc ?? builtinFallback?.throwsDoc ?? null,
+    parameters: finalParams,
+    returnsDoc:
+      distilled.returns ??
+      lspParsed?.returnsDoc ??
+      builtinFallback?.returnsDoc ??
+      (ext.returnType ? `\`${ext.returnType}\`` : null),
+    throwsDoc: distilled.throws ?? lspParsed?.throwsDoc ?? builtinFallback?.throwsDoc ?? null,
     docSummary,
     exampleCode: builtinFallback?.exampleCode,
-    notes: builtinFallback?.notes,
-    exports: [...memberMap.values()].slice(0, 20),
+    metadataLine: singleParamMeta ?? builtinFallback?.metadataLine,
+    exports: [...memberMap.values()].slice(0, 16),
     docsUrl: ext.docsUrl ?? builtinFallback?.docsUrl,
-    deprecated: parsedExtDoc?.deprecated ?? lspParsed?.deprecated ?? builtinFallback?.deprecated ?? false,
+    aliases: builtinFallback?.aliases,
+    deprecated: distilled.deprecated ?? lspParsed?.deprecated ?? builtinFallback?.deprecated ?? false,
     isExternal: true,
     isImportRef: true,
     canRename: false
   }
+}
+
+// ── Contextual Command-Line Parser (PowerShell, Batch, Bash/Shell) ───────────
+
+export interface CommandTokenSpan {
+  raw: string
+  unquoted: string
+  from: number
+  to: number
+  quoted: '"' | "'" | null
+}
+
+export interface CommandLineContext {
+  shellLang: 'powershell' | 'bat' | 'shellscript'
+  commandName: string
+  commandToken: CommandTokenSpan
+  hoveredToken: CommandTokenSpan
+  tokenIndex: number
+  role:
+    | 'command'
+    | 'operator'
+    | 'parameter'
+    | 'param-value'
+    | 'positional-arg'
+    | 'dotnet-static'
+    | 'ps-attribute'
+  boundParam?: string
+  positionalIndex?: number
+  prevToken?: string
+  dotnetType?: string
+  dotnetMember?: string
+}
+
+function isInsideComments(comments: readonly { from: number; to: number }[], pos: number): boolean {
+  for (const c of comments) {
+    if (pos >= c.from && pos < c.to) return true
+  }
+  return false
+}
+
+/**
+ * Splits a single command-line clause into quoted/unquoted tokens preserving exact document offsets.
+ * Handles PowerShell backtick escapes, Batch `^` escapes, and Shell `\` escapes without breaking
+ * hyphenated cmdlets (`Start-Process`), `-Verb`, `"wt.exe"`, `/mir`, or `-euo`.
+ */
+function tokenizeCommandClause(
+  clauseText: string,
+  baseOffset: number,
+  shellLang: 'powershell' | 'bat' | 'shellscript'
+): CommandTokenSpan[] {
+  const tokens: CommandTokenSpan[] = []
+  let i = 0
+  const len = clauseText.length
+
+  while (i < len) {
+    while (i < len && /\s/.test(clauseText[i])) i++
+    if (i >= len) break
+
+    const start = i
+    const ch = clauseText[i]
+
+    if (ch === '"' || (ch === "'" && shellLang !== 'bat')) {
+      const q = ch
+      i++
+      let unq = ''
+      while (i < len) {
+        const c = clauseText[i]
+        if (q === '"' && shellLang === 'powershell' && c === '`' && i + 1 < len) {
+          unq += clauseText[i + 1]
+          i += 2
+          continue
+        }
+        if (q === '"' && shellLang === 'shellscript' && c === '\\' && i + 1 < len) {
+          unq += clauseText[i + 1]
+          i += 2
+          continue
+        }
+        if (q === '"' && shellLang === 'bat' && c === '\\' && clauseText[i + 1] === '"') {
+          unq += '"'
+          i += 2
+          continue
+        }
+        if (c === q) {
+          if (q === "'" && shellLang === 'powershell' && clauseText[i + 1] === "'") {
+            unq += "'"
+            i += 2
+            continue
+          }
+          i++
+          break
+        }
+        unq += c
+        i++
+      }
+      tokens.push({
+        raw: clauseText.slice(start, i),
+        unquoted: unq,
+        from: baseOffset + start,
+        to: baseOffset + i,
+        quoted: q
+      })
+      continue
+    }
+
+    // Unquoted token
+    while (i < len && !/\s/.test(clauseText[i])) {
+      if (clauseText[i] === '"' || (clauseText[i] === "'" && shellLang !== 'bat')) {
+        const q = clauseText[i]
+        i++
+        while (i < len && clauseText[i] !== q) {
+          if ((shellLang === 'powershell' && clauseText[i] === '`') || (shellLang === 'shellscript' && clauseText[i] === '\\')) {
+            i += 2
+            continue
+          }
+          i++
+        }
+        if (i < len) i++
+        continue
+      }
+      // Split trailing punctuation like `)` or `}` when not part of token
+      if ((clauseText[i] === ')' || clauseText[i] === '}') && i > start && !clauseText.slice(start, i).includes('(') && !clauseText.slice(start, i).includes('{')) {
+        break
+      }
+      i++
+    }
+    const raw = clauseText.slice(start, i)
+    if (raw) {
+      tokens.push({
+        raw,
+        unquoted: raw.replace(/^["']|["']$/g, ''),
+        from: baseOffset + start,
+        to: baseOffset + i,
+        quoted: null
+      })
+    }
+  }
+  return tokens
+}
+
+function splitClauseContainingPos(
+  lineText: string,
+  lineFrom: number,
+  safePos: number,
+  shellLang: 'powershell' | 'bat' | 'shellscript'
+): { text: string; from: number } {
+  const rel = safePos - lineFrom
+  let clauseStart = 0
+  let clauseEnd = lineText.length
+  let quote: string | null = null
+
+  const separators: number[] = []
+  for (let i = 0; i < lineText.length; i++) {
+    const ch = lineText[i]
+    if (quote) {
+      if ((shellLang === 'powershell' && ch === '`') || (shellLang !== 'powershell' && ch === '\\')) {
+        i++
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || (ch === "'" && shellLang !== 'bat')) {
+      quote = ch
+      continue
+    }
+    // Stop at inline comment `#` (PS/Shell)
+    if (ch === '#' && (shellLang === 'powershell' || shellLang === 'shellscript')) {
+      if (i === 0 || /\s/.test(lineText[i - 1])) {
+        if (i >= rel) clauseEnd = Math.min(clauseEnd, i)
+        break
+      }
+    }
+    if (ch === '|' || ch === ';') {
+      separators.push(i)
+      if (ch === '|' && lineText[i + 1] === '|') i++
+    } else if (ch === '&' && lineText[i + 1] === '&') {
+      separators.push(i)
+      i++
+    } else if (ch === '&' && shellLang === 'bat') {
+      separators.push(i)
+    }
+  }
+
+  for (const sepIdx of separators) {
+    const step = (lineText[sepIdx] === '&' && lineText[sepIdx + 1] === '&') || (lineText[sepIdx] === '|' && lineText[sepIdx + 1] === '|') ? 2 : 1
+    if (sepIdx + step <= rel) {
+      clauseStart = sepIdx + step
+    } else if (sepIdx >= rel) {
+      clauseEnd = Math.min(clauseEnd, sepIdx)
+      break
+    }
+  }
+
+  return { text: lineText.slice(clauseStart, clauseEnd), from: lineFrom + clauseStart }
+}
+
+function parsePowerShellClause(
+  clauseText: string,
+  clauseFrom: number,
+  safePos: number
+): CommandLineContext | null {
+  const rel = safePos - clauseFrom
+
+  // 1. PowerShell .NET static call `[System.IO.Path]::Combine`
+  const dnRe = /\[([A-Za-z_][A-Za-z0-9_.]*)\](?:::([A-Za-z_][A-Za-z0-9_]*))?/g
+  let m: RegExpExecArray | null
+  while ((m = dnRe.exec(clauseText)) !== null) {
+    const fullStart = m.index
+    const fullEnd = fullStart + m[0].length
+    if (rel >= fullStart && rel <= fullEnd) {
+      const typeEnd = fullStart + m[1].length + 2
+      if (m[2] && rel >= typeEnd) {
+        const memStart = fullEnd - m[2].length
+        return {
+          shellLang: 'powershell',
+          commandName: `[${m[1]}]`,
+          commandToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + fullStart, to: clauseFrom + typeEnd, quoted: null },
+          hoveredToken: { raw: m[2], unquoted: m[2], from: clauseFrom + memStart, to: clauseFrom + fullEnd, quoted: null },
+          tokenIndex: 1,
+          role: 'dotnet-static',
+          dotnetType: m[1],
+          dotnetMember: m[2]
+        }
+      }
+      // Check attribute `[CmdletBinding()]` / `[Parameter(...)]` vs .NET type `[System.IO.Path]`
+      if (lookupPowerShellAttribute(m[1])) {
+        return {
+          shellLang: 'powershell',
+          commandName: `[${m[1]}]`,
+          commandToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + fullStart, to: clauseFrom + typeEnd, quoted: null },
+          hoveredToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + fullStart, to: clauseFrom + typeEnd, quoted: null },
+          tokenIndex: 0,
+          role: 'ps-attribute'
+        }
+      }
+      if (lookupPowerShellDotNet(m[1])) {
+        return {
+          shellLang: 'powershell',
+          commandName: `[${m[1]}]`,
+          commandToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + fullStart, to: clauseFrom + typeEnd, quoted: null },
+          hoveredToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + fullStart, to: clauseFrom + typeEnd, quoted: null },
+          tokenIndex: 0,
+          role: 'dotnet-static',
+          dotnetType: m[1]
+        }
+      }
+    }
+  }
+
+  // 2. PowerShell parameterized attribute `[CmdletBinding()]`, `[Parameter(Mandatory=$true)]`, `[ValidateSet(...)]`
+  const attrRe = /\[([A-Za-z_][A-Za-z0-9_]*)\s*\(/g
+  while ((m = attrRe.exec(clauseText)) !== null) {
+    const nameStart = m.index + 1
+    const nameEnd = nameStart + m[1].length
+    if (rel >= m.index && rel <= nameEnd && lookupPowerShellAttribute(m[1])) {
+      return {
+        shellLang: 'powershell',
+        commandName: `[${m[1]}]`,
+        commandToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + m.index, to: clauseFrom + nameEnd, quoted: null },
+        hoveredToken: { raw: `[${m[1]}]`, unquoted: m[1], from: clauseFrom + m.index, to: clauseFrom + nameEnd, quoted: null },
+        tokenIndex: 0,
+        role: 'ps-attribute'
+      }
+    }
+  }
+
+  const tokens = tokenizeCommandClause(clauseText, clauseFrom, 'powershell')
+  if (tokens.length === 0) return null
+
+  const hoveredIdx = tokens.findIndex((t) => safePos >= t.from && safePos <= t.to)
+  if (hoveredIdx < 0) return null
+  const hovered = tokens[hoveredIdx]
+
+  // If cursor sits specifically on an interpolated `$var` / `$env:NAME` inside a double-quoted string,
+  // yield so standard variable resolution handles `$env:PATH` cleanly!
+  if (hovered.quoted === '"') {
+    const innerRel = safePos - hovered.from
+    const varInStrRe = /\$(?:[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_.-]+|[?^$]|[A-Za-z_][A-Za-z0-9_]*)/g
+    let vm: RegExpExecArray | null
+    while ((vm = varInStrRe.exec(hovered.raw)) !== null) {
+      if (innerRel >= vm.index && innerRel <= vm.index + vm[0].length) {
+        return null
+      }
+    }
+  }
+
+  // Determine command head index (skip leading `&`, `.`, `$var =`, `return`, `throw`, `if`, etc.)
+  let cmdIdx = 0
+  let explicitCallOp = false
+  if (tokens[0].raw === '&' || tokens[0].raw === '.') {
+    cmdIdx = 1
+    explicitCallOp = true
+  } else if (tokens.length >= 3 && tokens[0].raw.startsWith('$') && tokens[1].raw === '=') {
+    cmdIdx = 2
+  } else if (tokens.length >= 2 && /^(?:return|else|try|catch|finally)$/i.test(tokens[0].raw)) {
+    cmdIdx = 1
+  }
+
+  if (cmdIdx >= tokens.length || hoveredIdx < cmdIdx) return null
+  const cmdTok = tokens[cmdIdx]
+  // Never treat a quoted string literal RHS (`$lit = '$env:PATH'`) as a command unless preceded by `&` or `.`
+  if (cmdTok.quoted !== null && !explicitCallOp) return null
+  // Skip variable expressions / keywords as command heads (let normal keyword/var hover handle them)
+  if (cmdTok.raw.startsWith('$') || cmdTok.raw.startsWith('[') || /^(?:function|filter|class|enum|param|if|elseif|switch|for|foreach|while|do|try|catch|finally|begin|process|end|clean|using)$/i.test(cmdTok.raw)) {
+    return null
+  }
+  // Yield to unquoted PowerShell variables (`$env:PATH`, `$PSScriptRoot`), splatted variables (`@params`),
+  // PSDrives (`HKLM:`), and CSS hex colors (`#0f6cbd`) when hovered as arguments!
+  if (
+    hoveredIdx > cmdIdx &&
+    hovered.quoted === null &&
+    (hovered.raw.startsWith('$') ||
+      hovered.raw.startsWith('@') ||
+      /^[A-Za-z][A-Za-z0-9_]*:(?:\\|\/|$)/.test(hovered.raw))
+  ) {
+    return null
+  }
+  if (hoveredIdx > cmdIdx && /^#[0-9a-fA-F]{3,8}$/.test(hovered.unquoted)) {
+    return null
+  }
+
+  const cmdName = cmdTok.unquoted
+  if (hoveredIdx === cmdIdx) {
+    return {
+      shellLang: 'powershell',
+      commandName: cmdName,
+      commandToken: cmdTok,
+      hoveredToken: hovered,
+      tokenIndex: hoveredIdx,
+      role: 'command'
+    }
+  }
+
+  // Walk arguments after `cmdIdx` tracking named parameters vs positional slots!
+  let pendingParam: string | null = null
+  let posCount = 0
+  for (let i = cmdIdx + 1; i <= hoveredIdx; i++) {
+    const tok = tokens[i]
+    const isDash = tok.quoted === null && /^-[A-Za-z_][A-Za-z0-9_]*:?$/.test(tok.raw)
+    if (isDash) {
+      // Check PowerShell dash operator (`-eq`, `-match`, `-replace`, `-and`, `-is`, `-f`, etc.)
+      const opCheck = lookupBuiltinHover('powershell', tok.raw, { tokenCategory: 'cmdlet-flag' })
+      if (opCheck && opCheck.kindChip === 'operator') {
+        if (i === hoveredIdx) {
+          return {
+            shellLang: 'powershell',
+            commandName: cmdName,
+            commandToken: cmdTok,
+            hoveredToken: tok,
+            tokenIndex: i,
+            role: 'operator'
+          }
+        }
+        pendingParam = null
+        continue
+      }
+      if (i === hoveredIdx) {
+        return {
+          shellLang: 'powershell',
+          commandName: cmdName,
+          commandToken: cmdTok,
+          hoveredToken: tok,
+          tokenIndex: i,
+          role: 'parameter',
+          boundParam: tok.raw.replace(/:$/, '')
+        }
+      }
+      pendingParam = isPowerShellSwitchParam(cmdName, tok.raw) ? null : tok.raw.replace(/:$/, '')
+      continue
+    }
+
+    // Inline `-Param:Value` syntax
+    if (tok.quoted === null && /^(-[A-Za-z_][A-Za-z0-9_]*):(.+)$/.test(tok.raw)) {
+      const pm = /^(-[A-Za-z_][A-Za-z0-9_]*):(.+)$/.exec(tok.raw)!
+      if (i === hoveredIdx) {
+        const colonPos = tok.from + pm[1].length
+        if (safePos <= colonPos) {
+          return {
+            shellLang: 'powershell',
+            commandName: cmdName,
+            commandToken: cmdTok,
+            hoveredToken: { raw: pm[1], unquoted: pm[1], from: tok.from, to: colonPos, quoted: null },
+            tokenIndex: i,
+            role: 'parameter',
+            boundParam: pm[1]
+          }
+        }
+        return {
+          shellLang: 'powershell',
+          commandName: cmdName,
+          commandToken: cmdTok,
+          hoveredToken: { raw: pm[2], unquoted: pm[2], from: colonPos + 1, to: tok.to, quoted: null },
+          tokenIndex: i,
+          role: 'param-value',
+          boundParam: pm[1]
+        }
+      }
+      pendingParam = null
+      continue
+    }
+
+    if (pendingParam) {
+      if (i === hoveredIdx) {
+        return {
+          shellLang: 'powershell',
+          commandName: cmdName,
+          commandToken: cmdTok,
+          hoveredToken: tok,
+          tokenIndex: i,
+          role: 'param-value',
+          boundParam: pendingParam
+        }
+      }
+      pendingParam = null
+    } else {
+      if (i === hoveredIdx) {
+        return {
+          shellLang: 'powershell',
+          commandName: cmdName,
+          commandToken: cmdTok,
+          hoveredToken: tok,
+          tokenIndex: i,
+          role: 'positional-arg',
+          positionalIndex: posCount
+        }
+      }
+      posCount++
+    }
+  }
+
+  return null
+}
+
+/**
+ * Parses full contextual command/flag/argument structure on PowerShell, Batch, and Shell lines.
+ * Also parses embedded PowerShell commands inside Batch/Shell (`powershell -Command "Start-Process \"wt.exe\" -Verb RunAs"`).
+ */
+export function parseCommandLineContextAt(
+  state: EditorState,
+  pos: number,
+  langId: string,
+  comments: readonly { from: number; to: number }[] = []
+): CommandLineContext | null {
+  if (langId !== 'powershell' && langId !== 'bat' && langId !== 'shellscript') return null
+  const safePos = Math.max(0, Math.min(pos, state.doc.length))
+  if (isInsideComments(comments, safePos)) return null
+
+  const line = state.doc.lineAt(safePos)
+  const clause = splitClauseContainingPos(line.text, line.from, safePos, langId)
+  if (!clause.text.trim()) return null
+
+  if (langId === 'powershell') {
+    return parsePowerShellClause(clause.text, clause.from, safePos)
+  }
+
+  const tokens = tokenizeCommandClause(clause.text, clause.from, langId)
+  if (tokens.length === 0) return null
+  const hoveredIdx = tokens.findIndex((t) => safePos >= t.from && safePos <= t.to)
+  if (hoveredIdx < 0) return null
+  const hovered = tokens[hoveredIdx]
+
+  if (langId === 'bat') {
+    // Yield to `%~dp0`, `%VAR%`, `!VAR!` variable/modifier hovers if cursor is on one!
+    if (/^[%!]|%~/.test(hovered.raw) || (hovered.quoted === '"' && /%[~A-Za-z0-9_]+%?/.test(hovered.raw))) {
+      const innerRel = safePos - hovered.from
+      const batVarRe = /%{1,2}~[fdpnxsatz$]*(?:\$[A-Za-z0-9_]+:)?[0-9*A-Za-z]|[%!][A-Za-z_][A-Za-z0-9_.-]*[%!]/gi
+      let bm: RegExpExecArray | null
+      while ((bm = batVarRe.exec(hovered.raw)) !== null) {
+        if (innerRel >= bm.index && innerRel <= bm.index + bm[0].length) return null
+      }
+    }
+
+    const cmdTok = tokens[0]
+    const cmdName = cmdTok.unquoted.replace(/^@/, '')
+
+    // Embedded PowerShell inside Batch: `powershell -Command "Start-Process \"wt.exe\" -Verb RunAs"`
+    if (
+      /^(?:powershell|pwsh)(?:\.exe)?$/i.test(cmdName) &&
+      hoveredIdx >= 2 &&
+      hovered.quoted === '"' &&
+      /^-(?:c|command)$/i.test(tokens[hoveredIdx - 1].raw)
+    ) {
+      const innerText = hovered.raw.slice(1, -1).replace(/\\"/g, '"')
+      const innerOffset = hovered.from + 1
+      // Map cursor position roughly if escaped quotes existed
+      const rawBeforeCursor = hovered.raw.slice(1, Math.max(1, safePos - hovered.from))
+      const escapedBefore = (rawBeforeCursor.match(/\\"/g) ?? []).length
+      const mappedPos = innerOffset + rawBeforeCursor.length - escapedBefore
+      const embedded = parsePowerShellClause(innerText, innerOffset, mappedPos)
+      if (embedded) return embedded
+    }
+
+    if (hoveredIdx === 0) {
+      return {
+        shellLang: 'bat',
+        commandName: cmdName,
+        commandToken: cmdTok,
+        hoveredToken: hovered,
+        tokenIndex: 0,
+        role: 'command'
+      }
+    }
+
+    return {
+      shellLang: 'bat',
+      commandName: cmdName,
+      commandToken: cmdTok,
+      hoveredToken: hovered,
+      tokenIndex: hoveredIdx,
+      role: hovered.raw.startsWith('/') || hovered.raw.startsWith('-') ? 'parameter' : 'positional-arg',
+      prevToken: hoveredIdx > 0 ? tokens[hoveredIdx - 1].raw : undefined
+    }
+  }
+
+  // Shell / Bash
+  // Yield to `$var` / `${var:-default}` if hovered directly
+  if (hovered.raw.startsWith('$') || (hovered.quoted === '"' && hovered.raw.includes('$'))) {
+    const innerRel = safePos - hovered.from
+    const shVarRe = /\$(?:\{[^}\r\n]+\}|[?@*#$!\-0-9]|[A-Za-z_][A-Za-z0-9_]*)/g
+    let sm: RegExpExecArray | null
+    while ((sm = shVarRe.exec(hovered.raw)) !== null) {
+      if (innerRel >= sm.index && innerRel <= sm.index + sm[0].length) return null
+    }
+  }
+
+  let cmdIdx = 0
+  while (
+    cmdIdx < tokens.length &&
+    (/^[A-Za-z_]\w*=/.test(tokens[cmdIdx].raw) || /^(?:sudo|env|command|time|exec|builtin)$/.test(tokens[cmdIdx].raw))
+  ) {
+    if (cmdIdx === hoveredIdx) break
+    cmdIdx++
+  }
+  if (cmdIdx >= tokens.length) return null
+  const cmdTok = tokens[cmdIdx]
+  if (hoveredIdx === cmdIdx) {
+    return {
+      shellLang: 'shellscript',
+      commandName: cmdTok.unquoted,
+      commandToken: cmdTok,
+      hoveredToken: hovered,
+      tokenIndex: hoveredIdx,
+      role: 'command'
+    }
+  }
+
+  return {
+    shellLang: 'shellscript',
+    commandName: cmdTok.unquoted,
+    commandToken: cmdTok,
+    hoveredToken: hovered,
+    tokenIndex: hoveredIdx,
+    role: hovered.raw.startsWith('-') || hovered.raw.startsWith('+') ? 'parameter' : 'positional-arg',
+    prevToken: hoveredIdx > cmdIdx ? tokens[hoveredIdx - 1].raw : undefined,
+    positionalIndex: hoveredIdx - cmdIdx
+  }
+}
+
+async function resolveCommandLineHover(
+  ctx: CommandLineContext,
+  opts: HoverCardsOptions,
+  lineText: string
+): Promise<HoverCardData | null> {
+  if (ctx.shellLang === 'powershell') {
+    if (ctx.role === 'ps-attribute') {
+      const attr = lookupPowerShellAttribute(ctx.hoveredToken.unquoted)
+      return attr ? builtinToHoverCard(attr, 'powershell') : null
+    }
+
+    if (ctx.role === 'dotnet-static' && ctx.dotnetType) {
+      const dn = lookupPowerShellDotNet(ctx.dotnetType, ctx.dotnetMember)
+      return dn ? builtinToHoverCard(dn, 'powershell') : null
+    }
+
+    if (ctx.role === 'operator') {
+      const op = lookupBuiltinHover('powershell', ctx.hoveredToken.raw, { tokenCategory: 'cmdlet-flag', lineText })
+      return op ? builtinToHoverCard(op, 'powershell') : null
+    }
+
+    if (ctx.role === 'command') {
+      const canonical = resolvePowerShellCanonicalCmdlet(ctx.commandName)
+      const builtin = lookupBuiltinHover('powershell', ctx.commandName, { lineText })
+      // Query live PowerShell Get-Command / Get-Help reflection from backend!
+      const extDoc = await lookupExternalCached(opts, 'powershell', canonical, null)
+      if (extDoc) {
+        return externalDocToDefinitionCard(extDoc, 'powershell', builtin)
+      }
+      return builtin ? builtinToHoverCard(builtin, 'powershell') : null
+    }
+
+    if (ctx.role === 'parameter') {
+      const canonical = resolvePowerShellCanonicalCmdlet(ctx.commandName)
+      const paramName = ctx.boundParam || ctx.hoveredToken.raw.replace(/:$/, '')
+      const builtin = lookupPowerShellCmdletParam(canonical, paramName)
+      const extDoc = await lookupExternalCached(opts, 'powershell', canonical, paramName)
+      if (extDoc) {
+        return externalDocToDefinitionCard(extDoc, 'powershell', builtin)
+      }
+      if (builtin) return builtinToHoverCard(builtin, 'powershell')
+      // Fallback for arbitrary named parameter on an installed/custom cmdlet
+      return builtinToHoverCard(
+        {
+          name: paramName,
+          containerName: canonical,
+          cardType: 'definition',
+          kindChip: 'parameter',
+          symbolKind: 'parameter',
+          originLabel: `PowerShell · ${canonical}`,
+          signature: `(parameter) ${canonical} ${paramName}`,
+          docSummary: `Named parameter \`${paramName}\` passed to \`${canonical}\`.`,
+          metadataLine: 'Position: named',
+          isBuiltin: true
+        },
+        'powershell'
+      )
+    }
+
+    if (ctx.role === 'param-value' && ctx.boundParam) {
+      const canonical = resolvePowerShellCanonicalCmdlet(ctx.commandName)
+      const builtin = lookupPowerShellParamValue(canonical, ctx.boundParam, ctx.hoveredToken.raw)
+      // Optionally enrich with backend parameter metadata (e.g. validValues / description)
+      const extParam = await lookupExternalCached(opts, 'powershell', canonical, ctx.boundParam)
+      if (builtin) {
+        const card = builtinToHoverCard(builtin, 'powershell')
+        if (card.cardType === 'definition' && extParam?.parameters?.[0]?.validValues?.length) {
+          const vals = extParam.parameters[0].validValues
+          if (!card.metadataLine?.includes('Values:') && !card.metadataLine?.includes('Related:')) {
+            card.metadataLine = [card.metadataLine, `Accepted: ${vals.slice(0, 8).join(', ')}`].filter(Boolean).join(' · ')
+          }
+        }
+        return card
+      }
+      if (extParam) {
+        const pInfo = extParam.parameters?.[0]
+        const typeStr = pInfo?.typeName ? ` <${pInfo.typeName}>` : ''
+        const valList = pInfo?.validValues?.length ? `Accepted values: ${pInfo.validValues.map((v) => `\`${v}\``).join(', ')}.` : ''
+        return {
+          cardType: 'definition',
+          kindChip: 'argument',
+          symbolKind: 'parameter',
+          name: ctx.hoveredToken.raw,
+          containerName: `${canonical} ${ctx.boundParam}`,
+          originLabel: extParam.sourceLabel || `PowerShell · ${canonical}`,
+          provenancePill: extParam.packageName ? `PowerShell · ${extParam.packageName}` : `PowerShell · ${canonical}`,
+          signature: `(argument) ${canonical} ${ctx.boundParam} ${ctx.hoveredToken.raw}`,
+          highlightedSignature: highlightCodeSnippet(`${canonical} ${ctx.boundParam} ${ctx.hoveredToken.raw}`, 'powershell'),
+          parameters: [],
+          returnsDoc: null,
+          docSummary: [pInfo?.description || extParam.summary || `Value bound to parameter \`${ctx.boundParam}\`${typeStr}.`, valList]
+            .filter(Boolean)
+            .join('\n\n'),
+          metadataLine: formatExternalParamMetadata(pInfo ?? { name: ctx.boundParam }),
+          docsUrl: extParam.docsUrl ?? undefined,
+          deprecated: false,
+          isExternal: true,
+          canRename: false
+        }
+      }
+      return null
+    }
+
+    if (ctx.role === 'positional-arg') {
+      const canonical = resolvePowerShellCanonicalCmdlet(ctx.commandName)
+      const posIndex = ctx.positionalIndex ?? 0
+      const unq = ctx.hoveredToken.unquoted
+      const looksLikeExec =
+        /\.(?:exe|cmd|bat|com|msc|ps1)$/i.test(unq) || !!lookupCommonExecutable(unq)
+      let resolvedExecPath: string | null = null
+      if (looksLikeExec && posIndex === 0) {
+        const execDoc = await lookupExternalCached(opts, 'powershell', '__exec__', unq)
+        resolvedExecPath = execDoc?.sourcePath || execDoc?.signature || null
+      }
+      // Also check live backend parameter metadata for positional param (e.g. `-FilePath`)
+      const posParamName = getPowerShellCmdletPositionalParamName(canonical, posIndex)
+      const builtin = lookupPowerShellPositionalArg(canonical, posIndex, ctx.hoveredToken.raw, resolvedExecPath)
+      if (builtin) {
+        const card = builtinToHoverCard(builtin, 'powershell')
+        if (card.cardType === 'definition' && resolvedExecPath) {
+          card.provenancePath = resolvedExecPath
+        }
+        return card
+      }
+      if (posParamName) {
+        const extParam = await lookupExternalCached(opts, 'powershell', canonical, posParamName)
+        if (extParam) {
+          return externalDocToDefinitionCard(extParam, 'powershell')
+        }
+      }
+      return null
+    }
+  }
+
+  if (ctx.shellLang === 'bat') {
+    if (ctx.role === 'command') {
+      const hit = lookupBuiltinHover('bat', ctx.commandName, { lineText })
+      return hit ? builtinToHoverCard(hit, 'bat') : null
+    }
+    const batCtx = lookupBatchCommandContext(ctx.commandName, ctx.hoveredToken.raw, ctx.prevToken)
+    if (batCtx) return builtinToHoverCard(batCtx, 'bat')
+    return null
+  }
+
+  if (ctx.shellLang === 'shellscript') {
+    if (ctx.role === 'command') {
+      const hit = lookupBuiltinHover('shellscript', ctx.commandName, { lineText })
+      return hit ? builtinToHoverCard(hit, 'shellscript') : null
+    }
+    const shCtx = lookupShellCommandContext(
+      ctx.commandName,
+      ctx.hoveredToken.raw,
+      ctx.prevToken,
+      ctx.positionalIndex ?? 0
+    )
+    if (shCtx) return builtinToHoverCard(shCtx, 'shellscript')
+    return null
+  }
+
+  return null
 }
 
 function isPosInCondition(lineText: string, rel: number): boolean {
@@ -2178,6 +3384,30 @@ export async function buildHoverCardData(
     }
   }
 
+  // 2b-cmd. Contextual Command-Line Parsing for PowerShell, Batch & Shell!
+  // Resolves cmdlets (`Start-Process`), named parameters (`-Verb`), parameter values (`RunAs`),
+  // positional quoted arguments (`"wt.exe"` -> `-FilePath`), `.NET` static calls (`[System.IO.Path]::Combine`),
+  // PowerShell attributes (`[CmdletBinding()]`), Batch flags (`/f`, `/r`, `/mir`, `setlocal EnableDelayedExpansion`),
+  // and Bash flags/subcommands (`set -euo pipefail`, `git rebase`, `curl -fsSL`, `find -type f`)!
+  if (
+    (langId === 'powershell' || langId === 'bat' || langId === 'shellscript') &&
+    (!resolved?.binding || resolved.binding.kind === 'import')
+  ) {
+    const cmdCtx = parseCommandLineContextAt(state, safePos, langId, analysis.trivia.comments)
+    if (cmdCtx) {
+      const cmdCard = await resolveCommandLineHover(cmdCtx, opts, lineText)
+      if (cmdCard) {
+        return {
+          from: cmdCtx.hoveredToken.from,
+          to: cmdCtx.hoveredToken.to,
+          langId,
+          diagnostics,
+          card: cmdCard
+        }
+      }
+    }
+  }
+
   // 2c. Specialized Literal Cards (Color, URL, Regex, Number) & Explicit Non-Symbol Builtins
   if (!resolved?.binding) {
     const cat = resolved?.tokenCategory
@@ -2292,23 +3522,116 @@ export async function buildHoverCardData(
   const spanTo = resolved.to
   const lsp = await ensureLspHover()
 
-  // 2d. Qualified Member Access (`asyncio.run`, `os.path.join`, `std::fs::read_to_string`, `http.ListenAndServe`)!
-  const qualAccess = extractQualifiedAccessAt(state, spanFrom, spanTo, langId, importMap)
-  if (qualAccess && (!resolved.binding || resolved.binding.kind === 'import')) {
+  // 2d. Arbitrary-Depth Qualified Member Chain (`os.environ.pop`, `os.path.dirname`, `urllib.parse.urljoin`,
+  //     `pathlib.Path.read_text`, `std::collections::HashMap::insert`, `fs.promises.readFile`,
+  //     `http.NewRequest`, `Object.entries`, `self.client.query`, `env.pop`, `d.pop`, `p.read_text`)!
+  const qualAccess = extractMemberChainAt(state, spanFrom, spanTo, langId, importMap)
+  const isUnrelatedTopLevelBinding =
+    !!qualAccess &&
+    !!resolved.binding &&
+    resolved.binding.kind !== 'import' &&
+    !(
+      (resolved.binding.kind === 'method' || resolved.binding.kind === 'property') &&
+      (qualAccess.rootIdent === 'self' ||
+        qualAccess.rootIdent === 'this' ||
+        resolved.binding.containerName === qualAccess.segments[qualAccess.segments.length - 2]?.name)
+    )
+  if (qualAccess && (!resolved.binding || resolved.binding.kind === 'import' || isUnrelatedTopLevelBinding)) {
+    const inferredLocal = inferLocalBindingReceiverType(state, analysis, qualAccess, safePos, langId, importMap)
+
+    // Case A: Chain rooted at an imported/stdlib module or namespace (`os.environ.pop`, `os.path.join`, `std::collections::HashMap::insert`)
     if (qualAccess.resolvedModule) {
-      const card = await resolveExternalOrLibraryCard({
+      const chainBuiltin = resolveBuiltinMemberChain(langId, qualAccess.resolvedSegments)
+      const multiHopSym = qualAccess.resolvedSymbolChain || qualAccess.memberName
+      const extDoc = await lookupExternalCached(opts, langId, qualAccess.resolvedModule, multiHopSym)
+      if (extDoc) {
+        return {
+          from: spanFrom,
+          to: spanTo,
+          langId,
+          diagnostics,
+          card: externalDocToDefinitionCard(extDoc, langId, chainBuiltin, lsp, lspLabel)
+        }
+      }
+      if (chainBuiltin) {
+        const base = builtinToHoverCard(chainBuiltin, langId)
+        if (base.cardType === 'definition' && lsp) {
+          if (lsp.codeBlock) {
+            base.signature = lsp.codeBlock
+            base.highlightedSignature = highlightCodeSnippet(lsp.codeBlock, langId)
+          }
+          if (lspLabel && base.provenancePill) {
+            base.provenancePill = `${base.provenancePill} · ${lspLabel}`
+          }
+        }
+        return { from: spanFrom, to: spanTo, langId, diagnostics, card: base }
+      }
+      const fallbackCard = await resolveExternalOrLibraryCard({
         opts,
         langId,
         moduleName: qualAccess.resolvedModule,
-        symbolName: qualAccess.memberName,
+        symbolName: multiHopSym,
         qualifiedName: qualAccess.resolvedQualified,
         displayName: qualAccess.resolvedQualified,
         lspParsed: lsp,
         lspLabel,
         lineText
       })
-      if (card) {
-        return { from: spanFrom, to: spanTo, langId, diagnostics, card }
+      if (fallbackCard) {
+        return { from: spanFrom, to: spanTo, langId, diagnostics, card: fallbackCard }
+      }
+    }
+
+    // Case B: Chain rooted at a local typed/inferred variable or `self.<attr>` (`env = os.environ; env.pop()`, `d = {}; d.pop()`, `p = Path(...); p.read_text()`, `self.client.query()`)
+    if (inferredLocal) {
+      const sep = langId === 'rust' || langId === 'cpp' ? '::' : '.'
+      const receiverDisp = qualAccess.segments.slice(0, -1).map((s) => s.name).join(sep)
+      const builtinMethod = inferredLocal.typeName
+        ? resolveBuiltinTypeMethod(langId, inferredLocal.typeName, qualAccess.memberName, receiverDisp)
+        : null
+
+      // Query backend multi-hop when we know the external module + class (e.g. `claude_agent_sdk`, `ClaudeSDKClient.query`) or standard type (`os._Environ`, `pop`)
+      let extDoc: ExternalSymbolDoc | null = null
+      if (inferredLocal.externalModule && inferredLocal.externalClass) {
+        extDoc = await lookupExternalCached(
+          opts,
+          langId,
+          inferredLocal.externalModule,
+          `${inferredLocal.externalClass}.${qualAccess.memberName}`
+        )
+      } else if (inferredLocal.typeName && (langId === 'python' || langId === 'rust' || langId === 'go')) {
+        extDoc = await lookupExternalCached(opts, langId, inferredLocal.typeName, qualAccess.memberName)
+      }
+
+      if (extDoc) {
+        return {
+          from: spanFrom,
+          to: spanTo,
+          langId,
+          diagnostics,
+          card: externalDocToDefinitionCard(extDoc, langId, builtinMethod, lsp, lspLabel)
+        }
+      }
+      if (builtinMethod) {
+        const base = builtinToHoverCard(builtinMethod, langId)
+        if (base.cardType === 'definition' && lsp?.codeBlock) {
+          base.signature = lsp.codeBlock
+          base.highlightedSignature = highlightCodeSnippet(lsp.codeBlock, langId)
+          if (lspLabel && base.provenancePill) base.provenancePill = `${base.provenancePill} · ${lspLabel}`
+        }
+        return { from: spanFrom, to: spanTo, langId, diagnostics, card: base }
+      }
+    }
+
+    // Case C: Unimported standard-type chain (e.g. `Path("a").parent.read_text()`, `Object.entries(...)`)
+    const directChainHit = resolveBuiltinMemberChain(langId, qualAccess.resolvedSegments)
+    if (directChainHit) {
+      return {
+        from: spanFrom,
+        to: spanTo,
+        langId,
+        diagnostics,
+        card: builtinToHoverCard(directChainHit, langId)
       }
     }
   }
@@ -2629,7 +3952,7 @@ export async function buildHoverCardData(
         throwsDoc: lsp.throwsDoc ?? builtinExtra?.throwsDoc ?? null,
         docSummary: lsp.prose || builtinExtra?.docSummary || null,
         exampleCode: builtinExtra?.exampleCode,
-        notes: builtinExtra?.notes,
+        metadataLine: builtinExtra?.metadataLine,
         exports: builtinExtra?.exports,
         docsUrl: builtinExtra?.docsUrl,
         deprecated: lsp.deprecated || builtinExtra?.deprecated || false,
@@ -2687,7 +4010,7 @@ export async function buildHoverCardData(
   return null
 }
 
-// ── Material Symbols Rounded (24×24 Filled) Icon Library & DOM Helpers ───────
+// ── Sharp Architectural Symbol Icons (24×24 Bold Filled) & DOM Helpers ───────
 
 function dom<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -2716,32 +4039,33 @@ function makeMsIcon(size: number, cls: string, d: string): SVGSVGElement {
   return svg
 }
 
+// Sharp, bold, definitive geometric 24×24 paths (Fluent / IDE symbol language)
 const MS_PATHS = {
-  fn: 'M7 19q-.425 0-.712-.288T6 18t.288-.712T7 17h5.6l-4.25-4.35q-.3-.3-.3-.7t.3-.7L12.6 7H7q-.425 0-.712-.288T6 6t.288-.712T7 5h10q.425 0 .713.288T18 6t-.288.713T17 7h-2.1l-4.5 4.95L15 17h2q.425 0 .713.288T18 18t-.288.713T17 19H7z',
-  cls: 'M11 19.425v-6.85L5 9.1v6.85l6 3.475zm2 0l6-3.475V9.1l-6 3.475v6.85zm-1-8.575L17.925 7.4L12 4L6.075 7.4L12 10.85zm-8 6.275V8.875q0-.575.288-1.062t.787-.763l6-3.45q.45-.25.925-.25t.925.25l6 3.45q.5.275.788.763T20 8.875v8.25q0 .575-.288 1.063t-.787.762l-6 3.45q-.45.25-.925.25t-.925-.25l-6-3.45q-.5-.275-.787-.762T4 17.125z',
-  pkg: 'M11 19.425v-6.85L5 9.1v6.85l6 3.475zm2 0l6-3.475V9.1l-6 3.475v6.85zM15.975 8.55l2.025-1.15L12 4L9.975 5.15l6 3.4zM12 10.85L13.95 9.7l-6-3.425L6.075 7.4L12 10.85zM4 17.125V8.875q0-.575.288-1.062t.787-.763l6-3.45q.45-.25.925-.25t.925.25l6 3.45q.5.275.788.763T20 8.875v8.25q0 .575-.288 1.063t-.787.762l-6 3.45q-.45.25-.925.25t-.925-.25l-6-3.45q-.5-.275-.787-.762T4 17.125z',
-  type: 'M5 7q-.425 0-.712-.288T4 6t.288-.712T5 5h14q.425 0 .713.288T20 6t-.288.713T19 7h-6v12q0 .425-.288.713T12 20t-.712-.288T11 19V7H5z',
-  constant: 'M5 20q-.825 0-1.412-.587T3 18V6q0-.825.588-1.412T5 4h14q.825 0 1.413.588T21 6v12q0 .825-.587 1.413T19 20H5zm3-5h8q.425 0 .713-.288T17 14t-.288-.712T16 13H8q-.425 0-.712.288T7 14t.288.713T8 15zm0-4h8q.425 0 .713-.288T17 10t-.288-.712T16 9H8q-.425 0-.712.288T7 10t.288.713T8 11z',
-  variable: 'M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4t5.675 2.325T20 12t-2.325 5.675T12 20zm0-2q2.5 0 4.25-1.75T18 12t-1.75-4.25T12 6T7.75 7.75T6 12t1.75 4.25T12 18zm0-3q-1.25 0-2.125-.875T9 12t.875-2.125T12 9t2.125.875T15 12t-.875 2.125T12 15z',
-  enum: 'M4 18q-.425 0-.712-.288T3 17t.288-.712T4 16h16q.425 0 .713.288T21 17t-.288.713T20 18H4zm0-5q-.425 0-.712-.288T3 12t.288-.712T4 11h16q.425 0 .713.288T21 12t-.288.713T20 13H4zm0-5q-.425 0-.712-.288T3 7t.288-.712T4 6h16q.425 0 .713.288T21 7t-.288.713T20 8H4z',
-  keyword: 'M7 18q-2.5 0-4.25-1.75T1 12t1.75-4.25T7 6q1.925 0 3.475 1.1T12.65 10H21q.825 0 1.413.588T23 12v2q0 .825-.587 1.413T21 16h-1v1q0 .425-.288.713T19 18h-2q-.425 0-.712-.288T16 17v-1h-3.35q-.625 1.8-2.175 2.9T7 18zm0-4q.825 0 1.413-.587T9 12t-.587-1.412T7 10t-1.412.588T5 12t.588 1.413T7 14z',
-  prop: 'M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h4.2q.325-.9 1.088-1.45T12 1t1.713.55T14.8 3H19q.825 0 1.413.588T21 5v14q0 .825-.587 1.413T19 21H5zm2-4h10v-2H7v2zm0-4h10v-2H7v2zm0-4h7V7H7v2z',
-  terminal: 'M4 20q-.825 0-1.412-.587T2 18V6q0-.825.588-1.412T4 4h16q.825 0 1.413.588T22 6v12q0 .825-.587 1.413T20 20H4zm0-2h16V8H4v10zm3.5-1.3q-.275-.275-.275-.7t.275-.7l2.1-2.1-2.1-2.1q-.275-.275-.275-.7t.275-.7.7-.275.7.275l2.8 2.8q.3.3.3.7t-.3.7l-2.8 2.8q-.275.275-.7.275t-.7-.275zM13 17q-.425 0-.712-.288T12 16t.288-.712T13 15h4q.425 0 .713.288T18 16t-.288.713T17 17h-4z',
-  macro: 'M12 21q-.425 0-.712-.288T11 20v-6.25l-5.4 3.125q-.375.2-.75.088t-.575-.488t-.087-.75t.487-.575L10.05 12L4.675 8.85q-.375-.2-.487-.575t.087-.75t.575-.488t.75.088L11 10.25V4q0-.425.288-.712T12 3t.713.288T13 4v6.25l5.4-3.125q.375-.2.75-.088t.575.488t.088.75t-.488.575L13.95 12l5.375 3.15q.375.2.488.575t-.088.75t-.575.488t-.75-.088L13 13.75V20q0 .425-.288.713T12 21z',
-  color: 'M12 22q-3.425 0-5.712-2.35T4 13.8q0-2.5 1.988-5.437T12 2q4.025 3.425 6.013 6.363T20 13.8q0 3.5-2.287 5.85T12 22z',
-  num: 'M6.8 20q-.425 0-.687-.325t-.213-.75L6.5 16H4q-.425 0-.712-.288T3 15t.288-.712T4 14h2.85l.7-4H5q-.425 0-.712-.288T4 9t.288-.712T5 8h2.9l.5-3.175q.075-.375.35-.6T9.375 4q.45 0 .713.313t.187.762L9.9 8h4l.5-3.175q.075-.375.35-.6T15.375 4q.45 0 .713.313t.187.762L15.9 8H19q.425 0 .713.288T20 9t-.288.713T19 10h-3.45l-.7 4H18q.425 0 .713.288T19 15t-.288.713T18 16h-3.5l-.5 3.175q-.075.375-.35.6t-.625.225q-.45 0-.712-.312t-.188-.763L12.5 16h-4l-.5 3.175q-.075.375-.35.6t-.65.225zm2.05-6h4l.7-4h-4l-.7 4z',
-  link: 'M11 17H7q-2.075 0-3.537-1.463T2 12t1.463-3.537T7 7h4q.425 0 .713.288T12 8t-.288.713T11 9H7q-1.25 0-2.125.875T4 12t.875 2.125T7 15h4q.425 0 .713.288T12 16t-.288.713T11 17zm-2-4q-.425 0-.712-.288T8 12t.288-.712T9 11h6q.425 0 .713.288T16 12t-.288.713T15 13H9zm4 4q-.425 0-.712-.288T12 16t.288-.712T13 15h4q1.25 0 2.125-.875T20 12t-.875-2.125T17 9h-4q-.425 0-.712-.288T12 8t.288-.712T13 7h4q2.075 0 3.538 1.463T22 12t-1.463 3.538T17 17h-4z',
-  error: 'M12 22q-2.075 0-3.9-.788t-3.175-2.137T2.788 15.9T2 12t.788-3.9t2.137-3.175T8.1 2.788T12 2t3.9.788t3.175 2.137T21.213 8.1T22 12t-.788 3.9t-2.137 3.175t-3.175 2.138T12 22zm0-5q.425 0 .713-.288T13 16t-.288-.712T12 15t-.712.288T11 16t.288.713T12 17zm0-4q.425 0 .713-.288T13 12V8q0-.425-.288-.712T12 7t-.712.288T11 8v4q0 .425.288.713T12 13z',
-  warning: 'M2.725 21q-.275 0-.5-.137t-.35-.363t-.137-.488t.137-.512l9.25-16q.15-.25.388-.375T12 3t.488.125t.387.375l9.25 16q.15.25.138.513t-.138.487t-.35.363t-.5.137H2.725zM12 18q.425 0 .713-.288T13 17t-.288-.712T12 16t-.712.288T11 17t.288.713T12 18zm0-3q.425 0 .713-.288T13 14v-3q0-.425-.288-.712T12 10t-.712.288T11 11v3q0 .425.288.713T12 15z',
-  info: 'M12 22q-2.075 0-3.9-.788t-3.175-2.137T2.788 15.9T2 12t.788-3.9t2.137-3.175T8.1 2.788T12 2t3.9.788t3.175 2.137T21.213 8.1T22 12t-.788 3.9t-2.137 3.175t-3.175 2.138T12 22zm0-5q.425 0 .713-.288T13 16v-4q0-.425-.288-.712T12 11t-.712.288T11 12v4q0 .425.288.713T12 17zm0-8q.425 0 .713-.288T13 8t-.288-.712T12 7t-.712.288T11 8t.288.713T12 9z',
-  copy: 'M9 18q-.825 0-1.412-.587T7 16V4q0-.825.588-1.412T9 2h9q.825 0 1.413.588T20 4v12q0 .825-.587 1.413T18 18H9zm0-2h9V4H9v12zm-4 6q-.825 0-1.412-.587T3 20V7q0-.425.288-.712T4 6t.713.288T5 7v13h10q.425 0 .713.288T16 21t-.288.713T15 22H5z',
-  check: 'M9.55 17.65q-.25 0-.475-.087t-.4-.263l-4.25-4.25q-.275-.275-.275-.7t.275-.7.7-.275.7.275l3.725 3.725 8.425-8.425q.275-.275.7-.275t.7.275.275.7-.275.7l-9.125 9.125q-.175.175-.4.263t-.475.087z',
-  bolt: 'M11 21h-1l1-7H7.5q-.875 0-1.212-.75t.187-1.45l6.6-9.225q.2-.275.538-.25t.512.3l-1 7H16.5q.875 0 1.213.75t-.188 1.45l-6.525 9.175z',
-  pin: 'M16 12V4h1q.425 0 .713-.288T18 3t-.288-.712T17 2H7q-.425 0-.712.288T6 3t.288.713T7 4h1v8l-1.7 1.7q-.15.15-.225.338T6 14.425V15q0 .425.288.713T7 16h4v5q0 .425.288.713T12 22t.713-.288T13 21v-5h4q.425 0 .713-.288T18 15v-.575q0-.2-.075-.387T17.7 13.7L16 12z',
-  back: 'M14.7 17.3q-.275.275-.7.275t-.7-.275l-4.6-4.6q-.15-.15-.212-.325T8.425 12t.063-.375.212-.325l4.6-4.6q.275-.275.7-.275t.7.275.275.7-.275.7L10.825 12l3.875 3.9q.275.275.275.7t-.275.7z',
-  forward: 'M9.3 17.3q-.275-.275-.275-.7t.275-.7l3.875-3.9L9.3 8.1q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.6 4.6q.15.15.213.325t.062.375-.062.375-.213.325l-4.6 4.6q-.275.275-.7.275t-.7-.275z',
-  openInNew: 'M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h6q.425 0 .713.288T12 4t-.288.713T11 5H5v14h14v-6q0-.425.288-.712T20 12t.713.288T21 13v6q0 .825-.587 1.413T19 21H5zm4.7-5.3q-.275-.275-.275-.7t.275-.7L17.6 6H15q-.425 0-.712-.288T14 5t.288-.712T15 4h5q.425 0 .713.288T21 5v5q0 .425-.288.713T20 11t-.712-.288T19 10V7.4l-7.9 7.9q-.275.275-.7.275t-.7-.275z',
-  close: 'M12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275-.275-.7.275-.7l4.9-4.9-4.9-4.9q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.9 4.9 4.9-4.9q.275-.275.7-.275t.7.275.275.7-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7-.7.275-.7-.275L12 13.4z'
+  fn: 'M6 4h12v2.4h-6.6l4.6 5.6-4.6 5.6H18V20H6v-2.2L11.8 12 6 6.2V4z',
+  cls: 'M12 2.5L21 7.5v9L12 21.5 3 16.5v-9L12 2.5zm0 2.3L5.4 8.5 12 12.1l6.6-3.6L12 4.8zM5 10.6v4.7l6 3.3v-4.7l-6-3.3zm14 0l-6 3.3v4.7l6-3.3v-4.7z',
+  pkg: 'M3 6.5L12 2l9 4.5v11L12 22l-9-4.5v-11zm9-2.2L6.2 7.2 12 10.1l5.8-2.9L12 4.3zM5 9.1v7.1l6 3v-7.1l-6-3zm14 0l-6 3v7.1l6-3V9.1z',
+  type: 'M4 4h16v3h-6.5v13h-3V7H4V4z',
+  constant: 'M4 4h16v16H4V4zm2.4 2.4v11.2h11.2V6.4H6.4zM8.5 9.2h7v2h-7v-2zm0 3.6h7v2h-7v-2z',
+  variable: 'M4 5h16v14H4V5zm2.4 2.4v9.2h11.2V7.4H6.4zM9 10h6v4H9v-4z',
+  enum: 'M4 5h4v4H4V5zm6 1h10v2H10V6zm-6 4h4v4H4v-4zm6 1h10v2H10v-2zm-6 4h4v4H4v-4zm6 1h10v2H10v-2z',
+  keyword: 'M3 5h18v3H3V5zm0 5.5h12v3H3v-3zM3 16h16v3H3v-3z',
+  prop: 'M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z',
+  terminal: 'M2.5 4h19v16h-19V4zm2.2 2.2v11.6h14.6V6.2H4.7zm2.1 2.2l4.1 3.6-4.1 3.6-1.4-1.6 2.3-2-2.3-2 1.4-1.6zm5.2 5.4h5.5v2H12v-2z',
+  macro: 'M10.8 3h2.4v6.2l5.4-3.1 1.2 2.1L14.4 11.3l5.4 3.1-1.2 2.1-5.4-3.1V21h-2.4v-7.6l-5.4 3.1-1.2-2.1 5.4-3.1-5.4-3.1 1.2-2.1 5.4 3.1V3z',
+  color: 'M12 2.5C12 2.5 5 10.2 5 14.8 5 18.8 8.1 21.5 12 21.5s7-2.7 7-6.7C19 10.2 12 2.5 12 2.5z',
+  num: 'M8.5 3h2.3l-.9 5h4.2l.9-5h2.3l-.9 5H20v2.2h-4l-.8 4.6h4V17h-4.4l-.9 5h-2.3l.9-5H8.3l-.9 5H5.1l.9-5H2v-2.2h4.4l.8-4.6H3V8h4.6l.9-5zm1.1 7.2l-.8 4.6h4.2l.8-4.6H9.6z',
+  link: 'M3 12a5 5 0 0 1 5-5h3.5v2.2H8a2.8 2.8 0 0 0 0 5.6h3.5V17H8a5 5 0 0 1-5-5zm5.5-1.1h7v2.2h-7v-2.2zM12.5 7H16a5 5 0 0 1 0 10h-3.5v-2.2H16a2.8 2.8 0 0 0 0-5.6h-3.5V7z',
+  error: 'M12 2L22 12 12 22 2 12 12 2zm-1.2 5.2v6.2h2.4V7.2h-2.4zm0 7.8v2.4h2.4V15h-2.4z',
+  warning: 'M12 3L22 20H2L12 3zm-1.2 6.5v5h2.4v-5h-2.4zm0 6.3v2.2h2.4v-2.2h-2.4z',
+  info: 'M3 3h18v18H3V3zm8 4v2.2h2V7h-2zm0 4v6h2v-6h-2z',
+  copy: 'M8 2h12v14H8V2zm2.2 2.2v9.6h7.6V4.2h-7.6zM4 6h2.2v12H16v2.2H4V6z',
+  check: 'M9.2 18.2L3.5 12.5l1.6-1.6 4.1 4.1 9.7-9.7 1.6 1.6-11.3 11.3z',
+  bolt: 'M13.2 2L4 13.5h6.5L9.5 22l10.5-12h-6.8L13.2 2z',
+  pin: 'M15.5 3v2h-1.2v6.5l2.2 2.2V16h-3.4v5.5h-2.2V16H7.5v-2.3l2.2-2.2V5H8.5V3h7z',
+  back: 'M15.5 18.5L9 12l6.5-6.5 1.6 1.6-4.9 4.9 4.9 4.9-1.6 1.6z',
+  forward: 'M8.5 18.5l-1.6-1.6 4.9-4.9-4.9-4.9 1.6-1.6L15 12l-6.5 6.5z',
+  openInNew: 'M4 4h7v2.2H6.2v11.6h11.6V13H20v7H4V4zm9.5 0H20v6.5h-2.2V7.8l-7.2 7.2-1.6-1.6 7.2-7.2h-2.7V4z',
+  close: 'M6.4 19L5 17.6 10.6 12 5 6.4 6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19z'
 }
 
 function symbolKindColorGroup(kind: string): string {
@@ -2771,6 +4095,10 @@ function symbolKindColorGroup(kind: string): string {
     case 'let':
     case 'parameter':
     case 'param':
+    case 'argument':
+    case 'flag':
+    case 'flags':
+    case 'option':
       return 'var'
     case 'property':
     case 'prop':
@@ -2778,15 +4106,20 @@ function symbolKindColorGroup(kind: string): string {
     case 'config-key':
     case 'column':
     case 'cmdlet':
+    case 'command':
+    case 'subcommand':
+    case 'executable':
     case 'import':
     case 'selector':
     case 'html-id':
     case 'heading':
       return 'prop'
     case 'decorator':
+    case 'attribute':
     case 'macro':
     case 'label':
     case 'builtin':
+    case 'operator':
       return 'meta'
     case 'color':
     case 'regex':
@@ -2798,15 +4131,62 @@ function symbolKindColorGroup(kind: string): string {
   }
 }
 
-function makeSymbolKindBadge(kind: string): HTMLElement {
+function shortMemberKindTag(kind?: string): string {
+  if (!kind) return 'sym'
+  switch (kind.toLowerCase()) {
+    case 'function':
+    case 'fn':
+      return 'fn'
+    case 'method':
+      return 'meth'
+    case 'class':
+      return 'cls'
+    case 'struct':
+      return 'struct'
+    case 'interface':
+      return 'iface'
+    case 'trait':
+      return 'trait'
+    case 'namespace':
+    case 'module':
+    case 'package':
+      return 'mod'
+    case 'variable':
+    case 'var':
+      return 'var'
+    case 'constant':
+    case 'const':
+      return 'const'
+    case 'property':
+    case 'prop':
+      return 'prop'
+    case 'parameter':
+    case 'param':
+      return 'param'
+    case 'decorator':
+    case 'attribute':
+      return 'attr'
+    case 'macro':
+      return 'macro'
+    case 'type':
+      return 'type'
+    case 'enum':
+      return 'enum'
+    default:
+      return kind.slice(0, 5)
+  }
+}
+
+/** Prominent, full-size 18px definitive kind icon rendered directly beside the declaration (zero pastel squircle box!). */
+function makeSymbolKindGlyph(kind: string): SVGSVGElement {
   const group = symbolKindColorGroup(kind)
-  const badge = dom('span', `ci-kind-badge is-kind-${group}`)
   let path = MS_PATHS.fn
   switch (kind) {
     case 'function':
     case 'method':
     case 'constructor':
     case 'arrow':
+    case 'subcommand':
       path = MS_PATHS.fn
       break
     case 'class':
@@ -2831,6 +4211,7 @@ function makeSymbolKindBadge(kind: string): HTMLElement {
       break
     case 'enum':
     case 'enum-member':
+    case 'option':
       path = MS_PATHS.enum
       break
     case 'keyword':
@@ -2840,6 +4221,9 @@ function makeSymbolKindBadge(kind: string): HTMLElement {
     case 'let':
     case 'parameter':
     case 'param':
+    case 'argument':
+    case 'flag':
+    case 'flags':
       path = MS_PATHS.variable
       break
     case 'property':
@@ -2852,11 +4236,14 @@ function makeSymbolKindBadge(kind: string): HTMLElement {
     case 'cmdlet':
     case 'command':
     case 'cli':
+    case 'executable':
       path = MS_PATHS.terminal
       break
     case 'decorator':
+    case 'attribute':
     case 'macro':
     case 'builtin':
+    case 'operator':
       path = MS_PATHS.macro
       break
     case 'color':
@@ -2871,8 +4258,7 @@ function makeSymbolKindBadge(kind: string): HTMLElement {
     default:
       path = MS_PATHS.fn
   }
-  badge.append(makeMsIcon(15, `ci-kind-icon is-kind-${group}`, path))
-  return badge
+  return makeMsIcon(18, `ci-kind-glyph is-kind-${group}`, path)
 }
 
 function makeDiagSeverityIcon(severity: Diagnostic['severity']): SVGSVGElement {
@@ -3222,16 +4608,15 @@ function renderActionFooter(
     label: string
     shortcut?: string
     iconPath?: string
-    primary?: boolean
     run: (btn: HTMLButtonElement) => void
   }>,
   hintText?: string
 ): HTMLElement | null {
-  if (actions.length === 0) return null
+  if (actions.length === 0 && !hintText) return null
   const footer = dom('div', 'ci-card-footer')
   const left = dom('div', 'ci-footer-actions')
   for (const act of actions) {
-    const btn = dom('button', act.primary ? 'ci-footer-btn is-primary' : 'ci-footer-btn')
+    const btn = dom('button', 'ci-footer-btn')
     btn.type = 'button'
     btn.title = act.shortcut ? `${act.label} (${act.shortcut})` : act.label
     if (act.iconPath) {
@@ -3250,7 +4635,9 @@ function renderActionFooter(
   }
   footer.append(left)
   if (hintText) {
-    footer.append(dom('span', 'ci-footer-hint', hintText))
+    const hint = dom('span', 'ci-footer-hint', hintText)
+    hint.title = hintText
+    footer.append(hint)
   }
   return footer
 }
@@ -3261,7 +4648,8 @@ function renderCardHeader(
     kindChip: string
     title: string
     containerName?: string
-    provenancePill?: string
+    provenanceText?: string
+    provenancePath?: string
     originLocation?: { path: string; line: number; col: number }
     copySignatureText?: string
     bundleFrom: number
@@ -3271,22 +4659,32 @@ function renderCardHeader(
   const head = dom('div', 'ci-card-head')
   const left = dom('div', 'ci-head-left')
 
-  left.append(makeSymbolKindBadge(cfg.symbolKind))
+  // Prominent, full-size 18px definitive kind icon directly beside declaration (no pastel squircle!)
+  left.append(makeSymbolKindGlyph(cfg.symbolKind))
 
   const titleCol = dom('div', 'ci-head-title-col')
   const titleLine = dom('div', 'ci-head-title-row')
   if (cfg.containerName) {
-    titleLine.append(dom('span', 'ci-container-crumb', `${cfg.containerName} ›`))
+    titleLine.append(dom('span', 'ci-container-crumb', `${cfg.containerName}.`))
   }
   titleLine.append(dom('span', 'ci-card-title', cfg.title))
+  if (cfg.kindChip) {
+    titleLine.append(dom('span', 'ci-kind-tag', `(${cfg.kindChip})`))
+  }
   titleCol.append(titleLine)
 
-  const subRow = dom('div', 'ci-head-sub-row')
-  subRow.append(dom('span', `ci-kind-pill is-kind-${symbolKindColorGroup(cfg.symbolKind)}`, cfg.kindChip))
-  if (cfg.provenancePill) {
+  const provLineParts: string[] = []
+  if (cfg.provenanceText) provLineParts.push(cfg.provenanceText)
+  if (cfg.provenancePath && !cfg.provenanceText?.includes(cfg.provenancePath)) {
+    provLineParts.push(cfg.provenancePath)
+  }
+  const provDisplay = provLineParts.join(' · ')
+
+  if (provDisplay) {
+    const subRow = dom('div', 'ci-head-sub-row')
     if (cfg.originLocation) {
       const loc = cfg.originLocation
-      const provBtn = dom('button', 'ci-provenance-pill is-clickable', cfg.provenancePill)
+      const provBtn = dom('button', 'ci-provenance-link', provDisplay)
       provBtn.type = 'button'
       provBtn.title = `Open ${loc.path}:${loc.line}`
       provBtn.addEventListener('click', (e) => {
@@ -3301,10 +4699,10 @@ function renderCardHeader(
       })
       subRow.append(provBtn)
     } else {
-      subRow.append(dom('span', 'ci-provenance-pill', cfg.provenancePill))
+      subRow.append(dom('span', 'ci-provenance-text', provDisplay))
     }
+    titleCol.append(subRow)
   }
-  titleCol.append(subRow)
   left.append(titleCol)
   head.append(left)
 
@@ -3440,10 +4838,10 @@ function renderDiagnosticsBanner(
 function renderUsageExampleBlock(code: string, langId: string, opts: HoverCardsOptions): HTMLElement {
   const exWrap = dom('div', 'ci-example-sec')
   const head = dom('div', 'ci-sec-head')
-  head.append(dom('span', 'ci-sec-label', 'Example'))
+  head.append(dom('span', 'ci-sec-label', 'Usage'))
   const cpBtn = dom('button', 'ci-mini-copy-btn')
   cpBtn.type = 'button'
-  cpBtn.title = 'Copy example'
+  cpBtn.title = 'Copy snippet'
   cpBtn.append(makeMsIcon(13, 'ci-ic-copy', MS_PATHS.copy), dom('span', '', 'Copy'))
   cpBtn.addEventListener('click', (e) => {
     e.preventDefault()
@@ -3471,12 +4869,17 @@ async function drillIntoExportItem(
 ): Promise<void> {
   const langId = parentBundle.langId
   const modName = parentCard.moduleName || parentCard.packageName || parentCard.name
+  const sep = langId === 'rust' || langId === 'cpp' ? '::' : '.'
+  const targetSegs = (ex.target || `${modName}${sep}${ex.name}`).split(sep).filter(Boolean)
 
   // 1. Try live external library inspector for real member docstrings/signatures on disk!
-  const extDoc = await lookupExternalCached(rctx.opts, langId, modName, ex.name)
-  // 2. Try curated builtin catalog (exact target key first, then module + member)
+  const extSym = targetSegs.length > 2 ? targetSegs.slice(1).join(sep) : ex.name
+  const extMod = targetSegs.length > 2 ? targetSegs[0] : modName
+  const extDoc = await lookupExternalCached(rctx.opts, langId, extMod, extSym)
+  // 2. Try curated builtin catalog (exact target, chain resolver, or module + member)
   const builtin =
     (ex.target ? lookupBuiltinHover(langId, ex.target) : null) ??
+    resolveBuiltinMemberChain(langId, targetSegs) ??
     lookupBuiltinMember(langId, modName, ex.name)
 
   let nextCard: HoverCardData | null = null
@@ -3555,7 +4958,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'color',
           kindChip: 'color',
           title: c.hex.toUpperCase(),
-          provenancePill: c.raw,
+          provenanceText: c.raw,
           copySignatureText: c.hex,
           bundleFrom: bundle.from
         },
@@ -3609,7 +5012,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'number',
           kindChip: c.kindLabel,
           title: c.raw,
-          provenancePill: 'Literal',
+          provenanceText: 'Literal',
           copySignatureText: c.copyPrimary.value,
           bundleFrom: bundle.from
         },
@@ -3647,7 +5050,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'regex',
           kindChip: 'regex',
           title: c.raw.length > 36 ? `${c.raw.slice(0, 33)}…` : c.raw,
-          provenancePill: `${c.captureGroupCount} capture group${c.captureGroupCount === 1 ? '' : 's'}`,
+          provenanceText: `${c.captureGroupCount} capture group${c.captureGroupCount === 1 ? '' : 's'}`,
           copySignatureText: c.raw,
           bundleFrom: bundle.from
         },
@@ -3699,7 +5102,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'url',
           kindChip: 'url',
           title: c.host,
-          provenancePill: c.protocol.toUpperCase(),
+          provenanceText: c.protocol.toUpperCase(),
           copySignatureText: c.url,
           bundleFrom: bundle.from
         },
@@ -3717,7 +5120,6 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       {
         label: 'Open Link',
         iconPath: MS_PATHS.openInNew,
-        primary: true,
         run: () => {
           if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
           if (rctx.opts.openExternal) rctx.opts.openExternal(c.url)
@@ -3739,7 +5141,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           kindChip: c.kindChip,
           title: c.name,
           containerName: c.containerName,
-          provenancePill: c.provenancePill || c.originLabel,
+          provenanceText: c.provenancePill || c.originLabel,
           originLocation: c.originLocation,
           copySignatureText: c.signature,
           bundleFrom: bundle.from
@@ -3763,7 +5165,9 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
     const metaStrip = dom('div', 'ci-meta-strip')
     const metaPieces: string[] = []
-    if (!c.isBuiltin) {
+    if (c.metadataLine) {
+      metaPieces.push(c.metadataLine)
+    } else if (!c.isBuiltin) {
       if (c.kindChip === 'cell' || c.kindChip === 'header') {
         if (c.typeBadge) metaPieces.push(c.typeBadge)
         metaPieces.push(`${c.readsCount} non-empty`)
@@ -3774,7 +5178,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         const scopeOnly = c.scopeLabel.replace(/^(?:mutable|readonly)\s*·\s*/, '').replace(/\s*·\s*exported$/, '')
         if (scopeOnly) metaPieces.push(scopeOnly)
         metaPieces.push(
-          `in file: ${c.readsCount} read${c.readsCount === 1 ? '' : 's'}, ${c.writesCount} write${c.writesCount === 1 ? '' : 's'}`
+          `${c.readsCount} read${c.readsCount === 1 ? '' : 's'}, ${c.writesCount} write${c.writesCount === 1 ? '' : 's'}`
         )
       }
     } else if (c.typeBadge) {
@@ -3823,19 +5227,6 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts))
     }
 
-    if (c.notes && c.notes.length > 0) {
-      const noteBox = dom('div', 'ci-notes-box')
-      for (const n of c.notes) {
-        const row = dom('div', 'ci-note-item')
-        row.append(makeDiagSeverityIcon('info'))
-        const txt = dom('span', 'ci-note-txt')
-        appendInlineMarkdown(txt, n, rctx.opts)
-        row.append(txt)
-        noteBox.append(row)
-      }
-      body.append(noteBox)
-    }
-
     if (c.exampleCode) {
       body.append(renderUsageExampleBlock(c.exampleCode, bundle.langId, rctx.opts))
     }
@@ -3852,7 +5243,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     if (body.childNodes.length > 0) scroll.append(body)
     root.append(scroll)
 
-    // Contextual Footer
+    // Restrained IDE Footer
     if (c.isBuiltin) {
       if (c.docsUrl) {
         const docsUrl = c.docsUrl
@@ -3867,7 +5258,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
               }
             }
           ],
-          'Esc'
+          rctx.isPinned ? 'Esc' : undefined
         )
         if (footer) root.append(footer)
       }
@@ -3879,7 +5270,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       if (footer) root.append(footer)
     } else {
       const actions: Array<{ label: string; shortcut?: string; run: () => void }> = [
-        { label: 'Go to Def', shortcut: 'F12', run: () => { void goToDefinitionAt(rctx.view, bundle.from, rctx.opts) } },
+        { label: 'Definition', shortcut: 'F12', run: () => { void goToDefinitionAt(rctx.view, bundle.from, rctx.opts) } },
         { label: 'Peek', shortcut: 'Alt+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'definition', rctx.opts) } },
         { label: 'References', shortcut: 'Shift+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'references', rctx.opts) } }
       ]
@@ -3892,7 +5283,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     return
   }
 
-  // ── 6. Definition / External Library / Built-in / Keyword / Link Card ─────
+  // ── 6. Formal IDE Definition / External Library / Built-in / Command Card ─
   root.append(
     renderCardHeader(
       {
@@ -3900,7 +5291,8 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         kindChip: c.kindChip,
         title: c.name,
         containerName: c.containerName,
-        provenancePill: c.provenancePill || c.originLabel,
+        provenanceText: c.provenancePill || c.originLabel,
+        provenancePath: c.provenancePath,
         originLocation: c.originLocation,
         copySignatureText: c.signature,
         bundleFrom: bundle.from
@@ -3912,12 +5304,12 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   const scroll = dom('div', 'ci-card-scroll')
   if (diagBanner) scroll.append(diagBanner)
 
-  // Recessed Syntax-Highlighted Signature Band
+  // Formal Syntax-Highlighted Declaration Block right at top
   const well = dom('div', 'ci-sig-well')
   well.append(renderHighlightedCodeBlock(c.highlightedSignature))
   scroll.append(well)
 
-  // Modifiers & local usage strip (suppresses misleading `0 refs` on external/import cards!)
+  // Quiet Technical Metadata & Modifiers Row
   const mods: string[] = []
   if (c.visibility && c.visibility !== 'public') mods.push(c.visibility)
   if (c.isAsync) mods.push('async')
@@ -3927,12 +5319,15 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
   const showLocalRefCount =
     typeof c.referencesCount === 'number' && !c.isBuiltin && !c.isExternal && !c.isImportRef && !c.isLink
-  if (mods.length > 0 || showLocalRefCount) {
+  const metaParts: string[] = []
+  if (c.metadataLine) metaParts.push(c.metadataLine)
+  if (showLocalRefCount) {
+    metaParts.push(`${c.referencesCount} ref${c.referencesCount === 1 ? '' : 's'} in file`)
+  }
+  if (mods.length > 0 || metaParts.length > 0) {
     const metaStrip = dom('div', 'ci-meta-strip')
-    if (showLocalRefCount) {
-      metaStrip.append(
-        dom('span', 'ci-meta-text', `in file: ${c.referencesCount} ref${c.referencesCount === 1 ? '' : 's'}`)
-      )
+    if (metaParts.length > 0) {
+      metaStrip.append(dom('span', 'ci-meta-text', metaParts.join(' · ')))
     }
     if (mods.length > 0) {
       const chips = dom('span', 'ci-chip-row')
@@ -3944,7 +5339,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     scroll.append(metaStrip)
   }
 
-  // Structured Documentation Sections
+  // Structured Documentation Sections (strictly sentence-case, 1px rules, zero tip boxes!)
   const body = dom('div', 'ci-card-body')
 
   if (c.deprecated) {
@@ -3958,7 +5353,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts))
   }
 
-  // Structured Parameters Grid (ALWAYS shown whenever parameters exist!)
+  // Structured Parameters Grid
   if (c.parameters.length > 0) {
     const paramSec = dom('div', 'ci-param-section')
     paramSec.append(dom('div', 'ci-sec-label', 'Parameters'))
@@ -3966,8 +5361,8 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     for (const p of c.parameters) {
       const sigCell = dom('div', 'ci-param-sig')
       sigCell.append(dom('span', 'ci-param-name', p.name))
-      if (p.type) sigCell.append(dom('span', 'ci-param-type-pill', p.type))
-      if (p.defaultValue) sigCell.append(dom('span', 'ci-param-def', `= ${p.defaultValue}`))
+      if (p.type) sigCell.append(dom('span', 'ci-param-type', `: ${p.type}`))
+      if (p.defaultValue) sigCell.append(dom('span', 'ci-param-def', ` = ${p.defaultValue}`))
 
       const descCell = dom('div', 'ci-param-desc')
       if (p.doc) {
@@ -3981,62 +5376,56 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     body.append(paramSec)
   }
 
+  // Formal Returns & Raises Specification Rows (zero pastel pills!)
   if (c.returnsDoc) {
-    const retRow = dom('div', 'ci-callout-row')
-    retRow.append(dom('span', 'ci-callout-badge is-returns', 'Returns'))
-    const retTxt = dom('span', 'ci-callout-txt')
+    const retRow = dom('div', 'ci-spec-row')
+    retRow.append(dom('span', 'ci-spec-label', 'Returns'))
+    const retTxt = dom('span', 'ci-spec-txt')
     appendInlineMarkdown(retTxt, c.returnsDoc, rctx.opts)
     retRow.append(retTxt)
     body.append(retRow)
   }
 
   if (c.throwsDoc) {
-    const thrRow = dom('div', 'ci-callout-row')
-    thrRow.append(dom('span', 'ci-callout-badge is-throws', 'Raises'))
-    const thrTxt = dom('span', 'ci-callout-txt')
+    const thrRow = dom('div', 'ci-spec-row')
+    thrRow.append(dom('span', 'ci-spec-label is-throws', 'Raises'))
+    const thrTxt = dom('span', 'ci-spec-txt')
     appendInlineMarkdown(thrTxt, c.throwsDoc, rctx.opts)
     thrRow.append(thrTxt)
     body.append(thrRow)
   }
 
-  if (c.notes && c.notes.length > 0) {
-    const noteBox = dom('div', 'ci-notes-box')
-    for (const n of c.notes) {
-      const row = dom('div', 'ci-note-item')
-      row.append(makeDiagSeverityIcon('info'))
-      const txt = dom('span', 'ci-note-txt')
-      appendInlineMarkdown(txt, n, rctx.opts)
-      row.append(txt)
-      noteBox.append(row)
-    }
-    body.append(noteBox)
-  }
-
-  // Interactive Key Exports / Members Chips (click to drill into docs with Back/Forward!)
+  // Formal Compact Monospace Member Index (clickable drill-down with Back/Forward, zero pastel tiles!)
   if (c.exports && c.exports.length > 0) {
-    const exSec = dom('div', 'ci-exports-sec')
-    exSec.append(dom('div', 'ci-sec-label', c.symbolKind === 'class' ? 'Members' : 'Key Exports'))
-    const chipList = dom('div', 'ci-exports-list')
+    const memSec = dom('div', 'ci-members-sec')
+    memSec.append(dom('div', 'ci-sec-label', 'Members'))
+    const list = dom('div', 'ci-member-index')
     for (const ex of c.exports) {
-      const chip = dom('button', 'ci-export-chip')
-      chip.type = 'button'
-      chip.title = ex.summary
-        ? `${ex.name} — ${ex.summary} (click to inspect)`
-        : `Inspect ${ex.name}`
-      if (ex.kind) {
-        const dot = dom('span', `ci-export-dot is-kind-${symbolKindColorGroup(ex.kind)}`)
-        chip.append(dot)
+      const row = dom('button', 'ci-member-row')
+      row.type = 'button'
+      row.title = ex.summary
+        ? `${ex.name} — ${ex.summary}`
+        : ex.signature
+          ? `${ex.name}: ${ex.signature}`
+          : `Inspect ${ex.name}`
+
+      row.append(
+        dom('span', `ci-member-kind is-kind-${symbolKindColorGroup(ex.kind || 'function')}`, shortMemberKindTag(ex.kind)),
+        dom('span', 'ci-member-name', ex.name)
+      )
+      const detail = ex.summary || ex.signature
+      if (detail) {
+        row.append(dom('span', 'ci-member-desc', detail))
       }
-      chip.append(dom('span', 'ci-export-name', ex.name))
-      chip.addEventListener('click', (e) => {
+      row.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
         void drillIntoExportItem(bundle, c, ex, rctx)
       })
-      chipList.append(chip)
+      list.append(row)
     }
-    exSec.append(chipList)
-    body.append(exSec)
+    memSec.append(list)
+    body.append(memSec)
   }
 
   if (c.exampleCode) {
@@ -4055,12 +5444,11 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   if (body.childNodes.length > 0) scroll.append(body)
   root.append(scroll)
 
-  // Sticky Contextual Action Footer
+  // Sticky Restrained IDE Action Footer (zero pastel teal pills!)
   const footerActions: Array<{
     label: string
     shortcut?: string
     iconPath?: string
-    primary?: boolean
     run: (btn: HTMLButtonElement) => void
   }> = []
 
@@ -4070,7 +5458,6 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       {
         label: 'Open Target',
         shortcut: 'F12',
-        primary: true,
         run: () => {
           void goToDefinitionAt(rctx.view, bundle.from, rctx.opts)
         }
@@ -4087,9 +5474,8 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     if (c.originLocation) {
       const loc = c.originLocation
       footerActions.push({
-        label: 'Go to Source',
+        label: 'Definition',
         shortcut: 'F12',
-        primary: true,
         run: () => {
           if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
           void rctx.opts.openFile?.(loc.path, { line: loc.line, col: loc.col, pin: false })
@@ -4119,7 +5505,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   } else {
     footerActions.push(
       {
-        label: 'Go to Def',
+        label: 'Definition',
         shortcut: 'F12',
         run: () => {
           void goToDefinitionAt(rctx.view, bundle.from, rctx.opts)
@@ -4154,7 +5540,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     }
   }
 
-  const footer = renderActionFooter(footerActions, rctx.isPinned ? 'Esc to close' : undefined)
+  const footer = renderActionFooter(footerActions, rctx.isPinned ? 'Esc to close' : c.provenancePath)
   if (footer) root.append(footer)
 }
 

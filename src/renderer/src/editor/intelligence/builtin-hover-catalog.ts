@@ -13,6 +13,11 @@ export interface BuiltinHoverParam {
   type?: string
   defaultValue?: string
   doc?: string
+  mandatory?: boolean
+  position?: number | 'named'
+  pipelineInput?: boolean
+  aliases?: string[]
+  acceptedValues?: Record<string, string>
 }
 
 export interface BuiltinHoverExport {
@@ -20,6 +25,7 @@ export interface BuiltinHoverExport {
   /** Optional qualified key for clicking to drill in, e.g. `asyncio.run` */
   target?: string
   kind?: string
+  signature?: string
   summary?: string
 }
 
@@ -38,7 +44,7 @@ export interface BuiltinHoverInfo {
   parameters?: BuiltinHoverParam[]
   returnsDoc?: string
   throwsDoc?: string
-  notes?: string[]
+  metadataLine?: string
   exports?: BuiltinHoverExport[]
   docsUrl?: string
   deprecated?: boolean | string
@@ -67,7 +73,6 @@ function makeVar(
     kindChip?: string
     signature?: string
     exampleCode?: string
-    notes?: string[]
     docsUrl?: string
     deprecated?: boolean | string
   }
@@ -82,7 +87,6 @@ function makeVar(
     typeBadge,
     docSummary,
     exampleCode: opts?.exampleCode,
-    notes: opts?.notes,
     docsUrl: opts?.docsUrl,
     deprecated: opts?.deprecated,
     isBuiltin: true
@@ -93,9 +97,11 @@ function makeVar(
 
 interface PsCmdletSpec {
   name: string
+  module?: string
   signature: string
   doc: string
   params?: BuiltinHoverParam[]
+  positionalParams?: string[]
   returns?: string
   example?: string
   aliases?: string[]
@@ -435,8 +441,113 @@ const PS_CMDLET_SPECS: readonly PsCmdletSpec[] = [
   },
   {
     name: 'Start-Process',
-    signature: 'Start-Process [-FilePath] <string> [[-ArgumentList] <string[]>] [-Wait] [-NoNewWindow] [-PassThru]',
-    doc: 'Starts one or more processes on the local computer.',
+    module: 'Microsoft.PowerShell.Management',
+    signature:
+      'Start-Process [-FilePath] <String> [[-ArgumentList] <String[]>] [-WorkingDirectory <String>] [-Verb <String>] [-WindowStyle <ProcessWindowStyle>] [-Wait] [-NoNewWindow] [-PassThru]',
+    doc: 'Starts one or more processes on the local computer from an executable or associated document file, optionally specifying arguments, ShellExecute verbs (such as RunAs elevation), working directory, or window state.',
+    positionalParams: ['-FilePath', '-ArgumentList'],
+    params: [
+      {
+        name: '-FilePath',
+        type: 'String',
+        position: 0,
+        mandatory: true,
+        pipelineInput: false,
+        aliases: ['-Path'],
+        doc: 'Path or filename of the executable or document to start. Bare executable names (e.g. `wt.exe`) resolve via `PATH` and Windows App Paths.'
+      },
+      {
+        name: '-ArgumentList',
+        type: 'String[]',
+        position: 1,
+        mandatory: false,
+        pipelineInput: false,
+        aliases: ['-Args'],
+        doc: 'Command-line arguments passed to the target executable.'
+      },
+      {
+        name: '-Verb',
+        type: 'String',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'ShellExecute verb applied when launching the target (e.g. `RunAs` for UAC elevation, `Open`, `Print`, `Edit`, `RunAsUser`). Cannot be combined with `-NoNewWindow` or `-Credential`.',
+        acceptedValues: {
+          runas: 'Requests User Account Control (UAC) elevation via ShellExecute to launch the target executable with Administrator privileges. Contrasts with `Open` (standard launch), `Print`, `Edit`, and `RunAsUser` (alternate credentials).',
+          open: 'Default ShellExecute verb; launches the executable or opens the document with its registered handler.',
+          print: 'Prints the target document using its registered ShellExecute print verb.',
+          edit: 'Opens the target file in its registered editor application.',
+          runasuser: 'Prompts for alternate credentials to start the process under a different user account.',
+          properties: 'Opens the Windows Shell Properties dialog for the target file or folder.'
+        }
+      },
+      {
+        name: '-WorkingDirectory',
+        type: 'String',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'Initial working directory for the spawned process.'
+      },
+      {
+        name: '-WindowStyle',
+        type: 'ProcessWindowStyle',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'Initial window display state: `Normal`, `Hidden`, `Minimized`, or `Maximized`.'
+      },
+      {
+        name: '-Wait',
+        type: 'SwitchParameter',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'Blocks execution until the started process and its child processes exit.'
+      },
+      {
+        name: '-NoNewWindow',
+        type: 'SwitchParameter',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'Starts the process inside the current console window rather than creating a new window. Mutually exclusive with `-Verb` and `-WindowStyle`.'
+      },
+      {
+        name: '-PassThru',
+        type: 'SwitchParameter',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'Returns a `System.Diagnostics.Process` object representing each started process.'
+      },
+      {
+        name: '-Credential',
+        type: 'PSCredential',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'User account credentials used to start the process.'
+      },
+      {
+        name: '-RedirectStandardOutput',
+        type: 'String',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'File path receiving redirected standard output from the process.'
+      },
+      {
+        name: '-RedirectStandardError',
+        type: 'String',
+        position: 'named',
+        mandatory: false,
+        pipelineInput: false,
+        doc: 'File path receiving redirected standard error from the process.'
+      }
+    ],
+    returns: 'None by default; `System.Diagnostics.Process` when `-PassThru` is specified.',
+    example: 'Start-Process "wt.exe" -Verb RunAs',
     aliases: ['saps', 'start']
   },
   {
@@ -541,15 +652,34 @@ const PS_CMDLET_SPECS: readonly PsCmdletSpec[] = [
   }
 ]
 
+const PS_CMDLET_SPECS_MAP = new Map<string, PsCmdletSpec>()
 const PS_CMDLETS_MAP = new Map<string, BuiltinHoverInfo>()
 const PS_ALIASES_MAP = new Map<string, BuiltinHoverInfo>()
+const PS_ALIAS_TO_CMDLET = new Map<string, string>()
+
+function inferPsModule(name: string, explicit?: string): string {
+  if (explicit) return explicit
+  if (/^(?:Select|Where|ForEach|Sort|Group|Measure|Compare|Tee|Get-Member|Format|Write|Invoke-RestMethod|Invoke-WebRequest|ConvertFrom|ConvertTo|Import-Csv|Export-Csv|Get-Date|Start-Sleep|Select-String|New-Object|Get-FileHash)/i.test(name)) {
+    return 'Microsoft.PowerShell.Utility'
+  }
+  if (/^(?:Compress|Expand)-Archive$/i.test(name)) return 'Microsoft.PowerShell.Archive'
+  if (/^(?:Set-StrictMode|Import-Module|Export-ModuleMember|Get-Command|Get-Help|Invoke-Command|Invoke-Expression)/i.test(name)) {
+    return 'Microsoft.PowerShell.Core'
+  }
+  if (/^Get-CimInstance$/i.test(name)) return 'CimCmdlets'
+  return 'Microsoft.PowerShell.Management'
+}
 
 for (const spec of PS_CMDLET_SPECS) {
+  const mod = inferPsModule(spec.name, spec.module)
+  const specWithMod: PsCmdletSpec = { ...spec, module: mod }
+  PS_CMDLET_SPECS_MAP.set(spec.name.toLowerCase(), specWithMod)
   const card = makeDef({
     name: spec.name,
     kindChip: 'cmdlet',
-    symbolKind: 'function',
-    originLabel: 'PowerShell Built-in',
+    symbolKind: 'cmdlet',
+    originLabel: `PowerShell · ${mod}`,
+    moduleName: mod,
     signature: spec.signature,
     docSummary: spec.doc,
     parameters: spec.params,
@@ -557,16 +687,17 @@ for (const spec of PS_CMDLET_SPECS) {
     exampleCode: spec.example,
     aliases: spec.aliases,
     deprecated: spec.deprecated,
-    docsUrl: `https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/${spec.name.toLowerCase()}`
+    docsUrl: `https://learn.microsoft.com/en-us/powershell/module/${mod.toLowerCase()}/${spec.name.toLowerCase()}`
   })
   PS_CMDLETS_MAP.set(spec.name.toLowerCase(), card)
   if (spec.aliases) {
     for (const al of spec.aliases) {
+      PS_ALIAS_TO_CMDLET.set(al.toLowerCase(), spec.name.toLowerCase())
       PS_ALIASES_MAP.set(al.toLowerCase(), {
         ...card,
         name: `${al} → ${spec.name}`,
         kindChip: 'alias',
-        originLabel: `PowerShell Alias → ${spec.name}`,
+        originLabel: `PowerShell Alias · ${spec.name} (${mod})`,
         docSummary: `Built-in alias for \`${spec.name}\`. ${spec.doc}`
       })
     }
@@ -1057,10 +1188,9 @@ const POSIX_CLI_TOOLS: Record<string, StdlibEntry> = {
     doc: 'Recursively walks directory trees matching files by name, type, size, or timestamp.',
     params: [
       { name: '-type f|d|l', type: 'filter', doc: 'Filter regular files (`f`), directories (`d`), or symlinks (`l`)' },
-      { name: '-name / -iname', type: 'glob', doc: 'Match filename glob (quote globs so the shell does not expand them!)' },
-      { name: '-print0', type: 'action', doc: 'Null-delimited output for safe pairing with `xargs -0`' }
+      { name: '-name / -iname', type: 'glob', doc: 'Match filename glob pattern (quoted to prevent premature shell expansion)' },
+      { name: '-print0', type: 'action', doc: 'NUL-delimited output for safe pairing with `xargs -0`' }
     ],
-    notes: ['Always pair `-print0` with `xargs -0` to handle filenames containing spaces or newlines safely.'],
     example: 'find ./logs -type f -name "*.log" -mtime +7 -print0 | xargs -0 rm -f',
     docsUrl: 'https://www.gnu.org/software/findutils/manual/html_mono/find.html'
   },
@@ -1121,8 +1251,7 @@ const POSIX_CLI_TOOLS: Record<string, StdlibEntry> = {
   rsync: {
     chip: 'cli', kind: 'function', origin: 'Incremental File Sync',
     sig: 'rsync [-avz] [--delete] [--dry-run] src/ dst/',
-    doc: 'Fast incremental file transfer utility syncing local or SSH remote directories (`-a` archive preserves perms/symlinks/times).',
-    notes: ['A trailing slash on `src/` copies the directory contents; omitting it copies the directory itself.'],
+    doc: 'Incremental file transfer utility synchronizing local or SSH remote directories. A trailing slash on `src/` copies directory contents; omitting it copies the directory itself.',
     example: 'rsync -avz --delete --exclude node_modules ./dist/ server:/var/www/app/'
   },
   chmod: {
@@ -1554,7 +1683,6 @@ interface StdlibEntry {
   params?: BuiltinHoverParam[]
   returns?: string
   throws?: string
-  notes?: string[]
   exports?: BuiltinHoverExport[]
   example?: string
   docsUrl?: string
@@ -1573,7 +1701,6 @@ function stdlibToInfo(name: string, s: StdlibEntry): BuiltinHoverInfo {
     parameters: s.params,
     returnsDoc: s.returns,
     throwsDoc: s.throws,
-    notes: s.notes,
     exports: s.exports,
     exampleCode: s.example,
     docsUrl: s.docsUrl,
@@ -1601,8 +1728,7 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
     sig: 'Promise.all<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>[]>',
     doc: 'Runs promises concurrently and fulfills with an array of results in input order. Rejects immediately if any input rejects.',
     params: [{ name: 'values', type: 'Iterable<PromiseLike<T>>', doc: 'Iterable of promises or values to await concurrently' }],
-    returns: '`Promise<T[]>` resolving when every promise fulfills',
-    notes: ['Use `Promise.allSettled()` when you need partial results even if some promises reject.'],
+    returns: '`Promise<T[]>` resolving when every input promise fulfills',
     docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all'
   },
   'Promise.allSettled': {
@@ -1711,8 +1837,7 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
       { name: 'input', type: 'string | URL | Request', doc: 'Resource URL or `Request` object' },
       { name: 'init', type: 'RequestInit', doc: 'Optional `method`, `headers`, `body`, `signal`, `redirect`, `credentials`' }
     ],
-    returns: '`Promise<Response>` (check `res.ok` — HTTP 4xx/5xx do NOT reject!)',
-    notes: ['Always check `if (!res.ok) throw new Error(...)`; `fetch` only rejects on network failures or aborts.'],
+    returns: '`Promise<Response>` (HTTP 4xx/5xx responses resolve with `res.ok === false`; only network errors or aborts reject)',
     example: 'const res = await fetch("/api/health", { signal: AbortSignal.timeout(5000) })\nif (!res.ok) throw new Error(`HTTP ${res.status}`)\nconst data = await res.json()',
     docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch'
   },
@@ -1753,7 +1878,6 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
       { name: 'statSync', kind: 'function' },
       { name: 'watch', kind: 'function' }
     ],
-    notes: ['Prefer `import { readFile } from "node:fs/promises"` for non-blocking async/await code.'],
     example: "import { readFile } from 'node:fs/promises'\nconst text = await readFile('package.json', 'utf8')",
     docsUrl: 'https://nodejs.org/api/fs.html'
   },
@@ -1878,7 +2002,6 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
       { name: 'execFileSync', kind: 'function' },
       { name: 'fork', kind: 'function' }
     ],
-    notes: ['Prefer `execFile` / `spawn` with an argv array over `exec` to prevent shell command injection.'],
     example: "import { execFile } from 'node:child_process'\nexecFile('git', ['status', '-sb'], (_err, stdout) => console.log(stdout))",
     docsUrl: 'https://nodejs.org/api/child_process.html'
   },
@@ -1903,7 +2026,6 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
     chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:stream',
     sig: "import { Readable, Writable, Transform, pipeline } from 'node:stream'",
     doc: 'Abstract interface for streaming data (`Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `pipeline`, `finished`).',
-    notes: ['Use `pipeline()` from `node:stream/promises` instead of `.pipe()` so errors and cleanup propagate automatically.'],
     docsUrl: 'https://nodejs.org/api/stream.html'
   },
   'stream/promises': {
@@ -2208,9 +2330,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'Event', target: 'asyncio.Event', kind: 'class', summary: 'Async event notification flag' },
       { name: 'create_subprocess_exec', target: 'asyncio.create_subprocess_exec', kind: 'function', summary: 'Spawn async subprocess' }
     ],
-    notes: [
-      'Never call blocking I/O (`time.sleep`, `requests.get`) directly inside an async coroutine — wrap sync calls with `await asyncio.to_thread(fn, ...)`.'
-    ],
     example: 'import asyncio\n\nasync def main() -> None:\n    async with asyncio.TaskGroup() as tg:\n        t1 = tg.create_task(fetch("a"))\n        t2 = tg.create_task(fetch("b"))\n    print(t1.result(), t2.result())\n\nasyncio.run(main())',
     docsUrl: 'https://docs.python.org/3/library/asyncio.html'
   },
@@ -2237,7 +2356,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'return_exceptions', type: 'bool', defaultValue: 'False', doc: 'If `True`, exceptions are returned as items in the result list instead of raising immediately' }
     ],
     returns: '`list` of results aligned with `*aws`',
-    notes: ['On Python 3.11+, prefer `asyncio.TaskGroup` for structured cancellation when one sibling task fails.'],
     example: 'user, prefs = await asyncio.gather(get_user(uid), get_prefs(uid))',
     docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.gather'
   },
@@ -2249,8 +2367,7 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'coro', type: 'Coroutine[..., T]', doc: 'Coroutine to schedule in the background' },
       { name: 'name', type: 'str | None', defaultValue: 'None', doc: 'Optional human-readable task name for debugging' }
     ],
-    returns: '`asyncio.Task[T]` handle (await, cancel, or inspect result)',
-    notes: ['Keep a strong reference to fire-and-forget tasks (e.g. in a `set`) so garbage collection cannot destroy a running task mid-execution!'],
+    returns: '`asyncio.Task[T]` handle (await, cancel, or inspect result; callers must retain a strong reference until completion)',
     docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task'
   },
   'asyncio.TaskGroup': {
@@ -2330,27 +2447,50 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
   },
   os: {
     chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'os',
-    sig: 'module os',
-    doc: 'Portable operating system interface for environment variables, process management, filesystem paths, file descriptors, and directory traversal.',
+    sig: '(module) os',
+    doc: 'Portable operating system interface exposing process environment variables (`os.environ`), filesystem and descriptor operations, directory traversal, and child-process management across POSIX and Windows.',
     exports: [
-      { name: 'environ', target: 'os.environ', kind: 'variable' },
-      { name: 'getenv', target: 'os.getenv', kind: 'function' },
-      { name: 'path', target: 'os.path', kind: 'module' },
-      { name: 'getcwd', kind: 'function' },
-      { name: 'makedirs', target: 'os.makedirs', kind: 'function' },
-      { name: 'walk', target: 'os.walk', kind: 'function' },
-      { name: 'listdir', kind: 'function' },
-      { name: 'cpu_count', kind: 'function' }
+      { name: 'environ', target: 'os.environ', kind: 'variable', signature: 'os._Environ[str]', summary: 'Mutable mapping of current process environment variables' },
+      { name: 'getenv', target: 'os.getenv', kind: 'function', signature: '(key: str, default: str | None = None) -> str | None', summary: 'Return environment variable value or default' },
+      { name: 'path', target: 'os.path', kind: 'module', signature: 'module posixpath | ntpath', summary: 'OS-specific pathname manipulation functions' },
+      { name: 'getcwd', target: 'os.getcwd', kind: 'function', signature: '() -> str', summary: 'Return current working directory path' },
+      { name: 'makedirs', target: 'os.makedirs', kind: 'function', signature: '(name, mode=0o777, exist_ok=False) -> None', summary: 'Create directory and intermediate parents' },
+      { name: 'walk', target: 'os.walk', kind: 'function', signature: '(top, topdown=True, ...) -> Iterator[...]', summary: 'Recursively yield directory tree tuples' },
+      { name: 'listdir', target: 'os.listdir', kind: 'function', signature: '(path=".") -> list[str]', summary: 'List entry names in a directory' },
+      { name: 'cpu_count', target: 'os.cpu_count', kind: 'function', signature: '() -> int | None', summary: 'Return number of logical CPUs' }
     ],
-    notes: ['For modern path manipulation, prefer `pathlib.Path` over `os.path`.'],
     example: 'import os\ntoken = os.getenv("API_TOKEN", "")\nos.makedirs("build/out", exist_ok=True)',
     docsUrl: 'https://docs.python.org/3/library/os.html'
   },
   'os.environ': {
     chip: 'var', kind: 'variable', origin: 'Python stdlib · os', moduleName: 'os',
-    sig: 'os.environ: os._Environ[str]',
-    doc: 'Mutable mapping object representing the current process environment variables (`os.environ.get("PATH")`).',
+    sig: '(variable) os.environ: os._Environ[str]',
+    doc: 'Process-wide `MutableMapping[str, str]` representing the current environment variables. Mutations update the OS environment directly and are inherited by child processes.',
+    exports: [
+      { name: 'get', target: 'os.environ.get', kind: 'method', signature: '(key: str, default: _T = None) -> str | _T', summary: 'Return value for key if present, else default' },
+      { name: 'pop', target: 'os.environ.pop', kind: 'method', signature: '(key: str, default: _T = ...) -> str | _T', summary: 'Remove key from environment and return its value' },
+      { name: 'setdefault', target: 'os.environ.setdefault', kind: 'method', signature: '(key: str, default: str) -> str', summary: 'Insert key with default if absent and return value' },
+      { name: 'update', target: 'os.environ.update', kind: 'method', signature: '(m: Mapping[str, str], **kwargs: str) -> None', summary: 'Update environment with key/value pairs' },
+      { name: 'keys', target: 'os.environ.keys', kind: 'method', signature: '() -> KeysView[str]', summary: 'Return view of environment variable names' },
+      { name: 'items', target: 'os.environ.items', kind: 'method', signature: '() -> ItemsView[str, str]', summary: 'Return view of (name, value) pairs' },
+      { name: 'copy', target: 'os.environ.copy', kind: 'method', signature: '() -> dict[str, str]', summary: 'Return a shallow dict copy of the environment' }
+    ],
     docsUrl: 'https://docs.python.org/3/library/os.html#os.environ'
+  },
+  'os.getcwd': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.getcwd() -> str',
+    doc: 'Returns a string representing the current working directory of the process.'
+  },
+  'os.listdir': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.listdir(path: StrOrBytesPath = ".") -> list[str]',
+    doc: 'Returns a list of entry names in the directory given by `path`, excluding `.` and `..`.'
+  },
+  'os.cpu_count': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.cpu_count() -> int | None',
+    doc: 'Returns the number of logical CPUs in the system, or `None` if undetermined.'
   },
   'os.getenv': {
     chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
@@ -2373,21 +2513,161 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
   },
   'os.path': {
     chip: 'module', kind: 'namespace', origin: 'Python stdlib · os', moduleName: 'os.path',
-    sig: 'module os.path',
-    doc: 'Common pathname manipulations (`join`, `exists`, `isfile`, `isdir`, `abspath`, `dirname`, `basename`, `splitext`).',
+    sig: '(module) os.path',
+    doc: 'Platform-specific pathname manipulation module (`posixpath` on Unix/macOS, `ntpath` on Windows) for joining, splitting, normalizing, and querying filesystem paths.',
     exports: [
-      { name: 'join', target: 'os.path.join', kind: 'function' },
-      { name: 'exists', kind: 'function' },
-      { name: 'dirname', kind: 'function' },
-      { name: 'basename', kind: 'function' },
-      { name: 'splitext', kind: 'function' }
+      { name: 'join', target: 'os.path.join', kind: 'function', signature: '(path, *paths) -> str', summary: 'Join path components intelligently' },
+      { name: 'dirname', target: 'os.path.dirname', kind: 'function', signature: '(p) -> str', summary: 'Return directory component of path' },
+      { name: 'basename', target: 'os.path.basename', kind: 'function', signature: '(p) -> str', summary: 'Return final path component' },
+      { name: 'abspath', target: 'os.path.abspath', kind: 'function', signature: '(path) -> str', summary: 'Return normalized absolutized path' },
+      { name: 'exists', target: 'os.path.exists', kind: 'function', signature: '(path) -> bool', summary: 'Return True if path refers to existing entry' },
+      { name: 'isfile', target: 'os.path.isfile', kind: 'function', signature: '(path) -> bool', summary: 'Return True if path is an existing regular file' },
+      { name: 'isdir', target: 'os.path.isdir', kind: 'function', signature: '(path) -> bool', summary: 'Return True if path is an existing directory' },
+      { name: 'splitext', target: 'os.path.splitext', kind: 'function', signature: '(p) -> tuple[str, str]', summary: 'Split pathname into (root, ext) pair' }
     ],
     docsUrl: 'https://docs.python.org/3/library/os.path.html'
   },
   'os.path.join': {
     chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
     sig: 'def os.path.join(path: str, *paths: str) -> str',
-    doc: 'Intelligently joins path components with the OS directory separator. If a later component is absolute, earlier components are discarded.'
+    doc: 'Joins one or more path segments using the OS directory separator. If a subsequent segment is absolute, all previous segments are discarded.',
+    params: [
+      { name: 'path', type: 'StrOrBytesPath', doc: 'Base path segment' },
+      { name: '*paths', type: 'StrOrBytesPath', doc: 'Additional segments to append' }
+    ],
+    returns: '`str` — Combined pathname',
+    docsUrl: 'https://docs.python.org/3/library/os.path.html#os.path.join'
+  },
+  'os.path.dirname': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.dirname(p: StrOrBytesPath) -> str',
+    doc: 'Returns the directory name of pathname `p` (the first element of `os.path.split(p)`).',
+    params: [{ name: 'p', type: 'StrOrBytesPath', doc: 'Input filesystem path' }],
+    returns: '`str` — Parent directory component',
+    docsUrl: 'https://docs.python.org/3/library/os.path.html#os.path.dirname'
+  },
+  'os.path.basename': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.basename(p: StrOrBytesPath) -> str',
+    doc: 'Returns the final component of pathname `p` (the second element of `os.path.split(p)`).',
+    params: [{ name: 'p', type: 'StrOrBytesPath', doc: 'Input filesystem path' }],
+    returns: '`str` — Base filename or empty string if `p` ends with a separator',
+    docsUrl: 'https://docs.python.org/3/library/os.path.html#os.path.basename'
+  },
+  'os.path.abspath': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.abspath(path: StrOrBytesPath) -> str',
+    doc: 'Returns a normalized absolutized version of pathname `path` relative to `os.getcwd()`.',
+    returns: '`str` — Absolute normalized path'
+  },
+  'os.path.realpath': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.realpath(path: StrOrBytesPath, *, strict: bool = False) -> str',
+    doc: 'Returns the canonical path of the specified filename, eliminating any symbolic links encountered in the path.',
+    returns: '`str` — Canonical resolved path'
+  },
+  'os.path.normpath': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.normpath(path: StrOrBytesPath) -> str',
+    doc: 'Normalizes a pathname by collapsing redundant separators and up-level references (`A//B`, `A/./B`, `A/foo/../B`).',
+    returns: '`str` — Normalized path'
+  },
+  'os.path.relpath': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.relpath(path: StrOrBytesPath, start: StrOrBytesPath | None = None) -> str',
+    doc: 'Returns a relative filepath to `path` from the current directory or from optional `start` directory.',
+    returns: '`str` — Relative path'
+  },
+  'os.path.exists': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.exists(path: FileDescriptorOrPath) -> bool',
+    doc: 'Returns `True` if `path` refers to an existing path or open file descriptor; returns `False` for broken symbolic links.',
+    returns: '`bool`'
+  },
+  'os.path.isfile': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.isfile(path: StrOrBytesPath) -> bool',
+    doc: 'Returns `True` if `path` is an existing regular file (follows symbolic links).',
+    returns: '`bool`'
+  },
+  'os.path.isdir': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.isdir(s: StrOrBytesPath) -> bool',
+    doc: 'Returns `True` if `s` is an existing directory (follows symbolic links).',
+    returns: '`bool`'
+  },
+  'os.path.isabs': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.isabs(s: StrOrBytesPath) -> bool',
+    doc: 'Returns `True` if `s` is an absolute pathname.',
+    returns: '`bool`'
+  },
+  'os.path.split': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.split(p: StrOrBytesPath) -> tuple[str, str]',
+    doc: 'Splits pathname `p` into a pair `(head, tail)` where `tail` is the last path component and `head` is everything leading up to it.',
+    returns: '`tuple[str, str]`'
+  },
+  'os.path.splitext': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.splitext(p: StrOrBytesPath) -> tuple[str, str]',
+    doc: 'Splits pathname `p` into `(root, ext)` such that `root + ext == p` and `ext` begins with `.` or is empty.',
+    returns: '`tuple[str, str]`'
+  },
+  'os.path.expanduser': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.expanduser(path: StrOrBytesPath) -> str',
+    doc: 'Replaces a leading `~` or `~user` component with the corresponding user home directory path.',
+    returns: '`str`'
+  },
+  'os.path.expandvars': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.expandvars(path: StrOrBytesPath) -> str',
+    doc: 'Expands environment variable substrings of the form `$name`, `${name}`, or `%name%` (on Windows).',
+    returns: '`str`'
+  },
+  'os.path.getsize': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.getsize(filename: StrOrBytesPath) -> int',
+    doc: 'Returns the size, in bytes, of `filename`.',
+    throws: '`OSError` if the file does not exist or is inaccessible',
+    returns: '`int`'
+  },
+  'urllib.parse.urljoin': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · urllib.parse', moduleName: 'urllib.parse',
+    sig: 'def urllib.parse.urljoin(base: str, url: str, allow_fragments: bool = True) -> str',
+    doc: 'Constructs a full ("absolute") URL by combining a base URL (`base`) with another URL (`url`) according to RFC 3986 resolution rules.',
+    params: [
+      { name: 'base', type: 'str', doc: 'Base absolute URL' },
+      { name: 'url', type: 'str', doc: 'Relative or absolute URL to resolve against `base`' },
+      { name: 'allow_fragments', type: 'bool', defaultValue: 'True', doc: 'Whether to preserve `#fragment` identifiers' }
+    ],
+    returns: '`str` — Resolved URL',
+    docsUrl: 'https://docs.python.org/3/library/urllib.parse.html#urllib.parse.urljoin'
+  },
+  'urllib.parse.urlparse': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · urllib.parse', moduleName: 'urllib.parse',
+    sig: 'def urllib.parse.urlparse(urlstring: str, scheme: str = "", allow_fragments: bool = True) -> ParseResult',
+    doc: 'Parses a URL into six components: `(scheme, netloc, path, params, query, fragment)`.',
+    returns: '`urllib.parse.ParseResult`'
+  },
+  'urllib.parse.urlencode': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · urllib.parse', moduleName: 'urllib.parse',
+    sig: 'def urllib.parse.urlencode(query: Mapping | Sequence[tuple], doseq: bool = False) -> str',
+    doc: 'Converts a mapping object or sequence of two-element tuples into a percent-encoded URL query string.',
+    returns: '`str`'
+  },
+  'urllib.parse.quote': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · urllib.parse', moduleName: 'urllib.parse',
+    sig: 'def urllib.parse.quote(string: str, safe: str = "/", encoding: str | None = None) -> str',
+    doc: 'Replaces special characters in `string` using the `%xx` percent-encoding escape; characters in `safe` are left unencoded.',
+    returns: '`str`'
+  },
+  'urllib.parse.parse_qs': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · urllib.parse', moduleName: 'urllib.parse',
+    sig: 'def urllib.parse.parse_qs(qs: str, keep_blank_values: bool = False, strict_parsing: bool = False) -> dict[str, list[str]]',
+    doc: 'Parses a URL query string and returns a dictionary mapping each parameter name to a list of decoded values.',
+    returns: '`dict[str, list[str]]`'
   },
   sys: {
     chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'sys',
@@ -2458,7 +2738,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'Annotated', kind: 'type' },
       { name: 'Final', kind: 'type' }
     ],
-    notes: ['On Python 3.9+, prefer built-in generic syntax (`list[str]`, `dict[str, int]`, `str | None`) over legacy `typing.List`/`Dict`/`Optional`.'],
     docsUrl: 'https://docs.python.org/3/library/typing.html'
   },
   Optional: { chip: 'type', kind: 'type', origin: 'Python stdlib · typing', moduleName: 'typing', sig: 'Optional[T]  # equivalent to T | None', doc: 'Type annotation indicating a value of type `T` or `None`.' },
@@ -2523,7 +2802,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'sub', target: 're.sub', kind: 'function' },
       { name: 'compile', target: 're.compile', kind: 'function' }
     ],
-    notes: ['Always use raw strings `r"\\d+"` for regex patterns; `re.match()` only checks at index 0 whereas `re.search()` scans anywhere.'],
     example: 'import re\nm = re.search(r"v(?P<major>\\d+)\\.(?P<minor>\\d+)", text)',
     docsUrl: 'https://docs.python.org/3/library/re.html'
   },
@@ -2541,7 +2819,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'CalledProcessError', kind: 'class' },
       { name: 'PIPE', kind: 'constant' }
     ],
-    notes: ['Pass arguments as a `list[str]` with `shell=False` (default) to avoid shell-injection bugs.'],
     example: 'import subprocess\nres = subprocess.run(["git", "status", "-sb"], capture_output=True, text=True, check=True)',
     docsUrl: 'https://docs.python.org/3/library/subprocess.html'
   },
@@ -2626,7 +2903,6 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
       { name: 'timezone', kind: 'class' },
       { name: 'UTC', kind: 'constant' }
     ],
-    notes: ['Always use timezone-aware datetimes: `datetime.now(timezone.utc)` instead of deprecated `datetime.utcnow()`.'],
     docsUrl: 'https://docs.python.org/3/library/datetime.html'
   },
   threading: {
@@ -2638,8 +2914,7 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
   multiprocessing: {
     chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'multiprocessing',
     sig: 'module multiprocessing',
-    doc: 'Process-based parallelism bypassing the GIL (`Process`, `Pool`, `Queue`, `Pipe`, `Manager`, `shared_memory`).',
-    notes: ['Always guard process-spawning entry points under `if __name__ == "__main__":` for Windows/macOS `spawn` safety.'],
+    doc: 'Process-based parallelism bypassing the GIL (`Process`, `Pool`, `Queue`, `Pipe`, `Manager`, `shared_memory`). Under `spawn` start methods, guard entry points with `if __name__ == "__main__":`.',
     docsUrl: 'https://docs.python.org/3/library/multiprocessing.html'
   },
   'concurrent.futures': {
@@ -2813,7 +3088,6 @@ const GO_STDLIB: Record<string, StdlibEntry> = {
       { name: 'Client', kind: 'struct' },
       { name: 'Server', kind: 'struct' }
     ],
-    notes: ['In production, always configure `http.Server` / `http.Client` with explicit timeouts instead of using `http.DefaultClient`.'],
     example: 'mux := http.NewServeMux()\nmux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {\n    w.Write([]byte("ok"))\n})\nhttp.ListenAndServe(":8080", mux)',
     docsUrl: 'https://pkg.go.dev/net/http'
   },
@@ -2829,7 +3103,6 @@ const GO_STDLIB: Record<string, StdlibEntry> = {
       { name: 'WithTimeout', target: 'context.WithTimeout', kind: 'function' },
       { name: 'WithValue', kind: 'function' }
     ],
-    notes: ['Always `defer cancel()` immediately after calling `WithCancel` / `WithTimeout` to avoid leaking context resources.'],
     example: 'ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)\ndefer cancel()',
     docsUrl: 'https://pkg.go.dev/context'
   },
@@ -2935,7 +3208,7 @@ const CFAMILY_STDLIB: Record<string, StdlibEntry> = {
 
 const DOCKERFILE_STDLIB: Record<string, StdlibEntry> = {
   FROM: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'FROM [--platform=<platform>] <image>[:<tag>] [AS <name>]', doc: 'Initializes a new build stage and sets the base image for subsequent instructions. Use `AS builder` for multi-stage builds.', example: 'FROM node:22-alpine AS builder', docsUrl: 'https://docs.docker.com/reference/dockerfile/#from' },
-  RUN: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'RUN [--mount=type=cache,...] <command> | ["exec", "arg1"]', doc: 'Executes commands in a new layer on top of the current image and commits the results.', notes: ['Combine `apt-get update && apt-get install -y ... && rm -rf /var/lib/apt/lists/*` in one `RUN` layer to keep images small.'], docsUrl: 'https://docs.docker.com/reference/dockerfile/#run' },
+  RUN: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'RUN [--mount=type=cache,...] <command> | ["exec", "arg1"]', doc: 'Executes commands in a new image layer on top of the current stage and commits the resulting filesystem diff.', docsUrl: 'https://docs.docker.com/reference/dockerfile/#run' },
   COPY: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'COPY [--from=<stage>] [--chown=<user>:<group>] <src>... <dest>', doc: 'Copies files or directories from the build context (or an earlier `--from=` stage) into the image filesystem.', docsUrl: 'https://docs.docker.com/reference/dockerfile/#copy' },
   ADD: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'ADD [--checksum=...] <src>... <dest>', doc: 'Copies files, remote URLs, or auto-extracts local tar archives. Prefer `COPY` unless auto-extraction is explicitly needed.' },
   WORKDIR: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'WORKDIR /path/to/workdir', doc: 'Sets the working directory (creating it if absent) for subsequent `RUN`, `CMD`, `ENTRYPOINT`, `COPY`, and `ADD` instructions.' },
@@ -3398,6 +3671,2093 @@ export function lookupBuiltinHover(
       originLabel: `${LANG_DISPLAY[fam]} Keyword`,
       signature: commonKw[0],
       docSummary: commonKw[1]
+    })
+  }
+
+  return null
+}
+
+// ── 8. Deep Standard Type & Multi-Hop Chained Member Reference Catalog ───────
+
+interface TypeMethodSpec {
+  sig: string
+  doc: string
+  kind?: 'method' | 'property' | 'function'
+  params?: BuiltinHoverParam[]
+  returns?: string
+  throws?: string
+  returnType?: string
+  docsUrl?: string
+}
+
+const PYTHON_MAPPING_METHODS: Record<string, TypeMethodSpec> = {
+  pop: {
+    sig: '(method) def pop(key: _KT, default: _T = ...) -> _VT | _T',
+    doc: 'Removes the specified key from the mapping and returns its associated value. If `key` is absent, returns `default` when provided; otherwise raises `KeyError`.',
+    params: [
+      { name: 'key', type: '_KT', doc: 'Key to remove from the mapping' },
+      { name: 'default', type: '_T', defaultValue: '...', doc: 'Fallback value returned when `key` is not present' }
+    ],
+    returns: 'Removed value associated with `key`, or `default` if absent',
+    throws: '`KeyError` if `key` is not in the mapping and `default` is not provided',
+    docsUrl: 'https://docs.python.org/3/library/stdtypes.html#dict.pop'
+  },
+  get: {
+    sig: '(method) def get(key: _KT, default: _T = None) -> _VT | _T',
+    doc: 'Returns the value for `key` if present in the mapping, otherwise returns `default` (`None` if omitted) without raising `KeyError`.',
+    params: [
+      { name: 'key', type: '_KT', doc: 'Key to look up' },
+      { name: 'default', type: '_T', defaultValue: 'None', doc: 'Value returned when `key` is absent' }
+    ],
+    returns: 'Mapped value or `default`',
+    docsUrl: 'https://docs.python.org/3/library/stdtypes.html#dict.get'
+  },
+  setdefault: {
+    sig: '(method) def setdefault(key: _KT, default: _VT = None) -> _VT',
+    doc: 'If `key` is in the mapping, returns its value. Otherwise inserts `key` with value `default` and returns `default`.',
+    params: [
+      { name: 'key', type: '_KT', doc: 'Key to look up or insert' },
+      { name: 'default', type: '_VT', defaultValue: 'None', doc: 'Value inserted when `key` is missing' }
+    ],
+    returns: 'Existing or newly inserted value for `key`'
+  },
+  update: {
+    sig: '(method) def update(m: Mapping[_KT, _VT] | Iterable[tuple[_KT, _VT]], **kwargs: _VT) -> None',
+    doc: 'Updates the mapping in place with key/value pairs from `m` and/or keyword arguments, overwriting existing keys.',
+    returns: '`None`'
+  },
+  keys: {
+    sig: '(method) def keys() -> KeysView[_KT]',
+    doc: 'Returns a dynamic view object displaying all keys in the mapping.',
+    returns: '`KeysView[_KT]`'
+  },
+  values: {
+    sig: '(method) def values() -> ValuesView[_VT]',
+    doc: 'Returns a dynamic view object displaying all values in the mapping.',
+    returns: '`ValuesView[_VT]`'
+  },
+  items: {
+    sig: '(method) def items() -> ItemsView[_KT, _VT]',
+    doc: 'Returns a dynamic view object of `(key, value)` tuple pairs in the mapping.',
+    returns: '`ItemsView[_KT, _VT]`'
+  },
+  clear: {
+    sig: '(method) def clear() -> None',
+    doc: 'Removes all entries from the mapping in place.',
+    returns: '`None`'
+  },
+  copy: {
+    sig: '(method) def copy() -> dict[_KT, _VT]',
+    doc: 'Returns a shallow `dict` copy of the mapping.',
+    returns: '`dict[_KT, _VT]`',
+    returnType: 'dict'
+  },
+  popitem: {
+    sig: '(method) def popitem() -> tuple[_KT, _VT]',
+    doc: 'Removes and returns the last inserted `(key, value)` pair (LIFO order in Python 3.7+).',
+    throws: '`KeyError` if the mapping is empty',
+    returns: '`tuple[_KT, _VT]`'
+  },
+  fromkeys: {
+    sig: '(classmethod) def fromkeys(iterable: Iterable[_KT], value: _VT = None) -> dict[_KT, _VT]',
+    doc: 'Creates a new dictionary with keys drawn from `iterable` and every value initialized to `value`.',
+    returns: '`dict[_KT, _VT]`',
+    returnType: 'dict'
+  }
+}
+
+const PYTHON_ENVIRON_METHODS: Record<string, TypeMethodSpec> = {
+  ...PYTHON_MAPPING_METHODS,
+  pop: {
+    sig: '(method) def pop(key: str, default: _T = ...) -> str | _T',
+    doc: 'Removes environment variable `key` from `os.environ` (unsetting it in the OS process environment) and returns its previous string value. If `key` is absent, returns `default` when provided; otherwise raises `KeyError`.',
+    params: [
+      { name: 'key', type: 'str', doc: 'Environment variable name to unset and remove' },
+      { name: 'default', type: '_T', defaultValue: '...', doc: 'Fallback value returned when `key` is not set' }
+    ],
+    returns: '`str | _T` — Previous environment variable value, or `default` if unset',
+    throws: '`KeyError` if `key` is not present in `os.environ` and `default` is not provided',
+    returnType: 'str',
+    docsUrl: 'https://docs.python.org/3/library/stdtypes.html#dict.pop'
+  },
+  get: {
+    sig: '(method) def get(key: str, default: _T = None) -> str | _T',
+    doc: 'Returns the string value of environment variable `key` if set, otherwise returns `default` (`None` if omitted).',
+    params: [
+      { name: 'key', type: 'str', doc: 'Environment variable name' },
+      { name: 'default', type: '_T', defaultValue: 'None', doc: 'Fallback value when unset' }
+    ],
+    returns: '`str | _T`',
+    returnType: 'str',
+    docsUrl: 'https://docs.python.org/3/library/os.html#os.environ'
+  },
+  setdefault: {
+    sig: '(method) def setdefault(key: str, default: str) -> str',
+    doc: 'Returns the current value of environment variable `key` if present; otherwise sets it in the OS environment to `default` and returns `default`.',
+    params: [
+      { name: 'key', type: 'str', doc: 'Environment variable name' },
+      { name: 'default', type: 'str', doc: 'Value assigned when `key` is unset' }
+    ],
+    returns: '`str`',
+    returnType: 'str'
+  },
+  update: {
+    sig: '(method) def update(m: Mapping[str, str] | Iterable[tuple[str, str]], **kwargs: str) -> None',
+    doc: 'Updates the process environment with string key/value pairs from `m` and/or keyword arguments.',
+    returns: '`None`'
+  },
+  copy: {
+    sig: '(method) def copy() -> dict[str, str]',
+    doc: 'Returns a detached shallow `dict[str, str]` snapshot of the current process environment.',
+    returns: '`dict[str, str]`',
+    returnType: 'dict'
+  }
+}
+
+const PYTHON_TYPE_METHODS: Record<string, { origin: string; docsBase?: string; methods: Record<string, TypeMethodSpec> }> = {
+  'os._Environ': {
+    origin: 'Python stdlib · os.environ (MutableMapping)',
+    docsBase: 'https://docs.python.org/3/library/os.html#os.environ',
+    methods: PYTHON_ENVIRON_METHODS
+  },
+  dict: {
+    origin: 'Python Built-in · dict',
+    docsBase: 'https://docs.python.org/3/library/stdtypes.html#mapping-types-dict',
+    methods: PYTHON_MAPPING_METHODS
+  },
+  MutableMapping: {
+    origin: 'Python stdlib · collections.abc.MutableMapping',
+    docsBase: 'https://docs.python.org/3/library/collections.abc.html#collections.abc.MutableMapping',
+    methods: PYTHON_MAPPING_METHODS
+  },
+  Mapping: {
+    origin: 'Python stdlib · collections.abc.Mapping',
+    docsBase: 'https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping',
+    methods: {
+      get: PYTHON_MAPPING_METHODS.get,
+      keys: PYTHON_MAPPING_METHODS.keys,
+      values: PYTHON_MAPPING_METHODS.values,
+      items: PYTHON_MAPPING_METHODS.items
+    }
+  },
+  list: {
+    origin: 'Python Built-in · list',
+    docsBase: 'https://docs.python.org/3/library/stdtypes.html#list',
+    methods: {
+      append: { sig: '(method) def append(object: _T) -> None', doc: 'Appends `object` to the end of the list in place in amortized O(1) time.', params: [{ name: 'object', type: '_T', doc: 'Element to append' }], returns: '`None`' },
+      extend: { sig: '(method) def extend(iterable: Iterable[_T]) -> None', doc: 'Extends the list in place by appending all elements from `iterable`.', returns: '`None`' },
+      insert: { sig: '(method) def insert(index: int, object: _T) -> None', doc: 'Inserts `object` before position `index`.', returns: '`None`' },
+      pop: { sig: '(method) def pop(index: int = -1) -> _T', doc: 'Removes and returns the item at `index` (defaults to the last element).', params: [{ name: 'index', type: 'int', defaultValue: '-1', doc: 'Zero-based position to remove' }], throws: '`IndexError` if the list is empty or `index` is out of range', returns: 'Removed element `_T`' },
+      remove: { sig: '(method) def remove(value: _T) -> None', doc: 'Removes the first occurrence of `value` from the list in place.', throws: '`ValueError` if `value` is not present', returns: '`None`' },
+      clear: { sig: '(method) def clear() -> None', doc: 'Removes all elements from the list in place.', returns: '`None`' },
+      index: { sig: '(method) def index(value: _T, start: int = 0, stop: int = sys.maxsize) -> int', doc: 'Returns the zero-based index of the first element equal to `value`.', throws: '`ValueError` if `value` is not present', returns: '`int`' },
+      count: { sig: '(method) def count(value: _T) -> int', doc: 'Returns the number of occurrences of `value` in the list.', returns: '`int`' },
+      sort: { sig: '(method) def sort(*, key: Callable[[_T], Any] | None = None, reverse: bool = False) -> None', doc: 'Sorts the list in place using Timsort (guaranteed stable).', returns: '`None`' },
+      reverse: { sig: '(method) def reverse() -> None', doc: 'Reverses the elements of the list in place.', returns: '`None`' },
+      copy: { sig: '(method) def copy() -> list[_T]', doc: 'Returns a shallow copy of the list.', returns: '`list[_T]`', returnType: 'list' }
+    }
+  },
+  Sequence: {
+    origin: 'Python stdlib · collections.abc.Sequence',
+    methods: {
+      index: { sig: '(method) def index(value: Any, start: int = 0, stop: int = ...) -> int', doc: 'Returns the first index where `value` occurs in the sequence.', throws: '`ValueError` if absent', returns: '`int`' },
+      count: { sig: '(method) def count(value: Any) -> int', doc: 'Returns the number of occurrences of `value` in the sequence.', returns: '`int`' }
+    }
+  },
+  set: {
+    origin: 'Python Built-in · set',
+    docsBase: 'https://docs.python.org/3/library/stdtypes.html#set',
+    methods: {
+      add: { sig: '(method) def add(element: _T) -> None', doc: 'Adds `element` to the set if not already present.', returns: '`None`' },
+      remove: { sig: '(method) def remove(element: _T) -> None', doc: 'Removes `element` from the set.', throws: '`KeyError` if `element` is not in the set', returns: '`None`' },
+      discard: { sig: '(method) def discard(element: _T) -> None', doc: 'Removes `element` from the set if present; no-op if absent.', returns: '`None`' },
+      pop: { sig: '(method) def pop() -> _T', doc: 'Removes and returns an arbitrary element from the set.', throws: '`KeyError` if the set is empty', returns: 'Removed element `_T`' },
+      clear: { sig: '(method) def clear() -> None', doc: 'Removes all elements from the set.', returns: '`None`' },
+      update: { sig: '(method) def update(*others: Iterable[_T]) -> None', doc: 'Adds all elements from the given iterables into the set in place.', returns: '`None`' },
+      union: { sig: '(method) def union(*others: Iterable[_T]) -> set[_T]', doc: 'Returns a new set containing elements from this set and all `others`.', returns: '`set[_T]`', returnType: 'set' },
+      intersection: { sig: '(method) def intersection(*others: Iterable[Any]) -> set[_T]', doc: 'Returns a new set with elements common to this set and all `others`.', returns: '`set[_T]`', returnType: 'set' },
+      difference: { sig: '(method) def difference(*others: Iterable[Any]) -> set[_T]', doc: 'Returns a new set with elements in this set that are not in `others`.', returns: '`set[_T]`', returnType: 'set' },
+      issubset: { sig: '(method) def issubset(other: Iterable[Any]) -> bool', doc: 'Tests whether every element in this set is contained in `other`.', returns: '`bool`' },
+      issuperset: { sig: '(method) def issuperset(other: Iterable[Any]) -> bool', doc: 'Tests whether every element in `other` is contained in this set.', returns: '`bool`' }
+    }
+  },
+  str: {
+    origin: 'Python Built-in · str',
+    docsBase: 'https://docs.python.org/3/library/stdtypes.html#string-methods',
+    methods: {
+      split: { sig: '(method) def split(sep: str | None = None, maxsplit: int = -1) -> list[str]', doc: 'Returns a list of substrings split by `sep`. When `sep` is `None`, splits on runs of arbitrary whitespace and discards empty outer segments.', params: [{ name: 'sep', type: 'str | None', defaultValue: 'None', doc: 'Delimiter string (`None` splits on whitespace)' }, { name: 'maxsplit', type: 'int', defaultValue: '-1', doc: 'Maximum number of splits (`-1` = unlimited)' }], returns: '`list[str]`', returnType: 'list' },
+      rsplit: { sig: '(method) def rsplit(sep: str | None = None, maxsplit: int = -1) -> list[str]', doc: 'Splits the string starting from the right end.', returns: '`list[str]`', returnType: 'list' },
+      splitlines: { sig: '(method) def splitlines(keepends: bool = False) -> list[str]', doc: 'Splits the string at line boundaries (`\\n`, `\\r\\n`, `\\r`, etc.).', returns: '`list[str]`', returnType: 'list' },
+      join: { sig: '(method) def join(iterable: Iterable[str]) -> str', doc: 'Concatenates strings in `iterable` using this string as the separator.', params: [{ name: 'iterable', type: 'Iterable[str]', doc: 'Sequence of strings to concatenate' }], returns: '`str`', returnType: 'str' },
+      strip: { sig: '(method) def strip(chars: str | None = None) -> str', doc: 'Returns a copy of the string with leading and trailing characters in `chars` (whitespace by default) removed.', returns: '`str`', returnType: 'str' },
+      lstrip: { sig: '(method) def lstrip(chars: str | None = None) -> str', doc: 'Returns a copy with leading characters in `chars` (whitespace by default) removed.', returns: '`str`', returnType: 'str' },
+      rstrip: { sig: '(method) def rstrip(chars: str | None = None) -> str', doc: 'Returns a copy with trailing characters in `chars` (whitespace by default) removed.', returns: '`str`', returnType: 'str' },
+      replace: { sig: '(method) def replace(old: str, new: str, count: int = -1) -> str', doc: 'Returns a copy with occurrences of substring `old` replaced by `new`.', returns: '`str`', returnType: 'str' },
+      startswith: { sig: '(method) def startswith(prefix: str | tuple[str, ...], start: int = ..., end: int = ...) -> bool', doc: 'Returns `True` if the string starts with `prefix` (or any entry of a tuple of prefixes).', returns: '`bool`' },
+      endswith: { sig: '(method) def endswith(suffix: str | tuple[str, ...], start: int = ..., end: int = ...) -> bool', doc: 'Returns `True` if the string ends with `suffix` (or any entry of a tuple of suffixes).', returns: '`bool`' },
+      find: { sig: '(method) def find(sub: str, start: int = ..., end: int = ...) -> int', doc: 'Returns the lowest index where substring `sub` is found, or `-1` if absent.', returns: '`int`' },
+      index: { sig: '(method) def index(sub: str, start: int = ..., end: int = ...) -> int', doc: 'Like `find()`, but raises `ValueError` when substring `sub` is not found.', throws: '`ValueError` if not found', returns: '`int`' },
+      format: { sig: '(method) def format(*args: Any, **kwargs: Any) -> str', doc: 'Performs string formatting using `{}` replacement fields.', returns: '`str`', returnType: 'str' },
+      encode: { sig: '(method) def encode(encoding: str = "utf-8", errors: str = "strict") -> bytes', doc: 'Encodes the string into `bytes` using the specified codec.', returns: '`bytes`', returnType: 'bytes' },
+      lower: { sig: '(method) def lower() -> str', doc: 'Returns a copy of the string converted to lowercase.', returns: '`str`', returnType: 'str' },
+      upper: { sig: '(method) def upper() -> str', doc: 'Returns a copy of the string converted to uppercase.', returns: '`str`', returnType: 'str' },
+      removeprefix: { sig: '(method) def removeprefix(prefix: str) -> str', doc: 'If the string starts with `prefix`, returns `string[len(prefix):]`; otherwise returns a copy unchanged (Python 3.9+).', returns: '`str`', returnType: 'str' },
+      removesuffix: { sig: '(method) def removesuffix(suffix: str) -> str', doc: 'If the string ends with non-empty `suffix`, returns `string[:-len(suffix)]`; otherwise returns a copy unchanged (Python 3.9+).', returns: '`str`', returnType: 'str' },
+      partition: { sig: '(method) def partition(sep: str) -> tuple[str, str, str]', doc: 'Splits the string at the first occurrence of `sep` and returns `(head, sep, tail)`.', returns: '`tuple[str, str, str]`' }
+    }
+  },
+  bytes: {
+    origin: 'Python Built-in · bytes',
+    docsBase: 'https://docs.python.org/3/library/stdtypes.html#bytes',
+    methods: {
+      decode: { sig: '(method) def decode(encoding: str = "utf-8", errors: str = "strict") -> str', doc: 'Decodes the byte sequence into a Unicode `str` using the specified codec.', params: [{ name: 'encoding', type: 'str', defaultValue: '"utf-8"', doc: 'Character encoding name' }, { name: 'errors', type: 'str', defaultValue: '"strict"', doc: 'Error handler (`strict`, `ignore`, `replace`)' }], throws: '`UnicodeDecodeError` when invalid byte sequences are encountered under `strict` mode', returns: '`str`', returnType: 'str' },
+      hex: { sig: '(method) def hex(sep: str | bytes = ..., bytes_per_sep: int = 1) -> str', doc: 'Returns a hexadecimal string representation of the byte sequence.', returns: '`str`', returnType: 'str' },
+      fromhex: { sig: '(classmethod) def fromhex(string: str) -> bytes', doc: 'Constructs a `bytes` object from a string containing hexadecimal digit pairs.', returns: '`bytes`', returnType: 'bytes' },
+      split: { sig: '(method) def split(sep: bytes | None = None, maxsplit: int = -1) -> list[bytes]', doc: 'Splits the bytes object using delimiter `sep`.', returns: '`list[bytes]`', returnType: 'list' },
+      strip: { sig: '(method) def strip(bytes: bytes | None = None) -> bytes', doc: 'Returns a copy with leading and trailing specified bytes removed.', returns: '`bytes`', returnType: 'bytes' },
+      replace: { sig: '(method) def replace(old: bytes, new: bytes, count: int = -1) -> bytes', doc: 'Returns a copy with occurrences of `old` replaced by `new`.', returns: '`bytes`', returnType: 'bytes' }
+    }
+  },
+  Path: {
+    origin: 'Python stdlib · pathlib.Path',
+    docsBase: 'https://docs.python.org/3/library/pathlib.html',
+    methods: {
+      read_text: { sig: '(method) def read_text(encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> str', doc: 'Opens the pointed-to file in text mode, reads its full contents as a `str`, and closes the file.', params: [{ name: 'encoding', type: 'str | None', defaultValue: 'None', doc: 'Text encoding (e.g. `"utf-8"`)' }, { name: 'errors', type: 'str | None', defaultValue: 'None', doc: 'Decoding error handling scheme' }], returns: '`str` — Decoded file contents', throws: '`FileNotFoundError` / `OSError` if the file cannot be read', returnType: 'str' },
+      write_text: { sig: '(method) def write_text(data: str, encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> int', doc: 'Opens the file in text mode, writes `data` (truncating any existing file), closes it, and returns the number of characters written.', params: [{ name: 'data', type: 'str', doc: 'Text content to write' }, { name: 'encoding', type: 'str | None', defaultValue: 'None', doc: 'Output character encoding' }], returns: '`int` — Character count written' },
+      read_bytes: { sig: '(method) def read_bytes() -> bytes', doc: 'Returns the raw binary contents of the file as a `bytes` object.', returns: '`bytes`', returnType: 'bytes' },
+      write_bytes: { sig: '(method) def write_bytes(data: ReadableBuffer) -> int', doc: 'Opens the file in binary mode, writes `data`, closes it, and returns the number of bytes written.', returns: '`int`' },
+      exists: { sig: '(method) def exists(*, follow_symlinks: bool = True) -> bool', doc: 'Returns `True` if the path points to an existing file or directory.', returns: '`bool`' },
+      is_file: { sig: '(method) def is_file(*, follow_symlinks: bool = True) -> bool', doc: 'Returns `True` if the path points to a regular file.', returns: '`bool`' },
+      is_dir: { sig: '(method) def is_dir(*, follow_symlinks: bool = True) -> bool', doc: 'Returns `True` if the path points to a directory.', returns: '`bool`' },
+      mkdir: { sig: '(method) def mkdir(mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None', doc: 'Creates a new directory at this path. Pass `parents=True, exist_ok=True` for `mkdir -p` semantics.', returns: '`None`' },
+      unlink: { sig: '(method) def unlink(missing_ok: bool = False) -> None', doc: 'Removes this file or symbolic link.', throws: '`FileNotFoundError` unless `missing_ok=True`', returns: '`None`' },
+      rmdir: { sig: '(method) def rmdir() -> None', doc: 'Removes this directory (must be empty).', returns: '`None`' },
+      rename: { sig: '(method) def rename(target: str | PathLike) -> Path', doc: 'Renames this file or directory to `target` and returns a new `Path` pointing to `target`.', returns: '`Path`', returnType: 'Path' },
+      replace: { sig: '(method) def replace(target: str | PathLike) -> Path', doc: 'Atomically renames this file or directory to `target`, replacing any existing file at `target`.', returns: '`Path`', returnType: 'Path' },
+      resolve: { sig: '(method) def resolve(strict: bool = False) -> Path', doc: 'Resolves the path to an absolute canonical path, resolving symlinks and removing `..` components.', returns: '`Path`', returnType: 'Path' },
+      relative_to: { sig: '(method) def relative_to(other: str | PathLike, *, walk_up: bool = False) -> Path', doc: 'Computes a version of this path relative to `other`.', throws: '`ValueError` if not relative and `walk_up=False`', returns: '`Path`', returnType: 'Path' },
+      with_name: { sig: '(method) def with_name(name: str) -> Path', doc: 'Returns a new path with the final component (`name`) replaced.', returns: '`Path`', returnType: 'Path' },
+      with_suffix: { sig: '(method) def with_suffix(suffix: str) -> Path', doc: 'Returns a new path with the file extension replaced by `suffix` (e.g. `".json"` or `""`).', returns: '`Path`', returnType: 'Path' },
+      glob: { sig: '(method) def glob(pattern: str, *, case_sensitive: bool | None = None) -> Iterator[Path]', doc: 'Yields all matching `Path` entries in this directory matching the relative glob `pattern`.', returns: '`Iterator[Path]`' },
+      rglob: { sig: '(method) def rglob(pattern: str, *, case_sensitive: bool | None = None) -> Iterator[Path]', doc: 'Recursively globs `pattern` across this directory and all subdirectories (equivalent to `glob("**/" + pattern)`).', returns: '`Iterator[Path]`' },
+      iterdir: { sig: '(method) def iterdir() -> Iterator[Path]', doc: 'Yields `Path` objects for each entry in the directory.', returns: '`Iterator[Path]`' },
+      stat: { sig: '(method) def stat(*, follow_symlinks: bool = True) -> os.stat_result', doc: 'Returns an `os.stat_result` containing file size, permissions, and timestamps.', returns: '`os.stat_result`' },
+      open: { sig: '(method) def open(mode: str = "r", buffering: int = -1, encoding: str | None = None, ...) -> IO[Any]', doc: 'Opens the file pointed to by this path, matching the built-in `open()` signature.', returns: '`TextIO | BinaryIO`', returnType: 'TextIO' },
+      cwd: { sig: '(classmethod) def cwd() -> Path', doc: 'Returns a new `Path` representing the current working directory.', returns: '`Path`', returnType: 'Path' },
+      home: { sig: '(classmethod) def home() -> Path', doc: 'Returns a new `Path` representing the current user home directory.', returns: '`Path`', returnType: 'Path' },
+      parent: { kind: 'property', sig: '(property) parent: Path', doc: 'The logical parent directory of this path.', returns: '`Path`', returnType: 'Path' },
+      parents: { kind: 'property', sig: '(property) parents: Sequence[Path]', doc: 'Immutable sequence providing indexed access to logical ancestor directories.', returns: '`Sequence[Path]`' },
+      name: { kind: 'property', sig: '(property) name: str', doc: 'The final path component (filename including suffix), excluding drive and root.', returns: '`str`', returnType: 'str' },
+      stem: { kind: 'property', sig: '(property) stem: str', doc: 'The final path component without its last file suffix.', returns: '`str`', returnType: 'str' },
+      suffix: { kind: 'property', sig: '(property) suffix: str', doc: 'The file extension of the final component, including the leading dot (e.g. `".py"`).', returns: '`str`', returnType: 'str' },
+      parts: { kind: 'property', sig: '(property) parts: tuple[str, ...]', doc: 'Tuple providing access to the individual components of the path.', returns: '`tuple[str, ...]`' }
+    }
+  },
+  TextIO: {
+    origin: 'Python stdlib · io.TextIOBase',
+    docsBase: 'https://docs.python.org/3/library/io.html#io.TextIOBase',
+    methods: {
+      read: { sig: '(method) def read(size: int | None = -1) -> str', doc: 'Reads and returns at most `size` characters from the stream as a single `str` (or until EOF if negative/None).', returns: '`str`', returnType: 'str' },
+      readline: { sig: '(method) def readline(size: int = -1) -> str', doc: 'Reads until newline or EOF and returns a single line string (empty string at EOF).', returns: '`str`', returnType: 'str' },
+      readlines: { sig: '(method) def readlines(hint: int = -1) -> list[str]', doc: 'Reads and returns a list of lines from the stream.', returns: '`list[str]`', returnType: 'list' },
+      write: { sig: '(method) def write(s: str) -> int', doc: 'Writes string `s` to the stream and returns the number of characters written.', params: [{ name: 's', type: 'str', doc: 'Text to write to the stream' }], returns: '`int`' },
+      writelines: { sig: '(method) def writelines(lines: Iterable[str]) -> None', doc: 'Writes an iterable of strings to the stream without automatically inserting line separators.', returns: '`None`' },
+      flush: { sig: '(method) def flush() -> None', doc: 'Flushes the write buffers of the stream if applicable.', returns: '`None`' },
+      close: { sig: '(method) def close() -> None', doc: 'Flushes and closes the stream (idempotent if already closed).', returns: '`None`' },
+      seek: { sig: '(method) def seek(offset: int, whence: int = 0) -> int', doc: 'Changes the stream position to the given offset and returns the new absolute position.', returns: '`int`' },
+      tell: { sig: '(method) def tell() -> int', doc: 'Returns the current opaque stream position cookie.', returns: '`int`' },
+      isatty: { sig: '(method) def isatty() -> bool', doc: 'Returns `True` if the stream is interactive (connected to a terminal/TTY device).', returns: '`bool`' }
+    }
+  },
+  're.Pattern': {
+    origin: 'Python stdlib · re.Pattern',
+    docsBase: 'https://docs.python.org/3/library/re.html#regular-expression-objects',
+    methods: {
+      search: { sig: '(method) def search(string: str, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[str] | None', doc: 'Scans `string` looking for the first location matching this compiled regex.', returns: '`re.Match[str] | None`' },
+      match: { sig: '(method) def match(string: str, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[str] | None', doc: 'Matches this compiled regex anchored at `pos` (start of `string` by default).', returns: '`re.Match[str] | None`' },
+      fullmatch: { sig: '(method) def fullmatch(string: str, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[str] | None', doc: 'Matches only if the entire slice `string[pos:endpos]` matches the pattern.', returns: '`re.Match[str] | None`' },
+      findall: { sig: '(method) def findall(string: str, pos: int = 0, endpos: int = sys.maxsize) -> list[Any]', doc: 'Returns all non-overlapping matches of the pattern in `string` as a list.', returns: '`list[str | tuple[str, ...]]`', returnType: 'list' },
+      finditer: { sig: '(method) def finditer(string: str, pos: int = 0, endpos: int = sys.maxsize) -> Iterator[re.Match[str]]', doc: 'Yields `Match` objects over all non-overlapping matches in `string`.', returns: '`Iterator[re.Match[str]]`' },
+      sub: { sig: '(method) def sub(repl: str | Callable[[re.Match[str]], str], string: str, count: int = 0) -> str', doc: 'Replaces leftmost non-overlapping occurrences of the pattern in `string` with `repl`.', returns: '`str`', returnType: 'str' },
+      split: { sig: '(method) def split(string: str, maxsplit: int = 0) -> list[str | None]', doc: 'Splits `string` by occurrences of the pattern.', returns: '`list[str | None]`', returnType: 'list' }
+    }
+  },
+  datetime: {
+    origin: 'Python stdlib · datetime.datetime',
+    docsBase: 'https://docs.python.org/3/library/datetime.html#datetime-objects',
+    methods: {
+      now: { sig: '(classmethod) def now(tz: tzinfo | None = None) -> datetime', doc: 'Returns the current date and time; pass `tz=timezone.utc` for an aware UTC timestamp.', returns: '`datetime`', returnType: 'datetime' },
+      fromtimestamp: { sig: '(classmethod) def fromtimestamp(timestamp: float, tz: tzinfo | None = None) -> datetime', doc: 'Converts a POSIX epoch timestamp into a `datetime` object.', returns: '`datetime`', returnType: 'datetime' },
+      fromisoformat: { sig: '(classmethod) def fromisoformat(date_string: str) -> datetime', doc: 'Parses an ISO 8601 date/time string into a `datetime` object.', returns: '`datetime`', returnType: 'datetime' },
+      isoformat: { sig: '(method) def isoformat(sep: str = "T", timespec: str = "auto") -> str', doc: 'Returns the date and time formatted in ISO 8601 notation.', returns: '`str`', returnType: 'str' },
+      strftime: { sig: '(method) def strftime(format: str) -> str', doc: 'Formats the date and time using `strftime` format codes (e.g. `"%Y-%m-%d %H:%M:%S"`).', returns: '`str`', returnType: 'str' },
+      strptime: { sig: '(classmethod) def strptime(date_string: str, format: str) -> datetime', doc: 'Parses `date_string` according to explicit `format` directives.', returns: '`datetime`', returnType: 'datetime' },
+      timestamp: { sig: '(method) def timestamp() -> float', doc: 'Returns the POSIX timestamp (seconds since 1970-01-01T00:00:00Z).', returns: '`float`' },
+      astimezone: { sig: '(method) def astimezone(tz: tzinfo | None = None) -> datetime', doc: 'Returns a `datetime` adjusted to target timezone `tz`.', returns: '`datetime`', returnType: 'datetime' }
+    }
+  },
+  Task: {
+    origin: 'Python stdlib · asyncio.Task',
+    docsBase: 'https://docs.python.org/3/library/asyncio-task.html#task-object',
+    methods: {
+      cancel: { sig: '(method) def cancel(msg: Any = None) -> bool', doc: 'Requests cancellation of the task by scheduling `CancelledError` on the next event-loop tick.', returns: '`bool` — `True` if cancellation was scheduled' },
+      cancelled: { sig: '(method) def cancelled() -> bool', doc: 'Returns `True` if the task was cancelled.', returns: '`bool`' },
+      done: { sig: '(method) def done() -> bool', doc: 'Returns `True` if the task has finished (returned a result, raised an exception, or was cancelled).', returns: '`bool`' },
+      result: { sig: '(method) def result() -> _T', doc: 'Returns the result of a completed task, or re-raises its exception.', throws: '`InvalidStateError` if not done; `CancelledError` if cancelled', returns: 'Task result `_T`' },
+      exception: { sig: '(method) def exception() -> BaseException | None', doc: 'Returns the exception raised by the task, or `None` if it succeeded.', returns: '`BaseException | None`' },
+      add_done_callback: { sig: '(method) def add_done_callback(callback: Callable[[Task[_T]], object], *, context: Context | None = None) -> None', doc: 'Registers a callback invoked when the task completes.', returns: '`None`' },
+      get_name: { sig: '(method) def get_name() -> str', doc: 'Returns the diagnostic name assigned to the task.', returns: '`str`', returnType: 'str' }
+    }
+  },
+  Future: {
+    origin: 'Python stdlib · asyncio.Future',
+    docsBase: 'https://docs.python.org/3/library/asyncio-future.html#future-object',
+    methods: {
+      cancel: { sig: '(method) def cancel(msg: Any = None) -> bool', doc: 'Cancels the Future and schedules callbacks.', returns: '`bool`' },
+      done: { sig: '(method) def done() -> bool', doc: 'Returns `True` if the Future has a result, exception, or was cancelled.', returns: '`bool`' },
+      result: { sig: '(method) def result() -> _T', doc: 'Returns the Future result or re-raises its exception.', returns: '`_T`' },
+      set_result: { sig: '(method) def set_result(result: _T) -> None', doc: 'Marks the Future as done and sets its result value.', returns: '`None`' },
+      set_exception: { sig: '(method) def set_exception(exception: type | BaseException) -> None', doc: 'Marks the Future as done and sets an exception.', returns: '`None`' }
+    }
+  }
+}
+
+const PYTHON_ATTR_RETURN_TYPES: Record<string, string> = {
+  'os.environ': 'os._Environ',
+  'os.environb': 'os._Environ',
+  'os.getenv': 'str',
+  'os.getcwd': 'str',
+  'os.path.join': 'str',
+  'os.path.dirname': 'str',
+  'os.path.basename': 'str',
+  'os.path.abspath': 'str',
+  'os.path.realpath': 'str',
+  'os.path.normpath': 'str',
+  'os.path.relpath': 'str',
+  'sys.argv': 'list',
+  'sys.path': 'list',
+  'sys.modules': 'dict',
+  'sys.stdin': 'TextIO',
+  'sys.stdout': 'TextIO',
+  'sys.stderr': 'TextIO',
+  'pathlib.Path': 'Path',
+  Path: 'Path',
+  're.compile': 're.Pattern',
+  open: 'TextIO',
+  'datetime.datetime': 'datetime',
+  'datetime.now': 'datetime',
+  'asyncio.create_task': 'Task',
+  'asyncio.Task': 'Task',
+  'asyncio.Future': 'Future',
+  dict: 'dict',
+  list: 'list',
+  set: 'set',
+  str: 'str',
+  bytes: 'bytes'
+}
+
+const JSTS_TYPE_METHODS: Record<string, { origin: string; docsBase?: string; methods: Record<string, TypeMethodSpec> }> = {
+  Array: {
+    origin: 'ES Standard Library · Array',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array',
+    methods: {
+      map: { sig: '(method) map<U>(callbackfn: (value: T, index: number, array: T[]) => U): U[]', doc: 'Creates a new array populated with the results of calling `callbackfn` on every element.', returns: '`U[]`', returnType: 'Array' },
+      filter: { sig: '(method) filter(predicate: (value: T, index: number, array: T[]) => unknown): T[]', doc: 'Creates a shallow copy containing only elements for which `predicate` returns truthy.', returns: '`T[]`', returnType: 'Array' },
+      reduce: { sig: '(method) reduce<U>(callbackfn: (acc: U, value: T, index: number, array: T[]) => U, initialValue: U): U', doc: 'Reduces array elements left-to-right into a single accumulated value.', returns: '`U`' },
+      forEach: { sig: '(method) forEach(callbackfn: (value: T, index: number, array: T[]) => void): void', doc: 'Executes `callbackfn` once for each element in ascending index order.', returns: '`void`' },
+      find: { sig: '(method) find(predicate: (value: T, index: number, obj: T[]) => unknown): T | undefined', doc: 'Returns the first element satisfying `predicate`, or `undefined` if none match.', returns: '`T | undefined`' },
+      findIndex: { sig: '(method) findIndex(predicate: (value: T, index: number, obj: T[]) => unknown): number', doc: 'Returns the index of the first element satisfying `predicate`, or `-1` if none match.', returns: '`number`' },
+      some: { sig: '(method) some(predicate: (value: T, index: number, array: T[]) => unknown): boolean', doc: 'Returns `true` if at least one element satisfies `predicate` (short-circuits).', returns: '`boolean`' },
+      every: { sig: '(method) every(predicate: (value: T, index: number, array: T[]) => unknown): boolean', doc: 'Returns `true` if all elements satisfy `predicate` (short-circuits on first falsy result).', returns: '`boolean`' },
+      includes: { sig: '(method) includes(searchElement: T, fromIndex?: number): boolean', doc: 'Determines whether the array includes `searchElement` using SameValueZero equality.', returns: '`boolean`' },
+      flatMap: { sig: '(method) flatMap<U>(callback: (value: T, index: number, array: T[]) => U | readonly U[]): U[]', doc: 'Maps each element via `callback` and flattens the result by one level.', returns: '`U[]`', returnType: 'Array' },
+      slice: { sig: '(method) slice(start?: number, end?: number): T[]', doc: 'Returns a shallow copy of a subrange from `start` (inclusive) to `end` (exclusive).', returns: '`T[]`', returnType: 'Array' },
+      splice: { sig: '(method) splice(start: number, deleteCount?: number, ...items: T[]): T[]', doc: 'Mutates the array in place by removing and/or inserting elements, returning the removed elements.', returns: '`T[]`', returnType: 'Array' },
+      push: { sig: '(method) push(...items: T[]): number', doc: 'Appends one or more elements to the end of the array and returns its new length.', returns: '`number`' },
+      pop: { sig: '(method) pop(): T | undefined', doc: 'Removes and returns the last element of the array, or `undefined` if empty.', returns: '`T | undefined`' },
+      join: { sig: '(method) join(separator?: string): string', doc: 'Concatenates all elements into a string separated by `separator` (defaults to `","`).', returns: '`string`', returnType: 'String' },
+      sort: { sig: '(method) sort(compareFn?: (a: T, b: T) => number): this', doc: 'Sorts elements in place (default compares UTF-16 code units; pass `compareFn` for numeric sorting).', returns: '`this`', returnType: 'Array' },
+      from: { sig: '(static) Array.from<T>(iterable: Iterable<T> | ArrayLike<T>): T[]', doc: 'Creates a new shallow-copied `Array` from an iterable or array-like object.', returns: '`T[]`', returnType: 'Array' },
+      isArray: { sig: '(static) Array.isArray(arg: unknown): arg is any[]', doc: 'Returns `true` if `arg` is an `Array` instance (works across realms).', returns: '`boolean`' }
+    }
+  },
+  Object: {
+    origin: 'ES Standard Library · Object',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object',
+    methods: {
+      entries: { sig: '(static) Object.entries<T>(o: { [s: string]: T } | ArrayLike<T>): [string, T][]', doc: 'Returns an array of a given object\'s own enumerable string-keyed `[key, value]` pairs.', params: [{ name: 'o', type: 'object', doc: 'Object whose own enumerable entries are returned' }], returns: '`[string, T][]`', returnType: 'Array' },
+      keys: { sig: '(static) Object.keys(o: object): string[]', doc: 'Returns an array of a given object\'s own enumerable string-keyed property names.', returns: '`string[]`', returnType: 'Array' },
+      values: { sig: '(static) Object.values<T>(o: { [s: string]: T } | ArrayLike<T>): T[]', doc: 'Returns an array of a given object\'s own enumerable string-keyed property values.', returns: '`T[]`', returnType: 'Array' },
+      fromEntries: { sig: '(static) Object.fromEntries<T>(entries: Iterable<readonly [PropertyKey, T]>): Record<string, T>', doc: 'Transforms an iterable of `[key, value]` pairs into a plain object.', returns: '`Record<string, T>`' },
+      assign: { sig: '(static) Object.assign<T, U>(target: T, ...sources: U[]): T & U', doc: 'Copies all enumerable own properties from one or more source objects onto `target` and returns `target`.', returns: '`T & U`' },
+      freeze: { sig: '(static) Object.freeze<T>(o: T): Readonly<T>', doc: 'Shallowly freezes an object so properties cannot be added, removed, or reconfigured.', returns: '`Readonly<T>`' },
+      hasOwn: { sig: '(static) Object.hasOwn(o: object, v: PropertyKey): boolean', doc: 'Returns `true` if `o` has property `v` as its own (non-inherited) property (ES2022).', returns: '`boolean`' }
+    }
+  },
+  Map: {
+    origin: 'ES Standard Library · Map',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map',
+    methods: {
+      get: { sig: '(method) get(key: K): V | undefined', doc: 'Returns the value associated with `key`, or `undefined` if not present.', returns: '`V | undefined`' },
+      set: { sig: '(method) set(key: K, value: V): this', doc: 'Adds or updates an entry with the specified `key` and `value`, returning the `Map`.', returns: '`this`', returnType: 'Map' },
+      has: { sig: '(method) has(key: K): boolean', doc: 'Returns `true` if an entry with `key` exists in the `Map`.', returns: '`boolean`' },
+      delete: { sig: '(method) delete(key: K): boolean', doc: 'Removes the entry for `key`; returns `true` if the entry existed and was removed.', returns: '`boolean`' },
+      clear: { sig: '(method) clear(): void', doc: 'Removes all key/value entries from the `Map`.', returns: '`void`' },
+      keys: { sig: '(method) keys(): MapIterator<K>', doc: 'Returns an iterator over keys in insertion order.', returns: '`MapIterator<K>`' },
+      values: { sig: '(method) values(): MapIterator<V>', doc: 'Returns an iterator over values in insertion order.', returns: '`MapIterator<V>`' },
+      entries: { sig: '(method) entries(): MapIterator<[K, V]>', doc: 'Returns an iterator of `[key, value]` pairs in insertion order.', returns: '`MapIterator<[K, V]>`' }
+    }
+  },
+  Set: {
+    origin: 'ES Standard Library · Set',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set',
+    methods: {
+      add: { sig: '(method) add(value: T): this', doc: 'Inserts `value` into the `Set` if not already present and returns the `Set`.', returns: '`this`', returnType: 'Set' },
+      has: { sig: '(method) has(value: T): boolean', doc: 'Returns `true` if `value` exists in the `Set`.', returns: '`boolean`' },
+      delete: { sig: '(method) delete(value: T): boolean', doc: 'Removes `value` from the `Set`; returns `true` if it was present.', returns: '`boolean`' },
+      clear: { sig: '(method) clear(): void', doc: 'Removes all values from the `Set`.', returns: '`void`' }
+    }
+  },
+  Promise: {
+    origin: 'ES Standard Library · Promise',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise',
+    methods: {
+      all: { sig: '(static) Promise.all<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>[]>', doc: 'Fulfills when all input promises fulfill, or rejects immediately when any input promise rejects.', returns: '`Promise<Awaited<T>[]>`', returnType: 'Promise' },
+      allSettled: { sig: '(static) Promise.allSettled<T>(values: Iterable<T | PromiseLike<T>>): Promise<PromiseSettledResult<Awaited<T>>[]>', doc: 'Waits for all input promises to settle and returns outcome descriptors for each.', returns: '`Promise<PromiseSettledResult<T>[]>`', returnType: 'Promise' },
+      race: { sig: '(static) Promise.race<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>>', doc: 'Settles with the outcome of the first input promise to settle.', returns: '`Promise<Awaited<T>>`', returnType: 'Promise' },
+      any: { sig: '(static) Promise.any<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>>', doc: 'Fulfills as soon as any input promise fulfills; rejects with `AggregateError` if all reject.', returns: '`Promise<Awaited<T>>`', returnType: 'Promise' },
+      resolve: { sig: '(static) Promise.resolve<T>(value: T | PromiseLike<T>): Promise<Awaited<T>>', doc: 'Returns a `Promise` resolved with `value`.', returns: '`Promise<Awaited<T>>`', returnType: 'Promise' },
+      reject: { sig: '(static) Promise.reject<T = never>(reason?: unknown): Promise<T>', doc: 'Returns a `Promise` rejected with `reason`.', returns: '`Promise<T>`', returnType: 'Promise' },
+      then: { sig: '(method) then<T1, T2>(onfulfilled?: (v: T) => T1, onrejected?: (r: any) => T2): Promise<T1 | T2>', doc: 'Attaches fulfillment and/or rejection handlers and returns a derived `Promise`.', returns: '`Promise<T1 | T2>`', returnType: 'Promise' },
+      catch: { sig: '(method) catch<TResult>(onrejected?: (reason: any) => TResult): Promise<T | TResult>', doc: 'Attaches a rejection handler and returns a derived `Promise`.', returns: '`Promise<T | TResult>`', returnType: 'Promise' },
+      finally: { sig: '(method) finally(onfinally?: () => void): Promise<T>', doc: 'Registers a cleanup callback executed once the promise settles regardless of outcome.', returns: '`Promise<T>`', returnType: 'Promise' }
+    }
+  },
+  String: {
+    origin: 'ES Standard Library · String',
+    docsBase: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String',
+    methods: {
+      split: { sig: '(method) split(separator: string | RegExp, limit?: number): string[]', doc: 'Divides the string into an ordered array of substrings at occurrences of `separator`.', returns: '`string[]`', returnType: 'Array' },
+      slice: { sig: '(method) slice(start?: number, end?: number): string', doc: 'Extracts a section of the string without modifying the original.', returns: '`string`', returnType: 'String' },
+      trim: { sig: '(method) trim(): string', doc: 'Removes whitespace from both ends of the string.', returns: '`string`', returnType: 'String' },
+      replace: { sig: '(method) replace(searchValue: string | RegExp, replaceValue: string | Function): string', doc: 'Returns a new string with the first (or `/g` all) matches replaced.', returns: '`string`', returnType: 'String' },
+      replaceAll: { sig: '(method) replaceAll(searchValue: string | RegExp, replaceValue: string | Function): string', doc: 'Returns a new string with all occurrences of `searchValue` replaced.', returns: '`string`', returnType: 'String' },
+      includes: { sig: '(method) includes(searchString: string, position?: number): boolean', doc: 'Case-sensitive check determining whether `searchString` occurs within the string.', returns: '`boolean`' },
+      startsWith: { sig: '(method) startsWith(searchString: string, position?: number): boolean', doc: 'Returns `true` if the string begins with `searchString` at `position`.', returns: '`boolean`' },
+      endsWith: { sig: '(method) endsWith(searchString: string, endPosition?: number): boolean', doc: 'Returns `true` if the string ends with `searchString`.', returns: '`boolean`' },
+      match: { sig: '(method) match(regexp: string | RegExp): RegExpMatchArray | null', doc: 'Retrieves match results of matching this string against a regular expression.', returns: '`RegExpMatchArray | null`' }
+    }
+  },
+  RegExp: {
+    origin: 'ES Standard Library · RegExp',
+    methods: {
+      test: { sig: '(method) test(string: string): boolean', doc: 'Executes a search for a match between this regular expression and `string`.', returns: '`boolean`' },
+      exec: { sig: '(method) exec(string: string): RegExpExecArray | null', doc: 'Executes a search in `string` and returns a result array with capture groups or `null`.', returns: '`RegExpExecArray | null`' }
+    }
+  },
+  URL: {
+    origin: 'WHATWG URL API · URL',
+    methods: {
+      searchParams: { kind: 'property', sig: '(property) readonly searchParams: URLSearchParams', doc: 'Live `URLSearchParams` object providing access to decoded query parameters.', returns: '`URLSearchParams`' },
+      pathname: { kind: 'property', sig: '(property) pathname: string', doc: 'Initial `/` followed by the path of the URL.', returns: '`string`', returnType: 'String' },
+      hostname: { kind: 'property', sig: '(property) hostname: string', doc: 'Domain name or IP address of the URL without port.', returns: '`string`', returnType: 'String' },
+      origin: { kind: 'property', sig: '(property) readonly origin: string', doc: 'Read-only serialization of the URL origin (`scheme://host[:port]`).', returns: '`string`', returnType: 'String' }
+    }
+  },
+  Response: {
+    origin: 'Fetch API · Response',
+    methods: {
+      json: { sig: '(method) json(): Promise<any>', doc: 'Reads the response stream to completion and parses the body text as JSON.', returns: '`Promise<any>`', returnType: 'Promise' },
+      text: { sig: '(method) text(): Promise<string>', doc: 'Reads the response stream to completion and decodes it as a UTF-8 string.', returns: '`Promise<string>`', returnType: 'Promise' },
+      arrayBuffer: { sig: '(method) arrayBuffer(): Promise<ArrayBuffer>', doc: 'Reads the response body to completion as an `ArrayBuffer`.', returns: '`Promise<ArrayBuffer>`', returnType: 'Promise' },
+      ok: { kind: 'property', sig: '(property) readonly ok: boolean', doc: '`true` if HTTP `status` is in the 200–299 range.', returns: '`boolean`' },
+      status: { kind: 'property', sig: '(property) readonly status: number', doc: 'HTTP status code of the response (e.g. `200`, `404`).', returns: '`number`' }
+    }
+  },
+  'fs.promises': {
+    origin: 'Node.js · node:fs/promises',
+    docsBase: 'https://nodejs.org/api/fs.html#promises-api',
+    methods: {
+      readFile: { sig: 'function readFile(path: PathLike, options?: BufferEncoding | { encoding?: BufferEncoding; signal?: AbortSignal }): Promise<string | Buffer>', doc: 'Asynchronously reads the entire contents of `path`. Resolves to a `string` when `encoding` is specified, otherwise a `Buffer`.', params: [{ name: 'path', type: 'PathLike', doc: 'File path or file URL' }, { name: 'options', type: 'BufferEncoding | object', doc: 'Encoding (e.g. `"utf8"`) or options object' }], returns: '`Promise<string | Buffer>`', returnType: 'Promise' },
+      writeFile: { sig: 'function writeFile(file: PathLike, data: string | Uint8Array, options?: WriteFileOptions): Promise<void>', doc: 'Asynchronously writes `data` to `file`, creating or replacing the file.', returns: '`Promise<void>`', returnType: 'Promise' },
+      mkdir: { sig: 'function mkdir(path: PathLike, options?: { recursive?: boolean; mode?: Mode }): Promise<string | undefined>', doc: 'Asynchronously creates a directory (and parent directories when `recursive: true`).', returns: '`Promise<string | undefined>`', returnType: 'Promise' },
+      readdir: { sig: 'function readdir(path: PathLike, options?: { withFileTypes?: boolean; recursive?: boolean }): Promise<string[] | Dirent[]>', doc: 'Reads the contents of a directory asynchronously.', returns: '`Promise<string[] | Dirent[]>`', returnType: 'Promise' },
+      stat: { sig: 'function stat(path: PathLike): Promise<Stats>', doc: 'Retrieves filesystem metadata (`size`, `mtime`, `isFile()`, `isDirectory()`) following symlinks.', returns: '`Promise<Stats>`', returnType: 'Promise' },
+      rm: { sig: 'function rm(path: PathLike, options?: { force?: boolean; recursive?: boolean }): Promise<void>', doc: 'Asynchronously removes files and directories.', returns: '`Promise<void>`', returnType: 'Promise' },
+      rename: { sig: 'function rename(oldPath: PathLike, newPath: PathLike): Promise<void>', doc: 'Asynchronously renames or moves `oldPath` to `newPath`.', returns: '`Promise<void>`', returnType: 'Promise' },
+      copyFile: { sig: 'function copyFile(src: PathLike, dest: PathLike, mode?: number): Promise<void>', doc: 'Asynchronously copies `src` to `dest`.', returns: '`Promise<void>`', returnType: 'Promise' }
+    }
+  }
+}
+
+const RUST_TYPE_METHODS: Record<string, { origin: string; docsBase?: string; methods: Record<string, TypeMethodSpec> }> = {
+  Vec: {
+    origin: 'std::vec::Vec',
+    docsBase: 'https://doc.rust-lang.org/std/vec/struct.Vec.html',
+    methods: {
+      new: { sig: 'pub const fn new() -> Vec<T>', doc: 'Constructs a new empty `Vec<T>` without allocating until elements are pushed.', returns: '`Vec<T>`', returnType: 'Vec' },
+      with_capacity: { sig: 'pub fn with_capacity(capacity: usize) -> Vec<T>', doc: 'Constructs an empty `Vec<T>` with at least the specified pre-allocated capacity.', returns: '`Vec<T>`', returnType: 'Vec' },
+      push: { sig: 'pub fn push(&mut self, value: T)', doc: 'Appends an element to the back of the vector in amortized O(1) time.', params: [{ name: 'value', type: 'T', doc: 'Element to append' }] },
+      pop: { sig: 'pub fn pop(&mut self) -> Option<T>', doc: 'Removes and returns the last element, or `None` if empty.', returns: '`Option<T>`', returnType: 'Option' },
+      len: { sig: 'pub fn len(&self) -> usize', doc: 'Returns the number of elements currently in the vector.', returns: '`usize`' },
+      is_empty: { sig: 'pub fn is_empty(&self) -> bool', doc: 'Returns `true` if the vector contains no elements.', returns: '`bool`' },
+      iter: { sig: "pub fn iter(&self) -> slice::Iter<'_, T>", doc: 'Returns an iterator yielding shared references `&T` to each element.', returns: '`Iterator<Item = &T>`', returnType: 'Iterator' },
+      into_iter: { sig: 'pub fn into_iter(self) -> vec::IntoIter<T>', doc: 'Consumes the vector and returns a by-value owning iterator.', returns: '`Iterator<Item = T>`', returnType: 'Iterator' },
+      extend: { sig: 'pub fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I)', doc: 'Extends the vector with the contents of an iterator.' },
+      retain: { sig: 'pub fn retain<F: FnMut(&T) -> bool>(&mut self, f: F)', doc: 'Retains only the elements specified by predicate `f` in place.' },
+      sort: { sig: 'pub fn sort(&mut self) where T: Ord', doc: 'Sorts the slice in place using a stable O(n log n) algorithm.' },
+      get: { sig: 'pub fn get(&self, index: usize) -> Option<&T>', doc: 'Returns a reference to the element at `index`, or `None` if out of bounds.', returns: '`Option<&T>`', returnType: 'Option' },
+      contains: { sig: 'pub fn contains(&self, x: &T) -> bool where T: PartialEq', doc: 'Returns `true` if the slice contains an element equal to `x`.', returns: '`bool`' }
+    }
+  },
+  HashMap: {
+    origin: 'std::collections::HashMap',
+    docsBase: 'https://doc.rust-lang.org/std/collections/struct.HashMap.html',
+    methods: {
+      new: { sig: 'pub fn new() -> HashMap<K, V>', doc: 'Creates an empty `HashMap` without initial heap allocation.', returns: '`HashMap<K, V>`', returnType: 'HashMap' },
+      with_capacity: { sig: 'pub fn with_capacity(capacity: usize) -> HashMap<K, V>', doc: 'Creates an empty `HashMap` with at least the specified capacity.', returns: '`HashMap<K, V>`', returnType: 'HashMap' },
+      insert: { sig: 'pub fn insert(&mut self, k: K, v: V) -> Option<V>', doc: 'Inserts a key-value pair into the map. If the key was already present, updates its value and returns the previous value.', params: [{ name: 'k', type: 'K', doc: 'Key to insert' }, { name: 'v', type: 'V', doc: 'Value to associate with `k`' }], returns: '`Option<V>` — Previous value if key existed, else `None`', returnType: 'Option' },
+      get: { sig: 'pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V> where K: Borrow<Q>, Q: Hash + Eq', doc: 'Returns a shared reference to the value corresponding to the key.', returns: '`Option<&V>`', returnType: 'Option' },
+      get_mut: { sig: 'pub fn get_mut<Q: ?Sized>(&mut self, k: &Q) -> Option<&mut V>', doc: 'Returns a mutable reference to the value corresponding to the key.', returns: '`Option<&mut V>`', returnType: 'Option' },
+      remove: { sig: 'pub fn remove<Q: ?Sized>(&mut self, k: &Q) -> Option<V>', doc: 'Removes a key from the map, returning the stored value if the key was present.', returns: '`Option<V>`', returnType: 'Option' },
+      contains_key: { sig: 'pub fn contains_key<Q: ?Sized>(&self, k: &Q) -> bool', doc: 'Returns `true` if the map contains a value for the specified key.', returns: '`bool`' },
+      entry: { sig: "pub fn entry(&mut self, key: K) -> Entry<'_, K, V>", doc: 'Gets the given key\'s corresponding entry in the map for in-place insertion or mutation (`.or_insert(...)`).', returns: "`Entry<'_, K, V>`" },
+      iter: { sig: "pub fn iter(&self) -> Iter<'_, K, V>", doc: 'An iterator visiting all key-value pairs in arbitrary order.', returns: '`Iterator<Item = (&K, &V)>`', returnType: 'Iterator' },
+      keys: { sig: "pub fn keys(&self) -> Keys<'_, K, V>", doc: 'An iterator visiting all keys in arbitrary order.', returns: '`Iterator<Item = &K>`', returnType: 'Iterator' },
+      values: { sig: "pub fn values(&self) -> Values<'_, K, V>", doc: 'An iterator visiting all values in arbitrary order.', returns: '`Iterator<Item = &V>`', returnType: 'Iterator' }
+    }
+  },
+  Option: {
+    origin: 'std::option::Option',
+    docsBase: 'https://doc.rust-lang.org/std/option/enum.Option.html',
+    methods: {
+      unwrap: { sig: 'pub const fn unwrap(self) -> T', doc: 'Returns the contained `Some` value, panicking if the value is `None`.', returns: '`T`' },
+      unwrap_or: { sig: 'pub fn unwrap_or(self, default: T) -> T', doc: 'Returns the contained `Some` value or the eagerly evaluated `default`.', returns: '`T`' },
+      unwrap_or_else: { sig: 'pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T', doc: 'Returns the contained `Some` value or computes it lazily from closure `f`.', returns: '`T`' },
+      expect: { sig: 'pub fn expect(self, msg: &str) -> T', doc: 'Returns the contained `Some` value, panicking with message `msg` if `None`.', returns: '`T`' },
+      map: { sig: 'pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U>', doc: 'Maps an `Option<T>` to `Option<U>` by applying `f` to a contained value.', returns: '`Option<U>`', returnType: 'Option' },
+      and_then: { sig: 'pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U>', doc: 'Returns `None` if the option is `None`, otherwise calls `f` with the wrapped value.', returns: '`Option<U>`', returnType: 'Option' },
+      ok_or: { sig: 'pub fn ok_or<E>(self, err: E) -> Result<T, E>', doc: 'Transforms `Option<T>` into `Result<T, E>`, mapping `Some(v)` to `Ok(v)` and `None` to `Err(err)`.', returns: '`Result<T, E>`', returnType: 'Result' },
+      as_ref: { sig: 'pub const fn as_ref(&self) -> Option<&T>', doc: 'Converts from `&Option<T>` to `Option<&T>` without moving the inner value.', returns: '`Option<&T>`', returnType: 'Option' },
+      is_some: { sig: 'pub const fn is_some(&self) -> bool', doc: 'Returns `true` if the option is a `Some` value.', returns: '`bool`' },
+      is_none: { sig: 'pub const fn is_none(&self) -> bool', doc: 'Returns `true` if the option is a `None` value.', returns: '`bool`' }
+    }
+  },
+  Result: {
+    origin: 'std::result::Result',
+    docsBase: 'https://doc.rust-lang.org/std/result/enum.Result.html',
+    methods: {
+      unwrap: { sig: 'pub fn unwrap(self) -> T where E: Debug', doc: 'Returns the contained `Ok` value, panicking if the value is `Err`.', returns: '`T`' },
+      unwrap_or: { sig: 'pub fn unwrap_or(self, default: T) -> T', doc: 'Returns the contained `Ok` value or `default` on `Err`.', returns: '`T`' },
+      expect: { sig: 'pub fn expect(self, msg: &str) -> T where E: Debug', doc: 'Returns the contained `Ok` value, panicking with `msg` and the `Err` debug value otherwise.', returns: '`T`' },
+      map: { sig: 'pub fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E>', doc: 'Maps `Result<T, E>` to `Result<U, E>` by applying `op` to a contained `Ok` value.', returns: '`Result<U, E>`', returnType: 'Result' },
+      map_err: { sig: 'pub fn map_err<F, O: FnOnce(E) -> F>(self, op: O) -> Result<T, F>', doc: 'Maps `Result<T, E>` to `Result<T, F>` by applying `op` to a contained `Err` value.', returns: '`Result<T, F>`', returnType: 'Result' },
+      and_then: { sig: 'pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E>', doc: 'Calls `op` if the result is `Ok`, otherwise propagates the `Err` value.', returns: '`Result<U, E>`', returnType: 'Result' },
+      ok: { sig: 'pub fn ok(self) -> Option<T>', doc: 'Converts from `Result<T, E>` to `Option<T>`, discarding any error.', returns: '`Option<T>`', returnType: 'Option' },
+      is_ok: { sig: 'pub const fn is_ok(&self) -> bool', doc: 'Returns `true` if the result is `Ok`.', returns: '`bool`' },
+      is_err: { sig: 'pub const fn is_err(&self) -> bool', doc: 'Returns `true` if the result is `Err`.', returns: '`bool`' }
+    }
+  },
+  String: {
+    origin: 'std::string::String',
+    docsBase: 'https://doc.rust-lang.org/std/string/struct.String.html',
+    methods: {
+      new: { sig: 'pub const fn new() -> String', doc: 'Creates a new empty `String` without initial heap allocation.', returns: '`String`', returnType: 'String' },
+      from: { sig: 'pub fn from(s: &str) -> String', doc: 'Allocates an owned `String` initialized from a string slice `&str`.', returns: '`String`', returnType: 'String' },
+      push_str: { sig: 'pub fn push_str(&mut self, string: &str)', doc: 'Appends a string slice onto the end of this `String`.' },
+      as_str: { sig: 'pub fn as_str(&self) -> &str', doc: 'Extracts a string slice containing the entire `String`.', returns: '`&str`' },
+      trim: { sig: 'pub fn trim(&self) -> &str', doc: 'Returns a string slice with leading and trailing whitespace removed.', returns: '`&str`' },
+      split: { sig: "pub fn split<'a, P: Pattern>(&'a self, pat: P) -> Split<'a, P>", doc: 'Returns an iterator over substrings separated by matches of `pat`.', returns: '`Iterator<Item = &str>`', returnType: 'Iterator' },
+      contains: { sig: 'pub fn contains<P: Pattern>(&self, pat: P) -> bool', doc: 'Returns `true` if `pat` matches any sub-slice of this string.', returns: '`bool`' },
+      replace: { sig: 'pub fn replace<P: Pattern>(&self, from: P, to: &str) -> String', doc: 'Replaces all matches of pattern `from` with `to`, returning a new `String`.', returns: '`String`', returnType: 'String' }
+    }
+  },
+  Path: {
+    origin: 'std::path::Path',
+    docsBase: 'https://doc.rust-lang.org/std/path/struct.Path.html',
+    methods: {
+      new: { sig: 'pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &Path', doc: 'Directly wraps a string or `OsStr` slice as a `&Path` without allocation.', returns: '`&Path`', returnType: 'Path' },
+      join: { sig: 'pub fn join<P: AsRef<Path>>(&self, path: P) -> PathBuf', doc: 'Creates an owned `PathBuf` with `path` adjoined to `self`.', returns: '`PathBuf`', returnType: 'Path' },
+      parent: { sig: 'pub fn parent(&self) -> Option<&Path>', doc: 'Returns the `Path` without its final component, or `None` if it terminates in a root or prefix.', returns: '`Option<&Path>`', returnType: 'Option' },
+      file_name: { sig: 'pub fn file_name(&self) -> Option<&OsStr>', doc: 'Returns the final component of the `Path`, if there is one.', returns: '`Option<&OsStr>`', returnType: 'Option' },
+      extension: { sig: 'pub fn extension(&self) -> Option<&OsStr>', doc: 'Extracts the file extension (without leading dot) of `file_name`, if possible.', returns: '`Option<&OsStr>`', returnType: 'Option' },
+      exists: { sig: 'pub fn exists(&self) -> bool', doc: 'Returns `true` if the path points at an existing filesystem entity.', returns: '`bool`' },
+      is_file: { sig: 'pub fn is_file(&self) -> bool', doc: 'Returns `true` if the path exists and points to a regular file.', returns: '`bool`' },
+      is_dir: { sig: 'pub fn is_dir(&self) -> bool', doc: 'Returns `true` if the path exists and points to a directory.', returns: '`bool`' },
+      to_string_lossy: { sig: "pub fn to_string_lossy(&self) -> Cow<'_, str>", doc: 'Converts a `Path` to a `Cow<str>`, replacing invalid UTF-8 sequences with `U+FFFD`.', returns: "`Cow<'_, str>`" }
+    }
+  },
+  Iterator: {
+    origin: 'std::iter::Iterator',
+    docsBase: 'https://doc.rust-lang.org/std/iter/trait.Iterator.html',
+    methods: {
+      map: { sig: 'fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F>', doc: 'Lazily transforms each yielded item by applying closure `f`.', returns: '`Map<Self, F>`', returnType: 'Iterator' },
+      filter: { sig: 'fn filter<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> Filter<Self, P>', doc: 'Lazily yields only items for which `predicate` returns `true`.', returns: '`Filter<Self, P>`', returnType: 'Iterator' },
+      filter_map: { sig: 'fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F>', doc: 'Both filters and maps items in a single lazy pass, yielding unwrapped `Some` values.', returns: '`FilterMap<Self, F>`', returnType: 'Iterator' },
+      collect: { sig: 'fn collect<B: FromIterator<Self::Item>>(self) -> B', doc: 'Consumes the iterator and collects all elements into target collection `B`.', returns: '`B`' },
+      fold: { sig: 'fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B', doc: 'Folds every element into an accumulator starting from `init`.', returns: '`B`' },
+      find: { sig: 'fn find<P: FnMut(&Self::Item) -> bool>(&mut self, predicate: P) -> Option<Self::Item>', doc: 'Returns the first element satisfying `predicate`, or `None`.', returns: '`Option<Self::Item>`', returnType: 'Option' },
+      enumerate: { sig: 'fn enumerate(self) -> Enumerate<Self>', doc: 'Yields `(index, item)` pairs starting at index `0`.', returns: '`Enumerate<Self>`', returnType: 'Iterator' },
+      any: { sig: 'fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool', doc: 'Tests whether any element of the iterator matches `f` (short-circuits).', returns: '`bool`' },
+      all: { sig: 'fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool', doc: 'Tests whether every element of the iterator matches `f` (short-circuits).', returns: '`bool`' }
+    }
+  }
+}
+
+const GO_PACKAGE_METHODS: Record<string, { origin: string; docsBase: string; methods: Record<string, TypeMethodSpec> }> = {
+  http: {
+    origin: 'Go stdlib · net/http',
+    docsBase: 'https://pkg.go.dev/net/http',
+    methods: {
+      NewRequest: { sig: 'func http.NewRequest(method, url string, body io.Reader) (*http.Request, error)', doc: 'Creates a new outgoing `*http.Request` using `context.Background()`.', params: [{ name: 'method', type: 'string', doc: 'HTTP method (e.g. `"GET"`, `"POST"`)' }, { name: 'url', type: 'string', doc: 'Target request URL' }, { name: 'body', type: 'io.Reader', doc: 'Optional request body stream (`nil` for empty)' }], returns: '`(*http.Request, error)`' },
+      NewRequestWithContext: { sig: 'func http.NewRequestWithContext(ctx context.Context, method, url string, body io.Reader) (*http.Request, error)', doc: 'Creates a new `*http.Request` bound to cancellation/deadline context `ctx`.', returns: '`(*http.Request, error)`' },
+      Get: { sig: 'func http.Get(url string) (resp *http.Response, err error)', doc: 'Issues an HTTP GET request using `http.DefaultClient`. Caller must close `resp.Body`.', returns: '`(*http.Response, error)`' },
+      Post: { sig: 'func http.Post(url, contentType string, body io.Reader) (resp *http.Response, err error)', doc: 'Issues an HTTP POST request to `url` with the specified `contentType` and `body`.', returns: '`(*http.Response, error)`' },
+      NewServeMux: { sig: 'func http.NewServeMux() *http.ServeMux', doc: 'Allocates and returns a new HTTP request router (`ServeMux`).', returns: '`*http.ServeMux`' },
+      Error: { sig: 'func http.Error(w http.ResponseWriter, error string, code int)', doc: 'Replies to the request with plain-text error message and HTTP status `code`.' },
+      Redirect: { sig: 'func http.Redirect(w http.ResponseWriter, r *http.Request, url string, code int)', doc: 'Replies to the request with an HTTP redirect to `url`.' }
+    }
+  },
+  os: {
+    origin: 'Go stdlib · os',
+    docsBase: 'https://pkg.go.dev/os',
+    methods: {
+      Open: { sig: 'func os.Open(name string) (*os.File, error)', doc: 'Opens the named file for reading.', returns: '`(*os.File, error)`' },
+      Create: { sig: 'func os.Create(name string) (*os.File, error)', doc: 'Creates or truncates the named file for reading and writing.', returns: '`(*os.File, error)`' },
+      MkdirAll: { sig: 'func os.MkdirAll(path string, perm fs.FileMode) error', doc: 'Creates a directory named `path` along with any necessary parent directories.', returns: '`error`' },
+      Remove: { sig: 'func os.Remove(name string) error', doc: 'Removes the named file or empty directory.', returns: '`error`' },
+      RemoveAll: { sig: 'func os.RemoveAll(path string) error', doc: 'Removes `path` and any children it contains.', returns: '`error`' },
+      Stat: { sig: 'func os.Stat(name string) (fs.FileInfo, error)', doc: 'Returns a `FileInfo` describing the named file.', returns: '`(fs.FileInfo, error)`' },
+      Getenv: { sig: 'func os.Getenv(key string) string', doc: 'Retrieves the value of environment variable `key` (returns `""` if unset).', returns: '`string`' },
+      LookupEnv: { sig: 'func os.LookupEnv(key string) (string, bool)', doc: 'Retrieves the value of environment variable `key` and reports whether it is defined.', returns: '`(string, bool)`' },
+      Setenv: { sig: 'func os.Setenv(key, value string) error', doc: 'Sets the value of environment variable `key`.', returns: '`error`' },
+      Exit: { sig: 'func os.Exit(code int)', doc: 'Causes the current program to exit immediately with status `code` (deferred functions do not run).' }
+    }
+  },
+  io: {
+    origin: 'Go stdlib · io',
+    docsBase: 'https://pkg.go.dev/io',
+    methods: {
+      Copy: { sig: 'func io.Copy(dst io.Writer, src io.Reader) (written int64, err error)', doc: 'Copies from `src` to `dst` until EOF on `src` or an error occurs.', returns: '`(int64, error)`' },
+      ReadAll: { sig: 'func io.ReadAll(r io.Reader) ([]byte, error)', doc: 'Reads from `r` until an error or EOF and returns all read bytes.', returns: '`([]byte, error)`' },
+      WriteString: { sig: 'func io.WriteString(w io.Writer, s string) (n int, err error)', doc: 'Writes the contents of string `s` to writer `w`.', returns: '`(int, error)`' }
+    }
+  },
+  strings: {
+    origin: 'Go stdlib · strings',
+    docsBase: 'https://pkg.go.dev/strings',
+    methods: {
+      Contains: { sig: 'func strings.Contains(s, substr string) bool', doc: 'Reports whether `substr` is within `s`.', returns: '`bool`' },
+      HasPrefix: { sig: 'func strings.HasPrefix(s, prefix string) bool', doc: 'Reports whether string `s` begins with `prefix`.', returns: '`bool`' },
+      HasSuffix: { sig: 'func strings.HasSuffix(s, suffix string) bool', doc: 'Reports whether string `s` ends with `suffix`.', returns: '`bool`' },
+      Split: { sig: 'func strings.Split(s, sep string) []string', doc: 'Slices `s` into all substrings separated by `sep`.', returns: '`[]string`' },
+      Join: { sig: 'func strings.Join(elems []string, sep string) string', doc: 'Concatenates elements of `elems` into a single string separated by `sep`.', returns: '`string`' },
+      TrimSpace: { sig: 'func strings.TrimSpace(s string) string', doc: 'Returns a slice of `s` with all leading and trailing Unicode whitespace removed.', returns: '`string`' },
+      ReplaceAll: { sig: 'func strings.ReplaceAll(s, old, new string) string', doc: 'Returns a copy of `s` with all non-overlapping instances of `old` replaced by `new`.', returns: '`string`' },
+      Cut: { sig: 'func strings.Cut(s, sep string) (before, after string, found bool)', doc: 'Slices `s` around the first instance of `sep`.', returns: '`(string, string, bool)`' }
+    }
+  },
+  context: {
+    origin: 'Go stdlib · context',
+    docsBase: 'https://pkg.go.dev/context',
+    methods: {
+      TODO: { sig: 'func context.TODO() context.Context', doc: 'Returns a non-nil empty `Context` when it is unclear which context to use or none is yet available.', returns: '`context.Context`' },
+      WithDeadline: { sig: 'func context.WithDeadline(parent context.Context, d time.Time) (context.Context, context.CancelFunc)', doc: 'Returns a derived context whose deadline is adjusted to be no later than `d`.', returns: '`(context.Context, context.CancelFunc)`' },
+      WithValue: { sig: 'func context.WithValue(parent context.Context, key, val any) context.Context', doc: 'Returns a derived context carrying request-scoped key/value association.', returns: '`context.Context`' }
+    }
+  },
+  sync: {
+    origin: 'Go stdlib · sync',
+    docsBase: 'https://pkg.go.dev/sync',
+    methods: {
+      OnceFunc: { sig: 'func sync.OnceFunc(f func()) func()', doc: 'Returns a function that invokes `f` only once across concurrent callers (Go 1.21+).', returns: '`func()`' }
+    }
+  }
+}
+
+function normalizeStandardTypeName(langId: string, rawType: string): string {
+  const fam = toLangFamily(langId)
+  const clean = rawType
+    .trim()
+    .replace(/^readonly\s+/i, '')
+    .replace(/^&(?:mut\s+)?/, '')
+    .replace(/^\*/, '')
+    .replace(/\[\]$/, fam === 'jsts' ? 'Array' : '')
+    .replace(/<.*>$/, '')
+    .replace(/\[.*\]$/, '')
+    .trim()
+
+  if (fam === 'python') {
+    if (clean === 'os._Environ' || clean === '_Environ') return 'os._Environ'
+    if (clean === 'pathlib.Path' || clean === 'PurePath' || clean === 'WindowsPath' || clean === 'PosixPath') return 'Path'
+    if (clean === 'io.TextIOWrapper' || clean === 'io.TextIOBase' || clean === 'TextIOWrapper' || clean === 'TextIO' || clean === 'IO') return 'TextIO'
+    if (clean === 'Pattern' || clean === 're.Pattern') return 're.Pattern'
+    if (clean === 'datetime.datetime' || clean === 'datetime') return 'datetime'
+    if (clean === 'asyncio.Task' || clean === 'Task') return 'Task'
+    if (clean === 'asyncio.Future' || clean === 'Future') return 'Future'
+    if (clean === 'Dict') return 'dict'
+    if (clean === 'List') return 'list'
+    if (clean === 'Set' || clean === 'frozenset') return 'set'
+    return clean
+  }
+  if (fam === 'jsts') {
+    if (clean === 'string') return 'String'
+    if (clean === 'ReadonlyArray') return 'Array'
+    if (clean === 'fs/promises' || clean === 'node:fs/promises') return 'fs.promises'
+    return clean
+  }
+  if (fam === 'rust') {
+    if (clean === 'PathBuf' || clean === 'std::path::Path' || clean === 'std::path::PathBuf') return 'Path'
+    if (clean === 'std::collections::HashMap') return 'HashMap'
+    if (clean === 'std::vec::Vec') return 'Vec'
+    if (clean === 'std::string::String' || clean === 'str') return 'String'
+    if (clean === 'std::option::Option') return 'Option'
+    if (clean === 'std::result::Result') return 'Result'
+    return clean
+  }
+  if (fam === 'go') {
+    if (clean === 'net/http') return 'http'
+    return clean
+  }
+  return clean
+}
+
+/** Looks up a formal method/property specification on a standard type (e.g. `os._Environ` + `pop`, `Path` + `read_text`, `Vec` + `push`). */
+export function resolveBuiltinTypeMethod(
+  langId: string,
+  typeName: string,
+  memberName: string,
+  receiverDisplay?: string
+): BuiltinHoverInfo | null {
+  const fam = toLangFamily(langId)
+  const normType = normalizeStandardTypeName(langId, typeName)
+  const table =
+    fam === 'python'
+      ? PYTHON_TYPE_METHODS[normType]
+      : fam === 'jsts'
+        ? JSTS_TYPE_METHODS[normType]
+        : fam === 'rust'
+          ? RUST_TYPE_METHODS[normType]
+          : fam === 'go'
+            ? GO_PACKAGE_METHODS[normType]
+            : undefined
+
+  if (!table) return null
+  const spec = table.methods[memberName]
+  if (!spec) return null
+
+  const kind = spec.kind ?? (fam === 'go' ? 'function' : 'method')
+  const chip = kind === 'property' ? 'prop' : kind === 'function' ? 'fn' : 'method'
+  return makeDef({
+    name: memberName,
+    containerName: receiverDisplay || normType,
+    kindChip: chip,
+    symbolKind: kind,
+    originLabel: table.origin,
+    moduleName: normType,
+    signature: spec.sig,
+    docSummary: spec.doc,
+    parameters: spec.params,
+    returnsDoc: spec.returns,
+    throwsDoc: spec.throws,
+    docsUrl: spec.docsUrl ?? table.docsBase
+  })
+}
+
+/** Infers the standard receiver type after walking a multi-hop chain (e.g. `['os', 'environ']` -> `'os._Environ'`, `['Path', 'parent']` -> `'Path'`). */
+export function inferChainReceiverType(
+  langId: string,
+  segments: readonly string[],
+  rootTypeHint?: string | null
+): string | null {
+  if (segments.length === 0) return rootTypeHint ? normalizeStandardTypeName(langId, rootTypeHint) : null
+  const fam = toLangFamily(langId)
+  const sep = fam === 'rust' || fam === 'cfamily' ? '::' : '.'
+  const joined = segments.join(sep)
+
+  if (fam === 'python') {
+    if (PYTHON_ATTR_RETURN_TYPES[joined]) return PYTHON_ATTR_RETURN_TYPES[joined]
+    let curType: string | null = rootTypeHint
+      ? normalizeStandardTypeName(langId, rootTypeHint)
+      : PYTHON_ATTR_RETURN_TYPES[segments[0]] ?? null
+    let startIdx = curType ? 1 : 0
+    if (!curType && segments.length >= 2) {
+      const two = `${segments[0]}.${segments[1]}`
+      if (PYTHON_ATTR_RETURN_TYPES[two]) {
+        curType = PYTHON_ATTR_RETURN_TYPES[two]
+        startIdx = 2
+      }
+    }
+    if (!curType && segments.length >= 3) {
+      const three = `${segments[0]}.${segments[1]}.${segments[2]}`
+      if (PYTHON_ATTR_RETURN_TYPES[three]) {
+        curType = PYTHON_ATTR_RETURN_TYPES[three]
+        startIdx = 3
+      }
+    }
+    for (let i = startIdx; i < segments.length && curType; i++) {
+      const tSpec: (typeof PYTHON_TYPE_METHODS)[string] | undefined = PYTHON_TYPE_METHODS[curType]
+      const mSpec: TypeMethodSpec | undefined = tSpec?.methods[segments[i]]
+      if (mSpec?.returnType) curType = mSpec.returnType
+      else return null
+    }
+    return curType
+  }
+
+  if (fam === 'jsts') {
+    if (joined === 'fs.promises' || joined === 'node:fs.promises') return 'fs.promises'
+    let curType: string | null = rootTypeHint
+      ? normalizeStandardTypeName(langId, rootTypeHint)
+      : JSTS_TYPE_METHODS[segments[0]]
+        ? segments[0]
+        : null
+    if (!curType) return null
+    for (let i = 1; i < segments.length && curType; i++) {
+      const mSpec: TypeMethodSpec | undefined = JSTS_TYPE_METHODS[curType]?.methods[segments[i]]
+      if (mSpec?.returnType) curType = mSpec.returnType
+      else return null
+    }
+    return curType
+  }
+
+  if (fam === 'rust') {
+    if (joined === 'std::collections::HashMap' || joined === 'HashMap') return 'HashMap'
+    if (joined === 'std::vec::Vec' || joined === 'Vec') return 'Vec'
+    if (joined === 'std::path::Path' || joined === 'std::path::PathBuf' || joined === 'Path' || joined === 'PathBuf') return 'Path'
+    if (joined === 'std::string::String' || joined === 'String') return 'String'
+    let curType: string | null = rootTypeHint
+      ? normalizeStandardTypeName(langId, rootTypeHint)
+      : RUST_TYPE_METHODS[segments[0]]
+        ? segments[0]
+        : null
+    if (!curType) return null
+    for (let i = 1; i < segments.length && curType; i++) {
+      const mSpec: TypeMethodSpec | undefined = RUST_TYPE_METHODS[curType]?.methods[segments[i]]
+      if (mSpec?.returnType) curType = mSpec.returnType
+      else return null
+    }
+    return curType
+  }
+
+  if (fam === 'go') {
+    const pkg = segments[0] === 'net/http' ? 'http' : segments[0]
+    if (segments.length === 1 && GO_PACKAGE_METHODS[pkg]) return pkg
+  }
+
+  return null
+}
+
+/**
+ * Resolves an arbitrary-depth member chain such as:
+ *   - `['os', 'environ', 'pop']` -> `os.environ.pop` (`MutableMapping.pop` / `os._Environ.pop`)
+ *   - `['os', 'path', 'dirname']` -> `os.path.dirname`
+ *   - `['urllib', 'parse', 'urljoin']` -> `urllib.parse.urljoin`
+ *   - `['pathlib', 'Path', 'read_text']` -> `Path.read_text`
+ *   - `['std', 'collections', 'HashMap', 'insert']` -> `HashMap::insert`
+ *   - `['fs', 'promises', 'readFile']` -> `fs.promises.readFile`
+ *   - `['http', 'NewRequest']` -> `http.NewRequest`
+ *   - `['Object', 'entries']` -> `Object.entries`
+ */
+export function resolveBuiltinMemberChain(
+  langId: string,
+  segments: readonly string[],
+  rootTypeHint?: string | null
+): BuiltinHoverInfo | null {
+  if (segments.length === 0) return null
+  const fam = toLangFamily(langId)
+  const sep = fam === 'rust' || fam === 'cfamily' ? '::' : '.'
+  const fullQualified = segments.join(sep)
+
+  // 1. Exact stdlib match first (e.g. `os.path.join`, `os.path.dirname`, `urllib.parse.urljoin`, `std::fs::read_to_string`)
+  const direct = lookupBuiltinHover(langId, segments[segments.length - 1], {
+    qualifiedName: fullQualified,
+    moduleName: segments.length > 1 ? segments.slice(0, -1).join(sep) : undefined
+  })
+  // Ensure `direct` actually matched the qualified path and not an unrelated top-level name like `os` or `pop`!
+  if (direct && (segments.length === 1 || direct.name === fullQualified || direct.signature.includes(fullQualified) || direct.originLabel.includes(segments.slice(0, -1).join(sep)))) {
+    return direct
+  }
+
+  if (segments.length < 2) return direct
+
+  // 2. Infer receiver type for `segments[0 .. -1]` and look up the final member on that type!
+  const receiverSegs = segments.slice(0, -1)
+  const memberName = segments[segments.length - 1]
+  const receiverType = inferChainReceiverType(langId, receiverSegs, rootTypeHint)
+  if (receiverType) {
+    const receiverDisplay = receiverSegs.join(sep)
+    const hit = resolveBuiltinTypeMethod(langId, receiverType, memberName, receiverDisplay)
+    if (hit) return hit
+  }
+
+  return null
+}
+
+// ── 9. Full Contextual Command, Flag & Argument Catalog (PS / Batch / Shell) ─
+
+const PS_COMMON_PARAMS: Record<string, { type: string; doc: string; aliases?: string[]; acceptedValues?: Record<string, string> }> = {
+  '-erroraction': {
+    type: 'ActionPreference',
+    aliases: ['-ea'],
+    doc: 'Controls how the cmdlet responds to non-terminating errors (overrides `$ErrorActionPreference` for this invocation).',
+    acceptedValues: {
+      stop: 'Treats non-terminating errors as terminating errors and halts execution (catchable by `try`/`catch`).',
+      continue: 'Displays the error message and continues executing subsequent commands (default).',
+      silentlycontinue: 'Suppresses the error message and continues execution (error is still recorded in `$Error`).',
+      inquire: 'Prompts the user to choose whether to continue, halt, or suspend execution.',
+      ignore: 'Suppresses the error message and does not record the error in `$Error`.',
+      break: 'Enters the PowerShell debugger when a non-terminating error occurs.'
+    }
+  },
+  '-warningaction': {
+    type: 'ActionPreference',
+    aliases: ['-wa'],
+    doc: 'Controls how the cmdlet handles `Write-Warning` messages (overrides `$WarningPreference`).'
+  },
+  '-informationaction': {
+    type: 'ActionPreference',
+    aliases: ['-infa'],
+    doc: 'Controls how the cmdlet handles Information stream (stream 6) output.'
+  },
+  '-verbose': { type: 'SwitchParameter', aliases: ['-vb'], doc: 'Displays detailed diagnostic output written via `Write-Verbose`.' },
+  '-debug': { type: 'SwitchParameter', aliases: ['-db'], doc: 'Displays programmer-level debugging output and pauses execution for inspection.' },
+  '-whatif': { type: 'SwitchParameter', aliases: ['-wi'], doc: 'Simulates the command and reports what changes would occur without executing them.' },
+  '-confirm': { type: 'SwitchParameter', aliases: ['-cf'], doc: 'Prompts for user confirmation before performing state-modifying actions.' },
+  '-errorvariable': { type: 'String', aliases: ['-ev'], doc: 'Stores error objects generated by this command in the specified variable name (prefix `+` to append).' },
+  '-outvariable': { type: 'String', aliases: ['-ov'], doc: 'Captures output objects in the specified variable name while still passing them down the pipeline.' },
+  '-outbuffer': { type: 'Int32', aliases: ['-ob'], doc: 'Determines the number of objects to accumulate in the buffer before calling the next command in the pipeline.' },
+  '-pipelinevariable': { type: 'String', aliases: ['-pv'], doc: 'Stores the current pipeline object output by this command in a named variable for downstream commands.' },
+  '-progressaction': { type: 'ActionPreference', aliases: ['-proga'], doc: 'Controls how the cmdlet handles progress bar updates (PowerShell 7.4+).' }
+}
+
+const PS_GLOBAL_PARAM_VALUES: Record<string, Record<string, string>> = {
+  '-windowstyle': {
+    normal: 'Opens the process window in its standard default size and position.',
+    hidden: 'Starts the process with no visible window (commonly used for background automation tasks).',
+    minimized: 'Starts the process window minimized to the Windows taskbar.',
+    maximized: 'Starts the process window maximized to fill the monitor work area.'
+  },
+  '-encoding': {
+    utf8: 'UTF-8 encoding (UTF-8 without BOM in PowerShell 6+; UTF-8 with BOM in Windows PowerShell 5.1).',
+    utf8nobom: 'UTF-8 encoding without a Byte Order Mark (PowerShell 6+).',
+    utf8bom: 'UTF-8 encoding prefixed with the `EF BB BF` Byte Order Mark.',
+    unicode: 'UTF-16 Little-Endian encoding with BOM (`FF FE`).',
+    utf16: 'UTF-16 Little-Endian encoding.',
+    bigendianunicode: 'UTF-16 Big-Endian encoding (`FE FF`).',
+    ascii: '7-bit US-ASCII character encoding.',
+    oem: 'Legacy console OEM code page encoding.',
+    default: 'System ANSI code page in Windows PowerShell 5.1; UTF-8 without BOM in PowerShell 6+.'
+  },
+  '-executionpolicy': {
+    bypass: 'Nothing is blocked and no warnings or prompts are displayed; intended for controlled script invocation.',
+    remotesigned: 'Local scripts run unsigned; scripts downloaded from the Internet require a trusted digital signature.',
+    allsigned: 'All scripts and configuration files must be signed by a trusted publisher.',
+    restricted: 'Prevents running any script files; only interactive commands are allowed.',
+    unrestricted: 'Allows all scripts to run while prompting once for scripts downloaded from the Internet.'
+  },
+  '-itemtype': {
+    file: 'Creates a new empty file.',
+    directory: 'Creates a new directory (folder).',
+    symboliclink: 'Creates a filesystem symbolic link pointing to `-Target`.',
+    junction: 'Creates an NTFS directory junction pointing to `-Target`.',
+    hardlink: 'Creates an NTFS hard link to an existing file specified by `-Target`.'
+  },
+  '-pathtype': {
+    any: 'Matches either files (`Leaf`) or directories (`Container`).',
+    container: 'Returns `$true` only if the path refers to a container (directory or registry key).',
+    leaf: 'Returns `$true` only if the path refers to a leaf item (regular file).'
+  },
+  '-algorithm': {
+    sha256: 'SHA-256 cryptographic hash (256-bit digest; default for `Get-FileHash`).',
+    sha384: 'SHA-384 cryptographic hash (384-bit digest).',
+    sha512: 'SHA-512 cryptographic hash (512-bit digest).',
+    sha1: 'SHA-1 160-bit hash (deprecated for cryptographic security; legacy checksum compatibility only).',
+    md5: 'MD5 128-bit hash (not collision-resistant; non-security integrity checks only).'
+  },
+  '-method': {
+    get: 'HTTP GET request retrieving a resource without a request body.',
+    post: 'HTTP POST request submitting data in `-Body`.',
+    put: 'HTTP PUT request replacing the target resource with `-Body`.',
+    patch: 'HTTP PATCH request applying partial modifications to a resource.',
+    delete: 'HTTP DELETE request removing the target resource.',
+    head: 'HTTP HEAD request retrieving response headers without a body.'
+  },
+  '-erroraction': PS_COMMON_PARAMS['-erroraction'].acceptedValues!,
+  '-warningaction': PS_COMMON_PARAMS['-erroraction'].acceptedValues!,
+  '-informationaction': PS_COMMON_PARAMS['-erroraction'].acceptedValues!,
+  '-verb': {
+    runas: 'Requests User Account Control (UAC) elevation via ShellExecute to launch the target executable with Administrator privileges. Contrasts with `Open` (standard launch), `Print`, `Edit`, and `RunAsUser` (alternate credentials).',
+    open: 'Default ShellExecute verb; launches the executable or opens the file with its registered application.',
+    print: 'Prints the target document using its registered ShellExecute print verb.',
+    edit: 'Opens the target file in its registered editor application.',
+    runasuser: 'Prompts for alternate user credentials to launch the process under a different account.',
+    properties: 'Opens the Windows Shell Properties dialog for the target item.'
+  }
+}
+
+const PS_ATTRIBUTES: Record<string, { sig: string; doc: string; docsUrl?: string }> = {
+  cmdletbinding: {
+    sig: '[CmdletBinding(SupportsShouldProcess = $false, DefaultParameterSetName = "...", ConfirmImpact = "Medium")]',
+    doc: 'Promotes a PowerShell function or script into an Advanced Function, automatically binding Common Parameters (`-Verbose`, `-ErrorAction`, `-WhatIf`, `-Confirm`) and exposing `$PSCmdlet`.',
+    docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_functions_cmdletbindingattribute'
+  },
+  parameter: {
+    sig: '[Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true, ParameterSetName = "...")]',
+    doc: 'Declares binding metadata for a function or script parameter, controlling mandatory validation, positional index, pipeline binding, and parameter sets.',
+    docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_functions_advanced_parameters'
+  },
+  validateset: {
+    sig: '[ValidateSet("Value1", "Value2", ...)]',
+    doc: 'Restricts a parameter or variable to an explicit enumerated set of valid values and enables tab completion.'
+  },
+  validatenotnullorempty: {
+    sig: '[ValidateNotNullOrEmpty()]',
+    doc: 'Validates that the parameter argument is neither `$null` nor an empty string or empty collection.'
+  },
+  validatenotnull: {
+    sig: '[ValidateNotNull()]',
+    doc: 'Validates that the parameter argument is not `$null`.'
+  },
+  validaterange: {
+    sig: '[ValidateRange(min, max)]',
+    doc: 'Restricts a numeric or comparable parameter value to the inclusive range `[min, max]`.'
+  },
+  validatepattern: {
+    sig: '[ValidatePattern("regex")]',
+    doc: 'Validates that a string parameter matches the specified .NET regular expression.'
+  },
+  validatescript: {
+    sig: '[ValidateScript({ $_ ... })]',
+    doc: 'Validates a parameter value by executing a predicate script block (`$_` is the supplied argument).'
+  },
+  alias: {
+    sig: '[Alias("AltName1", "AltName2")]',
+    doc: 'Defines one or more alternate parameter names accepted when invoking the command.'
+  },
+  outputtype: {
+    sig: '[OutputType([TypeName])]',
+    doc: 'Declares the .NET type(s) emitted to the pipeline by an advanced function for tooling and tab completion.'
+  }
+}
+
+const PS_DOTNET_TYPES: Record<string, { fullName: string; doc: string; members?: Record<string, { sig: string; doc: string; returns?: string }> }> = {
+  'system.io.path': {
+    fullName: 'System.IO.Path',
+    doc: '.NET static utility class performing cross-platform string operations on file and directory paths.',
+    members: {
+      combine: { sig: 'static string [System.IO.Path]::Combine(params string[] paths)', doc: 'Combines multiple path strings into a single normalized path using the OS directory separator.', returns: '`System.String`' },
+      getdirectoryname: { sig: 'static string [System.IO.Path]::GetDirectoryName(string path)', doc: 'Returns the directory portion of the specified path string.', returns: '`System.String`' },
+      getfilename: { sig: 'static string [System.IO.Path]::GetFileName(string path)', doc: 'Returns the file name and extension of the specified path string.', returns: '`System.String`' },
+      getfilenamewithoutextension: { sig: 'static string [System.IO.Path]::GetFileNameWithoutExtension(string path)', doc: 'Returns the file name without its extension.', returns: '`System.String`' },
+      getextension: { sig: 'static string [System.IO.Path]::GetExtension(string path)', doc: 'Returns the extension (including leading `.`) of the specified path.', returns: '`System.String`' },
+      getfullpath: { sig: 'static string [System.IO.Path]::GetFullPath(string path)', doc: 'Returns the absolute canonical path for the specified path string.', returns: '`System.String`' },
+      changeextension: { sig: 'static string [System.IO.Path]::ChangeExtension(string path, string extension)', doc: 'Changes the extension of a path string.', returns: '`System.String`' },
+      gettemppath: { sig: 'static string [System.IO.Path]::GetTempPath()', doc: 'Returns the path of the current user\'s temporary folder.', returns: '`System.String`' }
+    }
+  },
+  'system.io.file': {
+    fullName: 'System.IO.File',
+    doc: '.NET static class providing direct file creation, copy, deletion, reading, and writing operations.',
+    members: {
+      readalltext: { sig: 'static string [System.IO.File]::ReadAllText(string path, Encoding encoding)', doc: 'Reads all text from a file into a single string.', returns: '`System.String`' },
+      writealltext: { sig: 'static void [System.IO.File]::WriteAllText(string path, string contents, Encoding encoding)', doc: 'Creates or overwrites a file with the specified string contents.' },
+      exists: { sig: 'static bool [System.IO.File]::Exists(string path)', doc: 'Determines whether the specified file exists.', returns: '`System.Boolean`' }
+    }
+  },
+  'system.environment': {
+    fullName: 'System.Environment',
+    doc: '.NET static class exposing OS environment variables, special folder paths, command-line arguments, and process exit.',
+    members: {
+      getfolderpath: { sig: 'static string [System.Environment]::GetFolderPath(SpecialFolder folder)', doc: 'Returns the filesystem path of a Windows/OS special folder (e.g. `ApplicationData`, `Desktop`).', returns: '`System.String`' },
+      getenvironmentvariable: { sig: 'static string [System.Environment]::GetEnvironmentVariable(string variable, EnvironmentVariableTarget target)', doc: 'Retrieves an environment variable from Process, User, or Machine scope.', returns: '`System.String`' },
+      setenvironmentvariable: { sig: 'static void [System.Environment]::SetEnvironmentVariable(string variable, string value, EnvironmentVariableTarget target)', doc: 'Creates, modifies, or deletes an environment variable in Process, User, or Machine scope.' },
+      exit: { sig: 'static void [System.Environment]::Exit(int exitCode)', doc: 'Terminates the process immediately with the specified exit code.' }
+    }
+  },
+  'system.text.encoding': {
+    fullName: 'System.Text.Encoding',
+    doc: '.NET character encoding base class providing standard codec singletons (`UTF8`, `Unicode`, `ASCII`, `BigEndianUnicode`).',
+    members: {
+      utf8: { sig: 'static Encoding [System.Text.Encoding]::UTF8', doc: 'UTF-8 encoding instance (with BOM preamble).' },
+      unicode: { sig: 'static Encoding [System.Text.Encoding]::Unicode', doc: 'UTF-16 Little-Endian encoding instance.' },
+      ascii: { sig: 'static Encoding [System.Text.Encoding]::ASCII', doc: '7-bit US-ASCII encoding instance.' }
+    }
+  },
+  'system.convert': {
+    fullName: 'System.Convert',
+    doc: '.NET static conversion utilities including Base64 encoding and primitive type conversions.',
+    members: {
+      tobase64string: { sig: 'static string [System.Convert]::ToBase64String(byte[] inArray)', doc: 'Encodes a byte array to a Base64 string.', returns: '`System.String`' },
+      frombase64string: { sig: 'static byte[] [System.Convert]::FromBase64String(string s)', doc: 'Decodes a Base64 string into a byte array.', returns: '`System.Byte[]`' }
+    }
+  },
+  'system.guid': {
+    fullName: 'System.Guid',
+    doc: '.NET Globally Unique Identifier (UUID) value type.',
+    members: {
+      newguid: { sig: 'static Guid [System.Guid]::NewGuid()', doc: 'Generates a new random RFC 4122 Version 4 GUID.', returns: '`System.Guid`' }
+    }
+  },
+  'system.datetime': {
+    fullName: 'System.DateTime',
+    doc: '.NET date and time value type.',
+    members: {
+      utcnow: { sig: 'static DateTime [System.DateTime]::UtcNow', doc: 'Current UTC date and time.', returns: '`System.DateTime`' },
+      now: { sig: 'static DateTime [System.DateTime]::Now', doc: 'Current local date and time.', returns: '`System.DateTime`' }
+    }
+  },
+  'system.security.principal.windowsidentity': {
+    fullName: 'System.Security.Principal.WindowsIdentity',
+    doc: 'Represents a Windows user security identity.',
+    members: {
+      getcurrent: { sig: 'static WindowsIdentity [System.Security.Principal.WindowsIdentity]::GetCurrent()', doc: 'Returns a `WindowsIdentity` representing the current Windows user token.', returns: '`WindowsIdentity`' }
+    }
+  },
+  'system.security.principal.windowsprincipal': {
+    fullName: 'System.Security.Principal.WindowsPrincipal',
+    doc: 'Checks Windows group membership (such as `IsInRole([WindowsBuiltInRole]::Administrator)`) for a `WindowsIdentity`.'
+  },
+  'system.security.principal.windowsbuiltinrole': {
+    fullName: 'System.Security.Principal.WindowsBuiltInRole',
+    doc: 'Enumeration of built-in Windows security groups (`Administrator`, `User`, `PowerUser`, `SystemOperator`).',
+    members: {
+      administrator: { sig: '[WindowsBuiltInRole]::Administrator', doc: 'Built-in local Administrators group role.' }
+    }
+  }
+}
+
+const COMMON_EXECUTABLES: Record<string, { title: string; summary: string }> = {
+  'wt.exe': { title: 'Windows Terminal', summary: 'Modern Windows terminal host executable (`wt.exe`) supporting tabbed PowerShell, CMD, and WSL profiles.' },
+  wt: { title: 'Windows Terminal', summary: 'Modern Windows terminal host executable (`wt.exe`) supporting tabbed PowerShell, CMD, and WSL profiles.' },
+  'pwsh.exe': { title: 'PowerShell 7+', summary: 'Cross-platform PowerShell 7+ executable (`pwsh.exe`).' },
+  pwsh: { title: 'PowerShell 7+', summary: 'Cross-platform PowerShell 7+ executable (`pwsh.exe`).' },
+  'powershell.exe': { title: 'Windows PowerShell 5.1', summary: 'Built-in Windows PowerShell 5.1 host executable.' },
+  'cmd.exe': { title: 'Windows Command Prompt', summary: 'Windows command-line interpreter (`cmd.exe`).' },
+  'explorer.exe': { title: 'Windows Explorer', summary: 'Windows desktop shell and file manager executable.' },
+  'notepad.exe': { title: 'Windows Notepad', summary: 'Built-in Windows plain-text editor.' },
+  'msiexec.exe': { title: 'Windows Installer', summary: 'Windows Installer service CLI for installing, repairing, or uninstalling `.msi` packages.' },
+  'regedit.exe': { title: 'Registry Editor', summary: 'Windows Registry graphical editor and `.reg` import utility.' },
+  'reg.exe': { title: 'Registry Console Tool', summary: 'Windows command-line Registry query and modification tool.' },
+  'sc.exe': { title: 'Service Control Manager CLI', summary: 'Windows Service Control Manager command-line utility.' },
+  'netsh.exe': { title: 'Network Shell', summary: 'Windows networking and firewall configuration CLI.' },
+  'schtasks.exe': { title: 'Task Scheduler CLI', summary: 'Windows Scheduled Tasks management CLI.' },
+  'robocopy.exe': { title: 'Robust File Copy', summary: 'Windows multithreaded file and directory mirroring utility.' },
+  'taskkill.exe': { title: 'Task Kill', summary: 'Windows process termination CLI.' },
+  'winget.exe': { title: 'Windows Package Manager', summary: 'Official Microsoft Windows Package Manager CLI (`winget`).' },
+  'wsl.exe': { title: 'Windows Subsystem for Linux', summary: 'Windows Subsystem for Linux management and launch CLI.' },
+  'python.exe': { title: 'Python Interpreter', summary: 'CPython interpreter executable.' },
+  'node.exe': { title: 'Node.js Runtime', summary: 'Node.js JavaScript runtime executable.' },
+  'git.exe': { title: 'Git CLI', summary: 'Git distributed version control system executable.' },
+  'code.exe': { title: 'Visual Studio Code', summary: 'Visual Studio Code desktop editor CLI.' },
+  'ssh.exe': { title: 'OpenSSH Client', summary: 'OpenSSH secure remote shell client.' },
+  'curl.exe': { title: 'cURL CLI', summary: 'Command-line HTTP/HTTPS/FTP data transfer tool.' },
+  'tar.exe': { title: 'bsdtar Archive CLI', summary: 'Built-in Windows archive utility supporting `.tar`, `.gz`, and `.zip`.' }
+}
+
+export function resolvePowerShellCanonicalCmdlet(name: string): string {
+  const lower = name.trim().toLowerCase()
+  const mapped = PS_ALIAS_TO_CMDLET.get(lower)
+  if (mapped) return PS_CMDLET_SPECS_MAP.get(mapped)?.name ?? name
+  return PS_CMDLET_SPECS_MAP.get(lower)?.name ?? name
+}
+
+export function getPowerShellCmdletPositionalParamName(cmdName: string, posIndex: number): string | null {
+  const canonical = resolvePowerShellCanonicalCmdlet(cmdName).toLowerCase()
+  const spec = PS_CMDLET_SPECS_MAP.get(canonical)
+  if (spec?.positionalParams && posIndex < spec.positionalParams.length) {
+    return spec.positionalParams[posIndex]
+  }
+  if (spec?.params) {
+    const byPos = spec.params.find((p) => p.position === posIndex)
+    if (byPos) return byPos.name
+  }
+  if (posIndex === 0) {
+    // Infer position-0 parameter from standard PowerShell syntax `[[-Path] <...>]` or `[-FilePath] <...>`
+    if (spec?.signature) {
+      const m = /\[?\[(-[A-Za-z][A-Za-z0-9_]*)\]/.exec(spec.signature)
+      if (m) return m[1]
+    }
+  }
+  return null
+}
+
+export function isPowerShellSwitchParam(cmdName: string, paramToken: string): boolean {
+  const norm = paramToken.toLowerCase().replace(/:$/, '')
+  const common = PS_COMMON_PARAMS[norm]
+  if (common) return common.type === 'SwitchParameter'
+  const canonical = resolvePowerShellCanonicalCmdlet(cmdName).toLowerCase()
+  const spec = PS_CMDLET_SPECS_MAP.get(canonical)
+  const hit = spec?.params?.find(
+    (p) =>
+      p.name.toLowerCase() === norm ||
+      p.aliases?.some((a) => a.toLowerCase() === norm)
+  )
+  if (hit) {
+    return hit.type === 'switch' || hit.type === 'SwitchParameter'
+  }
+  return /^-(?:wait|nonewwindow|passthru|recurse|force|raw|file|directory|whatif|confirm|verbose|debug|append|nonewline|unique|descending|asutc|asurl|ashashtable|compress|notypeinformation|casesensitive|simplematch|quiet|off|update)$/i.test(
+    norm
+  )
+}
+
+export function lookupCommonExecutable(rawArg: string): { title: string; summary: string; basename: string } | null {
+  const unquoted = rawArg.trim().replace(/^["']|["']$/g, '')
+  if (!unquoted) return null
+  const base = unquoted.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+  const hit = COMMON_EXECUTABLES[base]
+  if (!hit) return null
+  return { ...hit, basename: base }
+}
+
+export function lookupPowerShellCmdletParam(cmdName: string, paramToken: string): BuiltinHoverInfo | null {
+  const cleanParam = paramToken.trim().replace(/:$/, '')
+  const lowerParam = cleanParam.toLowerCase()
+  const canonical = resolvePowerShellCanonicalCmdlet(cmdName)
+  const spec = PS_CMDLET_SPECS_MAP.get(canonical.toLowerCase())
+
+  // 1. Cmdlet-specific parameter specification
+  if (spec?.params) {
+    const p = spec.params.find(
+      (item) =>
+        item.name.toLowerCase() === lowerParam ||
+        item.aliases?.some((a) => a.toLowerCase() === lowerParam) ||
+        (lowerParam.length >= 3 && item.name.toLowerCase().startsWith(lowerParam))
+    )
+    if (p) {
+      const mod = spec.module || inferPsModule(spec.name)
+      const metaBits: string[] = []
+      metaBits.push(`Required: ${p.mandatory ? 'true' : 'false'}`)
+      metaBits.push(`Position: ${typeof p.position === 'number' ? String(p.position) : 'named'}`)
+      if (p.pipelineInput !== undefined) metaBits.push(`Pipeline input: ${p.pipelineInput ? 'true' : 'false'}`)
+      const acceptedList = p.acceptedValues ? Object.keys(p.acceptedValues) : []
+      const docExtra =
+        acceptedList.length > 0 && !p.doc?.includes(acceptedList[0])
+          ? `\n\nAccepted values: ${acceptedList.map((v) => `\`${v}\``).join(', ')}.`
+          : ''
+      return makeDef({
+        name: p.name,
+        containerName: spec.name,
+        kindChip: 'parameter',
+        symbolKind: 'parameter',
+        originLabel: `PowerShell · ${mod}`,
+        moduleName: mod,
+        signature: `(parameter) ${spec.name} ${p.name}${p.type && p.type !== 'switch' && p.type !== 'SwitchParameter' ? ` <${p.type}>` : ' [SwitchParameter]'}`,
+        docSummary: `${p.doc || `Parameter \`${p.name}\` of \`${spec.name}\`.`}${docExtra}`,
+        metadataLine: metaBits.join(' · '),
+        aliases: p.aliases,
+        docsUrl: `https://learn.microsoft.com/en-us/powershell/module/${mod.toLowerCase()}/${spec.name.toLowerCase()}`
+      })
+    }
+  }
+
+  // 2. PowerShell Common Parameter (`-ErrorAction`, `-Verbose`, `-WhatIf`, ...)
+  for (const [k, cp] of Object.entries(PS_COMMON_PARAMS)) {
+    if (k === lowerParam || cp.aliases?.some((a) => a.toLowerCase() === lowerParam)) {
+      const displayName = k.replace(/^-([a-z])/, (_, c: string) => `-${c.toUpperCase()}`)
+      return makeDef({
+        name: cleanParam || displayName,
+        containerName: canonical || 'CommonParameters',
+        kindChip: 'parameter',
+        symbolKind: 'parameter',
+        originLabel: 'PowerShell · CommonParameters',
+        moduleName: 'Microsoft.PowerShell.Core',
+        signature: `(common parameter) ${cleanParam} <${cp.type}>`,
+        docSummary: cp.doc,
+        metadataLine: 'Required: false · Position: named · Common Parameter',
+        aliases: cp.aliases,
+        docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_commonparameters'
+      })
+    }
+  }
+
+  // 3. Extract parameter from cmdlet syntax signature if present even without explicit `params[]` entry
+  if (spec?.signature) {
+    const escaped = cleanParam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const sigMatch = new RegExp(`(${escaped})(?:\\s+<([^>]+)>)?`, 'i').exec(spec.signature)
+    if (sigMatch) {
+      const pType = sigMatch[2] || 'SwitchParameter'
+      const mod = spec.module || inferPsModule(spec.name)
+      return makeDef({
+        name: sigMatch[1],
+        containerName: spec.name,
+        kindChip: 'parameter',
+        symbolKind: 'parameter',
+        originLabel: `PowerShell · ${mod}`,
+        moduleName: mod,
+        signature: `(parameter) ${spec.name} ${sigMatch[1]}${sigMatch[2] ? ` <${pType}>` : ''}`,
+        docSummary: `Named parameter \`${sigMatch[1]}\` of cmdlet \`${spec.name}\` (${spec.doc})`,
+        metadataLine: `Type: ${pType} · Position: named`,
+        docsUrl: `https://learn.microsoft.com/en-us/powershell/module/${mod.toLowerCase()}/${spec.name.toLowerCase()}`
+      })
+    }
+  }
+
+  return null
+}
+
+const PS_CANONICAL_VALUE_CASE: Record<string, string> = {
+  runas: 'RunAs',
+  runasuser: 'RunAsUser',
+  open: 'Open',
+  print: 'Print',
+  edit: 'Edit',
+  find: 'Find',
+  explore: 'Explore',
+  normal: 'Normal',
+  hidden: 'Hidden',
+  minimized: 'Minimized',
+  maximized: 'Maximized',
+  stop: 'Stop',
+  continue: 'Continue',
+  silentlycontinue: 'SilentlyContinue',
+  inquire: 'Inquire',
+  ignore: 'Ignore',
+  break: 'Break',
+  utf8: 'UTF8',
+  utf8nobom: 'UTF8NoBOM',
+  utf8bom: 'UTF8BOM',
+  unicode: 'Unicode',
+  ascii: 'ASCII',
+  default: 'Default',
+  remotesigned: 'RemoteSigned',
+  allsigned: 'AllSigned',
+  unrestricted: 'Unrestricted',
+  bypass: 'Bypass',
+  restricted: 'Restricted',
+  symboliclink: 'SymbolicLink',
+  hardlink: 'HardLink',
+  sha256: 'SHA256',
+  sha384: 'SHA384',
+  sha512: 'SHA512',
+  sha1: 'SHA1',
+  md5: 'MD5'
+}
+
+function formatPsCanonicalValue(v: string): string {
+  const mapped = PS_CANONICAL_VALUE_CASE[v.toLowerCase()]
+  if (mapped) return mapped
+  return v ? v[0].toUpperCase() + v.slice(1) : v
+}
+
+export function lookupPowerShellParamValue(
+  cmdName: string,
+  paramToken: string,
+  valueToken: string
+): BuiltinHoverInfo | null {
+  const cleanParam = paramToken.trim().replace(/:$/, '')
+  const lowerParam = cleanParam.toLowerCase()
+  const cleanVal = valueToken.trim().replace(/^["']|["']$/g, '')
+  const lowerVal = cleanVal.toLowerCase()
+  const canonical = resolvePowerShellCanonicalCmdlet(cmdName)
+  const spec = PS_CMDLET_SPECS_MAP.get(canonical.toLowerCase())
+  const mod = spec?.module || (canonical.includes('-') ? inferPsModule(canonical) : 'Microsoft.PowerShell.Core')
+
+  // 1. Cmdlet-specific parameter acceptedValues (e.g. `Start-Process -Verb RunAs`)
+  const paramSpec = spec?.params?.find(
+    (p) =>
+      p.name.toLowerCase() === lowerParam ||
+      p.aliases?.some((a) => a.toLowerCase() === lowerParam)
+  )
+  const cmdValDesc = paramSpec?.acceptedValues?.[lowerVal]
+  if (cmdValDesc) {
+    const siblings = Object.keys(paramSpec!.acceptedValues!)
+      .filter((k) => k !== lowerVal)
+      .map(formatPsCanonicalValue)
+    return makeDef({
+      name: cleanVal,
+      containerName: `${spec!.name} ${paramSpec!.name}`,
+      kindChip: 'argument',
+      symbolKind: 'enum-member',
+      originLabel: `PowerShell · ${mod}`,
+      moduleName: mod,
+      signature: `(argument) ${spec!.name} ${paramSpec!.name} ${cleanVal}`,
+      docSummary: cmdValDesc,
+      metadataLine: `Parameter: ${paramSpec!.name} <${paramSpec!.type || 'String'}>${siblings.length > 0 ? ` · Related: ${siblings.join(', ')}` : ''}`,
+      docsUrl: `https://learn.microsoft.com/en-us/powershell/module/${mod.toLowerCase()}/${spec!.name.toLowerCase()}`
+    })
+  }
+
+  // 2. Global PowerShell parameter value catalog (`-Verb`, `-WindowStyle`, `-ErrorAction`, `-Encoding`, `-ExecutionPolicy`, `-ItemType`, `-PathType`, `-Algorithm`, `-Method`)
+  const canonicalParamKey =
+    lowerParam === '-ea'
+      ? '-erroraction'
+      : lowerParam === '-wa'
+        ? '-warningaction'
+        : lowerParam === '-infa'
+          ? '-informationaction'
+          : lowerParam
+  const globalVals = PS_GLOBAL_PARAM_VALUES[canonicalParamKey]
+  const globalDesc = globalVals?.[lowerVal]
+  if (globalDesc) {
+    const siblings = Object.keys(globalVals)
+      .filter((k) => k !== lowerVal)
+      .map(formatPsCanonicalValue)
+    return makeDef({
+      name: cleanVal,
+      containerName: `${canonical} ${cleanParam}`,
+      kindChip: 'argument',
+      symbolKind: 'enum-member',
+      originLabel: `PowerShell · ${mod}`,
+      moduleName: mod,
+      signature: `(argument) ${canonical} ${cleanParam} ${cleanVal}`,
+      docSummary: globalDesc,
+      metadataLine: `Parameter: ${cleanParam}${siblings.length > 0 ? ` · Other values: ${siblings.join(', ')}` : ''}`
+    })
+  }
+
+  // 3. Even for arbitrary argument values bound to a known cmdlet parameter (e.g. `-FilePath "wt.exe"` or `-WorkingDirectory "C:\work"`)
+  const execInfo = lowerParam === '-filepath' || lowerParam === '-path' ? lookupCommonExecutable(cleanVal) : null
+  if (paramSpec || execInfo) {
+    const execLine = execInfo ? `\n\nExecutable: **${execInfo.title}** — ${execInfo.summary}` : ''
+    return makeDef({
+      name: valueToken.trim(),
+      containerName: `${canonical} ${paramSpec?.name || cleanParam}`,
+      kindChip: 'argument',
+      symbolKind: 'parameter',
+      originLabel: `PowerShell · ${mod}`,
+      moduleName: mod,
+      signature: `(argument) ${paramSpec?.name || cleanParam} ${valueToken.trim()}`,
+      docSummary: `${paramSpec?.doc || `Argument value bound to parameter \`${cleanParam}\` of \`${canonical}\`.`}${execLine}`,
+      metadataLine: `Bound to: ${canonical} ${paramSpec?.name || cleanParam}${paramSpec?.type ? ` <${paramSpec.type}>` : ''}`
+    })
+  }
+
+  return null
+}
+
+export function lookupPowerShellPositionalArg(
+  cmdName: string,
+  posIndex: number,
+  rawToken: string,
+  resolvedExecPath?: string | null
+): BuiltinHoverInfo | null {
+  const canonical = resolvePowerShellCanonicalCmdlet(cmdName)
+  const spec = PS_CMDLET_SPECS_MAP.get(canonical.toLowerCase())
+  const mod = spec?.module || (canonical.includes('-') ? inferPsModule(canonical) : 'Microsoft.PowerShell.Core')
+  const paramName = getPowerShellCmdletPositionalParamName(canonical, posIndex)
+  const paramSpec = paramName
+    ? spec?.params?.find((p) => p.name.toLowerCase() === paramName.toLowerCase())
+    : undefined
+
+  const unquoted = rawToken.trim().replace(/^["']|["']$/g, '')
+  const execInfo = lookupCommonExecutable(unquoted)
+  if (!paramName && !execInfo && !resolvedExecPath) return null
+
+  const parts: string[] = []
+  if (paramSpec?.doc) {
+    parts.push(paramSpec.doc)
+  } else if (paramName) {
+    parts.push(`Positional argument #${posIndex} bound to \`${canonical} ${paramName}\`.`)
+  }
+  if (execInfo) {
+    parts.push(`Target executable: **${execInfo.title}** — ${execInfo.summary}`)
+  }
+  if (resolvedExecPath) {
+    parts.push(`Resolved path: \`${resolvedExecPath}\``)
+  }
+
+  const pType = paramSpec?.type || 'String'
+  const sigTarget = paramName ? `${paramName} ${rawToken.trim()}` : rawToken.trim()
+  return makeDef({
+    name: rawToken.trim(),
+    containerName: paramName ? `${canonical} ${paramName}` : canonical,
+    kindChip: 'argument',
+    symbolKind: 'parameter',
+    originLabel: `PowerShell · ${mod}`,
+    moduleName: mod,
+    signature: `(positional arg ${posIndex}) ${canonical} ${sigTarget}`,
+    docSummary: parts.join('\n\n'),
+    metadataLine: [
+      paramName ? `Parameter: ${paramName} <${pType}>` : null,
+      `Position: ${posIndex}`,
+      paramSpec?.mandatory ? 'Required: true' : null
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    docsUrl: spec
+      ? `https://learn.microsoft.com/en-us/powershell/module/${mod.toLowerCase()}/${spec.name.toLowerCase()}`
+      : undefined
+  })
+}
+
+export function lookupPowerShellAttribute(attrName: string): BuiltinHoverInfo | null {
+  const clean = attrName.trim().replace(/^\[|\]$/g, '').replace(/\(.*$/, '').trim()
+  const hit = PS_ATTRIBUTES[clean.toLowerCase()]
+  if (!hit) return null
+  return makeDef({
+    name: `[${clean}]`,
+    kindChip: 'attribute',
+    symbolKind: 'decorator',
+    originLabel: 'PowerShell Attribute',
+    signature: hit.sig,
+    docSummary: hit.doc,
+    docsUrl: hit.docsUrl
+  })
+}
+
+export function lookupPowerShellDotNet(typeName: string, memberName?: string | null): BuiltinHoverInfo | null {
+  const cleanType = typeName.trim().replace(/^\[|\]$/g, '').trim()
+  const lower = cleanType.toLowerCase()
+  const normalizedKey =
+    PS_DOTNET_TYPES[lower]
+      ? lower
+      : PS_DOTNET_TYPES[`system.${lower}`]
+        ? `system.${lower}`
+        : PS_DOTNET_TYPES[`system.io.${lower}`]
+          ? `system.io.${lower}`
+          : PS_DOTNET_TYPES[`system.text.${lower}`]
+            ? `system.text.${lower}`
+            : PS_DOTNET_TYPES[`system.security.principal.${lower}`]
+              ? `system.security.principal.${lower}`
+              : null
+
+  if (!normalizedKey) return null
+  const typeEntry = PS_DOTNET_TYPES[normalizedKey]
+  if (memberName) {
+    const mHit = typeEntry.members?.[memberName.toLowerCase()]
+    if (mHit) {
+      return makeDef({
+        name: memberName,
+        containerName: `[${typeEntry.fullName}]`,
+        kindChip: 'method',
+        symbolKind: 'method',
+        originLabel: `.NET · ${typeEntry.fullName}`,
+        signature: mHit.sig,
+        docSummary: mHit.doc,
+        returnsDoc: mHit.returns,
+        docsUrl: `https://learn.microsoft.com/en-us/dotnet/api/${typeEntry.fullName.toLowerCase()}.${memberName.toLowerCase()}`
+      })
+    }
+  }
+  return makeDef({
+    name: `[${typeEntry.fullName}]`,
+    kindChip: 'class',
+    symbolKind: 'class',
+    originLabel: `.NET Framework / BCL`,
+    signature: `class ${typeEntry.fullName}`,
+    docSummary: typeEntry.doc,
+    docsUrl: `https://learn.microsoft.com/en-us/dotnet/api/${typeEntry.fullName.toLowerCase()}`
+  })
+}
+
+// ── Batch Contextual Flag & Argument Catalog ─────────────────────────────────
+
+const BATCH_CONTEXT_FLAGS: Record<string, Record<string, [string, string]>> = {
+  for: {
+    '/f': ['for /f ["options"] %%i in (file | "str" | \'cmd\') do ...', 'Parses lines from files, strings, or command output (`usebackq`, `delims=`, `tokens=`, `skip=`, `eol=`).'],
+    '/r': ['for /r [[drive:]path] %%i in (set) do ...', 'Walks the directory tree rooted at `path`, executing the `for` loop in each subdirectory.'],
+    '/d': ['for /d %%i in (set) do ...', 'Matches directory names only instead of file names when expanding wildcards in `set`.'],
+    '/l': ['for /l %%i in (start,step,end) do ...', 'Iterates numerically from `start` to `end` incrementing by `step`.']
+  },
+  if: {
+    '/i': ['if /i "a"=="b" command', 'Performs case-insensitive string comparison in `if`.'],
+    exist: ['if [not] exist path command', 'Tests whether the specified file or directory exists on disk.'],
+    defined: ['if [not] defined varName command', 'Tests whether environment variable `varName` is currently defined (non-empty).'],
+    errorlevel: ['if errorlevel N command', 'True if the last command\'s `%ERRORLEVEL%` is greater than or equal to `N`.'],
+    not: ['if not condition command', 'Negates the following `if` condition.'],
+    equ: ['if a EQU b', 'Numeric/string equality comparison (`==`).'],
+    neq: ['if a NEQ b', 'Not-equal comparison (`!=`).'],
+    lss: ['if a LSS b', 'Less-than comparison (`<`).'],
+    leq: ['if a LEQ b', 'Less-than-or-equal comparison (`<=`).'],
+    gtr: ['if a GTR b', 'Greater-than comparison (`>`).'],
+    geq: ['if a GEQ b', 'Greater-than-or-equal comparison (`>=`).']
+  },
+  set: {
+    '/a': ['set /a "var=expr"', 'Evaluates the right-hand side as a 32-bit signed integer arithmetic expression (`+`, `-`, `*`, `/`, `%`, bitwise ops).'],
+    '/p': ['set /p "var=Prompt text: "', 'Prompts the user interactively and assigns the entered line of input to `var`.']
+  },
+  setlocal: {
+    enabledelayedexpansion: ['setlocal EnableDelayedExpansion', 'Enables `!var!` runtime variable expansion inside parenthesized `if (...)` and `for (...)` blocks so mutations are visible immediately.'],
+    disabledelayedexpansion: ['setlocal DisableDelayedExpansion', 'Disables `!var!` delayed expansion (treats `!` as a literal character).'],
+    enableextensions: ['setlocal EnableExtensions', 'Enables CMD Command Extensions (`for /f`, `set /a`, `%~dp0`, `if defined`).'],
+    disableextensions: ['setlocal DisableExtensions', 'Disables CMD Command Extensions for legacy MS-DOS compatibility.']
+  },
+  cd: {
+    '/d': ['cd /d "D:\\path"', 'Changes both the current drive letter and the current directory simultaneously.']
+  },
+  chdir: {
+    '/d': ['chdir /d "D:\\path"', 'Changes both the current drive letter and the current directory simultaneously.']
+  },
+  del: {
+    '/f': ['del /f files', 'Forces deletion of read-only files.'],
+    '/s': ['del /s files', 'Deletes specified files recursively from all subdirectories.'],
+    '/q': ['del /q files', 'Quiet mode; suppresses confirmation prompts when deleting global wildcards.'],
+    '/p': ['del /p files', 'Prompts for confirmation before deleting each file.'],
+    '/a': ['del /a[:attributes] files', 'Selects files to delete based on file attributes (`R`, `H`, `S`, `A`).']
+  },
+  erase: {
+    '/f': ['erase /f files', 'Forces deletion of read-only files.'],
+    '/s': ['erase /s files', 'Deletes specified files recursively from all subdirectories.'],
+    '/q': ['erase /q files', 'Quiet mode; suppresses confirmation prompts.']
+  },
+  rd: {
+    '/s': ['rd /s path', 'Removes the directory tree including all subdirectories and files.'],
+    '/q': ['rd /q path', 'Quiet mode; suppresses confirmation when removing a directory tree with `/s`.']
+  },
+  rmdir: {
+    '/s': ['rmdir /s path', 'Removes the directory tree including all subdirectories and files.'],
+    '/q': ['rmdir /q path', 'Quiet mode; suppresses confirmation when used with `/s`.']
+  },
+  exit: {
+    '/b': ['exit /b [exitCode]', 'Exits only the current batch script or `call :label` subroutine (preserving the parent `cmd.exe` shell) and sets `%ERRORLEVEL%`.']
+  },
+  start: {
+    '/wait': ['start "" /wait program', 'Starts the application and blocks until it terminates.'],
+    '/b': ['start /b program', 'Starts the application in the current console window without opening a new window.'],
+    '/d': ['start /d "path" program', 'Sets the initial working directory for the launched process.'],
+    '/min': ['start /min program', 'Starts the window minimized.'],
+    '/max': ['start /max program', 'Starts the window maximized.']
+  },
+  cmd: {
+    '/c': ['cmd /c command', 'Executes `command` in a new `cmd.exe` instance and terminates immediately afterward.'],
+    '/k': ['cmd /k command', 'Executes `command` in a new `cmd.exe` instance and keeps the shell open.'],
+    '/q': ['cmd /q', 'Turns command echoing off in the new shell.']
+  },
+  taskkill: {
+    '/f': ['taskkill /f ...', 'Forcefully terminates the target process(es).'],
+    '/t': ['taskkill /t ...', 'Terminates the specified process and any child processes started by it (tree kill).'],
+    '/im': ['taskkill /im image.exe', 'Specifies the image name (executable filename) of the process(es) to terminate.'],
+    '/pid': ['taskkill /pid processId', 'Specifies the numeric Process ID (PID) of the process to terminate.']
+  },
+  robocopy: {
+    '/mir': ['robocopy src dst /mir', 'Mirrors a directory tree (equivalent to `/e /purge`; deletes destination files/dirs absent from source).'],
+    '/e': ['robocopy src dst /e', 'Copies all subdirectories including empty ones.'],
+    '/s': ['robocopy src dst /s', 'Copies non-empty subdirectories.'],
+    '/r': ['robocopy ... /r:N', 'Specifies the number of retries on failed copies (default is 1,000,000).'],
+    '/w': ['robocopy ... /w:N', 'Specifies wait time in seconds between retries (default is 30).'],
+    '/mt': ['robocopy ... /mt[:N]', 'Enables multi-threaded copies with `N` threads (default 8, max 128).'],
+    '/np': ['robocopy ... /np', 'Suppresses percentage-copied progress output in logs.'],
+    '/nfl': ['robocopy ... /nfl', 'No File List — omits individual filenames from log output.'],
+    '/ndl': ['robocopy ... /ndl', 'No Directory List — omits directory names from log output.'],
+    '/xo': ['robocopy ... /xo', 'Excludes older files (only overwrites when source is newer).']
+  },
+  xcopy: {
+    '/e': ['xcopy src dst /e', 'Copies directories and subdirectories, including empty ones.'],
+    '/i': ['xcopy src dst /i', 'Assumes destination is a directory when copying multiple files and destination does not exist.'],
+    '/y': ['xcopy src dst /y', 'Suppresses prompts to confirm overwriting an existing destination file.'],
+    '/h': ['xcopy src dst /h', 'Copies hidden and system files as well.'],
+    '/s': ['xcopy src dst /s', 'Copies non-empty directories and subdirectories.']
+  },
+  dir: {
+    '/b': ['dir /b', 'Bare format (filenames/paths only, without headers or summary).'],
+    '/s': ['dir /s', 'Lists files recursively across all subdirectories.'],
+    '/a': ['dir /a[:attrs]', 'Filters entries by attributes (e.g. `/a:d` directories only, `/a:-d` files only).']
+  },
+  copy: {
+    '/y': ['copy /y src dst', 'Suppresses confirmation prompts before overwriting an existing file.']
+  },
+  move: {
+    '/y': ['move /y src dst', 'Suppresses confirmation prompts before overwriting an existing file.']
+  },
+  findstr: {
+    '/i': ['findstr /i pattern files', 'Specifies case-insensitive search.'],
+    '/r': ['findstr /r pattern files', 'Interprets search strings as regular expressions.'],
+    '/l': ['findstr /l pattern files', 'Interprets search strings literally.'],
+    '/s': ['findstr /s pattern files', 'Searches matching files in the current directory and all subdirectories.'],
+    '/n': ['findstr /n pattern files', 'Prints the 1-based line number before each matching line.'],
+    '/v': ['findstr /v pattern files', 'Prints only lines that do not contain a match.']
+  },
+  mklink: {
+    '/d': ['mklink /d Link Target', 'Creates a directory symbolic link.'],
+    '/h': ['mklink /h Link Target', 'Creates a hard link instead of a symbolic link.'],
+    '/j': ['mklink /j Link Target', 'Creates an NTFS directory junction (does not require elevation).']
+  },
+  where: {
+    '/q': ['where /q pattern', 'Quiet mode; suppresses stdout and reports match existence solely via `%ERRORLEVEL%`.'],
+    '/r': ['where /r dir pattern', 'Searches recursively starting at `dir`.']
+  },
+  powershell: {
+    '-noprofile': ['powershell -NoProfile', 'Skips loading the user and system PowerShell profile scripts for faster, deterministic execution.'],
+    '-noninteractive': ['powershell -NonInteractive', 'Runs without presenting interactive prompts to the user.'],
+    '-executionpolicy': ['powershell -ExecutionPolicy <Policy>', 'Sets the default execution policy for the session (`Bypass`, `RemoteSigned`, `AllSigned`).'],
+    '-command': ['powershell -Command "<script>"', 'Executes the specified PowerShell commands and exits.'],
+    '-file': ['powershell -File <script.ps1>', 'Executes the specified `.ps1` script file in local scope.'],
+    '-windowstyle': ['powershell -WindowStyle <Style>', 'Sets the console window style (`Normal`, `Hidden`, `Minimized`, `Maximized`).'],
+    '-encodedcommand': ['powershell -EncodedCommand <Base64>', 'Accepts a UTF-16LE Base64-encoded command string.'],
+    '-noexit': ['powershell -NoExit', 'Keeps the PowerShell session open after executing startup commands.']
+  },
+  pwsh: {
+    '-noprofile': ['pwsh -NoProfile', 'Skips loading PowerShell profile scripts for faster, deterministic execution.'],
+    '-noninteractive': ['pwsh -NonInteractive', 'Runs without presenting interactive prompts to the user.'],
+    '-executionpolicy': ['pwsh -ExecutionPolicy <Policy>', 'Sets the default execution policy for the session (`Bypass`, `RemoteSigned`, `AllSigned`).'],
+    '-command': ['pwsh -Command "<script>"', 'Executes the specified PowerShell commands and exits.'],
+    '-file': ['pwsh -File <script.ps1>', 'Executes the specified `.ps1` script file.'],
+    '-windowstyle': ['pwsh -WindowStyle <Style>', 'Sets the console window style (`Normal`, `Hidden`, `Minimized`, `Maximized`).']
+  }
+}
+
+export function lookupBatchCommandContext(
+  cmdName: string,
+  token: string,
+  prevToken?: string | null
+): BuiltinHoverInfo | null {
+  const cmd = cmdName.trim().toLowerCase().replace(/^@/, '').replace(/\.exe$/i, '')
+  const raw = token.trim()
+  const lower = raw.toLowerCase()
+  // Normalize flags with value suffix like `/r:2`, `/w:5`, `/mt:8`, `/a:d`
+  const flagHead = lower.includes(':') && (lower.startsWith('/') || lower.startsWith('-'))
+    ? lower.slice(0, lower.indexOf(':'))
+    : lower
+
+  // Check if token is a value to a previous powershell flag (e.g. `powershell -ExecutionPolicy Bypass`)
+  if ((cmd === 'powershell' || cmd === 'pwsh') && prevToken) {
+    const valHit = lookupPowerShellParamValue(cmd, prevToken, raw)
+    if (valHit) return valHit
+  }
+
+  const cmdFlags = BATCH_CONTEXT_FLAGS[cmd]
+  if (cmdFlags) {
+    const hit = cmdFlags[lower] ?? cmdFlags[flagHead]
+    if (hit) {
+      return makeDef({
+        name: raw,
+        containerName: cmd,
+        kindChip: raw.startsWith('/') || raw.startsWith('-') ? 'flag' : 'option',
+        symbolKind: 'parameter',
+        originLabel: `CMD / Batch · ${cmd}`,
+        signature: hit[0],
+        docSummary: hit[1]
+      })
+    }
+  }
+  return null
+}
+
+// ── Bash / Shell Contextual Flag, Combined Flag & Subcommand Catalog ─────────
+
+interface ShellCmdContextSpec {
+  flags?: Record<string, string>
+  subcommands?: Record<string, [string, string]>
+  valueForFlag?: Record<string, Record<string, string>>
+}
+
+const SHELL_CONTEXT_SPECS: Record<string, ShellCmdContextSpec> = {
+  set: {
+    flags: {
+      '-e': 'Exit immediately if any command exits with a non-zero status (`errexit`).',
+      '-u': 'Treat references to unset variables as an error and exit (`nounset`).',
+      '-x': 'Print each command and its expanded arguments to stderr before executing (`xtrace`).',
+      '-o': 'Enable the named shell option that follows (e.g. `set -o pipefail`).',
+      '+e': 'Disable `errexit` mode.',
+      '+u': 'Disable `nounset` mode.',
+      '+x': 'Disable command execution tracing (`xtrace`).',
+      '-f': 'Disable pathname globbing (`noglob`).',
+      '-C': 'Prevent output redirection `>` from overwriting existing files (`noclobber`).',
+      '-a': 'Automatically export all subsequently modified or created variables (`allexport`).'
+    },
+    valueForFlag: {
+      '-o': {
+        pipefail: 'Sets the return value of a pipeline to the status of the last command to exit with a non-zero status (or zero if all succeed).',
+        errexit: 'Exit immediately if a command exits with a non-zero status (equivalent to `set -e`).',
+        nounset: 'Treat unset variables as errors during parameter expansion (equivalent to `set -u`).',
+        xtrace: 'Print expanded commands before execution (equivalent to `set -x`).',
+        noclobber: 'Disallow overwriting existing regular files with `>` redirection.',
+        allexport: 'Automatically mark modified or created variables for export.'
+      }
+    }
+  },
+  git: {
+    subcommands: {
+      status: ['git status [-sb] [--porcelain]', 'Displays working tree and staging area status.'],
+      diff: ['git diff [--cached | --staged] [--stat] [path...]', 'Shows changes between commits, staging area, and working tree.'],
+      add: ['git add [-A | -p | path...]', 'Stages file contents into the index for the next commit.'],
+      commit: ['git commit [-m "msg"] [--amend] [--no-edit]', 'Records staged changes to the repository history.'],
+      switch: ['git switch [-c new-branch] <branch>', 'Switches branches (or creates and switches with `-c`).'],
+      checkout: ['git checkout [-b new-branch] <target>', 'Switches branches or restores working tree files.'],
+      branch: ['git branch [-a] [-d | -D name]', 'Lists, creates, or deletes Git branches.'],
+      rebase: ['git rebase [-i] [--onto ...] <upstream>', 'Reapplies commits on top of another base tip.'],
+      merge: ['git merge [--no-ff | --ff-only | --squash] <branch>', 'Joins two or more development histories together.'],
+      log: ['git log [--oneline] [--graph] [-n N]', 'Shows commit history logs.'],
+      stash: ['git stash [push | pop | apply | list | drop]', 'Temporarily shelves uncommitted working tree modifications.'],
+      worktree: ['git worktree [add | list | remove | prune]', 'Manages multiple linked working trees attached to the same repository.'],
+      push: ['git push [-u] [--force-with-lease] [remote] [branch]', 'Updates remote refs along with associated objects.'],
+      pull: ['git pull [--rebase] [--ff-only]', 'Fetches from and integrates with a remote repository/branch.'],
+      fetch: ['git fetch [--all] [--prune]', 'Downloads objects and refs from remote repositories without modifying the working tree.'],
+      reset: ['git reset [--soft | --mixed | --hard] <ref>', 'Resets current HEAD to the specified state.'],
+      'rev-parse': ['git rev-parse [--show-toplevel | --abbrev-ref HEAD | HEAD]', 'Resolves Git revision identifiers and repository paths for scripting.']
+    },
+    flags: {
+      '--porcelain': 'Outputs stable, machine-parseable format for scripts.',
+      '--cached': 'Shows or operates on staged changes in the index (synonym of `--staged`).',
+      '--staged': 'Shows or operates on staged changes in the index.',
+      '--amend': 'Replaces the tip commit of the current branch with a new commit.',
+      '--no-edit': 'Uses the existing commit message without launching an editor.',
+      '--force-with-lease': 'Safely force-pushes only if the remote branch matches the expected ref.',
+      '--rebase': 'Rebases local commits on top of fetched upstream commits instead of merging.',
+      '--oneline': 'Condenses each commit to a single `<short-hash> <subject>` line.',
+      '--graph': 'Draws a text-based commit ancestry graph alongside log output.',
+      '--decorate': 'Shows branch and tag ref names beside commits.',
+      '--stat': 'Displays a diffstat summary of modified files and line counts.',
+      '--hard': 'Resets the index and working tree, discarding all tracked local changes.',
+      '--soft': 'Moves HEAD without modifying the index or working tree.',
+      '--show-toplevel': 'Prints the absolute path of the top-level repository working directory.',
+      '-m': 'Specifies the commit or tag message inline.',
+      '-a': 'Stages all modified/deleted tracked files (or shows all branches/tags).',
+      '-b': 'Creates and switches to a new branch.',
+      '-c': 'Creates and switches to a new branch (`git switch -c`).',
+      '-p': 'Interactive patch mode selecting individual hunks.',
+      '-n': 'Limits the number of commits shown (or dry-run).'
+    }
+  },
+  docker: {
+    subcommands: {
+      build: ['docker build [-t tag] [-f Dockerfile] [--platform ...] <context>', 'Builds an OCI container image from a Dockerfile.'],
+      run: ['docker run [--rm] [-it] [-d] [-p host:container] [-v src:dst] <image>', 'Creates and starts a new container from an image.'],
+      compose: ['docker compose [up | down | ps | logs | exec | build]', 'Defines and runs multi-container applications from `compose.yaml`.'],
+      exec: ['docker exec [-it] <container> <command>', 'Runs a command inside an already running container.'],
+      ps: ['docker ps [-a] [-q]', 'Lists running containers (`-a` includes stopped containers).'],
+      logs: ['docker logs [-f] [--tail N] <container>', 'Fetches stdout/stderr logs of a container.']
+    },
+    flags: {
+      '--rm': 'Automatically removes the container filesystem when it exits.',
+      '-i': 'Keeps stdin open even if not attached (`--interactive`).',
+      '-t': 'Allocates a pseudo-TTY (`--tty`) or sets image tag in `docker build -t`.',
+      '-d': 'Runs the container in detached background mode (`--detach`).',
+      '-p': 'Publishes container port(s) to the host (`hostPort:containerPort`).',
+      '-v': 'Bind-mounts a host directory or named volume (`src:dst[:ro]`).',
+      '-e': 'Sets an environment variable inside the container (`KEY=VALUE`).',
+      '--platform': 'Sets target architecture platform (e.g. `linux/amd64`, `linux/arm64`).',
+      '-f': 'Specifies alternate Dockerfile/Compose file path or follows log stream.',
+      '--no-cache': 'Disables build layer caching during `docker build`.',
+      '--build-arg': 'Passes a build-time `ARG` variable to `docker build`.'
+    }
+  },
+  curl: {
+    flags: {
+      '-f': 'Fail silently on HTTP 4xx/5xx server errors (exits with code 22).',
+      '--fail': 'Fail silently on HTTP 4xx/5xx server errors (exits with code 22).',
+      '-s': 'Silent mode; hides progress meter and error messages.',
+      '--silent': 'Silent mode; hides progress meter and error messages.',
+      '-S': 'When combined with `-s`, still prints error messages on failure.',
+      '--show-error': 'Prints error messages even when `-s` silent mode is active.',
+      '-L': 'Follows HTTP 3xx `Location` redirects.',
+      '--location': 'Follows HTTP 3xx `Location` redirects.',
+      '-X': 'Specifies the custom HTTP request method (`GET`, `POST`, `PUT`, `DELETE`).',
+      '--request': 'Specifies the custom HTTP request method.',
+      '-H': 'Adds an extra HTTP header (`"Header: Value"`).',
+      '--header': 'Adds an extra HTTP header (`"Header: Value"`).',
+      '-d': 'Sends the specified data in an HTTP POST request body.',
+      '--data': 'Sends the specified data in an HTTP POST request body.',
+      '--json': 'Sends JSON body and automatically sets `Content-Type` and `Accept` to `application/json`.',
+      '-o': 'Writes response body to the specified output file instead of stdout.',
+      '--output': 'Writes response body to the specified output file.',
+      '-O': 'Writes output to a local file named like the remote URL basename.',
+      '-I': 'Fetches HTTP response headers only (`HEAD` request).',
+      '-i': 'Includes HTTP response headers in the output ahead of the body.',
+      '-k': 'Skips TLS certificate verification (`--insecure`).',
+      '-u': 'Supplies HTTP authentication credentials (`user:password`).',
+      '-v': 'Verbose mode displaying request/response headers and TLS handshake.'
+    }
+  },
+  find: {
+    flags: {
+      '-name': 'Matches entry basename against a case-sensitive shell glob pattern.',
+      '-iname': 'Matches entry basename against a case-insensitive shell glob pattern.',
+      '-path': 'Matches the full path against a glob pattern.',
+      '-type': 'Filters entries by file type (`f` regular file, `d` directory, `l` symlink).',
+      '-maxdepth': 'Descends at most `N` directory levels below the starting path.',
+      '-mindepth': 'Skips tests/actions at directory levels shallower than `N`.',
+      '-mtime': 'Filters files by modification time in 24-hour periods (`+7` older than 7 days, `-1` within 24h).',
+      '-size': 'Filters files by size (e.g. `+10M`, `-100k`).',
+      '-exec': 'Executes a command on matched files (`{}` is substituted with the path; terminate with `\\;` or `+`).',
+      '-delete': 'Deletes matched files/empty directories directly.',
+      '-print0': 'Prints full paths terminated by a NUL byte (`\\0`) for safe pairing with `xargs -0`.'
+    },
+    valueForFlag: {
+      '-type': {
+        f: 'Regular file.',
+        d: 'Directory.',
+        l: 'Symbolic link.',
+        p: 'Named pipe (FIFO).',
+        s: 'Unix domain socket.'
+      }
+    }
+  },
+  grep: {
+    flags: {
+      '-E': 'Interprets the pattern as an Extended Regular Expression (ERE).',
+      '-F': 'Interprets the pattern as a fixed literal string (no regex metacharacters).',
+      '-P': 'Interprets the pattern as a Perl-Compatible Regular Expression (PCRE).',
+      '-i': 'Ignores case distinctions in both pattern and input.',
+      '-n': 'Prefixes each matching line with its 1-based line number.',
+      '-r': 'Searches directories recursively.',
+      '-R': 'Searches directories recursively, following all symbolic links.',
+      '-v': 'Inverts matching to select non-matching lines.',
+      '-c': 'Suppresses normal output and prints a count of matching lines per file.',
+      '-l': 'Prints only the names of files containing at least one match.',
+      '-o': 'Prints only the matched non-empty substring parts of each line.',
+      '-q': 'Quiet mode; suppresses stdout and exits `0` immediately on first match.',
+      '-w': 'Matches only whole words bounded by non-word characters.',
+      '-A': 'Prints `NUM` lines of trailing context after each match.',
+      '-B': 'Prints `NUM` lines of leading context before each match.',
+      '-C': 'Prints `NUM` lines of surrounding context before and after each match.'
+    }
+  },
+  sed: {
+    flags: {
+      '-E': 'Uses Extended Regular Expressions (ERE) in scripts.',
+      '-r': 'Uses Extended Regular Expressions (GNU alias of `-E`).',
+      '-n': 'Suppresses automatic printing of pattern space (output only explicit `p` commands).',
+      '-i': 'Edits files in place (optional backup suffix; macOS BSD sed requires `-i ""`).',
+      '-e': 'Appends the following expression to the list of sed commands to execute.',
+      '-f': 'Reads sed commands from the specified script file.'
+    }
+  },
+  awk: {
+    flags: {
+      '-F': 'Sets the input field separator `FS` (literal string or regex, e.g. `-F,` or `-F:`).',
+      '-v': 'Assigns an Awk variable before program execution begins (`-v name=value`).',
+      '-f': 'Reads the Awk program source from the specified file.'
+    }
+  },
+  tar: {
+    flags: {
+      '-c': 'Create a new archive (`--create`).',
+      '-x': 'Extract files from an archive (`--extract`).',
+      '-t': 'List archive contents without extracting (`--list`).',
+      '-z': 'Filter archive through `gzip` (`.tar.gz` / `.tgz`).',
+      '-j': 'Filter archive through `bzip2` (`.tar.bz2`).',
+      '-J': 'Filter archive through `xz` (`.tar.xz`).',
+      '--zstd': 'Filter archive through `zstd` (`.tar.zst`).',
+      '-v': 'Verbosely list files processed.',
+      '-f': 'Use the specified archive file path (`-f archive.tar.gz`).',
+      '-C': 'Change to directory `DIR` before performing archiving or extraction.'
+    }
+  },
+  rm: {
+    flags: {
+      '-r': 'Removes directories and their contents recursively.',
+      '-R': 'Removes directories and their contents recursively.',
+      '-f': 'Ignores nonexistent files/arguments and never prompts for confirmation.',
+      '-i': 'Prompts before every removal.',
+      '-v': 'Explains what is being removed.'
+    }
+  },
+  mkdir: {
+    flags: {
+      '-p': 'Creates intermediate parent directories as needed and does not fail if the directory already exists.',
+      '-m': 'Sets file mode (permissions) on the created directory (e.g. `-m 755`).'
+    }
+  },
+  xargs: {
+    flags: {
+      '-0': 'Reads input items delimited by NUL bytes instead of whitespace (pairs with `find -print0`).',
+      '-n': 'Uses at most `max-args` arguments per command invocation.',
+      '-P': 'Runs up to `max-procs` processes concurrently (`-P 0` runs as many as possible).',
+      '-I': 'Replaces occurrences of the specified placeholder string (e.g. `{}`) with each input line.',
+      '-r': 'Does not run the command if standard input is empty.'
+    }
+  },
+  jq: {
+    flags: {
+      '-r': 'Raw output: writes string results directly without JSON quotes.',
+      '-c': 'Compact output: prints each JSON object on a single line (NDJSON/JSONL).',
+      '-e': 'Exit-status mode: sets exit code `1` if the last output value is `false` or `null`.',
+      '-s': 'Slurp mode: reads the entire input stream into a single JSON array.',
+      '--arg': 'Binds a string variable (`--arg name value`) accessible as `$name` inside the filter.',
+      '--argjson': 'Binds a JSON-parsed value (`--argjson name json`) accessible as `$name`.'
+    }
+  },
+  rsync: {
+    flags: {
+      '-a': 'Archive mode: recursive transfer preserving symlinks, permissions, timestamps, group, and owner.',
+      '-v': 'Increases output verbosity.',
+      '-z': 'Compresses file data during transfer.',
+      '--delete': 'Deletes extraneous files from the destination directory that do not exist in source.',
+      '--dry-run': 'Performs a trial run with no filesystem modifications made.',
+      '--exclude': 'Excludes files matching the specified glob pattern.'
+    }
+  },
+  read: {
+    flags: {
+      '-r': 'Raw mode: disables backslash escape interpretation (prevents mangling `\\`).',
+      '-p': 'Displays a prompt string before reading input.',
+      '-a': 'Assigns read words sequentially into an indexed array.',
+      '-t': 'Times out after the specified number of seconds.'
+    }
+  }
+}
+
+export function lookupShellCommandContext(
+  cmdName: string,
+  token: string,
+  prevToken?: string | null,
+  argIndex = 0
+): BuiltinHoverInfo | null {
+  const cmd = cmdName.trim().replace(/^.*\//, '')
+  const raw = token.trim()
+  const spec = SHELL_CONTEXT_SPECS[cmd]
+  if (!spec) return null
+
+  // 1. Value for preceding flag (e.g. `set -o pipefail`, `set -euo pipefail`, `find -type f`)
+  if (prevToken && spec.valueForFlag) {
+    const cleanPrev = prevToken.trim()
+    let valMap = spec.valueForFlag[cleanPrev]
+    // Handle combined short flags ending with the option-taking letter (e.g. `-euo` -> `-o`)
+    if (!valMap && /^-[A-Za-z]{2,}$/.test(cleanPrev)) {
+      valMap = spec.valueForFlag[`-${cleanPrev[cleanPrev.length - 1]}`]
+    }
+    const valDesc = valMap?.[raw]
+    if (valDesc) {
+      return makeDef({
+        name: raw,
+        containerName: `${cmd} ${cleanPrev}`,
+        kindChip: 'option',
+        symbolKind: 'enum-member',
+        originLabel: `Shell · ${cmd}`,
+        signature: `${cmd} ${cleanPrev} ${raw}`,
+        docSummary: valDesc
+      })
+    }
+  }
+
+  // 2. Exact flag match (`-e`, `--porcelain`, `-print0`, etc.)
+  const eqIdx = raw.startsWith('--') ? raw.indexOf('=') : -1
+  const flagKey = eqIdx > 0 ? raw.slice(0, eqIdx) : raw
+  if (spec.flags?.[flagKey]) {
+    return makeDef({
+      name: flagKey,
+      containerName: cmd,
+      kindChip: 'flag',
+      symbolKind: 'parameter',
+      originLabel: `Shell · ${cmd}`,
+      signature: `${cmd} ${raw}`,
+      docSummary: spec.flags[flagKey]
+    })
+  }
+
+  // 3. Combined short flags (e.g. `set -euo`, `curl -fsSL`, `grep -rnE`, `tar -czf`, `rm -rf`)
+  if (/^-[A-Za-z]{2,}$/.test(raw) && spec.flags) {
+    const breakdown: BuiltinHoverParam[] = []
+    for (const ch of raw.slice(1)) {
+      const d = spec.flags[`-${ch}`]
+      if (d) breakdown.push({ name: `-${ch}`, doc: d })
+    }
+    if (breakdown.length > 0) {
+      return makeDef({
+        name: raw,
+        containerName: cmd,
+        kindChip: 'flags',
+        symbolKind: 'parameter',
+        originLabel: `Shell · ${cmd}`,
+        signature: `${cmd} ${raw}`,
+        docSummary: `Combined short options passed to \`${cmd}\`:`,
+        parameters: breakdown
+      })
+    }
+  }
+
+  // 4. Subcommand match (e.g. `git rebase`, `docker compose`)
+  if (argIndex <= 1 && spec.subcommands?.[raw]) {
+    const [sig, doc] = spec.subcommands[raw]
+    return makeDef({
+      name: `${cmd} ${raw}`,
+      containerName: cmd,
+      kindChip: 'subcommand',
+      symbolKind: 'function',
+      originLabel: `CLI · ${cmd}`,
+      signature: sig,
+      docSummary: doc
     })
   }
 
