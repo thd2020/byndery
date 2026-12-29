@@ -22,9 +22,15 @@ pub struct Dirs {
 }
 
 impl Dirs {
-    pub fn new(app: &AppHandle) -> Dirs {
+    pub fn new(app: &AppHandle, data_override: Option<PathBuf>) -> Dirs {
         let base = |d: Option<PathBuf>| d.unwrap_or_else(std::env::temp_dir).join("byndery");
-        let data = base(dirs::config_dir());
+        let data = data_override
+            .or_else(|| {
+                std::env::var_os("BYNDERY_DATA_DIR")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| base(dirs::config_dir()));
         let local = local_dir();
         let resources = app.path().resource_dir().ok();
         // Development runs use the repository's folders.

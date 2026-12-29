@@ -93,6 +93,7 @@ struct App {
     cached_state: Mutex<Value>,
     state_saver: WindowStateSave,
     launched_for_handoff: bool,
+    isolated: bool,
     initial_folder: Option<String>,
     menu: Mutex<Option<(u64, tokio::sync::oneshot::Sender<Option<String>>)>>,
     menu_seq: Mutex<u64>,
@@ -656,6 +657,11 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
 
     if let Some((cx, cy, _, _)) = restored {
         b = b.position(cx, cy);
+    }
+    if st.isolated {
+        let webview_dir = st.dirs.data.join("webview");
+        let _ = std::fs::create_dir_all(&webview_dir);
+        b = b.data_directory(webview_dir);
     }
 
     // Restrict `.transparent(true)` to macOS ONLY: on Windows, tao's `.transparent(true)`
@@ -1596,7 +1602,7 @@ async fn win_open_settings(
     );
 
     let nav_app = app.clone();
-    let w = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?view=settings".into()))
+    let mut sb = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html?view=settings".into()))
         .title("Byndery Settings")
         .inner_size(1240.0, 780.0)
         .min_inner_size(860.0, 560.0)
@@ -1618,7 +1624,13 @@ async fn win_open_settings(
                 let _ = nav_app.opener().open_url(url.as_str(), None::<&str>);
             }
             internal
-        })
+        });
+    if st.isolated {
+        let webview_dir = st.dirs.data.join("webview");
+        let _ = std::fs::create_dir_all(&webview_dir);
+        sb = sb.data_directory(webview_dir);
+    }
+    let w = sb
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -3901,6 +3913,15 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--isolated" => {
+                i += 1;
+            }
+            "--data-dir" if i + 1 < args.len() => {
+                i += 2;
+            }
+            s if s.starts_with("--data-dir=") => {
+                i += 1;
+            }
             "--profile" | "-p" if i + 1 < args.len() => {
                 profile_id = Some(args[i + 1].clone());
                 i += 2;
@@ -4341,6 +4362,11 @@ pub fn run() {
 
     let base_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let launched_for_handoff = args.iter().any(|a| a == "--handoff");
+    let isolated = args.iter().any(|a| a == "--isolated")
+        || std::env::var("BYNDERY_ISOLATED")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let mut data_dir_override: Option<std::path::PathBuf> = None;
     let mut boot_spec = WindowLaunchSpec {
         handoff: Some(launched_for_handoff),
         ..Default::default()
@@ -4373,6 +4399,17 @@ pub fn run() {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--isolated" => {
+                i += 1;
+            }
+            "--data-dir" if i + 1 < args.len() => {
+                data_dir_override = Some(std::path::PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            s if s.starts_with("--data-dir=") => {
+                data_dir_override = Some(std::path::PathBuf::from(&s["--data-dir=".len()..]));
+                i += 1;
+            }
             "--profile" | "-p" if i + 1 < args.len() => {
                 boot_spec.profile_id = Some(args[i + 1].clone());
                 i += 2;
@@ -4551,10 +4588,13 @@ pub fn run() {
         }
     }
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+    let mut builder = tauri::Builder::default();
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             handle_forwarded_args(app, &argv, &cwd);
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -4597,7 +4637,7 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            let dirs = Dirs::new(&handle);
+            let dirs = Dirs::new(&handle, data_dir_override.clone());
             let store = Arc::new(settings::Store::new(dirs.clone()));
             store.read_only();
             let initial_state = load_state(&dirs);
@@ -4708,13 +4748,14 @@ pub fn run() {
                 cached_state: Mutex::new(initial_state),
                 state_saver: WindowStateSave::default(),
                 launched_for_handoff,
+                isolated,
                 initial_folder: initial_folder.clone(),
                 menu: Mutex::new(None),
                 menu_seq: Mutex::new(0),
                 window_seq: Mutex::new(0),
             });
 
-            {
+            if !isolated {
                 let h_ctl = handle.clone();
                 let hub_ctl = hub.clone();
                 #[cfg(unix)]
@@ -4731,16 +4772,20 @@ pub fn run() {
             }
 
             pump_ui_actions(handle.clone(), ui_rx);
-            sync_integration_servers(&handle);
+            if !isolated {
+                sync_integration_servers(&handle);
+            }
             watch_settings(&handle);
             create_window(&handle, boot_spec.clone()).map_err(Box::<dyn std::error::Error>::from)?;
 
             // Start the Windows Default Terminal handoff listener AFTER `"main"` exists
             // so a cold-start `--handoff` console can immediately claim `"main"`.
             #[cfg(windows)]
-            {
+            if !isolated {
                 let h = handle.clone();
                 handoff::server::start(sessions, move |id, header| receive_console(&h, id, header));
+            } else {
+                let _ = sessions;
             }
             #[cfg(not(windows))]
             let _ = sessions;
