@@ -15,7 +15,7 @@ import { basename, dirname, normalize, relative, relativeFrom } from '../../../s
 import type { Settings, SettingsState } from '../../../shared/settings'
 import { api, Emitter, h } from '../bridge'
 import { anchorFromElement } from '../context-menu'
-import { fileIconFor, svgIcon, type IconName } from '../icons'
+import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from '../icons'
 import type { Keymap } from '../keymap'
 import { revealInOsLabel, toOsPath } from '../pathbar'
 import { SettingsEditorView } from '../settings/index'
@@ -314,6 +314,8 @@ export class EditorArea {
   private readonly modeToolbarSlot: HTMLDivElement
   private readonly modeSwitcherEl: HTMLDivElement
   private readonly overflowBtn: HTMLButtonElement
+  private readonly layoutToggleBtn: HTMLButtonElement
+  private verticalTabs = false
 
   private readonly unsubTheme: () => void
   private readonly onBeforeUnload: () => void
@@ -338,11 +340,12 @@ export class EditorArea {
     this.tabsEl.setAttribute('aria-label', 'Open editors')
     this.tabsEl.addEventListener('keydown', (e) => this.handleTablistKeydown(e))
 
-    // Horizontal mouse-wheel scrolling on #editor-tabs
+    // Horizontal mouse-wheel scrolling on #editor-tabs (only in horizontal tab layout)
     const tabHeaderEl = this.tabsEl.parentElement ?? this.tabsEl
     tabHeaderEl.addEventListener(
       'wheel',
       (e) => {
+        if (this.verticalTabs) return
         if (this.tabsEl.scrollWidth <= this.tabsEl.clientWidth) return
         if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
           e.preventDefault()
@@ -360,7 +363,7 @@ export class EditorArea {
       void this.newUntitled()
     })
 
-    // Compact `▾` open-editors overflow menu button
+    // Open-editors overflow menu button + Horizontal/Vertical tab layout toggle
     this.overflowBtn = h('button', 'icon-btn ed-tabs-overflow-btn')
     this.overflowBtn.type = 'button'
     this.overflowBtn.title = 'Show Open Editors'
@@ -368,10 +371,23 @@ export class EditorArea {
     this.overflowBtn.hidden = true
     this.overflowBtn.append(svgIcon('chevronDown', 'ic'))
     this.overflowBtn.addEventListener('click', () => void this.openOverflowMenu())
+
+    this.layoutToggleBtn = h('button', 'icon-btn ed-tabs-layout-btn')
+    this.layoutToggleBtn.type = 'button'
+    this.layoutToggleBtn.addEventListener('click', () => this.setVerticalTabs(!this.verticalTabs))
+
     if (this.tabsEl.parentElement) {
       this.tabsEl.parentElement.insertBefore(this.overflowBtn, this.toolbarEl)
+      this.tabsEl.parentElement.insertBefore(this.layoutToggleBtn, this.toolbarEl)
     }
     new ResizeObserver(() => this.syncOverflowButton()).observe(this.tabsEl)
+
+    try {
+      this.verticalTabs = localStorage.getItem('byndery.editor.tabLayout') === 'vertical'
+    } catch {
+      this.verticalTabs = false
+    }
+    this.applyTabLayoutState()
 
     // Partition hostEl so modes never overwrite notice or empty/unreadable states.
     this.hostEl.classList.add('ed-host-root')
@@ -2314,9 +2330,14 @@ export class EditorArea {
       for (let i = zoneStart; i <= zoneEnd; i++) {
         const candidate = this.tabs[i]
         const rect = candidate.el.getBoundingClientRect()
-        if (ev.clientX >= rect.left && ev.clientX <= rect.right) {
+        const inBounds = this.verticalTabs
+          ? ev.clientY >= rect.top && ev.clientY <= rect.bottom
+          : ev.clientX >= rect.left && ev.clientX <= rect.right
+        if (inBounds) {
           dropTargetTab = candidate
-          dropAfter = ev.clientX > rect.left + rect.width / 2
+          dropAfter = this.verticalTabs
+            ? ev.clientY > rect.top + rect.height / 2
+            : ev.clientX > rect.left + rect.width / 2
           if (candidate !== tab) {
             candidate.el.classList.add(dropAfter ? 'tab-drop-after' : 'tab-drop-before')
           }
@@ -2327,11 +2348,21 @@ export class EditorArea {
       if (!dropTargetTab) {
         const first = this.tabs[zoneStart]
         const last = this.tabs[zoneEnd]
-        if (first && ev.clientX < first.el.getBoundingClientRect().left) {
+        const beforeFirst = first
+          ? this.verticalTabs
+            ? ev.clientY < first.el.getBoundingClientRect().top
+            : ev.clientX < first.el.getBoundingClientRect().left
+          : false
+        const afterLast = last
+          ? this.verticalTabs
+            ? ev.clientY > last.el.getBoundingClientRect().bottom
+            : ev.clientX > last.el.getBoundingClientRect().right
+          : false
+        if (first && beforeFirst) {
           dropTargetTab = first
           dropAfter = false
           if (first !== tab) first.el.classList.add('tab-drop-before')
-        } else if (last && ev.clientX > last.el.getBoundingClientRect().right) {
+        } else if (last && afterLast) {
           dropTargetTab = last
           dropAfter = true
           if (last !== tab) last.el.classList.add('tab-drop-after')
@@ -2388,7 +2419,8 @@ export class EditorArea {
   }
 
   private syncOverflowButton(): void {
-    const hasOverflow = this.tabs.length > 1 && this.tabsEl.scrollWidth > this.tabsEl.clientWidth + 2
+    const hasOverflow =
+      !this.verticalTabs && this.tabs.length > 1 && this.tabsEl.scrollWidth > this.tabsEl.clientWidth + 2
     this.overflowBtn.hidden = !hasOverflow
   }
 
@@ -3077,7 +3109,39 @@ export class EditorArea {
     this.syncOverflowButton()
   }
 
+  setVerticalTabs(vertical: boolean): void {
+    if (this.verticalTabs === vertical) return
+    this.verticalTabs = vertical
+    try {
+      localStorage.setItem('byndery.editor.tabLayout', vertical ? 'vertical' : 'horizontal')
+    } catch {
+      // Ignore storage errors.
+    }
+    this.applyTabLayoutState()
+    this.syncPinnedStickyOffsets()
+    this.syncOverflowButton()
+  }
+
+  private applyTabLayoutState(): void {
+    this.el.classList.toggle('is-vertical-tabs', this.verticalTabs)
+    this.tabsEl.setAttribute('aria-orientation', this.verticalTabs ? 'vertical' : 'horizontal')
+    const label = this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs'
+    this.layoutToggleBtn.title = label
+    this.layoutToggleBtn.setAttribute('aria-label', label)
+    this.layoutToggleBtn.setAttribute('aria-pressed', String(this.verticalTabs))
+    this.layoutToggleBtn.replaceChildren(
+      svgIcon(this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical', 'ic')
+    )
+  }
+
   private syncPinnedStickyOffsets(): void {
+    if (this.verticalTabs) {
+      for (const t of this.tabs) {
+        t.el.style.position = ''
+        t.el.style.left = ''
+      }
+      return
+    }
     let leftPx = 0
     const pinnedTotal = countPinnedTabs(this.tabs)
     // Only cascade sticky offsets up to 3 pinned tabs so narrow viewports keep scroll room.
@@ -3087,7 +3151,7 @@ export class EditorArea {
       if (t.pinned && i < stickyCap) {
         t.el.style.position = 'sticky'
         t.el.style.left = `${leftPx}px`
-        leftPx += t.el.offsetWidth || 96
+        leftPx += t.el.offsetWidth || 108
       } else {
         t.el.style.position = ''
         t.el.style.left = ''
@@ -3140,11 +3204,36 @@ export class EditorArea {
         : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
     tab.el.title = tab.deletedOnDisk ? `${tooltipPath} (removed from disk)` : tooltipPath
 
-    const iconEl = svgIcon(this.iconOf(tab), 'tab-ic')
+    const iconName = this.iconOf(tab)
+    const iconBadge = h('span', `tab-ic-badge ic-${iconName} ${fileIconToneClass(iconName)}`)
+    iconBadge.append(svgIcon(iconName, 'tab-ic'))
+
     const labelEl = h('span', 'label tab-title', title)
     if (tab.doc.unreadable === 'missing' || tab.deletedOnDisk) labelEl.style.textDecoration = 'line-through'
 
-    const parts: Element[] = [iconEl, labelEl]
+    const textWrap = h('span', 'tab-text')
+    textWrap.append(labelEl)
+
+    let parentSub = ''
+    if (!tab.virtualUri && !tab.doc.untitled && !isDiff) {
+      const rel = relative(this.root(), tab.doc.path)
+      if (rel) {
+        const d = dirname(rel)
+        if (d && d !== '.') parentSub = d
+      } else {
+        const d = dirname(tab.doc.path)
+        parentSub = basename(d) || d
+      }
+    } else if (isDiff && tab.doc.diff?.filePath) {
+      const d = dirname(relative(this.root(), tab.doc.diff.filePath) ?? tab.doc.diff.filePath)
+      if (d && d !== '.') parentSub = d
+    }
+
+    if (parentSub) {
+      textWrap.append(h('span', 'tab-sub', parentSub))
+    }
+
+    const parts: Element[] = [iconBadge, textWrap]
 
     if (isDiff) {
       const tag = tab.doc.diff!.source === 'claude' ? 'Claude' : 'Diff'
@@ -3620,6 +3709,11 @@ export class EditorArea {
         accel: 'Mod+Shift+T',
         enabled: !this.closedEditorsStack.isEmpty
       },
+      {
+        id: 'toggle-vertical-tabs',
+        label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
+        icon: this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical'
+      },
       ...(modes.length > 1
         ? [
             { separator: true },
@@ -3689,6 +3783,9 @@ export class EditorArea {
       case 'reopen-closed':
         await this.reopenClosedEditor()
         break
+      case 'toggle-vertical-tabs':
+        this.setVerticalTabs(!this.verticalTabs)
+        break
       case 'open-external':
         api.fs.openExternal(tab.doc.path)
         break
@@ -3736,11 +3833,13 @@ export class EditorArea {
     if (focusedIdx < 0) return
 
     let nextIdx = -1
-    if (e.key === 'ArrowRight') nextIdx = (focusedIdx + 1) % this.tabs.length
-    else if (e.key === 'ArrowLeft') nextIdx = (focusedIdx - 1 + this.tabs.length) % this.tabs.length
-    else if (e.key === 'Home') nextIdx = 0
+    if (e.key === 'ArrowRight' || (this.verticalTabs && e.key === 'ArrowDown')) {
+      nextIdx = (focusedIdx + 1) % this.tabs.length
+    } else if (e.key === 'ArrowLeft' || (this.verticalTabs && e.key === 'ArrowUp')) {
+      nextIdx = (focusedIdx - 1 + this.tabs.length) % this.tabs.length
+    } else if (e.key === 'Home') nextIdx = 0
     else if (e.key === 'End') nextIdx = this.tabs.length - 1
-    else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+    else if (e.key === 'Enter' || (!this.verticalTabs && e.key === 'ArrowDown')) {
       e.preventDefault()
       void this.activate(this.tabs[focusedIdx]).then(() => this.focus())
       return

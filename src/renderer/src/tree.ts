@@ -2,7 +2,7 @@ import type { DetectedIde, DirEntry, GitCode, GitFileEntry, GitState } from '../
 import { basename, dirname, join, normalize, relative } from '../../shared/paths'
 import { api, Emitter, h, isMac } from './bridge'
 import { popupMenu, type RichMenuItem } from './context-menu'
-import { fileIconFor, svgIcon, type IconName } from './icons'
+import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from './icons'
 import { revealInOsLabel, toOsPath } from './pathbar'
 import { TreeSelectionModel, type TreeOpenRequest, type TreeRowItem } from './settings/workbench-model'
 import { showToast } from './toast'
@@ -58,7 +58,7 @@ export class FileTree {
   private cancelActiveRename: (() => void) | null = null
   private cancelActiveCreate: (() => void) | null = null
   private frame = 0
-  private rowH = 23
+  private rowH = 30
   private suppressNextClick = false
 
   readonly open = new Emitter<TreeOpenRequest>()
@@ -107,7 +107,7 @@ export class FileTree {
 
   private syncRowHeight(): void {
     const raw = parseFloat(getComputedStyle(this.el).getPropertyValue('--row'))
-    const next = Number.isFinite(raw) && raw >= 18 ? Math.round(raw) : 23
+    const next = Number.isFinite(raw) && raw >= 20 ? Math.round(raw) : 30
     if (next !== this.rowH) {
       this.rowH = next
       this.spacer.style.height = `${this.rows.length * this.rowH}px`
@@ -519,7 +519,7 @@ export class FileTree {
     el.id = `tree-row-${i}`
     el.dataset.i = String(i)
     el.style.top = `${i * this.rowH}px`
-    el.style.paddingLeft = `${6 + depth * 13}px`
+    el.style.paddingLeft = `${10 + depth * 15}px`
     const code = this.gitFiles.get(ek)
     const roll = entry.dir ? this.dirtyDirs.get(ek) : undefined
     const cls = ['row']
@@ -548,7 +548,7 @@ export class FileTree {
     const iconName: IconName = fileIconFor(entry.name, entry.dir, isOpen)
     if (icSlot && icSlot.dataset.icon !== iconName) {
       icSlot.dataset.icon = iconName
-      icSlot.className = `row-ic ic-${iconName}`
+      icSlot.className = `row-ic ic-${iconName} ${fileIconToneClass(iconName)}`
       icSlot.replaceChildren(svgIcon(iconName, 'ic'))
     }
 

@@ -1,7 +1,7 @@
 import type { WorkspaceSymbolMatch } from '../../shared/api'
 import { rank, score } from '../../shared/fuzzy'
 import { h, isMac } from './bridge'
-import { fileIconFor, svgIcon, type IconName } from './icons'
+import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from './icons'
 import { formatKey } from './keymap'
 import { toOsPath } from './pathbar'
 
@@ -331,7 +331,7 @@ export class Palette {
       if (active) li.classList.add('active')
 
       if (it.icon) {
-        li.append(svgIcon(it.icon, `pal-ic ic-${it.icon}`))
+        li.append(svgIcon(it.icon, `pal-ic ic-${it.icon} ${fileIconToneClass(it.icon)}`))
       }
 
       const name = h('span', 'name')

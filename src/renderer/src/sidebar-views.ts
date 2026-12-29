@@ -21,7 +21,7 @@ import { basename, dirname } from '../../shared/paths'
 import type { SettingsState } from '../../shared/settings'
 import { api, h } from './bridge'
 import { anchorFromElement, popupMenu, type RichMenuItem } from './context-menu'
-import { fileIconFor, svgIcon, type IconName } from './icons'
+import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from './icons'
 import { toOsPath } from './pathbar'
 import { extensionBadgeSpec, renderExtensionEmblem } from './settings/packs-page'
 import { showToast } from './toast'
@@ -351,7 +351,8 @@ export class SearchSidebarView {
     const chev = svgIcon('chevronRight', 'sb-search-chev')
     const name = basename(file.relPath || file.path)
     const dir = dirname(file.relPath || '')
-    const ic = svgIcon(fileIconFor(name, false), 'ic sb-search-file-ic')
+    const icName = fileIconFor(name, false)
+    const ic = svgIcon(icName, `ic sb-search-file-ic ic-${icName} ${fileIconToneClass(icName)}`)
     const nameEl = h('span', 'sb-search-file-name', name)
     const dirEl = h('span', 'sb-search-file-dir', dir && dir !== '.' ? dir : '')
     const countEl = h('span', 'vs-count-badge', String(file.matches.length))

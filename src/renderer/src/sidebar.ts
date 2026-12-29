@@ -37,12 +37,12 @@ export interface SidebarOptions extends FileTreeOptions {
 }
 
 const VIEW_TITLES: Record<SidebarTab, string> = {
-  files: 'EXPLORER',
-  search: 'SEARCH',
-  changes: 'SOURCE CONTROL',
-  history: 'COMMAND HISTORY',
-  extensions: 'EXTENSIONS',
-  integrations: 'INTEGRATIONS'
+  files: 'Explorer',
+  search: 'Search',
+  changes: 'Source Control',
+  history: 'Command History',
+  extensions: 'Extensions',
+  integrations: 'Integrations'
 }
 
 /**
