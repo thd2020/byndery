@@ -1960,9 +1960,10 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       wrap.append(seg)
     }
 
-    const fxBtn = h('button', 'ed-tb-btn')
+    const fxBtn = h('button', 'ed-tb-btn ed-tb-icon')
     fxBtn.type = 'button'
     fxBtn.title = 'Toggle Formula & Quick-Format Bar'
+    fxBtn.setAttribute('aria-label', 'Toggle Formula Bar')
     fxBtn.setAttribute('aria-pressed', String(formulaBarOpen))
     fxBtn.append(svgIcon('fx', 'ed-tb-ic'))
     fxBtn.addEventListener('click', () => {
@@ -1975,9 +1976,10 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     })
     fxToolbarBtn = fxBtn
 
-    const railBtn = h('button', 'ed-tb-btn')
+    const railBtn = h('button', 'ed-tb-btn ed-tb-icon')
     railBtn.type = 'button'
     railBtn.title = 'Toggle Sheets & Column Stats Inspector'
+    railBtn.setAttribute('aria-label', 'Toggle Column Inspector')
     railBtn.setAttribute('aria-pressed', String(railOpen))
     railBtn.append(svgIcon('table', 'ed-tb-ic'))
     railBtn.addEventListener('click', () => {

@@ -1320,6 +1320,7 @@ interface PowerShellState {
   inBlockComment: boolean
   stringMode: null | 'single' | 'double' | 'here-single' | 'here-double'
   afterDot: boolean
+  afterParam: boolean
 }
 
 const powershellParser: StreamParser<PowerShellState> = {
@@ -1327,10 +1328,15 @@ const powershellParser: StreamParser<PowerShellState> = {
   startState: () => ({
     inBlockComment: false,
     stringMode: null,
-    afterDot: false
+    afterDot: false,
+    afterParam: false
   }),
   copyState: (s) => ({ ...s }),
   token(stream, state) {
+    if (stream.sol()) {
+      state.afterParam = false
+    }
+
     // 1. Multi-line block comment `<# ... #>` with comment-based help tags (`.SYNOPSIS`, `.PARAMETER`)
     if (state.inBlockComment) {
       if (stream.sol()) stream.eatSpace()
@@ -1437,6 +1443,7 @@ const powershellParser: StreamParser<PowerShellState> = {
       stream.pos += 2
       state.inBlockComment = true
       state.afterDot = false
+      state.afterParam = false
       while (!stream.eol()) {
         if (stream.peek() === '#' && stream.string[stream.pos + 1] === '>') {
           stream.pos += 2
@@ -1452,10 +1459,12 @@ const powershellParser: StreamParser<PowerShellState> = {
     if (ch === '#') {
       if (stream.match(/^#(?:requires|region|endregion)\b.*$/i)) {
         state.afterDot = false
+        state.afterParam = false
         return 'meta'
       }
       stream.skipToEnd()
       state.afterDot = false
+      state.afterParam = false
       return 'comment'
     }
 
@@ -1463,11 +1472,13 @@ const powershellParser: StreamParser<PowerShellState> = {
     if (ch === '@' && stream.match(/^@"(?=\s*$)/)) {
       state.stringMode = 'here-double'
       state.afterDot = false
+      state.afterParam = false
       return 'string'
     }
     if (ch === '@' && stream.match(/^@'(?=\s*$)/)) {
       state.stringMode = 'here-single'
       state.afterDot = false
+      state.afterParam = false
       return 'string'
     }
 
@@ -1476,12 +1487,14 @@ const powershellParser: StreamParser<PowerShellState> = {
       stream.next()
       state.stringMode = 'single'
       state.afterDot = false
+      state.afterParam = false
       return 'string'
     }
     if (ch === '"') {
       stream.next()
       state.stringMode = 'double'
       state.afterDot = false
+      state.afterParam = false
       return 'string'
     }
 
@@ -1489,12 +1502,14 @@ const powershellParser: StreamParser<PowerShellState> = {
     if ((ch === '@' || ch === '$') && (stream.string[stream.pos + 1] === '(' || stream.string[stream.pos + 1] === '{')) {
       stream.pos += 2
       state.afterDot = false
+      state.afterParam = false
       return 'bracket'
     }
 
     // Variables: ${var}, $env:VAR, $script:var, $true/$false/$null, $_, $?, $var
     if (ch === '$') {
       state.afterDot = false
+      state.afterParam = false
       if (
         stream.match(/^\$\{[^}\r\n]+\}/) ||
         stream.match(/^\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_.-]+/) ||
@@ -1511,13 +1526,15 @@ const powershellParser: StreamParser<PowerShellState> = {
     // Splatting variable `@params`
     if (ch === '@' && stream.match(/^@[A-Za-z_][A-Za-z0-9_]*/)) {
       state.afterDot = false
+      state.afterParam = false
       return 'variableName.special'
     }
 
-    // Type accelerators & attributes: `[string]`, `[System.IO.Path]`, `[string[]]`, `[CmdletBinding()]`
+    // Type accelerators & attributes: `[string]`, `[System.IO.Path]`, `[List[string]]`, `[CmdletBinding()]`
     if (ch === '[') {
       state.afterDot = false
-      if (stream.match(/^\[[A-Za-z_][A-Za-z0-9_.]*(?:\[\])*\]/)) {
+      state.afterParam = false
+      if (stream.match(/^\[[A-Za-z_][A-Za-z0-9_.]*(?:\[[A-Za-z0-9_.,\s\[\]]*\])*\]/)) {
         return 'typeName'
       }
       if (stream.match(/^\[(?=[A-Za-z_][A-Za-z0-9_.]*\()/)) {
@@ -1527,13 +1544,15 @@ const powershellParser: StreamParser<PowerShellState> = {
       return 'bracket'
     }
 
-    // Dash operators (`-eq`, `-ne`, `-match`, ...) vs cmdlet parameters (`-Path`, `-Force`)
+    // Dash operators (`-eq`, `-ne`, `-match`, ...) vs cmdlet parameters (`-Verb`, `-FilePath`, `-Force`)
     if (ch === '-') {
       state.afterDot = false
       if (stream.match(PS_DASH_OP_RE)) {
-        return 'operator'
+        state.afterParam = false
+        return 'keyword'
       }
       if (stream.match(/^-[A-Za-z_][A-Za-z0-9_]*:?/)) {
+        state.afterParam = true
         return 'propertyName'
       }
     }
@@ -1542,11 +1561,13 @@ const powershellParser: StreamParser<PowerShellState> = {
     if (ch === '.' && stream.string[stream.pos + 1] !== '.') {
       stream.next()
       state.afterDot = true
+      state.afterParam = false
       return 'punctuation'
     }
     if (ch === ':' && stream.string[stream.pos + 1] === ':') {
       stream.pos += 2
       state.afterDot = true
+      state.afterParam = false
       return 'operator'
     }
 
@@ -1554,11 +1575,13 @@ const powershellParser: StreamParser<PowerShellState> = {
     if (ch === '(' || ch === ')' || ch === ']' || ch === '{' || ch === '}') {
       stream.next()
       state.afterDot = false
+      state.afterParam = false
       return 'bracket'
     }
     if (ch === ',' || ch === ';') {
       stream.next()
       state.afterDot = false
+      state.afterParam = false
       return 'punctuation'
     }
 
@@ -1576,27 +1599,43 @@ const powershellParser: StreamParser<PowerShellState> = {
       )
     ) {
       state.afterDot = false
+      state.afterParam = false
       return 'number'
     }
 
     // PS7 & standard operators (`??=`, `??`, `?.`, `&&`, `||`, redirections, etc.)
     if (stream.match(/^(?:\?\?=|\?\?|\?\.|&&|\|\||\.\.|\+=|-=|\*=|\/=|%=|\+\+|--|[0-9*]>&1|[0-9*]?>>?|[=<>!|&+\-*/%])/)) {
       state.afterDot = false
+      state.afterParam = false
       return 'operator'
     }
 
-    // Verb-Noun cmdlets & hyphenated functions (`Get-ChildItem`, `Write-SyncLog`)
-    if (!state.afterDot && stream.match(/^[A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/)) {
+    // Module-qualified cmdlets (`Microsoft.PowerShell.Management\Start-Process`) & Verb-Noun cmdlets (`Start-Process`, `Get-ChildItem`)
+    if (
+      !state.afterDot &&
+      (stream.match(/^[A-Za-z_][A-Za-z0-9_.]*\\[A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/) ||
+        stream.match(/^[A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/))
+    ) {
       state.afterDot = false
+      state.afterParam = false
       return 'labelName'
     }
 
-    // Keywords, attributes, properties, identifiers
+    // PowerShell provider drive prefix (`HKLM:`, `Env:`, `Cert:`)
+    if (!state.afterDot && stream.match(/^(?:HKLM|HKCU|HKCR|HKU|HKCC|Env|Cert|Alias|Function|Variable|WSMan):(?!=|:)/i)) {
+      state.afterDot = false
+      state.afterParam = false
+      return 'typeName'
+    }
+
+    // Keywords, attributes, properties, bareword arguments, identifiers
     if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
       const word = stream.current()
       const lower = word.toLowerCase()
       const wasAfterDot = state.afterDot
+      const wasAfterParam = state.afterParam
       state.afterDot = false
+      state.afterParam = false
 
       if (wasAfterDot) {
         return stream.peek() === '(' ? 'labelName' : 'propertyName'
@@ -1608,11 +1647,20 @@ const powershellParser: StreamParser<PowerShellState> = {
         if (before.endsWith('[')) return 'typeName'
         return 'labelName'
       }
+      // Named attribute argument inside `[Parameter(Mandatory = $true, Position = 0)]`
+      if (/^\s*=(?!=)/.test(stream.string.slice(stream.pos))) {
+        return 'propertyName'
+      }
+      // Bareword argument right after `-Parameter` (e.g. `-Verb RunAs`, `-Encoding UTF8`, `-ErrorAction Stop`)
+      if (wasAfterParam) {
+        return 'atom'
+      }
       return 'variableName'
     }
 
     stream.next()
     state.afterDot = false
+    state.afterParam = false
     return null
   },
   languageData: {
@@ -1841,6 +1889,11 @@ const logParser: StreamParser<LogState> = {
       }
     }
 
+    // Chromium/Electron/glog prefix `pid:tid:MMDD/HHMMSS.mmm` inside `[...]`
+    if (stream.match(/^\d+(?::\d+)?:\d{4,8}\/\d{6}(?:\.\d{1,6})?(?=:)/)) {
+      return 'meta'
+    }
+
     // Timestamps: ISO-8601, `YYYY-MM-DD HH:MM:SS,mmm`, syslog `Dec 29 10:15:32`, `[10:15:32.123]`, `[29/Dec/2026:10:15:32 +0000]`
     if (
       stream.match(/^\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\]?/) ||
@@ -1851,31 +1904,31 @@ const logParser: StreamParser<LogState> = {
       return 'meta'
     }
 
-    // Severity levels (with optional brackets `[ERROR]` / `(WARN)`)
+    // Severity levels (with optional brackets `[ERROR]` / `(WARN)` and Chromium `VERBOSE1` / Serilog `WRN`/`INF`/`FTL`/`VRB`)
     if (
       stream.match(
-        /^(?:\[\s*)?(?:FATAL|CRITICAL|CRIT|EMERG|ALERT|PANIC|ERROR|ERR|SEVERE|FAIL(?:ED|URE)?|EXCEPTION|SEGFAULT|OOM)(?:\s*\])?(?=$|[\s:;,|\])])/i
+        /^(?:\[\s*)?(?:FATAL|FTL|CRITICAL|CRIT|EMERG(?:ENCY)?|ALERT|PANIC|DFATAL|ERROR|ERR|SEVERE|FAIL(?:ED|URE)?|EXCEPTION|SEGFAULT|OOM)(?:\s*\])?(?=$|[\s:;,|\])])/i
       )
     ) {
       return 'deleted'
     }
     if (
       stream.match(
-        /^(?:\[\s*)?(?:WARN(?:ING)?|DEPRECATED|CAUTION|RETRY|TIMEOUT|TIMED OUT)(?:\s*\])?(?=$|[\s:;,|\])])/i
+        /^(?:\[\s*)?(?:WARN(?:ING)?|WRN|DEPRECATED|CAUTION|RETRY|TIMEOUT|TIMED OUT)(?:\s*\])?(?=$|[\s:;,|\])])/i
       )
     ) {
       return 'changed'
     }
     if (
       stream.match(
-        /^(?:\[\s*)?(?:INFO|NOTICE|OK|SUCCESS|READY|STARTED|PASSED|DONE|HEALTHY)(?:\s*\])?(?=$|[\s:;,|\])])/i
+        /^(?:\[\s*)?(?:INFO(?:RMATION)?|INF|NOTICE|OK|SUCCESS|READY|STARTED|PASSED|DONE|HEALTHY)(?:\s*\])?(?=$|[\s:;,|\])])/i
       )
     ) {
       return 'inserted'
     }
     if (
       stream.match(
-        /^(?:\[\s*)?(?:DEBUG|DBG|TRACE|TRC|VERBOSE|FINE(?:R|ST)?)(?:\s*\])?(?=$|[\s:;,|\])])/i
+        /^(?:\[\s*)?(?:DEBUG|DBG|TRACE|TRC|VERBOSE\d*|VLOG\d*|VRB|FINE(?:R|ST)?)(?:\s*\])?(?=$|[\s:;,|\])])/i
       )
     ) {
       return 'comment'
@@ -1929,8 +1982,12 @@ const logParser: StreamParser<LogState> = {
       return 'propertyName'
     }
 
-    // Bracketed component / logger tag `[worker-1]`, `[http.server]`
-    if (ch === '[' && stream.match(/^\[[A-Za-z0-9_.:/@ -]{1,40}\]/)) {
+    // Bracketed component / logger tag `[worker-1]`, `[http.server]` (skip Chromium `[pid:tid:...]` so inner tokens highlight!)
+    if (
+      ch === '[' &&
+      !/^\[\d+(?::\d+)?:\d{4,8}\/\d{6}/.test(stream.string.slice(stream.pos)) &&
+      stream.match(/^\[[A-Za-z0-9_.:/@ -]{1,40}\]/)
+    ) {
       return 'typeName'
     }
 

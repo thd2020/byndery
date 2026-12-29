@@ -51,12 +51,16 @@ export function mountConfigInspectorPanel(
   const bar = h('div', 'pv-bar')
 
   const seg = h('div', 'pv-seg')
-  const treeBtn = h('button', 'pv-seg-btn', 'Tree')
+  const treeBtn = h('button', 'pv-seg-btn')
   treeBtn.type = 'button'
+  treeBtn.title = 'Hierarchical tree view'
   treeBtn.setAttribute('aria-pressed', 'true')
-  const tableBtn = h('button', 'pv-seg-btn', 'Flat Table')
+  treeBtn.append(svgIcon('outline', 'pv-ic-xs'), h('span', '', 'Tree'))
+  const tableBtn = h('button', 'pv-seg-btn')
   tableBtn.type = 'button'
+  tableBtn.title = 'Flat key-value table'
   tableBtn.setAttribute('aria-pressed', 'false')
+  tableBtn.append(svgIcon('table', 'pv-ic-xs'), h('span', '', 'Table'))
   seg.append(treeBtn, tableBtn)
 
   const inpWrap = h('div', 'pv-input-wrap')
@@ -67,11 +71,14 @@ export function mountConfigInspectorPanel(
   searchInp.setAttribute('data-own-keys', '1')
   inpWrap.append(svgIcon('search', 'pv-ic-xs'), searchInp)
 
-  const maskBtn = h('button', 'pv-btn pv-btn-ghost', 'Mask Secrets')
+  const maskBtn = h('button', 'pv-icon-btn')
   maskBtn.type = 'button'
+  maskBtn.title = maskSecrets ? 'Secrets masked — click to reveal' : 'Mask secret values'
+  maskBtn.setAttribute('aria-label', 'Mask Secrets')
   maskBtn.setAttribute('aria-pressed', String(maskSecrets))
+  maskBtn.append(svgIcon('shield', 'pv-ic'))
 
-  const statsBadge = h('span', 'pv-badge', '')
+  const statsBadge = h('span', 'pv-log-count-readout', '')
 
   bar.append(seg, inpWrap, maskBtn, statsBadge)
 

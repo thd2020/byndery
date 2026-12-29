@@ -492,23 +492,26 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const schemaBtn = h('button', 'ed-tb-btn')
+    const schemaBtn = h('button', 'ed-tb-btn ed-tb-icon')
     schemaBtn.type = 'button'
     schemaBtn.title = 'Toggle Schema Rail'
+    schemaBtn.setAttribute('aria-label', 'Toggle Schema Rail')
     schemaBtn.setAttribute('aria-pressed', String(railOpen))
-    schemaBtn.append(svgIcon('sidebar', 'ed-tb-ic'), h('span', '', 'Schema'))
+    schemaBtn.append(svgIcon('sidebar', 'ed-tb-ic'))
     schemaBtn.addEventListener('click', () => toggleRail())
     railBtnEl = schemaBtn
 
-    const refBtn = h('button', 'ed-tb-btn')
+    const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
     refBtn.title = 'Reload Database'
+    refBtn.setAttribute('aria-label', 'Reload Database')
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => void loadOverview(true))
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open Externally'
+    extBtn.setAttribute('aria-label', 'Open Externally')
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 

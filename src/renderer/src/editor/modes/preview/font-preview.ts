@@ -283,18 +283,20 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
     })
     ligBtnEl = lig
 
-    const refBtn = h('button', 'ed-tb-btn')
+    const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
     refBtn.title = 'Reload Font'
+    refBtn.setAttribute('aria-label', 'Reload Font')
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => {
       reloadNonce++
       void loadFont()
     })
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open Externally'
+    extBtn.setAttribute('aria-label', 'Open Externally')
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 

@@ -579,11 +579,12 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     hdrBtn.addEventListener('click', () => toggleHeaderRow())
     headerBtnEl = hdrBtn
 
-    const statsBtn = h('button', 'ed-tb-btn')
+    const statsBtn = h('button', 'ed-tb-btn ed-tb-icon')
     statsBtn.type = 'button'
     statsBtn.title = 'Toggle Column Statistics Rail'
+    statsBtn.setAttribute('aria-label', 'Toggle Column Statistics')
     statsBtn.setAttribute('aria-pressed', String(railOpen))
-    statsBtn.append(svgIcon('info', 'ed-tb-ic'), h('span', '', 'Stats'))
+    statsBtn.append(svgIcon('info', 'ed-tb-ic'))
     statsBtn.addEventListener('click', () => toggleRail())
     railBtnEl = statsBtn
 

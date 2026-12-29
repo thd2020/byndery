@@ -826,9 +826,9 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const seg = h('div', 'pv-seg')
     const defs: { id: HexTab; label: string }[] = [
       { id: 'hex', label: 'Hex' },
-      { id: 'structure', label: 'Structure' },
+      { id: 'structure', label: 'Struct' },
       { id: 'strings', label: 'Strings' },
-      { id: 'text', label: 'Decoded Text' }
+      { id: 'text', label: 'Text' }
     ]
     for (const d of defs) {
       const b = h('button', 'pv-seg-btn', d.label)
@@ -839,21 +839,23 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       seg.append(b)
     }
 
-    const inspBtn = h('button', 'ed-tb-btn')
+    const inspBtn = h('button', 'ed-tb-btn ed-tb-icon')
     inspBtn.type = 'button'
     inspBtn.title = 'Toggle Data Inspector Rail'
+    inspBtn.setAttribute('aria-label', 'Toggle Data Inspector')
     inspBtn.setAttribute('aria-pressed', String(railOpen))
-    inspBtn.append(svgIcon('sidebar', 'ed-tb-ic'), h('span', '', 'Inspector'))
+    inspBtn.append(svgIcon('sidebar', 'ed-tb-ic'))
     inspBtn.addEventListener('click', () => toggleRail())
     railBtnEl = inspBtn
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open Externally'
+    extBtn.setAttribute('aria-label', 'Open Externally')
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
-    toolbar.append(seg, h('span', 'pv-tb-sep'), inspBtn, extBtn)
+    toolbar.append(seg, inspBtn, extBtn)
     updateTabButtons()
   }
 

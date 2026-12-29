@@ -43,42 +43,53 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     if (!slots) return
     slots.toolbar.replaceChildren()
     const seg = h('div', 'pv-seg')
-    const mapBtn = h('button', 'pv-seg-btn', 'Vector Map')
+    const mapBtn = h('button', 'pv-seg-btn')
     mapBtn.type = 'button'
+    mapBtn.title = 'Vector Map'
+    mapBtn.setAttribute('aria-label', 'Vector Map')
     mapBtn.setAttribute('aria-pressed', String(viewMode === 'map'))
+    mapBtn.append(svgIcon('map', 'pv-ic-xs'), h('span', '', 'Map'))
     mapBtn.addEventListener('click', () => {
       viewMode = 'map'
       render()
     })
-    const rawBtn = h('button', 'pv-seg-btn', 'Raw Source')
+    const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
+    rawBtn.title = 'Raw Source (Ctrl+E)'
+    rawBtn.setAttribute('aria-label', 'Raw Source')
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
     })
     seg.append(mapBtn, rawBtn)
 
-    const zoomIn = h('button', 'ed-tb-btn')
+    const zoomIn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomIn.type = 'button'
     zoomIn.title = 'Zoom In'
+    zoomIn.setAttribute('aria-label', 'Zoom In')
     zoomIn.append(svgIcon('zoomIn', 'ed-tb-ic'))
     zoomIn.addEventListener('click', () => {
       zoom = Math.min(12, zoom * 1.35)
       render()
     })
 
-    const zoomOut = h('button', 'ed-tb-btn')
+    const zoomOut = h('button', 'ed-tb-btn ed-tb-icon')
     zoomOut.type = 'button'
     zoomOut.title = 'Zoom Out'
+    zoomOut.setAttribute('aria-label', 'Zoom Out')
     zoomOut.append(svgIcon('zoomOut', 'ed-tb-ic'))
     zoomOut.addEventListener('click', () => {
       zoom = Math.max(0.5, zoom / 1.35)
       render()
     })
 
-    const resetBtn = h('button', 'ed-tb-btn', 'Fit')
+    const resetBtn = h('button', 'ed-tb-btn ed-tb-icon')
     resetBtn.type = 'button'
+    resetBtn.title = 'Fit to Bounds'
+    resetBtn.setAttribute('aria-label', 'Fit to Bounds')
+    resetBtn.append(svgIcon('zoom', 'ed-tb-ic'))
     resetBtn.addEventListener('click', () => {
       zoom = 1
       panX = 0

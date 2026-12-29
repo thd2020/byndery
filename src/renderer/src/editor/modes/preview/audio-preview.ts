@@ -404,18 +404,20 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const lp = h('button', 'ed-tb-btn')
+    const lp = h('button', 'ed-tb-btn ed-tb-icon')
     lp.type = 'button'
     lp.title = 'Toggle Loop (L)'
+    lp.setAttribute('aria-label', 'Toggle Loop')
     lp.setAttribute('aria-pressed', String(loop))
-    lp.append(svgIcon('refresh', 'ed-tb-ic'), h('span', '', 'Loop'))
+    lp.append(svgIcon('refresh', 'ed-tb-ic'))
     lp.addEventListener('click', () => toggleLoop())
     tbLoopBtnEl = lp
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open in External Player'
-    extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Open'))
+    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
     toolbar.append(lp, extBtn)
