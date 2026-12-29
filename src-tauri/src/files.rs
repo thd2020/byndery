@@ -353,34 +353,94 @@ pub(crate) struct DecodedText {
     pub eol: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncodingKind {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16LeNoBom,
+    Utf16Be,
+    Utf16BeNoBom,
+    Gb18030,
+    Gbk,
+    Big5,
+    ShiftJis,
+    EucJp,
+    EucKr,
+    Windows1252,
+    Windows1251,
+    Iso88591,
+    Iso88592,
+}
+
+fn parse_encoding_kind(raw: &str) -> Option<EncodingKind> {
+    let norm: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == '_' || c == ' ' { '-' } else { c })
+        .collect();
+    match norm.as_str() {
+        "utf-8" | "utf8" => Some(EncodingKind::Utf8),
+        "utf-8-bom" | "utf8bom" | "utf8-bom" | "utf-8-with-bom" => Some(EncodingKind::Utf8Bom),
+        "utf-16le" | "utf16le" | "utf-16" | "utf16" | "utf-16le-bom" | "utf16le-bom"
+        | "utf-16-le" | "ucs2" | "ucs-2" => Some(EncodingKind::Utf16Le),
+        "utf-16le-nobom" | "utf16le-nobom" | "utf-16le-no-bom" | "utf-16-le-nobom"
+        | "utf-16-le-no-bom" => Some(EncodingKind::Utf16LeNoBom),
+        "utf-16be" | "utf16be" | "utf-16be-bom" | "utf16be-bom" | "utf-16-be" => {
+            Some(EncodingKind::Utf16Be)
+        }
+        "utf-16be-nobom" | "utf16be-nobom" | "utf-16be-no-bom" | "utf-16-be-nobom"
+        | "utf-16-be-no-bom" => Some(EncodingKind::Utf16BeNoBom),
+        "gb18030" | "gb-18030" => Some(EncodingKind::Gb18030),
+        "gbk" | "cp936" | "gb2312" | "gb-2312" | "x-gbk" | "ms936" | "windows-936" | "cn-gb" => {
+            Some(EncodingKind::Gbk)
+        }
+        "big5" | "big-5" | "cp950" | "big5-hkscs" | "csbig5" => Some(EncodingKind::Big5),
+        "shift-jis" | "shiftjis" | "sjis" | "cp932" | "ms932" | "windows-31j" | "x-sjis" => {
+            Some(EncodingKind::ShiftJis)
+        }
+        "euc-jp" | "eucjp" | "x-euc-jp" => Some(EncodingKind::EucJp),
+        "euc-kr" | "euckr" | "cp949" | "ks-c-5601-1987" | "korean" | "windows-949" => {
+            Some(EncodingKind::EucKr)
+        }
+        "windows-1252" | "cp1252" | "win1252" | "win-1252" | "ansi" | "x-cp1252" => {
+            Some(EncodingKind::Windows1252)
+        }
+        "windows-1251" | "cp1251" | "win1251" | "win-1251" | "cyrillic" | "x-cp1251" => {
+            Some(EncodingKind::Windows1251)
+        }
+        "iso-8859-1" | "iso88591" | "iso8859-1" | "latin1" | "latin-1" | "l1" => {
+            Some(EncodingKind::Iso88591)
+        }
+        "iso-8859-2" | "iso88592" | "iso8859-2" | "latin2" | "latin-2" | "l2" => {
+            Some(EncodingKind::Iso88592)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn format_encoding_label(encoding: &str, bom: bool) -> String {
-    let base = match encoding {
-        "utf-16le" => "UTF-16 LE Text",
-        "utf-16be" => "UTF-16 BE Text",
-        "gb18030" => "GB18030 Text",
-        "shift-jis" => "Shift-JIS Text",
-        "big5" => "Big5 Text",
-        "windows-1252" => "Windows-1252 Text",
+    let base = match parse_encoding_kind(encoding) {
+        Some(EncodingKind::Utf16Le | EncodingKind::Utf16LeNoBom) => "UTF-16 LE Text",
+        Some(EncodingKind::Utf16Be | EncodingKind::Utf16BeNoBom) => "UTF-16 BE Text",
+        Some(EncodingKind::Gb18030) => "GB18030 Text",
+        Some(EncodingKind::Gbk) => "GBK Text",
+        Some(EncodingKind::Big5) => "Big5 Text",
+        Some(EncodingKind::ShiftJis) => "Shift-JIS Text",
+        Some(EncodingKind::EucJp) => "EUC-JP Text",
+        Some(EncodingKind::EucKr) => "EUC-KR Text",
+        Some(EncodingKind::Windows1252) => "Windows-1252 Text",
+        Some(EncodingKind::Windows1251) => "Windows-1251 Text",
+        Some(EncodingKind::Iso88591) => "ISO-8859-1 Text",
+        Some(EncodingKind::Iso88592) => "ISO-8859-2 Text",
+        Some(EncodingKind::Utf8Bom) => return "UTF-8 Text (BOM)".to_string(),
         _ => "UTF-8 Text",
     };
     if bom {
         format!("{base} (BOM)")
     } else {
         base.to_string()
-    }
-}
-
-fn canonical_encoding_label(raw: &str) -> Option<&'static str> {
-    let lower = raw.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "utf-8" | "utf8" | "utf-8-bom" => Some("utf-8"),
-        "utf-16le" | "utf16le" | "utf-16" | "utf16" => Some("utf-16le"),
-        "utf-16be" | "utf16be" => Some("utf-16be"),
-        "gb18030" | "gbk" | "gb2312" | "cp936" | "x-gbk" => Some("gb18030"),
-        "shift-jis" | "shift_jis" | "sjis" | "cp932" | "windows-31j" => Some("shift-jis"),
-        "big5" | "cp950" => Some("big5"),
-        "windows-1252" | "cp1252" | "latin1" | "iso-8859-1" | "ansi" => Some("windows-1252"),
-        _ => None,
     }
 }
 
@@ -638,6 +698,8 @@ pub(crate) fn sniff_text_encoding(buf: &[u8], full_size: u64, truncated: bool) -
     let gb = decode_legacy_sample(encoding_rs::GB18030, buf, truncated);
     let sjis = decode_legacy_sample(encoding_rs::SHIFT_JIS, buf, truncated);
     let big5 = decode_legacy_sample(encoding_rs::BIG5, buf, truncated);
+    let euc_jp = decode_legacy_sample(encoding_rs::EUC_JP, buf, truncated);
+    let euc_kr = decode_legacy_sample(encoding_rs::EUC_KR, buf, truncated);
 
     let has_cjk_or_kana = |s: &str| {
         s.chars().any(|c| {
@@ -657,6 +719,18 @@ pub(crate) fn sniff_text_encoding(buf: &[u8], full_size: u64, truncated: bool) -
         if kana >= 2 {
             let sc = score_cjk_text(s, true) + (kana as i64) * 6;
             best_cjk = Some(("shift-jis", s.clone(), sc));
+        }
+    }
+    if let Some(ref s) = euc_jp {
+        let kana = s
+            .chars()
+            .filter(|&c| matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'))
+            .count();
+        if kana >= 2 {
+            let sc = score_cjk_text(s, true) + (kana as i64) * 6;
+            if best_cjk.as_ref().is_none_or(|b| sc > b.2) {
+                best_cjk = Some(("euc-jp", s.clone(), sc));
+            }
         }
     }
     if let Some(ref s) = gb {
@@ -682,6 +756,19 @@ pub(crate) fn sniff_text_encoding(buf: &[u8], full_size: u64, truncated: bool) -
             best_cjk = Some(("shift-jis", s.clone(), sc));
         }
     }
+    // Only auto-select EUC-KR when neither GB18030/Big5/Shift-JIS/EUC-JP matched (CP949
+    // overlaps almost the entire GB18030 2-byte space); explicit `euc-kr` Reopen always works.
+    if best_cjk.is_none() {
+        if let Some(ref s) = euc_kr {
+            let hangul = s
+                .chars()
+                .filter(|&c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+                .count();
+            if hangul >= 2 {
+                best_cjk = Some(("euc-kr", s.clone(), hangul as i64));
+            }
+        }
+    }
 
     if let Some((enc, sample_text, _)) = best_cjk {
         return Some(TextSniff {
@@ -703,93 +790,108 @@ pub(crate) fn sniff_text_encoding(buf: &[u8], full_size: u64, truncated: bool) -
     None
 }
 
-/// Decodes a full byte buffer into LF-normalized text, detecting encoding/BOM/EOL
-/// (or applying an explicit `encoding_override`). Returns `None` if binary.
-pub(crate) fn decode_text_bytes(buf: &[u8], encoding_override: Option<&str>) -> Option<DecodedText> {
-    let (enc_label, has_bom, raw_text) = if let Some(ov) = encoding_override.and_then(canonical_encoding_label) {
-        match ov {
-            "utf-16le" => {
-                let bom = buf.starts_with(&[0xFF, 0xFE]);
-                let slice = if bom { &buf[2..] } else { buf };
-                let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(slice);
-                ("utf-16le", bom, cow.into_owned())
-            }
-            "utf-16be" => {
-                let bom = buf.starts_with(&[0xFE, 0xFF]);
-                let slice = if bom { &buf[2..] } else { buf };
-                let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(slice);
-                ("utf-16be", bom, cow.into_owned())
-            }
-            "gb18030" => {
-                let (cow, _) = encoding_rs::GB18030.decode_without_bom_handling(buf);
-                ("gb18030", false, cow.into_owned())
-            }
-            "shift-jis" => {
-                let (cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(buf);
-                ("shift-jis", false, cow.into_owned())
-            }
-            "big5" => {
-                let (cow, _) = encoding_rs::BIG5.decode_without_bom_handling(buf);
-                ("big5", false, cow.into_owned())
-            }
-            "windows-1252" => {
-                let (cow, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(buf);
-                ("windows-1252", false, cow.into_owned())
-            }
-            _ => {
-                let bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
-                let slice = if bom { &buf[3..] } else { buf };
-                ("utf-8", bom, String::from_utf8_lossy(slice).into_owned())
-            }
+fn decode_iso_8859_1(buf: &[u8]) -> String {
+    let mut out = String::with_capacity(buf.len());
+    for &b in buf {
+        out.push(b as char);
+    }
+    out
+}
+
+fn decode_with_kind(buf: &[u8], kind: EncodingKind) -> (&'static str, bool, String) {
+    match kind {
+        EncodingKind::Utf8 => {
+            let bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let slice = if bom { &buf[3..] } else { buf };
+            ("utf-8", bom, String::from_utf8_lossy(slice).into_owned())
         }
+        EncodingKind::Utf8Bom => {
+            let has_bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let slice = if has_bom { &buf[3..] } else { buf };
+            ("utf-8", true, String::from_utf8_lossy(slice).into_owned())
+        }
+        EncodingKind::Utf16Le => {
+            let bom = buf.starts_with(&[0xFF, 0xFE]);
+            let slice = if bom { &buf[2..] } else { buf };
+            let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(slice);
+            ("utf-16le", bom, cow.into_owned())
+        }
+        EncodingKind::Utf16LeNoBom => {
+            let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(buf);
+            ("utf-16le", false, cow.into_owned())
+        }
+        EncodingKind::Utf16Be => {
+            let bom = buf.starts_with(&[0xFE, 0xFF]);
+            let slice = if bom { &buf[2..] } else { buf };
+            let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(slice);
+            ("utf-16be", bom, cow.into_owned())
+        }
+        EncodingKind::Utf16BeNoBom => {
+            let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(buf);
+            ("utf-16be", false, cow.into_owned())
+        }
+        EncodingKind::Gb18030 => {
+            let (cow, _) = encoding_rs::GB18030.decode_without_bom_handling(buf);
+            ("gb18030", false, cow.into_owned())
+        }
+        EncodingKind::Gbk => {
+            let (cow, _) = encoding_rs::GBK.decode_without_bom_handling(buf);
+            ("gbk", false, cow.into_owned())
+        }
+        EncodingKind::Big5 => {
+            let (cow, _) = encoding_rs::BIG5.decode_without_bom_handling(buf);
+            ("big5", false, cow.into_owned())
+        }
+        EncodingKind::ShiftJis => {
+            let (cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(buf);
+            ("shift-jis", false, cow.into_owned())
+        }
+        EncodingKind::EucJp => {
+            let (cow, _) = encoding_rs::EUC_JP.decode_without_bom_handling(buf);
+            ("euc-jp", false, cow.into_owned())
+        }
+        EncodingKind::EucKr => {
+            let (cow, _) = encoding_rs::EUC_KR.decode_without_bom_handling(buf);
+            ("euc-kr", false, cow.into_owned())
+        }
+        EncodingKind::Windows1252 => {
+            let (cow, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(buf);
+            ("windows-1252", false, cow.into_owned())
+        }
+        EncodingKind::Windows1251 => {
+            let (cow, _) = encoding_rs::WINDOWS_1251.decode_without_bom_handling(buf);
+            ("windows-1251", false, cow.into_owned())
+        }
+        EncodingKind::Iso88591 => ("iso-8859-1", false, decode_iso_8859_1(buf)),
+        EncodingKind::Iso88592 => {
+            let (cow, _) = encoding_rs::ISO_8859_2.decode_without_bom_handling(buf);
+            ("iso-8859-2", false, cow.into_owned())
+        }
+    }
+}
+
+/// Decodes a full byte buffer into LF-normalized text, detecting encoding/BOM/EOL
+/// (or applying an explicit `encoding_override`). Returns `None` ONLY during auto-detect
+/// when the file appears to be binary; explicit `encoding_override` always decodes.
+pub(crate) fn decode_text_bytes(buf: &[u8], encoding_override: Option<&str>) -> Option<DecodedText> {
+    let explicit_req = encoding_override.map(str::trim).filter(|s| !s.is_empty());
+    let (enc_label, has_bom, raw_text) = if let Some(req) = explicit_req {
+        let kind = parse_encoding_kind(req).unwrap_or(EncodingKind::Utf8);
+        decode_with_kind(buf, kind)
     } else {
         let sniff_len = buf.len().min(SNIFF_WINDOW);
         let sniff = sniff_text_encoding(&buf[..sniff_len], buf.len() as u64, buf.len() > sniff_len)?;
         let raw = if buf.len() <= sniff_len {
             sniff.sample_text
         } else {
-            match sniff.encoding {
-                "utf-16le" => {
-                    let slice = if sniff.bom { &buf[2..] } else { buf };
-                    let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(slice);
-                    cow.into_owned()
-                }
-                "utf-16be" => {
-                    let slice = if sniff.bom { &buf[2..] } else { buf };
-                    let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(slice);
-                    cow.into_owned()
-                }
-                "gb18030" => {
-                    let (cow, _) = encoding_rs::GB18030.decode_without_bom_handling(buf);
-                    cow.into_owned()
-                }
-                "shift-jis" => {
-                    let (cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(buf);
-                    cow.into_owned()
-                }
-                "big5" => {
-                    let (cow, _) = encoding_rs::BIG5.decode_without_bom_handling(buf);
-                    cow.into_owned()
-                }
-                "windows-1252" => {
-                    let (cow, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(buf);
-                    cow.into_owned()
-                }
-                _ => {
-                    let slice = if sniff.bom { &buf[3..] } else { buf };
-                    String::from_utf8_lossy(slice).into_owned()
-                }
-            }
+            let kind = parse_encoding_kind(sniff.encoding).unwrap_or(EncodingKind::Utf8);
+            decode_with_kind(buf, kind).2
         };
         (sniff.encoding, sniff.bom, raw)
     };
 
     let eol = detect_eol(&raw_text);
-    let text = if raw_text.contains('\r') {
-        raw_text.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        raw_text
-    };
+    let text = normalize_newlines(&raw_text);
     Some(DecodedText {
         text,
         encoding: enc_label,
@@ -895,6 +997,52 @@ pub fn read_with_options(
     }
 }
 
+/// Encodes `body` into a legacy `encoding_rs` codepage without emitting HTML entities (`&#...;`).
+/// When `upgrade_utf8_on_unmappable` is true (auto-detected implicit save) and an unmappable
+/// scalar value is encountered, falls back cleanly to UTF-8; on explicit "Save with Encoding",
+/// substitutes `?` for unmappable characters just like VS Code / iconv.
+fn encode_legacy_clean(
+    enc: &'static encoding_rs::Encoding,
+    body: &str,
+    upgrade_utf8_on_unmappable: bool,
+) -> Vec<u8> {
+    let mut encoder = enc.new_encoder();
+    let mut out = Vec::with_capacity(body.len());
+    let mut chunk = [0u8; 2048];
+    let mut src = body;
+    loop {
+        let (res, read, written) = encoder.encode_from_utf8_without_replacement(src, &mut chunk, true);
+        out.extend_from_slice(&chunk[..written]);
+        src = &src[read..];
+        match res {
+            encoding_rs::EncoderResult::InputEmpty => break,
+            encoding_rs::EncoderResult::OutputFull => continue,
+            encoding_rs::EncoderResult::Unmappable(_) => {
+                if upgrade_utf8_on_unmappable {
+                    return body.as_bytes().to_vec();
+                }
+                out.push(b'?');
+            }
+        }
+    }
+    out
+}
+
+fn encode_iso_8859_1(body: &str, upgrade_utf8_on_unmappable: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    for c in body.chars() {
+        let cp = c as u32;
+        if cp <= 0xFF {
+            out.push(cp as u8);
+        } else if upgrade_utf8_on_unmappable {
+            return body.as_bytes().to_vec();
+        } else {
+            out.push(b'?');
+        }
+    }
+    out
+}
+
 fn encode_with_bom_eol_encoding(
     text: &str,
     bom: Option<bool>,
@@ -908,13 +1056,31 @@ fn encode_with_bom_eol_encoding(
         Some("\n") => normalize_newlines(text),
         _ => text.strip_prefix('\u{feff}').unwrap_or(text).to_string(),
     };
-    let enc_label = encoding
-        .and_then(canonical_encoding_label)
-        .unwrap_or("utf-8");
+    let kind = encoding
+        .and_then(parse_encoding_kind)
+        .unwrap_or(EncodingKind::Utf8);
 
-    match enc_label {
-        "utf-16le" => {
-            let add_bom = bom == Some(true);
+    match kind {
+        EncodingKind::Utf8 => {
+            let add_bom = bom == Some(true) && !body.starts_with('\u{feff}');
+            let mut out = Vec::with_capacity(body.len() + if add_bom { 3 } else { 0 });
+            if add_bom {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            out.extend_from_slice(body.as_bytes());
+            out
+        }
+        EncodingKind::Utf8Bom => {
+            let mut out = Vec::with_capacity(body.len() + 3);
+            if !body.starts_with('\u{feff}') {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            out.extend_from_slice(body.as_bytes());
+            out
+        }
+        EncodingKind::Utf16Le => {
+            // `utf-16le` defaults to writing the FF FE BOM unless `bom: Some(false)` is explicitly given.
+            let add_bom = bom != Some(false);
             let mut out = Vec::with_capacity(body.len() * 2 + if add_bom { 2 } else { 0 });
             if add_bom {
                 out.extend_from_slice(&[0xFF, 0xFE]);
@@ -924,8 +1090,15 @@ fn encode_with_bom_eol_encoding(
             }
             out
         }
-        "utf-16be" => {
-            let add_bom = bom == Some(true);
+        EncodingKind::Utf16LeNoBom => {
+            let mut out = Vec::with_capacity(body.len() * 2);
+            for u in body.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+        EncodingKind::Utf16Be => {
+            let add_bom = bom != Some(false);
             let mut out = Vec::with_capacity(body.len() * 2 + if add_bom { 2 } else { 0 });
             if add_bom {
                 out.extend_from_slice(&[0xFE, 0xFF]);
@@ -935,34 +1108,30 @@ fn encode_with_bom_eol_encoding(
             }
             out
         }
-        "gb18030" => {
-            let (cow, _, _) = encoding_rs::GB18030.encode(&body);
-            cow.into_owned()
-        }
-        "shift-jis" | "big5" | "windows-1252" => {
-            let enc = match enc_label {
-                "shift-jis" => encoding_rs::SHIFT_JIS,
-                "big5" => encoding_rs::BIG5,
-                _ => encoding_rs::WINDOWS_1252,
-            };
-            let (cow, _, unmappable) = enc.encode(&body);
-            // If encoding was only auto-detected and the user inserted characters that cannot
-            // be represented in the legacy code page, upgrade cleanly to UTF-8 rather than
-            // emitting numeric HTML entities (`&#...;`).
-            if unmappable && !explicit_encoding {
-                body.into_bytes()
-            } else {
-                cow.into_owned()
+        EncodingKind::Utf16BeNoBom => {
+            let mut out = Vec::with_capacity(body.len() * 2);
+            for u in body.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
             }
-        }
-        _ => {
-            let add_bom = bom == Some(true) && !body.starts_with('\u{feff}');
-            let mut out = Vec::with_capacity(body.len() + if add_bom { 3 } else { 0 });
-            if add_bom {
-                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            }
-            out.extend_from_slice(body.as_bytes());
             out
+        }
+        EncodingKind::Gb18030 => encode_legacy_clean(encoding_rs::GB18030, &body, false),
+        EncodingKind::Gbk => encode_legacy_clean(encoding_rs::GBK, &body, !explicit_encoding),
+        EncodingKind::Big5 => encode_legacy_clean(encoding_rs::BIG5, &body, !explicit_encoding),
+        EncodingKind::ShiftJis => {
+            encode_legacy_clean(encoding_rs::SHIFT_JIS, &body, !explicit_encoding)
+        }
+        EncodingKind::EucJp => encode_legacy_clean(encoding_rs::EUC_JP, &body, !explicit_encoding),
+        EncodingKind::EucKr => encode_legacy_clean(encoding_rs::EUC_KR, &body, !explicit_encoding),
+        EncodingKind::Windows1252 => {
+            encode_legacy_clean(encoding_rs::WINDOWS_1252, &body, !explicit_encoding)
+        }
+        EncodingKind::Windows1251 => {
+            encode_legacy_clean(encoding_rs::WINDOWS_1251, &body, !explicit_encoding)
+        }
+        EncodingKind::Iso88591 => encode_iso_8859_1(&body, !explicit_encoding),
+        EncodingKind::Iso88592 => {
+            encode_legacy_clean(encoding_rs::ISO_8859_2, &body, !explicit_encoding)
         }
     }
 }
@@ -2731,6 +2900,106 @@ mod tests {
         let bin_ctrl = dir.join("ctrl.bin");
         std::fs::write(&bin_ctrl, [0x80, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xFE, 0x07, 0x11, 0x12]).unwrap();
         assert_eq!(read(&normalize_path(&bin_ctrl)).reason.as_deref(), Some("binary"));
+
+        // Explicit Reopen with Encoding ALWAYS decodes even if auto-detect treated bytes as binary!
+        let forced = read_with_options(&normalize_path(&bin_ctrl), Some("iso-8859-1"), false);
+        assert_eq!(forced.reason, None);
+        assert!(forced.text.is_some());
+        assert_eq!(forced.encoding.as_deref(), Some("iso-8859-1"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vscode_encoding_reopen_and_save_conversions_across_all_16_encodings() {
+        let dir = temp_dir("vscode-enc-all");
+        let p = dir.join("convert.txt");
+        let ps = normalize_path(&p);
+
+        // 1. UTF-8 -> GB18030 -> UTF-16 LE (BOM) -> UTF-16 LE (no BOM) -> UTF-16 BE (BOM) -> UTF-16 BE (no BOM) -> UTF-8 (BOM) -> UTF-8
+        let zh = "标题: Byndery 编码转换测试\n第二行: 简体中文 123\n";
+        write_with_encoding(&ps, zh, None, Some("\n".into()), Some("utf-8".into())).unwrap();
+        assert!(!std::fs::read(&p).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+
+        // Save as GB18030 (and reopen with alias CP936 / GBK)
+        write_with_encoding(&ps, zh, None, Some("\r\n".into()), Some("gb18030".into())).unwrap();
+        let r_gb = read_with_options(&ps, Some("cp936"), false);
+        assert_eq!(r_gb.text.as_deref(), Some(zh));
+        assert_eq!(r_gb.encoding.as_deref(), Some("gbk"));
+        assert_eq!(r_gb.eol.as_deref(), Some("\r\n"));
+
+        // Save as UTF-16 LE (with BOM by default when bom is None)
+        write_with_encoding(&ps, zh, None, Some("\n".into()), Some("utf-16le".into())).unwrap();
+        let raw_u16le = std::fs::read(&p).unwrap();
+        assert!(raw_u16le.starts_with(&[0xFF, 0xFE]));
+        let r_u16le = read(&ps);
+        assert_eq!(r_u16le.encoding.as_deref(), Some("utf-16le"));
+        assert_eq!(r_u16le.bom, Some(true));
+        assert_eq!(r_u16le.text.as_deref(), Some(zh));
+
+        // Save as UTF-16 LE without BOM (overrides even stale bom: Some(true))
+        write_with_encoding(&ps, zh, Some(true), Some("\n".into()), Some("utf-16le-nobom".into())).unwrap();
+        let raw_u16le_nb = std::fs::read(&p).unwrap();
+        assert!(!raw_u16le_nb.starts_with(&[0xFF, 0xFE]));
+        let r_u16le_nb = read_with_options(&ps, Some("utf-16le-nobom"), false);
+        assert_eq!(r_u16le_nb.text.as_deref(), Some(zh));
+        assert_eq!(r_u16le_nb.bom, Some(false));
+
+        // Save as UTF-16 BE (with BOM) and UTF-16 BE without BOM
+        write_with_encoding(&ps, zh, None, Some("\n".into()), Some("utf-16be".into())).unwrap();
+        assert!(std::fs::read(&p).unwrap().starts_with(&[0xFE, 0xFF]));
+        assert_eq!(read(&ps).text.as_deref(), Some(zh));
+        write_with_encoding(&ps, zh, Some(true), Some("\n".into()), Some("utf-16be-nobom".into())).unwrap();
+        assert!(!std::fs::read(&p).unwrap().starts_with(&[0xFE, 0xFF]));
+        assert_eq!(read_with_options(&ps, Some("utf-16be-nobom"), false).text.as_deref(), Some(zh));
+
+        // Save as UTF-8 with BOM via `utf-8-bom` and alias `utf8bom`
+        write_with_encoding(&ps, zh, Some(false), Some("\n".into()), Some("utf-8-bom".into())).unwrap();
+        assert!(std::fs::read(&p).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+        let r_u8b = read(&ps);
+        assert_eq!(r_u8b.encoding.as_deref(), Some("utf-8"));
+        assert_eq!(r_u8b.bom, Some(true));
+        assert_eq!(r_u8b.text.as_deref(), Some(zh));
+
+        // Save back to UTF-8 without BOM
+        write_with_encoding(&ps, zh, Some(false), Some("\n".into()), Some("UTF8".into())).unwrap();
+        assert!(!std::fs::read(&p).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+
+        // 2. Round-trips across GBK, Big5, Shift-JIS, EUC-JP, EUC-KR, Windows-1252, Windows-1251, ISO-8859-1, ISO-8859-2
+        let cases: &[(&str, &str, &str)] = &[
+            ("gbk", "gb2312", "简体中文 GBK 编码测试\n"),
+            ("big5", "cp950", "繁體中文 Big5 編碼測試\n"),
+            ("shift-jis", "sjis", "日本語シフトJISテスト\n"),
+            ("euc-jp", "eucjp", "日本語EUC-JPテスト\n"),
+            ("euc-kr", "cp949", "한국어 EUC-KR 인코딩 테스트\n"),
+            ("windows-1252", "cp1252", "Café €10 — naïve résumé\n"),
+            ("windows-1251", "cp1251", "Привет, мир! Кириллица\n"),
+            ("iso-8859-1", "latin1", "Café © 2026 ñ ü ß\n"),
+            ("iso-8859-2", "latin2", "Zażółć gęślą jaźń ČŘŠ\n"),
+        ];
+        for &(save_enc, read_alias, sample) in cases {
+            let f = dir.join(format!("{save_enc}.txt"));
+            let fs_path = normalize_path(&f);
+            write_with_encoding(&fs_path, sample, None, Some("\n".into()), Some(save_enc.into())).unwrap();
+            let reopened = read_with_options(&fs_path, Some(read_alias), false);
+            assert_eq!(reopened.reason, None, "failed reopen for {save_enc}/{read_alias}");
+            assert_eq!(
+                reopened.encoding.as_deref(),
+                Some(save_enc),
+                "wrong canonical encoding for alias {read_alias}"
+            );
+            assert_eq!(
+                reopened.text.as_deref(),
+                Some(sample),
+                "round-trip text mismatch for {save_enc}"
+            );
+        }
+
+        // Explicit legacy save replaces unmappable chars with `?` (never HTML entities `&#...;`).
+        let lossy_path = normalize_path(&dir.join("lossy.txt"));
+        write_with_encoding(&lossy_path, "Hello 中文", None, Some("\n".into()), Some("windows-1252".into())).unwrap();
+        let lossy_bytes = std::fs::read(dir.join("lossy.txt")).unwrap();
+        assert_eq!(lossy_bytes, b"Hello ??");
 
         let _ = std::fs::remove_dir_all(dir);
     }
