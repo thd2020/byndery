@@ -150,6 +150,30 @@ pub struct ExternalSymbolMember {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExternalSymbolParam {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mandatory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<i32>,
+    #[serde(default)]
+    pub pipeline: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub valid_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_sets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExternalSymbolDoc {
     pub name: String,
     pub qualified_name: String,
@@ -163,9 +187,13 @@ pub struct ExternalSymbolDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<ExternalSymbolParam>,
     #[serde(default)]
     pub members: Vec<ExternalSymbolMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2889,26 +2917,335 @@ fn dedent_doc(raw: &str) -> String {
 }
 
 fn first_doc_summary(doc: &str) -> Option<String> {
-    let mut parts = Vec::new();
-    for line in doc.lines() {
+    distill_external_doc(doc).0
+}
+
+/// Strips raw Sphinx/reST markup, CPython module header boilerplate walls (`This exports:` /
+/// tutorial notes), and redundant leading `D.pop(k[,d]) -> v, ` prefixes to produce a crisp
+/// IDE-grade `(summary, cleaned_doc)` pair.
+fn distill_external_doc(raw: &str) -> (Option<String>, Option<String>) {
+    static RST_ROLE_RE: OnceLock<Regex> = OnceLock::new();
+    let role_re = RST_ROLE_RE.get_or_init(|| {
+        Regex::new(r":[a-zA-Z0-9_.-]+:`~?([^`]+)`").expect("valid rst role regex")
+    });
+    static SIG_ECHO_RE: OnceLock<Regex> = OnceLock::new();
+    let sig_echo_re = SIG_ECHO_RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z_][A-Za-z0-9_.]*\([^)]*\)\s*(?:->|--)\s*[^.,;\n]*[.,;]?\s*")
+            .expect("valid sig echo regex")
+    });
+
+    let mut clean_lines: Vec<String> = Vec::new();
+    let mut skip_exports_block = false;
+    let mut skip_boilerplate_para = false;
+
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if skip_exports_block {
+            if trimmed.is_empty() {
+                skip_exports_block = false;
+            }
+            continue;
+        }
+        if skip_boilerplate_para {
+            if trimmed.is_empty() {
+                skip_boilerplate_para = false;
+            }
+            continue;
+        }
+
+        // Skip CPython `os.py`-style "This exports: - ..." walls and generic tutorial prose.
+        if lower.starts_with("this exports:")
+            || lower.starts_with("this module exports:")
+            || lower.starts_with("exports:")
+        {
+            skip_exports_block = true;
+            continue;
+        }
+        if lower.starts_with("programs that import and use")
+            || lower.starts_with("copyright (c)")
+            || lower.starts_with("all rights reserved")
+        {
+            skip_boilerplate_para = true;
+            continue;
+        }
+
+        // Skip reST underline banners (`====`, `----`, `~~~~`) and Sphinx directives (`.. versionadded::`).
+        if trimmed.len() >= 3
+            && (trimmed.bytes().all(|b| b == b'=')
+                || trimmed.bytes().all(|b| b == b'-')
+                || trimmed.bytes().all(|b| b == b'~'))
+        {
+            continue;
+        }
+        if trimmed.starts_with(".. ") && trimmed.contains("::") {
+            continue;
+        }
+
+        let no_roles = role_re.replace_all(raw_line, "`$1`");
+        let no_double_ticks = no_roles.replace("``", "`");
+        clean_lines.push(no_double_ticks.trim_end().to_string());
+    }
+
+    // Collapse multiple consecutive blank lines and trim outer blanks.
+    let mut collapsed: Vec<String> = Vec::new();
+    let mut prev_blank = true;
+    for l in clean_lines {
+        if l.trim().is_empty() {
+            if !prev_blank {
+                collapsed.push(String::new());
+                prev_blank = true;
+            }
+        } else {
+            collapsed.push(l);
+            prev_blank = false;
+        }
+    }
+    while collapsed.last().is_some_and(|l| l.trim().is_empty()) {
+        collapsed.pop();
+    }
+
+    let cleaned_doc = collapsed.join("\n").trim().to_string();
+    if cleaned_doc.is_empty() {
+        return (None, None);
+    }
+
+    // Build concise summary from the first non-empty paragraph (up to 3 lines).
+    let mut para_parts: Vec<&str> = Vec::new();
+    for line in cleaned_doc.lines() {
         let t = line.trim();
         if t.is_empty() {
-            if !parts.is_empty() {
+            if !para_parts.is_empty() {
                 break;
             }
             continue;
         }
-        parts.push(t);
-        if parts.len() >= 3 {
+        if t.starts_with("Parameters")
+            || t.starts_with("Returns")
+            || t.starts_with("Raises")
+            || t.starts_with("Args:")
+            || t.starts_with("Examples")
+            || t.starts_with(">>>")
+        {
+            break;
+        }
+        para_parts.push(t);
+        if para_parts.len() >= 3 {
             break;
         }
     }
-    let joined = parts.join(" ");
-    if joined.is_empty() {
+    let mut summary_raw = para_parts.join(" ");
+    let stripped_echo = sig_echo_re.replace(&summary_raw, "").trim().to_string();
+    if !stripped_echo.is_empty() {
+        summary_raw = stripped_echo;
+    }
+    // Capitalize first ASCII letter if stripping `D.pop(...) -> v, remove...` left lowercase.
+    let summary = if summary_raw.is_empty() {
         None
     } else {
-        Some(clip_chars(&joined, 260))
+        let mut chars = summary_raw.chars();
+        let formatted = match chars.next() {
+            Some(c) if c.is_ascii_lowercase() => {
+                format!("{}{}", c.to_ascii_uppercase(), chars.as_str())
+            }
+            _ => summary_raw,
+        };
+        Some(clip_chars(&formatted, 260))
+    };
+
+    (summary, Some(clip_chars(&cleaned_doc, 2_000)))
+}
+
+fn clean_py_signature(sig: &str) -> String {
+    let mut s = sig
+        .replace("=__marker", "=...")
+        .replace("= __marker", "= ...")
+        .replace("=_sentinel", "=...")
+        .replace("= _sentinel", "= ...")
+        .replace("=_UNSET", "=...")
+        .replace("=_MISSING", "=...")
+        .replace("=_NoValue", "=...");
+    while s.contains("  ") {
+        s = s.replace("  ", " ");
     }
+    s.trim().to_string()
+}
+
+fn split_top_level_commas(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut esc = false;
+    for ch in s.chars() {
+        if in_sq || in_dq {
+            cur.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if (in_sq && ch == '\'') || (in_dq && ch == '"') {
+                in_sq = false;
+                in_dq = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_sq = true;
+                cur.push(ch);
+            }
+            '"' => {
+                in_dq = true;
+                cur.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+    out
+}
+
+fn extract_py_return_type(sig: &str) -> Option<String> {
+    let first_line = sig.lines().next().unwrap_or(sig);
+    let mut depth = 0i32;
+    let bytes = first_line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'-' if depth == 0 && bytes.get(i + 1) == Some(&b'>') => {
+                let ret = first_line[i + 2..].trim().trim_end_matches(':').trim();
+                if !ret.is_empty() {
+                    return Some(ret.to_string());
+                }
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_py_signature_params(sig: &str) -> Vec<ExternalSymbolParam> {
+    let first_line = sig.lines().next().unwrap_or(sig);
+    let Some(open) = first_line.find('(') else {
+        return Vec::new();
+    };
+    let mut depth = 0i32;
+    let mut close = None;
+    for (idx, ch) in first_line[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = close else {
+        return Vec::new();
+    };
+    let inner = &first_line[open + 1..end];
+    let mut params = Vec::new();
+    let mut pos_idx: i32 = 0;
+    let mut kw_only = false;
+
+    for piece in split_top_level_commas(inner) {
+        let p = piece.trim();
+        if p.is_empty() || p == "/" {
+            continue;
+        }
+        if p == "*" {
+            kw_only = true;
+            continue;
+        }
+        // Split `name[: type] [= default]` at top level
+        let mut depth = 0i32;
+        let mut eq_pos = None;
+        let mut colon_pos = None;
+        for (idx, ch) in p.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ':' if depth == 0 && colon_pos.is_none() && eq_pos.is_none() => {
+                    colon_pos = Some(idx);
+                }
+                '=' if depth == 0 && eq_pos.is_none() => {
+                    eq_pos = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (lhs, default_val) = match eq_pos {
+            Some(eq) => (
+                p[..eq].trim(),
+                Some(p[eq + 1..].trim().to_string()).filter(|v| !v.is_empty()),
+            ),
+            None => (p, None),
+        };
+        let (name_raw, type_name) = match colon_pos {
+            Some(c) if c < lhs.len() => (
+                lhs[..c].trim(),
+                Some(lhs[c + 1..].trim().to_string()).filter(|t| !t.is_empty()),
+            ),
+            _ => (lhs, None),
+        };
+        if matches!(name_raw, "self" | "cls") {
+            continue;
+        }
+        let is_varargs = name_raw.starts_with('*');
+        let position = if !kw_only && !is_varargs {
+            let cur_pos = pos_idx;
+            pos_idx += 1;
+            Some(cur_pos)
+        } else {
+            None
+        };
+        if name_raw.starts_with('*') && !name_raw.starts_with("**") {
+            kw_only = true;
+        }
+        params.push(ExternalSymbolParam {
+            name: name_raw.to_string(),
+            type_name,
+            mandatory: default_val.is_none() && !is_varargs,
+            default_value: default_val,
+            description: None,
+            position,
+            pipeline: false,
+            aliases: Vec::new(),
+            valid_values: Vec::new(),
+            parameter_sets: Vec::new(),
+        });
+    }
+    params
 }
 
 fn detect_python_version_near(base_dir: &Path) -> Option<String> {
@@ -3416,9 +3753,16 @@ struct PyImportBinding {
     local_name: String,
 }
 
-fn parse_py_reexports(text: &str) -> (Vec<PyImportBinding>, Vec<String>) {
+#[derive(Debug)]
+struct PyModuleAlias {
+    module_name: String,
+    local_name: String,
+}
+
+fn parse_py_reexports_full(text: &str) -> (Vec<PyImportBinding>, Vec<String>, Vec<PyModuleAlias>) {
     let mut bindings = Vec::new();
     let mut star_modules = Vec::new();
+    let mut module_aliases = Vec::new();
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -3479,10 +3823,1139 @@ fn parse_py_reexports(text: &str) -> (Vec<PyImportBinding>, Vec<String>) {
                     }
                 }
             }
+        } else if let Some(rest) = strip_leading_kw(trimmed, "import") {
+            let clean = rest.split('#').next().unwrap_or(rest).trim();
+            for piece in clean.split(',') {
+                let p = piece.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                if let Some((mod_name, alias)) = p.split_once(" as ") {
+                    let m = mod_name.trim();
+                    let a = alias.trim();
+                    if !m.is_empty() && !a.is_empty() {
+                        module_aliases.push(PyModuleAlias {
+                            module_name: m.to_string(),
+                            local_name: a.to_string(),
+                        });
+                    }
+                } else if p.chars().all(|c| is_ident_continue(c) || c == '.') {
+                    let local = p.split('.').next().unwrap_or(p);
+                    module_aliases.push(PyModuleAlias {
+                        module_name: p.to_string(),
+                        local_name: local.to_string(),
+                    });
+                }
+            }
         }
         i += 1;
     }
-    (bindings, star_modules)
+    (bindings, star_modules, module_aliases)
+}
+
+fn parse_py_reexports(text: &str) -> (Vec<PyImportBinding>, Vec<String>) {
+    let (b, s, _) = parse_py_reexports_full(text);
+    (b, s)
+}
+
+fn extract_py_class_bases(sig: &str) -> Vec<String> {
+    let first = sig.lines().next().unwrap_or(sig);
+    let Some(open) = first.find('(') else {
+        return Vec::new();
+    };
+    let mut depth = 0i32;
+    let mut close = None;
+    for (idx, ch) in first[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = close else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for piece in split_top_level_commas(&first[open + 1..end]) {
+        let p = piece.trim();
+        if p.is_empty() || p.contains('=') {
+            continue;
+        }
+        // Strip generic subscript `[...]` (e.g. `MutableMapping[str, str]` -> `MutableMapping`)
+        let base = p.split('[').next().unwrap_or(p).trim();
+        if !base.is_empty() && base != "object" && base != "Generic" {
+            out.push(base.to_string());
+        }
+    }
+    out
+}
+
+/// Inspects a top-level Python assignment line (`environ = _createenviron()`, `x: Type = ...`,
+/// `p = Path(...)`, `fspath = _fspath`) to infer either a target class/type name or an alias.
+fn infer_py_assignment_target(lines: &[&str], def_idx: usize, symbol: &str) -> Option<String> {
+    let raw = lines.get(def_idx)?.trim();
+    let after_name = raw.strip_prefix(symbol)?.trim_start();
+
+    // 1. Explicit type annotation (`environ: _Environ[str, str] = ...` or `stdout: TextIO`)
+    if let Some(after_colon) = after_name.strip_prefix(':') {
+        let ann = after_colon
+            .split('=')
+            .next()
+            .unwrap_or(after_colon)
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches(['"', '\'']);
+        let base_type = ann.split('[').next().unwrap_or(ann).trim();
+        let base_type = base_type.split('|').next().unwrap_or(base_type).trim();
+        if !base_type.is_empty() && base_type != "Any" && base_type != "None" {
+            return Some(base_type.to_string());
+        }
+    }
+
+    // 2. Assignment RHS (`= rhs`)
+    let eq_idx = after_name.find('=')?;
+    if after_name[eq_idx..].starts_with("==") {
+        return None;
+    }
+    let rhs = after_name[eq_idx + 1..]
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if rhs.is_empty() {
+        return None;
+    }
+
+    // Literal constructors
+    if rhs.starts_with('{') {
+        return Some("dict".into());
+    }
+    if rhs.starts_with('[') {
+        return Some("list".into());
+    }
+    if rhs.starts_with('"') || rhs.starts_with('\'') {
+        return Some("str".into());
+    }
+
+    // Call expression `callee(...)` (e.g. `_createenviron()` or `_Environ(...)`)
+    if let Some(paren) = rhs.find('(') {
+        let callee = rhs[..paren].trim();
+        if callee.is_empty() {
+            return None;
+        }
+        // Check if `def <callee>` exists in this file and infer its return class!
+        if !callee.contains('.') {
+            if let Some(ret_cls) = infer_py_function_return_class(lines, callee) {
+                return Some(ret_cls);
+            }
+        }
+        return Some(callee.to_string());
+    }
+
+    // Direct alias `fspath = _fspath`
+    if rhs.chars().all(|c| is_ident_continue(c) || c == '.') {
+        return Some(rhs.to_string());
+    }
+    None
+}
+
+fn infer_py_function_return_class(lines: &[&str], fn_name: &str) -> Option<String> {
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if indent != 0 {
+            continue;
+        }
+        let trimmed = raw_line.trim();
+        let cur = strip_leading_kw(trimmed, "async").unwrap_or(trimmed);
+        let Some(r) = strip_leading_kw(cur, "def") else {
+            continue;
+        };
+        if parse_ident_prefix(r) != Some(fn_name) {
+            continue;
+        }
+        let (sig, body_start) = extract_py_signature_block(lines, idx);
+        if let Some(ret) = extract_py_return_type(&sig) {
+            let base = ret.split('[').next().unwrap_or(&ret).trim();
+            if !base.is_empty() && base != "None" && base != "Any" {
+                return Some(base.to_string());
+            }
+        }
+        // Scan function body for `return ClassName(...)`, skipping nested `def`/`class` bodies
+        // (e.g. `os._createenviron()` defines nested `check_str`/`encodekey` before `return _Environ(...)`).
+        let limit = (body_start + 120).min(lines.len());
+        let mut nested_skip_indent: Option<usize> = None;
+        let mut fallback_return: Option<String> = None;
+        for &bl in &lines[body_start..limit] {
+            let bt = bl.trim();
+            if bt.is_empty() || bt.starts_with('#') {
+                continue;
+            }
+            let bindent = bl.len() - bl.trim_start().len();
+            if bindent == 0 {
+                break;
+            }
+            if let Some(skip_at) = nested_skip_indent {
+                if bindent > skip_at {
+                    continue;
+                }
+                nested_skip_indent = None;
+            }
+            let bcur = strip_leading_kw(bt, "async").unwrap_or(bt);
+            if strip_leading_kw(bcur, "def").is_some() || strip_leading_kw(bt, "class").is_some() {
+                nested_skip_indent = Some(bindent);
+                continue;
+            }
+            if let Some(ret_expr) = strip_leading_kw(bt, "return") {
+                let expr = ret_expr.split('#').next().unwrap_or(ret_expr).trim();
+                if let Some(paren) = expr.find('(') {
+                    let callee = expr[..paren].trim();
+                    if callee.chars().all(|c| is_ident_continue(c) || c == '.') && !callee.is_empty() {
+                        // Prefer a callee starting with uppercase or `_Uppercase` (a class constructor like `_Environ`).
+                        let looks_like_class = callee
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(callee)
+                            .trim_start_matches('_')
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase());
+                        if looks_like_class {
+                            return Some(callee.to_string());
+                        }
+                        if fallback_return.is_none() {
+                            fallback_return = Some(callee.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        return fallback_return;
+    }
+    None
+}
+
+fn find_py_member_in_class_in_file(
+    file_path: &Path,
+    class_name: &str,
+    member: &str,
+) -> Option<PyDefInfo> {
+    let text = read_bounded_lib_text(file_path)?;
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if indent != 0 {
+            continue;
+        }
+        let trimmed = raw_line.trim();
+        let Some(r) = strip_leading_kw(trimmed, "class") else {
+            continue;
+        };
+        if parse_ident_prefix(r) != Some(class_name) {
+            continue;
+        }
+        let (_, body_start) = extract_py_signature_block(&lines, idx);
+        let mut class_body_indent: Option<usize> = None;
+        let mut m = body_start;
+        let mut saw_property = false;
+
+        while m < lines.len() {
+            let ml = lines[m];
+            let mt = ml.trim();
+            if mt.is_empty() || mt.starts_with('#') {
+                m += 1;
+                continue;
+            }
+            let mindent = ml.len() - ml.trim_start().len();
+            if mindent == 0 {
+                break;
+            }
+            let target_indent = *class_body_indent.get_or_insert(mindent);
+            if mindent != target_indent {
+                m += 1;
+                continue;
+            }
+            if mt.starts_with('@') {
+                if mt.starts_with("@property") || mt.starts_with("@cached_property") {
+                    saw_property = true;
+                }
+                m += 1;
+                continue;
+            }
+            let mcur = strip_leading_kw(mt, "async").unwrap_or(mt);
+            if let Some(mr) = strip_leading_kw(mcur, "def") {
+                if parse_ident_prefix(mr) == Some(member) {
+                    let (msig, mbody) = extract_py_signature_block(&lines, m);
+                    let mut dk = mbody;
+                    while dk < lines.len() && lines[dk].trim().is_empty() {
+                        dk += 1;
+                    }
+                    let doc = parse_py_triple_quoted_at(&lines, dk).map(|(d, _)| d);
+                    let kind = if saw_property { "property" } else { "method" };
+                    return Some(PyDefInfo {
+                        kind: kind.into(),
+                        signature: clean_py_signature(&msig),
+                        doc,
+                        members: Vec::new(),
+                        line: m + 1,
+                    });
+                }
+                saw_property = false;
+            } else if let Some(aname) = parse_ident_prefix(mt) {
+                saw_property = false;
+                if aname == member {
+                    let after = mt[aname.len()..].trim_start();
+                    if (after.starts_with('=') && !after.starts_with("=="))
+                        || (after.starts_with(':') && !after.starts_with("::"))
+                    {
+                        return Some(PyDefInfo {
+                            kind: "property".into(),
+                            signature: clean_signature(ml),
+                            doc: extract_preceding_doc(&lines, m, "py"),
+                            members: Vec::new(),
+                            line: m + 1,
+                        });
+                    }
+                }
+            } else {
+                saw_property = false;
+            }
+            m += 1;
+        }
+        break;
+    }
+    None
+}
+
+fn find_py_member_in_class_hierarchy(
+    start_file: &Path,
+    class_name: &str,
+    member: &str,
+    search_dirs: &[PathBuf],
+    depth: usize,
+    visited: &mut HashSet<(PathBuf, String)>,
+) -> Option<ResolvedPyDef> {
+    if depth > 6 || !visited.insert((start_file.to_path_buf(), class_name.to_string())) {
+        return None;
+    }
+    // 1. Direct method/property on `class_name` in `start_file`
+    if let Some(def) = find_py_member_in_class_in_file(start_file, class_name, member) {
+        return Some(ResolvedPyDef {
+            file: start_file.to_path_buf(),
+            def,
+        });
+    }
+
+    // 2. Locate the class definition (possibly re-exported from another file) to get its bases.
+    let mut sym_visited = HashSet::new();
+    let cls_resolved = lookup_python_symbol_with_reexports(
+        start_file,
+        class_name,
+        search_dirs,
+        0,
+        &mut sym_visited,
+    )?;
+
+    if cls_resolved.file != start_file {
+        if let Some(def) = find_py_member_in_class_in_file(&cls_resolved.file, class_name, member) {
+            return Some(ResolvedPyDef {
+                file: cls_resolved.file,
+                def,
+            });
+        }
+    }
+
+    let bases = extract_py_class_bases(&cls_resolved.def.signature);
+    let cls_text = read_bounded_lib_text(&cls_resolved.file).unwrap_or_default();
+    let (bindings, _, module_aliases) = parse_py_reexports_full(&cls_text);
+
+    for base in bases {
+        // Qualified base e.g. `collections.abc.MutableMapping` or `abc.Mapping`
+        if let Some((mod_prefix, base_cls)) = base.rsplit_once('.') {
+            let resolved_mod = module_aliases
+                .iter()
+                .find(|a| a.local_name == mod_prefix)
+                .map(|a| a.module_name.as_str())
+                .unwrap_or(mod_prefix);
+            let segs: Vec<&str> = resolved_mod.split('.').filter(|s| !s.is_empty()).collect();
+            if let Some((base_file, _)) = resolve_py_module_in_dirs(search_dirs, &segs) {
+                if let Some(found) = find_py_member_in_class_hierarchy(
+                    &base_file,
+                    base_cls,
+                    member,
+                    search_dirs,
+                    depth + 1,
+                    visited,
+                ) {
+                    return Some(found);
+                }
+            }
+            continue;
+        }
+
+        // Unqualified base in same file
+        if find_py_definition_in_file(&cls_resolved.file, &base).is_some() {
+            if let Some(found) = find_py_member_in_class_hierarchy(
+                &cls_resolved.file,
+                &base,
+                member,
+                search_dirs,
+                depth + 1,
+                visited,
+            ) {
+                return Some(found);
+            }
+        }
+
+        // Unqualified base imported via `from X import Base`
+        for b in &bindings {
+            if b.local_name == base {
+                if let Some(target_file) =
+                    resolve_py_relative_target(&cls_resolved.file, &b.from_module, search_dirs)
+                {
+                    if let Some(found) = find_py_member_in_class_hierarchy(
+                        &target_file,
+                        &b.original_name,
+                        member,
+                        search_dirs,
+                        depth + 1,
+                        visited,
+                    ) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+
+        // Fallback: check `_collections_abc` for standard Python ABC bases!
+        if matches!(
+            base.as_str(),
+            "MutableMapping"
+                | "Mapping"
+                | "MutableSequence"
+                | "Sequence"
+                | "MutableSet"
+                | "Set"
+                | "Collection"
+                | "Iterable"
+                | "Iterator"
+        ) {
+            if let Some((abc_file, _)) = resolve_py_module_in_dirs(search_dirs, &["_collections_abc"]) {
+                if let Some(found) = find_py_member_in_class_hierarchy(
+                    &abc_file,
+                    &base,
+                    member,
+                    search_dirs,
+                    depth + 1,
+                    visited,
+                ) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_inherited_py_class_members(
+    start_file: &Path,
+    class_name: &str,
+    search_dirs: &[PathBuf],
+    depth: usize,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<ExternalSymbolMember>,
+) {
+    if depth > 4 || out.len() >= MAX_EXTERNAL_MEMBERS {
+        return;
+    }
+    let mut vis = HashSet::new();
+    let Some(cls) = lookup_python_symbol_with_reexports(start_file, class_name, search_dirs, 0, &mut vis) else {
+        return;
+    };
+    for m in cls.def.members {
+        if !m.name.starts_with('_') && seen.insert(m.name.clone()) {
+            out.push(m);
+            if out.len() >= MAX_EXTERNAL_MEMBERS {
+                return;
+            }
+        }
+    }
+    let bases = extract_py_class_bases(&cls.def.signature);
+    let cls_text = read_bounded_lib_text(&cls.file).unwrap_or_default();
+    let (bindings, _, _) = parse_py_reexports_full(&cls_text);
+    for base in bases {
+        if out.len() >= MAX_EXTERNAL_MEMBERS {
+            break;
+        }
+        if let Some(b) = bindings.iter().find(|b| b.local_name == base) {
+            if let Some(tf) = resolve_py_relative_target(&cls.file, &b.from_module, search_dirs) {
+                collect_inherited_py_class_members(&tf, &b.original_name, search_dirs, depth + 1, seen, out);
+                continue;
+            }
+        }
+        if find_py_definition_in_file(&cls.file, &base).is_some() {
+            collect_inherited_py_class_members(&cls.file, &base, search_dirs, depth + 1, seen, out);
+        } else if matches!(
+            base.as_str(),
+            "MutableMapping" | "Mapping" | "MutableSequence" | "Sequence" | "MutableSet" | "Set"
+        ) {
+            if let Some((abc_file, _)) = resolve_py_module_in_dirs(search_dirs, &["_collections_abc"]) {
+                collect_inherited_py_class_members(&abc_file, &base, search_dirs, depth + 1, seen, out);
+            }
+        }
+    }
+}
+
+struct BuiltinMethodSpec {
+    name: &'static str,
+    kind: &'static str,
+    signature: &'static str,
+    return_type: &'static str,
+    summary: &'static str,
+}
+
+fn python_builtin_type_spec(
+    type_name: &str,
+) -> Option<(&'static str, &'static str, &'static str, &'static [BuiltinMethodSpec])> {
+    const DICT_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "pop",
+            kind: "method",
+            signature: "def pop(self, key: _KT, default: _T = ...) -> _VT | _T",
+            return_type: "_VT | _T",
+            summary: "Remove the specified key and return its value. If key is not found, return default when provided; otherwise raise KeyError.",
+        },
+        BuiltinMethodSpec {
+            name: "get",
+            kind: "method",
+            signature: "def get(self, key: _KT, default: _T = None) -> _VT | _T",
+            return_type: "_VT | _T",
+            summary: "Return the value for key if key is present in the mapping, else default (None by default).",
+        },
+        BuiltinMethodSpec {
+            name: "setdefault",
+            kind: "method",
+            signature: "def setdefault(self, key: _KT, default: _VT = None) -> _VT",
+            return_type: "_VT",
+            summary: "If key is present, return its value; otherwise insert key with default and return default.",
+        },
+        BuiltinMethodSpec {
+            name: "update",
+            kind: "method",
+            signature: "def update(self, other: Mapping[_KT, _VT] | Iterable[tuple[_KT, _VT]] = (), **kwargs: _VT) -> None",
+            return_type: "None",
+            summary: "Update the mapping with key/value pairs from other and keyword arguments, overwriting existing keys.",
+        },
+        BuiltinMethodSpec {
+            name: "keys",
+            kind: "method",
+            signature: "def keys(self) -> KeysView[_KT]",
+            return_type: "KeysView[_KT]",
+            summary: "Return a dynamic view object displaying all keys in the mapping.",
+        },
+        BuiltinMethodSpec {
+            name: "values",
+            kind: "method",
+            signature: "def values(self) -> ValuesView[_VT]",
+            return_type: "ValuesView[_VT]",
+            summary: "Return a dynamic view object displaying all values in the mapping.",
+        },
+        BuiltinMethodSpec {
+            name: "items",
+            kind: "method",
+            signature: "def items(self) -> ItemsView[_KT, _VT]",
+            return_type: "ItemsView[_KT, _VT]",
+            summary: "Return a dynamic view object of (key, value) tuple pairs in the mapping.",
+        },
+        BuiltinMethodSpec {
+            name: "popitem",
+            kind: "method",
+            signature: "def popitem(self) -> tuple[_KT, _VT]",
+            return_type: "tuple[_KT, _VT]",
+            summary: "Remove and return a (key, value) pair in LIFO order. Raises KeyError if the mapping is empty.",
+        },
+        BuiltinMethodSpec {
+            name: "clear",
+            kind: "method",
+            signature: "def clear(self) -> None",
+            return_type: "None",
+            summary: "Remove all items from the mapping.",
+        },
+        BuiltinMethodSpec {
+            name: "copy",
+            kind: "method",
+            signature: "def copy(self) -> dict[_KT, _VT]",
+            return_type: "dict[_KT, _VT]",
+            summary: "Return a shallow copy of the mapping.",
+        },
+    ];
+    const LIST_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "append",
+            kind: "method",
+            signature: "def append(self, object: _T) -> None",
+            return_type: "None",
+            summary: "Append object to the end of the list in place.",
+        },
+        BuiltinMethodSpec {
+            name: "extend",
+            kind: "method",
+            signature: "def extend(self, iterable: Iterable[_T]) -> None",
+            return_type: "None",
+            summary: "Extend the list in place by appending all elements from iterable.",
+        },
+        BuiltinMethodSpec {
+            name: "pop",
+            kind: "method",
+            signature: "def pop(self, index: int = -1) -> _T",
+            return_type: "_T",
+            summary: "Remove and return the item at index (default last). Raises IndexError if list is empty or index is out of range.",
+        },
+        BuiltinMethodSpec {
+            name: "insert",
+            kind: "method",
+            signature: "def insert(self, index: int, object: _T) -> None",
+            return_type: "None",
+            summary: "Insert object before index.",
+        },
+        BuiltinMethodSpec {
+            name: "remove",
+            kind: "method",
+            signature: "def remove(self, value: _T) -> None",
+            return_type: "None",
+            summary: "Remove the first occurrence of value. Raises ValueError if value is not present.",
+        },
+        BuiltinMethodSpec {
+            name: "sort",
+            kind: "method",
+            signature: "def sort(self, *, key: Callable[[_T], Any] | None = None, reverse: bool = False) -> None",
+            return_type: "None",
+            summary: "Sort the list in place using a stable Timsort algorithm.",
+        },
+        BuiltinMethodSpec {
+            name: "reverse",
+            kind: "method",
+            signature: "def reverse(self) -> None",
+            return_type: "None",
+            summary: "Reverse the elements of the list in place.",
+        },
+        BuiltinMethodSpec {
+            name: "index",
+            kind: "method",
+            signature: "def index(self, value: _T, start: int = 0, stop: int = ...) -> int",
+            return_type: "int",
+            summary: "Return zero-based index of the first occurrence of value. Raises ValueError if not found.",
+        },
+        BuiltinMethodSpec {
+            name: "count",
+            kind: "method",
+            signature: "def count(self, value: _T) -> int",
+            return_type: "int",
+            summary: "Return the number of occurrences of value in the sequence.",
+        },
+        BuiltinMethodSpec {
+            name: "clear",
+            kind: "method",
+            signature: "def clear(self) -> None",
+            return_type: "None",
+            summary: "Remove all items from the list.",
+        },
+        BuiltinMethodSpec {
+            name: "copy",
+            kind: "method",
+            signature: "def copy(self) -> list[_T]",
+            return_type: "list[_T]",
+            summary: "Return a shallow copy of the list.",
+        },
+    ];
+    const STR_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "split",
+            kind: "method",
+            signature: "def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]",
+            return_type: "list[str]",
+            summary: "Return a list of substrings split by sep (or runs of whitespace when sep is None).",
+        },
+        BuiltinMethodSpec {
+            name: "join",
+            kind: "method",
+            signature: "def join(self, iterable: Iterable[str]) -> str",
+            return_type: "str",
+            summary: "Concatenate any number of strings using this string as separator.",
+        },
+        BuiltinMethodSpec {
+            name: "strip",
+            kind: "method",
+            signature: "def strip(self, chars: str | None = None) -> str",
+            return_type: "str",
+            summary: "Return a copy of the string with leading and trailing characters removed (whitespace by default).",
+        },
+        BuiltinMethodSpec {
+            name: "replace",
+            kind: "method",
+            signature: "def replace(self, old: str, new: str, count: int = -1) -> str",
+            return_type: "str",
+            summary: "Return a copy with all occurrences (or at most count) of substring old replaced by new.",
+        },
+        BuiltinMethodSpec {
+            name: "startswith",
+            kind: "method",
+            signature: "def startswith(self, prefix: str | tuple[str, ...], start: int = 0, end: int = ...) -> bool",
+            return_type: "bool",
+            summary: "Return True if the string starts with the specified prefix (or any prefix in a tuple).",
+        },
+        BuiltinMethodSpec {
+            name: "endswith",
+            kind: "method",
+            signature: "def endswith(self, suffix: str | tuple[str, ...], start: int = 0, end: int = ...) -> bool",
+            return_type: "bool",
+            summary: "Return True if the string ends with the specified suffix (or any suffix in a tuple).",
+        },
+        BuiltinMethodSpec {
+            name: "encode",
+            kind: "method",
+            signature: "def encode(self, encoding: str = 'utf-8', errors: str = 'strict') -> bytes",
+            return_type: "bytes",
+            summary: "Encode the string into bytes using the specified codec.",
+        },
+        BuiltinMethodSpec {
+            name: "format",
+            kind: "method",
+            signature: "def format(self, *args: Any, **kwargs: Any) -> str",
+            return_type: "str",
+            summary: "Perform a string formatting operation replacing `{}` fields with arguments.",
+        },
+        BuiltinMethodSpec {
+            name: "splitlines",
+            kind: "method",
+            signature: "def splitlines(self, keepends: bool = False) -> list[str]",
+            return_type: "list[str]",
+            summary: "Return a list of the lines in the string, breaking at line boundaries.",
+        },
+        BuiltinMethodSpec {
+            name: "lower",
+            kind: "method",
+            signature: "def lower(self) -> str",
+            return_type: "str",
+            summary: "Return a copy of the string converted to lowercase.",
+        },
+        BuiltinMethodSpec {
+            name: "upper",
+            kind: "method",
+            signature: "def upper(self) -> str",
+            return_type: "str",
+            summary: "Return a copy of the string converted to uppercase.",
+        },
+        BuiltinMethodSpec {
+            name: "find",
+            kind: "method",
+            signature: "def find(self, sub: str, start: int = 0, end: int = ...) -> int",
+            return_type: "int",
+            summary: "Return the lowest index where substring sub is found, or -1 if not found.",
+        },
+    ];
+    const SET_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "add",
+            kind: "method",
+            signature: "def add(self, element: _T) -> None",
+            return_type: "None",
+            summary: "Add an element to the set; has no effect if already present.",
+        },
+        BuiltinMethodSpec {
+            name: "discard",
+            kind: "method",
+            signature: "def discard(self, element: _T) -> None",
+            return_type: "None",
+            summary: "Remove an element from the set if it is a member (does not raise if absent).",
+        },
+        BuiltinMethodSpec {
+            name: "remove",
+            kind: "method",
+            signature: "def remove(self, element: _T) -> None",
+            return_type: "None",
+            summary: "Remove an element from the set; raises KeyError if not a member.",
+        },
+        BuiltinMethodSpec {
+            name: "pop",
+            kind: "method",
+            signature: "def pop(self) -> _T",
+            return_type: "_T",
+            summary: "Remove and return an arbitrary set element. Raises KeyError if the set is empty.",
+        },
+        BuiltinMethodSpec {
+            name: "union",
+            kind: "method",
+            signature: "def union(self, *others: Iterable[_S]) -> set[_T | _S]",
+            return_type: "set[_T | _S]",
+            summary: "Return a new set with elements from this set and all others.",
+        },
+        BuiltinMethodSpec {
+            name: "intersection",
+            kind: "method",
+            signature: "def intersection(self, *others: Iterable[Any]) -> set[_T]",
+            return_type: "set[_T]",
+            summary: "Return a new set with elements common to this set and all others.",
+        },
+        BuiltinMethodSpec {
+            name: "difference",
+            kind: "method",
+            signature: "def difference(self, *others: Iterable[Any]) -> set[_T]",
+            return_type: "set[_T]",
+            summary: "Return a new set with elements in this set that are not in the others.",
+        },
+        BuiltinMethodSpec {
+            name: "update",
+            kind: "method",
+            signature: "def update(self, *others: Iterable[_T]) -> None",
+            return_type: "None",
+            summary: "Update the set in place, adding elements from all others.",
+        },
+    ];
+    const BYTES_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "decode",
+            kind: "method",
+            signature: "def decode(self, encoding: str = 'utf-8', errors: str = 'strict') -> str",
+            return_type: "str",
+            summary: "Decode bytes into a str using the registered codec for encoding.",
+        },
+        BuiltinMethodSpec {
+            name: "hex",
+            kind: "method",
+            signature: "def hex(self, sep: str | bytes = ..., bytes_per_sep: int = 1) -> str",
+            return_type: "str",
+            summary: "Return a string containing two hexadecimal digits for each byte.",
+        },
+        BuiltinMethodSpec {
+            name: "split",
+            kind: "method",
+            signature: "def split(self, sep: bytes | None = None, maxsplit: int = -1) -> list[bytes]",
+            return_type: "list[bytes]",
+            summary: "Split the bytes object into a list of byte sequences using sep.",
+        },
+        BuiltinMethodSpec {
+            name: "replace",
+            kind: "method",
+            signature: "def replace(self, old: bytes, new: bytes, count: int = -1) -> bytes",
+            return_type: "bytes",
+            summary: "Return a copy with occurrences of old replaced by new.",
+        },
+    ];
+    const TUPLE_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "count",
+            kind: "method",
+            signature: "def count(self, value: Any) -> int",
+            return_type: "int",
+            summary: "Return number of occurrences of value in the tuple.",
+        },
+        BuiltinMethodSpec {
+            name: "index",
+            kind: "method",
+            signature: "def index(self, value: Any, start: int = 0, stop: int = ...) -> int",
+            return_type: "int",
+            summary: "Return first index of value; raises ValueError if not present.",
+        },
+    ];
+    const INT_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "to_bytes",
+            kind: "method",
+            signature: "def to_bytes(self, length: int = 1, byteorder: Literal['little', 'big'] = 'big', *, signed: bool = False) -> bytes",
+            return_type: "bytes",
+            summary: "Return an array of bytes representing the integer.",
+        },
+        BuiltinMethodSpec {
+            name: "from_bytes",
+            kind: "method",
+            signature: "def from_bytes(cls, bytes: Iterable[int] | SupportsBytes, byteorder: Literal['little', 'big'] = 'big', *, signed: bool = False) -> int",
+            return_type: "int",
+            summary: "Return the integer represented by the given array of bytes.",
+        },
+        BuiltinMethodSpec {
+            name: "bit_length",
+            kind: "method",
+            signature: "def bit_length(self) -> int",
+            return_type: "int",
+            summary: "Return the number of bits necessary to represent the integer in binary, excluding sign and leading zeros.",
+        },
+    ];
+    const FLOAT_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "is_integer",
+            kind: "method",
+            signature: "def is_integer(self) -> bool",
+            return_type: "bool",
+            summary: "Return True if the float instance is finite with an integral value.",
+        },
+        BuiltinMethodSpec {
+            name: "as_integer_ratio",
+            kind: "method",
+            signature: "def as_integer_ratio(self) -> tuple[int, int]",
+            return_type: "tuple[int, int]",
+            summary: "Return a pair of integers whose ratio equals the original float.",
+        },
+    ];
+    const PATH_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "read_text",
+            kind: "method",
+            signature: "def read_text(self, encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> str",
+            return_type: "str",
+            summary: "Open the file in text mode, read its decoded contents as a string, and close it.",
+        },
+        BuiltinMethodSpec {
+            name: "write_text",
+            kind: "method",
+            signature: "def write_text(self, data: str, encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> int",
+            return_type: "int",
+            summary: "Open the file in text mode, write data to it, and close it, returning characters written.",
+        },
+        BuiltinMethodSpec {
+            name: "read_bytes",
+            kind: "method",
+            signature: "def read_bytes(self) -> bytes",
+            return_type: "bytes",
+            summary: "Return the binary contents of the pointed-to file as a bytes object.",
+        },
+        BuiltinMethodSpec {
+            name: "write_bytes",
+            kind: "method",
+            signature: "def write_bytes(self, data: Buffer) -> int",
+            return_type: "int",
+            summary: "Open the file in binary mode, write data to it, and close it.",
+        },
+        BuiltinMethodSpec {
+            name: "exists",
+            kind: "method",
+            signature: "def exists(self, *, follow_symlinks: bool = True) -> bool",
+            return_type: "bool",
+            summary: "Return True if the path points to an existing file or directory.",
+        },
+        BuiltinMethodSpec {
+            name: "mkdir",
+            kind: "method",
+            signature: "def mkdir(self, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None",
+            return_type: "None",
+            summary: "Create a new directory at this path, optionally creating missing parents.",
+        },
+        BuiltinMethodSpec {
+            name: "resolve",
+            kind: "method",
+            signature: "def resolve(self, strict: bool = False) -> Path",
+            return_type: "Path",
+            summary: "Make the path absolute, resolving any symlinks.",
+        },
+        BuiltinMethodSpec {
+            name: "glob",
+            kind: "method",
+            signature: "def glob(self, pattern: str, *, case_sensitive: bool | None = None) -> Iterator[Path]",
+            return_type: "Iterator[Path]",
+            summary: "Iterate over this subtree and yield all existing files matching pattern.",
+        },
+        BuiltinMethodSpec {
+            name: "open",
+            kind: "method",
+            signature: "def open(self, mode: str = 'r', buffering: int = -1, encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> IO[Any]",
+            return_type: "IO[Any]",
+            summary: "Open the file pointed to by this path, like the built-in open() function.",
+        },
+    ];
+    const TEXTIO_METHODS: &[BuiltinMethodSpec] = &[
+        BuiltinMethodSpec {
+            name: "read",
+            kind: "method",
+            signature: "def read(self, size: int = -1) -> str",
+            return_type: "str",
+            summary: "Read and return at most size characters from the stream (or until EOF if negative).",
+        },
+        BuiltinMethodSpec {
+            name: "readline",
+            kind: "method",
+            signature: "def readline(self, limit: int = -1) -> str",
+            return_type: "str",
+            summary: "Read and return one line from the stream, keeping trailing newline.",
+        },
+        BuiltinMethodSpec {
+            name: "readlines",
+            kind: "method",
+            signature: "def readlines(self, hint: int = -1) -> list[str]",
+            return_type: "list[str]",
+            summary: "Read and return a list of lines from the stream.",
+        },
+        BuiltinMethodSpec {
+            name: "write",
+            kind: "method",
+            signature: "def write(self, s: str) -> int",
+            return_type: "int",
+            summary: "Write string s to the stream and return the number of characters written.",
+        },
+        BuiltinMethodSpec {
+            name: "flush",
+            kind: "method",
+            signature: "def flush(self) -> None",
+            return_type: "None",
+            summary: "Flush the write buffers of the stream if applicable.",
+        },
+        BuiltinMethodSpec {
+            name: "close",
+            kind: "method",
+            signature: "def close(self) -> None",
+            return_type: "None",
+            summary: "Flush and close the stream; subsequent I/O operations raise ValueError.",
+        },
+    ];
+
+    match type_name {
+        "dict" => Some((
+            "dict",
+            "Mutable hash-table mapping keys to values preserving insertion order.",
+            "https://docs.python.org/3/library/stdtypes.html#mapping-types-dict",
+            DICT_METHODS,
+        )),
+        "Mapping" | "MutableMapping" => Some((
+            if type_name == "Mapping" { "Mapping" } else { "MutableMapping" },
+            "Abstract base class for Python mapping containers supporting key lookup and mutation.",
+            "https://docs.python.org/3/library/collections.abc.html#collections.abc.MutableMapping",
+            DICT_METHODS,
+        )),
+        "list" | "Sequence" | "MutableSequence" => Some((
+            match type_name {
+                "Sequence" => "Sequence",
+                "MutableSequence" => "MutableSequence",
+                _ => "list",
+            },
+            "Ordered, indexable sequence container.",
+            "https://docs.python.org/3/library/stdtypes.html#sequence-types-list-tuple-range",
+            LIST_METHODS,
+        )),
+        "str" => Some((
+            "str",
+            "Immutable sequence of Unicode code points.",
+            "https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str",
+            STR_METHODS,
+        )),
+        "set" | "frozenset" => Some((
+            if type_name == "frozenset" { "frozenset" } else { "set" },
+            "Unordered collection of distinct hashable objects.",
+            "https://docs.python.org/3/library/stdtypes.html#set-types-set-frozenset",
+            SET_METHODS,
+        )),
+        "bytes" | "bytearray" => Some((
+            if type_name == "bytearray" { "bytearray" } else { "bytes" },
+            "Sequence of single 8-bit integers in the range 0 <= x < 256.",
+            "https://docs.python.org/3/library/stdtypes.html#binary-sequence-types-bytes-bytearray-memoryview",
+            BYTES_METHODS,
+        )),
+        "tuple" => Some((
+            "tuple",
+            "Immutable ordered sequence typically used for heterogeneous records.",
+            "https://docs.python.org/3/library/stdtypes.html#tuple",
+            TUPLE_METHODS,
+        )),
+        "int" => Some((
+            "int",
+            "Arbitrary-precision signed integer type.",
+            "https://docs.python.org/3/library/functions.html#int",
+            INT_METHODS,
+        )),
+        "float" => Some((
+            "float",
+            "IEEE 754 double-precision floating-point number.",
+            "https://docs.python.org/3/library/functions.html#float",
+            FLOAT_METHODS,
+        )),
+        "Path" | "PurePath" => Some((
+            if type_name == "PurePath" { "PurePath" } else { "Path" },
+            "Object-oriented filesystem path representing concrete OS paths and file operations.",
+            "https://docs.python.org/3/library/pathlib.html#pathlib.Path",
+            PATH_METHODS,
+        )),
+        "TextIO" | "BinaryIO" | "IO" => Some((
+            match type_name {
+                "BinaryIO" => "BinaryIO",
+                "IO" => "IO",
+                _ => "TextIO",
+            },
+            "Buffered I/O stream interface returned by open() and standard streams.",
+            "https://docs.python.org/3/library/io.html#io.TextIOBase",
+            TEXTIO_METHODS,
+        )),
+        _ => None,
+    }
+}
+
+fn lookup_python_builtin_type(
+    type_name: &str,
+    member: Option<&str>,
+    qualified_override: Option<&str>,
+    py_version: Option<String>,
+) -> Option<ExternalSymbolDoc> {
+    let (canon, type_summary, docs_url, methods) = python_builtin_type_spec(type_name)?;
+    if let Some(mname) = member {
+        let m = methods.iter().find(|x| x.name == mname)?;
+        let qname = qualified_override
+            .map(String::from)
+            .unwrap_or_else(|| format!("{canon}.{mname}"));
+        return Some(ExternalSymbolDoc {
+            name: m.name.to_string(),
+            qualified_name: qname,
+            kind: m.kind.to_string(),
+            language: "python".into(),
+            source_label: "Python builtins".into(),
+            package_name: Some("builtins".into()),
+            version: py_version,
+            signature: Some(m.signature.to_string()),
+            return_type: Some(m.return_type.to_string()),
+            summary: Some(m.summary.to_string()),
+            doc: Some(m.summary.to_string()),
+            parameters: parse_py_signature_params(m.signature),
+            members: Vec::new(),
+            source_path: None,
+            line: None,
+            docs_url: Some(docs_url.to_string()),
+        });
+    }
+    let members = methods
+        .iter()
+        .map(|m| ExternalSymbolMember {
+            name: m.name.to_string(),
+            kind: m.kind.to_string(),
+            signature: Some(m.signature.to_string()),
+            summary: Some(m.summary.to_string()),
+            line: None,
+        })
+        .collect();
+    Some(ExternalSymbolDoc {
+        name: canon.to_string(),
+        qualified_name: qualified_override.unwrap_or(canon).to_string(),
+        kind: "class".into(),
+        language: "python".into(),
+        source_label: "Python builtins".into(),
+        package_name: Some("builtins".into()),
+        version: py_version,
+        signature: Some(format!("class {canon}")),
+        return_type: None,
+        summary: Some(type_summary.to_string()),
+        doc: Some(type_summary.to_string()),
+        parameters: Vec::new(),
+        members,
+        source_path: None,
+        line: None,
+        docs_url: Some(docs_url.to_string()),
+    })
 }
 
 fn resolve_py_relative_target(
@@ -3776,24 +5249,93 @@ fn lookup_python_external(
     if clean_mod.is_empty() {
         return None;
     }
-    let segs: Vec<&str> = clean_mod.split('.').filter(|s| !s.is_empty()).collect();
-    if segs.is_empty() {
+    let mut chain: Vec<&str> = clean_mod.split('.').filter(|s| !s.is_empty()).collect();
+    if let Some(sym_raw) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+        for seg in sym_raw.split('.').filter(|s| !s.is_empty()) {
+            chain.push(seg);
+        }
+    }
+    if chain.is_empty() {
         return None;
     }
-    let top_pkg = segs[0];
 
     let mut all_dirs = Vec::with_capacity(env.site_packages_dirs.len() + env.stdlib_dirs.len());
     all_dirs.extend(env.site_packages_dirs.iter().cloned());
     all_dirs.extend(env.stdlib_dirs.iter().cloned());
 
-    // Prefer site-packages for third-party packages and stdlib for stdlib packages.
-    let (resolved_file, is_pkg, is_stdlib) = if let Some((p, pkg)) = resolve_py_module_in_dirs(&env.stdlib_dirs, &segs) {
-        (p, pkg, true)
-    } else if let Some((p, pkg)) = resolve_py_module_in_dirs(&env.site_packages_dirs, &segs) {
-        (p, pkg, false)
+    // 1. Direct Python builtin/ABC types (e.g. `dict.pop`, `builtins.str.split`, `MutableMapping.pop`, `Path.read_text`)
+    let builtin_slice: &[&str] = if chain[0] == "builtins" && chain.len() >= 2 {
+        &chain[1..]
     } else {
-        return None;
+        &chain[..]
     };
+    if !builtin_slice.is_empty() && python_builtin_type_spec(builtin_slice[0]).is_some() {
+        let btype = builtin_slice[0];
+        let bmember = builtin_slice.get(1).copied();
+        let qname = chain.join(".");
+        // Prefer real stdlib source when querying ABCs (`Mapping`/`MutableMapping`/`Sequence`) or `Path`
+        if let Some(mname) = bmember {
+            if matches!(btype, "Mapping" | "MutableMapping" | "Sequence" | "MutableSequence") {
+                if let Some((abc_file, _)) = resolve_py_module_in_dirs(&env.stdlib_dirs, &["_collections_abc"]) {
+                    let mut hvis = HashSet::new();
+                    if let Some(found) = find_py_member_in_class_hierarchy(
+                        &abc_file,
+                        btype,
+                        mname,
+                        &all_dirs,
+                        0,
+                        &mut hvis,
+                    ) {
+                        let sig = clean_py_signature(&found.def.signature);
+                        let (summary, doc) = found
+                            .def
+                            .doc
+                            .as_deref()
+                            .map(distill_external_doc)
+                            .unwrap_or((None, None));
+                        return Some(ExternalSymbolDoc {
+                            name: mname.to_string(),
+                            qualified_name: qname,
+                            kind: found.def.kind,
+                            language: "python".into(),
+                            source_label: "Python stdlib".into(),
+                            package_name: Some("collections.abc".into()),
+                            version: env.python_version.clone(),
+                            return_type: extract_py_return_type(&sig),
+                            parameters: parse_py_signature_params(&sig),
+                            signature: Some(sig),
+                            summary,
+                            doc,
+                            members: Vec::new(),
+                            source_path: Some(normalize_path(&found.file)),
+                            line: Some(found.def.line),
+                            docs_url: Some("https://docs.python.org/3/library/collections.abc.html".into()),
+                        });
+                    }
+                }
+            }
+        }
+        return lookup_python_builtin_type(btype, bmember, Some(&qname), env.python_version.clone());
+    }
+
+    // 2. Find the LONGEST module/package prefix in `chain` that exists on disk.
+    let mut found_mod: Option<(PathBuf, bool, bool, usize)> = None;
+    for split_len in (1..=chain.len()).rev() {
+        let prefix = &chain[..split_len];
+        if let Some((p, pkg)) = resolve_py_module_in_dirs(&env.stdlib_dirs, prefix) {
+            found_mod = Some((p, pkg, true, split_len));
+            break;
+        }
+        if let Some((p, pkg)) = resolve_py_module_in_dirs(&env.site_packages_dirs, prefix) {
+            found_mod = Some((p, pkg, false, split_len));
+            break;
+        }
+    }
+    let (mut cur_file, is_pkg, is_stdlib, split_len) = found_mod?;
+    let top_pkg = chain[0];
+    let mod_qname = chain[..split_len].join(".");
+    let full_qname = chain.join(".");
+    let attr_segs = &chain[split_len..];
 
     let dist = if is_stdlib {
         PyDistMetadata {
@@ -3811,93 +5353,374 @@ fn lookup_python_external(
         "site-packages"
     };
 
-    if let Some(sym) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
-        // Check if `module.symbol` is itself a submodule first.
-        let mut sub_segs = segs.clone();
-        sub_segs.push(sym);
-        let sub_dirs = if is_stdlib {
-            &env.stdlib_dirs
-        } else {
-            &env.site_packages_dirs
-        };
-        if let Some((sub_file, sub_pkg)) = resolve_py_module_in_dirs(sub_dirs, &sub_segs) {
-            let text = read_bounded_lib_text(&sub_file).unwrap_or_default();
-            let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-            let doc = extract_py_module_docstring(&lines);
-            let summary = doc.as_deref().and_then(first_doc_summary);
-            let members = collect_py_module_members(&sub_file, &text, &all_dirs);
-            let qname = format!("{clean_mod}.{sym}");
-            return Some(ExternalSymbolDoc {
-                name: sym.to_string(),
-                qualified_name: qname.clone(),
-                kind: if sub_pkg { "package" } else { "module" }.into(),
-                language: "python".into(),
-                source_label: source_label.into(),
-                package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
-                version: dist.version,
-                signature: Some(format!("module {qname}")),
-                summary,
-                doc,
-                members,
-                source_path: Some(normalize_path(&sub_file)),
-                line: Some(1),
-                docs_url: dist.docs_url,
-            });
+    // 3. Exact module lookup (no remaining attribute hops)
+    if attr_segs.is_empty() {
+        let text = read_bounded_lib_text(&cur_file).unwrap_or_default();
+        let lines: Vec<&str> = text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let raw_doc = extract_py_module_docstring(&lines);
+        let (distilled_sum, distilled_doc) = raw_doc
+            .as_deref()
+            .map(distill_external_doc)
+            .unwrap_or((None, None));
+        let summary = distilled_sum.or_else(|| dist.summary.clone());
+        let doc = distilled_doc.or_else(|| dist.summary.clone());
+        let members = collect_py_module_members(&cur_file, &text, &all_dirs);
+        return Some(ExternalSymbolDoc {
+            name: chain[split_len - 1].to_string(),
+            qualified_name: mod_qname.clone(),
+            kind: if is_pkg { "package" } else { "module" }.into(),
+            language: "python".into(),
+            source_label: source_label.into(),
+            package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
+            version: dist.version,
+            signature: Some(format!("module {mod_qname}")),
+            return_type: None,
+            summary,
+            doc,
+            parameters: Vec::new(),
+            members,
+            source_path: Some(normalize_path(&cur_file)),
+            line: Some(1),
+            docs_url: dist.docs_url,
+        });
+    }
+
+    // 4. Multi-hop resolution across submodules (`import ntpath as path`), re-exports,
+    //    assignments + factory functions (`environ = _createenviron()` -> `_Environ`),
+    //    and class hierarchies (`_Environ(MutableMapping)` -> `_collections_abc.MutableMapping.pop`).
+    let mut cur_class: Option<(PathBuf, String)> = None;
+    let mut cur_builtin: Option<&'static str> = None;
+    let mut last_resolved: Option<ResolvedPyDef> = None;
+
+    for (hop_idx, &seg) in attr_segs.iter().enumerate() {
+        let is_last = hop_idx + 1 == attr_segs.len();
+
+        // 4a. Currently on a Python builtin type (e.g. from `x: dict` / `x = {}`)
+        if let Some(btype) = cur_builtin {
+            if is_last {
+                return lookup_python_builtin_type(
+                    btype,
+                    Some(seg),
+                    Some(&full_qname),
+                    env.python_version.clone(),
+                );
+            }
+            return None;
         }
 
-        let mut visited = HashSet::new();
-        if let Some(resolved) =
-            lookup_python_symbol_with_reexports(&resolved_file, sym, &all_dirs, 0, &mut visited)
-        {
-            let summary = resolved.def.doc.as_deref().and_then(first_doc_summary);
+        // 4b. Currently on a class in `cls_file` -> resolve method/property/attribute on class hierarchy
+        if let Some((ref cls_file, ref cls_name)) = cur_class {
+            let mut hvis = HashSet::new();
+            if let Some(member_def) = find_py_member_in_class_hierarchy(
+                cls_file,
+                cls_name,
+                seg,
+                &all_dirs,
+                0,
+                &mut hvis,
+            ) {
+                if is_last {
+                    let sig = clean_py_signature(&member_def.def.signature);
+                    let (summary, doc) = member_def
+                        .def
+                        .doc
+                        .as_deref()
+                        .map(distill_external_doc)
+                        .unwrap_or((None, None));
+                    return Some(ExternalSymbolDoc {
+                        name: seg.to_string(),
+                        qualified_name: full_qname,
+                        kind: member_def.def.kind,
+                        language: "python".into(),
+                        source_label: source_label.into(),
+                        package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
+                        version: dist.version,
+                        return_type: extract_py_return_type(&sig),
+                        parameters: parse_py_signature_params(&sig),
+                        signature: Some(sig),
+                        summary,
+                        doc,
+                        members: member_def.def.members,
+                        source_path: Some(normalize_path(&member_def.file)),
+                        line: Some(member_def.def.line),
+                        docs_url: dist.docs_url,
+                    });
+                }
+                // Intermediate hop returned a property/method with return type annotation?
+                if let Some(ret) = extract_py_return_type(&member_def.def.signature) {
+                    let ret_base = ret.split('[').next().unwrap_or(&ret).trim();
+                    if let Some((canon, _, _, _)) = python_builtin_type_spec(ret_base) {
+                        cur_builtin = Some(canon);
+                        cur_class = None;
+                        continue;
+                    }
+                    cur_class = Some((member_def.file.clone(), ret_base.to_string()));
+                    continue;
+                }
+                return None;
+            }
+            // Fallback to builtin type catalog if class or any base maps to a builtin/ABC type
+            if let Some((canon, _, _, _)) = python_builtin_type_spec(cls_name) {
+                if is_last {
+                    return lookup_python_builtin_type(
+                        canon,
+                        Some(seg),
+                        Some(&full_qname),
+                        env.python_version.clone(),
+                    );
+                }
+            }
+            return None;
+        }
+
+        // 4c. Currently on a Python module file (`cur_file`)
+        let mod_text = read_bounded_lib_text(&cur_file).unwrap_or_default();
+        let (_, _, mod_aliases) = parse_py_reexports_full(&mod_text);
+
+        // Check `import <mod> as <seg>` (e.g. `os.py`: `import ntpath as path` / `import posixpath as path`)
+        let matching_aliases: Vec<&PyModuleAlias> = mod_aliases
+            .iter()
+            .filter(|a| a.local_name == seg)
+            .collect();
+        if !matching_aliases.is_empty() {
+            // On Windows prefer `ntpath` over `posixpath`; on Unix prefer `posixpath` over `ntpath`.
+            let preferred = matching_aliases
+                .iter()
+                .find(|a| {
+                    if cfg!(windows) {
+                        a.module_name == "ntpath"
+                    } else {
+                        a.module_name == "posixpath"
+                    }
+                })
+                .or_else(|| matching_aliases.first());
+            if let Some(alias) = preferred {
+                let alias_segs: Vec<&str> = alias.module_name.split('.').filter(|s| !s.is_empty()).collect();
+                if let Some((target_file, target_is_pkg)) = resolve_py_module_in_dirs(&all_dirs, &alias_segs) {
+                    cur_file = target_file;
+                    if is_last {
+                        let t_text = read_bounded_lib_text(&cur_file).unwrap_or_default();
+                        let t_lines: Vec<&str> = t_text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+                        let raw_doc = extract_py_module_docstring(&t_lines);
+                        let (summary, doc) = raw_doc
+                            .as_deref()
+                            .map(distill_external_doc)
+                            .unwrap_or((None, None));
+                        let members = collect_py_module_members(&cur_file, &t_text, &all_dirs);
+                        return Some(ExternalSymbolDoc {
+                            name: seg.to_string(),
+                            qualified_name: full_qname.clone(),
+                            kind: if target_is_pkg { "package" } else { "module" }.into(),
+                            language: "python".into(),
+                            source_label: source_label.into(),
+                            package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
+                            version: dist.version,
+                            signature: Some(format!("module {full_qname} ({})", alias.module_name)),
+                            return_type: None,
+                            summary,
+                            doc,
+                            parameters: Vec::new(),
+                            members,
+                            source_path: Some(normalize_path(&cur_file)),
+                            line: Some(1),
+                            docs_url: dist.docs_url,
+                        });
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // Look up symbol definition (direct or re-exported) in `cur_file`
+        let mut sym_vis = HashSet::new();
+        let resolved = lookup_python_symbol_with_reexports(&cur_file, seg, &all_dirs, 0, &mut sym_vis)?;
+
+        if resolved.def.kind == "class" {
+            if is_last {
+                let sig = clean_py_signature(&resolved.def.signature);
+                let (summary, doc) = resolved
+                    .def
+                    .doc
+                    .as_deref()
+                    .map(distill_external_doc)
+                    .unwrap_or((None, None));
+                let mut members = resolved.def.members;
+                let mut seen: HashSet<String> = members.iter().map(|m| m.name.clone()).collect();
+                collect_inherited_py_class_members(
+                    &resolved.file,
+                    seg,
+                    &all_dirs,
+                    0,
+                    &mut seen,
+                    &mut members,
+                );
+                return Some(ExternalSymbolDoc {
+                    name: seg.to_string(),
+                    qualified_name: full_qname,
+                    kind: "class".into(),
+                    language: "python".into(),
+                    source_label: source_label.into(),
+                    package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
+                    version: dist.version,
+                    return_type: None,
+                    parameters: Vec::new(),
+                    signature: Some(sig),
+                    summary,
+                    doc,
+                    members,
+                    source_path: Some(normalize_path(&resolved.file)),
+                    line: Some(resolved.def.line),
+                    docs_url: dist.docs_url,
+                });
+            }
+            cur_class = Some((resolved.file.clone(), seg.to_string()));
+            last_resolved = Some(resolved);
+            continue;
+        }
+
+        // Variable / constant assignment: infer its underlying class/type (e.g. `environ = _createenviron()` -> `_Environ`)!
+        if matches!(resolved.def.kind.as_str(), "variable" | "constant") {
+            let file_txt = read_bounded_lib_text(&resolved.file).unwrap_or_default();
+            let file_lines: Vec<&str> = file_txt.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+            let inferred = infer_py_assignment_target(
+                &file_lines,
+                resolved.def.line.saturating_sub(1),
+                seg,
+            );
+            if is_last {
+                let mut sig = clean_py_signature(&resolved.def.signature);
+                let mut members = Vec::new();
+                let (mut summary, mut doc) = resolved
+                    .def
+                    .doc
+                    .as_deref()
+                    .map(distill_external_doc)
+                    .unwrap_or((None, None));
+                if let Some(ref target_name) = inferred {
+                    if let Some((canon, bsum, _, _)) = python_builtin_type_spec(target_name) {
+                        sig = format!("{seg}: {canon}");
+                        if summary.is_none() {
+                            summary = Some(bsum.to_string());
+                        }
+                    } else {
+                        let mut cvis = HashSet::new();
+                        if let Some(cls) = lookup_python_symbol_with_reexports(
+                            &resolved.file,
+                            target_name,
+                            &all_dirs,
+                            0,
+                            &mut cvis,
+                        ) {
+                            if cls.def.kind == "class" {
+                                let bases = extract_py_class_bases(&cls.def.signature);
+                                if bases.is_empty() {
+                                    sig = format!("{seg}: {target_name}");
+                                } else {
+                                    sig = format!("{seg}: {target_name} ({})", bases.join(", "));
+                                }
+                                if summary.is_none() {
+                                    let (cs, cd) = cls
+                                        .def
+                                        .doc
+                                        .as_deref()
+                                        .map(distill_external_doc)
+                                        .unwrap_or((None, None));
+                                    summary = cs;
+                                    if doc.is_none() {
+                                        doc = cd;
+                                    }
+                                }
+                                let mut seen = HashSet::new();
+                                collect_inherited_py_class_members(
+                                    &cls.file,
+                                    target_name,
+                                    &all_dirs,
+                                    0,
+                                    &mut seen,
+                                    &mut members,
+                                );
+                            }
+                        }
+                    }
+                }
+                return Some(ExternalSymbolDoc {
+                    name: seg.to_string(),
+                    qualified_name: full_qname,
+                    kind: resolved.def.kind,
+                    language: "python".into(),
+                    source_label: source_label.into(),
+                    package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
+                    version: dist.version,
+                    return_type: None,
+                    parameters: Vec::new(),
+                    signature: Some(sig),
+                    summary,
+                    doc,
+                    members,
+                    source_path: Some(normalize_path(&resolved.file)),
+                    line: Some(resolved.def.line),
+                    docs_url: dist.docs_url,
+                });
+            }
+            if let Some(target_name) = inferred {
+                if let Some((canon, _, _, _)) = python_builtin_type_spec(&target_name) {
+                    cur_builtin = Some(canon);
+                    continue;
+                }
+                cur_class = Some((resolved.file.clone(), target_name));
+                last_resolved = Some(resolved);
+                continue;
+            }
+            return None;
+        }
+
+        // Function definition
+        if is_last {
+            let sig = clean_py_signature(&resolved.def.signature);
+            let (summary, doc) = resolved
+                .def
+                .doc
+                .as_deref()
+                .map(distill_external_doc)
+                .unwrap_or((None, None));
             return Some(ExternalSymbolDoc {
-                name: sym.to_string(),
-                qualified_name: format!("{clean_mod}.{sym}"),
+                name: seg.to_string(),
+                qualified_name: full_qname,
                 kind: resolved.def.kind,
                 language: "python".into(),
                 source_label: source_label.into(),
                 package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
                 version: dist.version,
-                signature: Some(resolved.def.signature),
+                return_type: extract_py_return_type(&sig),
+                parameters: parse_py_signature_params(&sig),
+                signature: Some(sig),
                 summary,
-                doc: resolved.def.doc,
+                doc,
                 members: resolved.def.members,
                 source_path: Some(normalize_path(&resolved.file)),
                 line: Some(resolved.def.line),
                 docs_url: dist.docs_url,
             });
         }
+        // Chaining off a function call return type annotation (e.g. `re.compile(...).search`)
+        if let Some(ret) = extract_py_return_type(&resolved.def.signature) {
+            let ret_base = ret.split('[').next().unwrap_or(&ret).trim();
+            if let Some((canon, _, _, _)) = python_builtin_type_spec(ret_base) {
+                cur_builtin = Some(canon);
+                continue;
+            }
+            cur_class = Some((resolved.file.clone(), ret_base.to_string()));
+            last_resolved = Some(resolved);
+            continue;
+        }
         return None;
     }
 
-    let text = read_bounded_lib_text(&resolved_file).unwrap_or_default();
-    let lines: Vec<&str> = text
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
-    let doc = extract_py_module_docstring(&lines).or_else(|| dist.summary.clone());
-    let summary = doc
-        .as_deref()
-        .and_then(first_doc_summary)
-        .or_else(|| dist.summary.clone());
-    let members = collect_py_module_members(&resolved_file, &text, &all_dirs);
-
-    Some(ExternalSymbolDoc {
-        name: segs.last().copied().unwrap_or(clean_mod).to_string(),
-        qualified_name: clean_mod.to_string(),
-        kind: if is_pkg { "package" } else { "module" }.into(),
-        language: "python".into(),
-        source_label: source_label.into(),
-        package_name: dist.name.or_else(|| Some(top_pkg.to_string())),
-        version: dist.version,
-        signature: Some(format!("module {clean_mod}")),
-        summary,
-        doc,
-        members,
-        source_path: Some(normalize_path(&resolved_file)),
-        line: Some(1),
-        docs_url: dist.docs_url,
-    })
+    let _ = last_resolved;
+    None
 }
 
 fn split_npm_pkg_and_subpath(spec: &str) -> (&str, Option<&str>) {
@@ -3994,6 +5817,60 @@ fn resolve_ts_dts_entry(pkg_dir: &Path, pkg_json: Option<&Value>, subpath: Optio
     None
 }
 
+fn find_ts_member_in_lines(lines: &[&str], container: &str, member: &str) -> Option<(String, String, Option<String>, usize)> {
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let t = raw_line.trim();
+        let is_container = t.contains(&format!("class {container}"))
+            || t.contains(&format!("interface {container}"))
+            || t.contains(&format!("namespace {container}"));
+        if !is_container {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut saw_open = false;
+        let mut i = idx;
+        while i < lines.len().min(idx + 300) {
+            let l = lines[i];
+            let lt = l.trim();
+            if saw_open && depth == 1 && !lt.is_empty() && !lt.starts_with("//") && !lt.starts_with('*') {
+                let mut cur = lt;
+                for kw in ["export", "declare", "public", "private", "protected", "static", "readonly", "async", "function"] {
+                    if let Some(r) = strip_leading_kw(cur, kw) {
+                        cur = r;
+                    }
+                }
+                if parse_ident_prefix(cur) == Some(member) {
+                    let after = cur[member.len()..].trim_start();
+                    let kind = if after.starts_with('(') || after.starts_with('<') {
+                        "method"
+                    } else if after.starts_with(':') || after.starts_with("?:") {
+                        "property"
+                    } else {
+                        "member"
+                    };
+                    if kind != "member" {
+                        let doc = extract_preceding_doc(lines, i, "ts");
+                        return Some((kind.into(), clean_signature(l), doc, i + 1));
+                    }
+                }
+            }
+            for ch in l.chars() {
+                if ch == '{' {
+                    depth += 1;
+                    saw_open = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if saw_open && depth <= 0 {
+                break;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 fn lookup_js_ts_external(
     root_norm: &str,
     from_path: Option<&str>,
@@ -4063,7 +5940,76 @@ fn lookup_js_ts_external(
     let syms = extract_ts_js_symbols(&lines, "ts");
 
     if let Some(sym) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+        // Multi-hop `Container.member` (e.g. `Client.query`, `promises.readFile`)
+        if let Some((container, member)) = sym.split_once('.') {
+            if let Some((kind, sig, doc, line)) = find_ts_member_in_lines(&lines, container, member) {
+                let (summary, clean_doc) = doc
+                    .as_deref()
+                    .map(distill_external_doc)
+                    .unwrap_or((None, None));
+                return Some(ExternalSymbolDoc {
+                    name: member.to_string(),
+                    qualified_name: format!("{module}.{sym}"),
+                    kind,
+                    language: language.to_string(),
+                    source_label: source_label.into(),
+                    package_name: Some(pkg.to_string()),
+                    version,
+                    signature: Some(sig),
+                    return_type: None,
+                    summary,
+                    doc: clean_doc,
+                    parameters: Vec::new(),
+                    members: Vec::new(),
+                    source_path: Some(normalize_path(&entry_path)),
+                    line: Some(line),
+                    docs_url,
+                });
+            }
+            // Try subpath `<pkg>/<container>` for namespace re-exports like `fs/promises`
+            let sub_spec = match subpath {
+                Some(s) => format!("{s}/{container}"),
+                None => container.to_string(),
+            };
+            if let Some(sub_entry) = resolve_ts_dts_entry(&pkg_dir, pkg_json.as_ref(), Some(&sub_spec)) {
+                if let Some(sub_txt) = read_bounded_lib_text(&sub_entry) {
+                    let sub_lines: Vec<&str> = sub_txt.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+                    let sub_syms = extract_ts_js_symbols(&sub_lines, "ts");
+                    if let Some(found) = sub_syms.iter().find(|s| s.name == member) {
+                        let (summary, clean_doc) = found
+                            .doc
+                            .as_deref()
+                            .map(distill_external_doc)
+                            .unwrap_or((None, None));
+                        return Some(ExternalSymbolDoc {
+                            name: found.name.clone(),
+                            qualified_name: format!("{module}.{sym}"),
+                            kind: found.kind.clone(),
+                            language: language.to_string(),
+                            source_label: source_label.into(),
+                            package_name: Some(pkg.to_string()),
+                            version,
+                            signature: Some(found.signature.clone()),
+                            return_type: None,
+                            summary,
+                            doc: clean_doc,
+                            parameters: Vec::new(),
+                            members: Vec::new(),
+                            source_path: Some(normalize_path(&sub_entry)),
+                            line: Some(found.line),
+                            docs_url,
+                        });
+                    }
+                }
+            }
+        }
+
         if let Some(found) = syms.iter().find(|s| s.name == sym) {
+            let (summary, clean_doc) = found
+                .doc
+                .as_deref()
+                .map(distill_external_doc)
+                .unwrap_or((None, None));
             return Some(ExternalSymbolDoc {
                 name: found.name.clone(),
                 qualified_name: format!("{module}.{sym}"),
@@ -4073,8 +6019,10 @@ fn lookup_js_ts_external(
                 package_name: Some(pkg.to_string()),
                 version,
                 signature: Some(found.signature.clone()),
-                summary: found.doc.as_deref().and_then(first_doc_summary),
-                doc: found.doc.clone(),
+                return_type: None,
+                summary,
+                doc: clean_doc,
+                parameters: Vec::new(),
                 members: Vec::new(),
                 source_path: Some(normalize_path(&entry_path)),
                 line: Some(found.line),
@@ -4095,6 +6043,11 @@ fn lookup_js_ts_external(
                                 let sub_lines: Vec<&str> = sub_txt.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
                                 let sub_syms = extract_ts_js_symbols(&sub_lines, "ts");
                                 if let Some(found) = sub_syms.iter().find(|s| s.name == sym) {
+                                    let (summary, clean_doc) = found
+                                        .doc
+                                        .as_deref()
+                                        .map(distill_external_doc)
+                                        .unwrap_or((None, None));
                                     return Some(ExternalSymbolDoc {
                                         name: found.name.clone(),
                                         qualified_name: format!("{module}.{sym}"),
@@ -4104,8 +6057,10 @@ fn lookup_js_ts_external(
                                         package_name: Some(pkg.to_string()),
                                         version,
                                         signature: Some(found.signature.clone()),
-                                        summary: found.doc.as_deref().and_then(first_doc_summary),
-                                        doc: found.doc.clone(),
+                                        return_type: None,
+                                        summary,
+                                        doc: clean_doc,
+                                        parameters: Vec::new(),
                                         members: Vec::new(),
                                         source_path: Some(normalize_path(&sub_file)),
                                         line: Some(found.line),
@@ -4143,8 +6098,10 @@ fn lookup_js_ts_external(
         package_name: Some(pkg.to_string()),
         version,
         signature: Some(format!("module \"{module}\"")),
+        return_type: None,
         summary: description.clone(),
         doc: description,
+        parameters: Vec::new(),
         members,
         source_path: Some(normalize_path(&entry_path)),
         line: Some(1),
@@ -4242,9 +6199,64 @@ fn find_cargo_registry_crate(crate_name: &str) -> Option<CargoCrateInfo> {
     })
 }
 
+fn find_rust_impl_method_in_lines(
+    lines: &[&str],
+    type_name: &str,
+    method: &str,
+) -> Option<(String, Option<String>, usize)> {
+    let mut in_impl = false;
+    let mut depth = 0i32;
+    let mut saw_open = false;
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let t = raw_line.trim();
+        if !in_impl
+            && t.starts_with("impl")
+            && find_ident_span_in_line(t, type_name, 4).is_some()
+            && !t.contains(" for ")
+        {
+            in_impl = true;
+            depth = 0;
+            saw_open = false;
+        }
+        if in_impl {
+            if saw_open && depth == 1 {
+                let (after_vis, _) = strip_rust_vis(t);
+                let cur = strip_leading_kw(after_vis, "const")
+                    .or_else(|| strip_leading_kw(after_vis, "async"))
+                    .or_else(|| strip_leading_kw(after_vis, "unsafe"))
+                    .unwrap_or(after_vis);
+                if let Some(r) = strip_leading_kw(cur, "fn") {
+                    if parse_ident_prefix(r) == Some(method) {
+                        let doc = extract_preceding_doc(lines, idx, "rs");
+                        return Some((clean_signature(raw_line), doc, idx + 1));
+                    }
+                }
+            }
+            for ch in raw_line.chars() {
+                if ch == '{' {
+                    depth += 1;
+                    saw_open = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if saw_open && depth <= 0 {
+                in_impl = false;
+            }
+        }
+    }
+    None
+}
+
 fn lookup_rust_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymbolDoc> {
-    let segs: Vec<&str> = module.trim().split("::").filter(|s| !s.is_empty()).collect();
-    let &crate_name = segs.first()?;
+    let mut chain: Vec<&str> = module.trim().split("::").filter(|s| !s.is_empty()).collect();
+    if let Some(sym_raw) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+        for seg in sym_raw.split("::").flat_map(|p| p.split('.')).filter(|s| !s.is_empty()) {
+            chain.push(seg);
+        }
+    }
+    let &crate_name = chain.first()?;
     let (src_dir, source_label, version, desc, docs_url) =
         if matches!(crate_name, "std" | "core" | "alloc") {
             let d = find_rust_sysroot_library(crate_name)?;
@@ -4269,31 +6281,75 @@ fn lookup_rust_external(module: &str, symbol: Option<&str>) -> Option<ExternalSy
             )
         };
 
-    let target_file = if segs.len() > 1 {
-        probe_rust_segments(&src_dir, &segs[1..]).unwrap_or_else(|| src_dir.join("lib.rs"))
-    } else {
-        src_dir.join("lib.rs")
-    };
+    // Find longest module path prefix that resolves to a `.rs` source file.
+    let mut mod_end = 1usize;
+    let mut target_file = src_dir.join("lib.rs");
+    for split_len in (2..=chain.len()).rev() {
+        if let Some(f) = probe_rust_segments(&src_dir, &chain[1..split_len]) {
+            target_file = f;
+            mod_end = split_len;
+            break;
+        }
+    }
+
     let text = read_bounded_lib_text(&target_file)?;
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     let syms = extract_rust_symbols(&lines, "rs");
+    let attr_segs = &chain[mod_end..];
+    let full_qname = chain.join("::");
 
-    if let Some(sym) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = syms.iter().find(|s| s.name == sym) {
+    if !attr_segs.is_empty() {
+        if attr_segs.len() >= 2 {
+            let type_name = attr_segs[attr_segs.len() - 2];
+            let method = attr_segs[attr_segs.len() - 1];
+            if let Some((sig, doc, line)) = find_rust_impl_method_in_lines(&lines, type_name, method) {
+                let (summary, clean_doc) = doc
+                    .as_deref()
+                    .map(distill_external_doc)
+                    .unwrap_or((None, None));
+                return Some(ExternalSymbolDoc {
+                    name: method.to_string(),
+                    qualified_name: full_qname,
+                    kind: "method".into(),
+                    language: "rust".into(),
+                    source_label: source_label.into(),
+                    package_name: Some(crate_name.to_string()),
+                    version,
+                    signature: Some(sig),
+                    return_type: None,
+                    summary,
+                    doc: clean_doc,
+                    parameters: Vec::new(),
+                    members: Vec::new(),
+                    source_path: Some(normalize_path(&target_file)),
+                    line: Some(line),
+                    docs_url,
+                });
+            }
+        }
+        let target_sym = attr_segs[attr_segs.len() - 1];
+        if let Some(found) = syms.iter().find(|s| s.name == target_sym) {
+            let (summary, clean_doc) = found
+                .doc
+                .as_deref()
+                .map(distill_external_doc)
+                .unwrap_or((None, None));
             return Some(ExternalSymbolDoc {
                 name: found.name.clone(),
-                qualified_name: format!("{module}::{sym}"),
+                qualified_name: full_qname,
                 kind: found.kind.clone(),
                 language: "rust".into(),
                 source_label: source_label.into(),
                 package_name: Some(crate_name.to_string()),
                 version,
                 signature: Some(found.signature.clone()),
-                summary: found.doc.as_deref().and_then(first_doc_summary),
-                doc: found.doc.clone(),
+                return_type: None,
+                summary,
+                doc: clean_doc,
+                parameters: Vec::new(),
                 members: Vec::new(),
                 source_path: Some(normalize_path(&target_file)),
                 line: Some(found.line),
@@ -4310,11 +6366,15 @@ fn lookup_rust_external(module: &str, symbol: Option<&str>) -> Option<ExternalSy
         .filter_map(|l| l.trim().strip_prefix("//!").map(|r| r.trim()))
         .collect::<Vec<_>>()
         .join("\n");
-    let doc = if !mod_doc.trim().is_empty() {
+    let raw_doc = if !mod_doc.trim().is_empty() {
         Some(clip_chars(mod_doc.trim(), MAX_EXTERNAL_DOC_CHARS))
     } else {
         desc
     };
+    let (summary, clean_doc) = raw_doc
+        .as_deref()
+        .map(distill_external_doc)
+        .unwrap_or((None, None));
     let members = syms
         .iter()
         .filter(|s| s.exported)
@@ -4329,16 +6389,18 @@ fn lookup_rust_external(module: &str, symbol: Option<&str>) -> Option<ExternalSy
         .collect();
 
     Some(ExternalSymbolDoc {
-        name: segs.last().copied().unwrap_or(crate_name).to_string(),
-        qualified_name: module.to_string(),
+        name: chain.last().copied().unwrap_or(crate_name).to_string(),
+        qualified_name: full_qname.clone(),
         kind: "module".into(),
         language: "rust".into(),
         source_label: source_label.into(),
         package_name: Some(crate_name.to_string()),
         version,
-        signature: Some(format!("crate {module}")),
-        summary: doc.as_deref().and_then(first_doc_summary),
-        doc,
+        signature: Some(format!("crate {full_qname}")),
+        return_type: None,
+        summary,
+        doc: clean_doc,
+        parameters: Vec::new(),
         members,
         source_path: Some(normalize_path(&target_file)),
         line: Some(1),
@@ -4403,11 +6465,59 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
     let docs_url = Some(format!("https://pkg.go.dev/{clean_mod}"));
 
     if let Some(sym) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+        // Multi-hop `ReceiverType.Method` (e.g. `Request.WithContext`)
+        if let Some((recv_type, method)) = sym.split_once('.') {
+            for f in &go_files {
+                let Some(text) = read_bounded_lib_text(f) else { continue };
+                let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+                for (idx, &raw_line) in lines.iter().enumerate() {
+                    let t = raw_line.trim();
+                    if let Some(after_func) = t.strip_prefix("func (") {
+                        if let Some(close) = after_func.find(')') {
+                            let recv = &after_func[..close];
+                            let after_recv = after_func[close + 1..].trim_start();
+                            if find_ident_span_in_line(recv, recv_type, 0).is_some()
+                                && parse_ident_prefix(after_recv) == Some(method)
+                            {
+                                let doc = extract_preceding_doc(&lines, idx, "go");
+                                let (summary, clean_doc) = doc
+                                    .as_deref()
+                                    .map(distill_external_doc)
+                                    .unwrap_or((None, None));
+                                return Some(ExternalSymbolDoc {
+                                    name: method.to_string(),
+                                    qualified_name: format!("{clean_mod}.{sym}"),
+                                    kind: "method".into(),
+                                    language: "go".into(),
+                                    source_label: source_label.into(),
+                                    package_name: Some(clean_mod.to_string()),
+                                    version: None,
+                                    signature: Some(clean_signature(raw_line)),
+                                    return_type: None,
+                                    summary,
+                                    doc: clean_doc,
+                                    parameters: Vec::new(),
+                                    members: Vec::new(),
+                                    source_path: Some(normalize_path(f)),
+                                    line: Some(idx + 1),
+                                    docs_url,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for f in &go_files {
             let Some(text) = read_bounded_lib_text(f) else { continue };
             let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
             let syms = extract_go_symbols(&lines, "go");
             if let Some(found) = syms.iter().find(|s| s.name == sym) {
+                let (summary, clean_doc) = found
+                    .doc
+                    .as_deref()
+                    .map(distill_external_doc)
+                    .unwrap_or((None, None));
                 return Some(ExternalSymbolDoc {
                     name: found.name.clone(),
                     qualified_name: format!("{clean_mod}.{sym}"),
@@ -4417,8 +6527,10 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
                     package_name: Some(clean_mod.to_string()),
                     version: None,
                     signature: Some(found.signature.clone()),
-                    summary: found.doc.as_deref().and_then(first_doc_summary),
-                    doc: found.doc.clone(),
+                    return_type: None,
+                    summary,
+                    doc: clean_doc,
+                    parameters: Vec::new(),
                     members: Vec::new(),
                     source_path: Some(normalize_path(f)),
                     line: Some(found.line),
@@ -4456,6 +6568,10 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
         }
     }
 
+    let (summary, clean_doc) = pkg_doc
+        .as_deref()
+        .map(distill_external_doc)
+        .unwrap_or((None, None));
     Some(ExternalSymbolDoc {
         name: clean_mod.rsplit('/').next().unwrap_or(clean_mod).to_string(),
         qualified_name: clean_mod.to_string(),
@@ -4465,8 +6581,10 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
         package_name: Some(clean_mod.to_string()),
         version: None,
         signature: Some(format!("package {clean_mod}")),
-        summary: pkg_doc.as_deref().and_then(first_doc_summary),
-        doc: pkg_doc,
+        return_type: None,
+        summary,
+        doc: clean_doc,
+        parameters: Vec::new(),
         members,
         source_path: primary_file.as_deref().map(normalize_path),
         line: Some(1),
@@ -4474,7 +6592,642 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
     })
 }
 
-/// Resolves an external library module or symbol on disk (Python stdlib/site-packages,
+// ---------------------------------------------------------------------------
+// 5b. Official PowerShell Cmdlet & Parameter Reflection Engine
+// ---------------------------------------------------------------------------
+
+const MAX_PS_CACHE_ENTRIES: usize = 256;
+const PS_REFLECTION_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Quote-free static PowerShell script reading the strictly validated command name from
+/// `$env:BYNDERY_PS_CMD` (zero string interpolation / zero command injection possible).
+const PS_REFLECTION_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
+$n = $env:BYNDERY_PS_CMD
+if ([string]::IsNullOrWhiteSpace($n)) { exit 1 }
+$cmd = Get-Command -Name $n -ErrorAction Stop | Select-Object -First 1
+$aliasFor = $null
+$resolved = $cmd
+if ($cmd.CommandType -eq 'Alias') {
+  $targetName = if ($cmd.ResolvedCommand) { $cmd.ResolvedCommand.Name } else { [string]$cmd.Definition }
+  if (-not [string]::IsNullOrWhiteSpace($targetName)) {
+    $aliasFor = $targetName.Trim()
+    try {
+      $resolved = Get-Command -Name $aliasFor -ErrorAction Stop | Select-Object -First 1
+    } catch {}
+  }
+}
+$help = Get-Help -Name $resolved.Name -ErrorAction SilentlyContinue
+$defText = ([string]$resolved.Definition).Trim()
+$rawSynopsis = ([string]$help.Synopsis).Trim()
+$synopsis = if ($rawSynopsis -and $rawSynopsis -ne $defText -and -not $rawSynopsis.StartsWith(($resolved.Name + ' ['))) { $rawSynopsis } else { '' }
+$desc = (($help.description | ForEach-Object { $_.Text }) -join [char]10).Trim()
+$helpUri = ''
+if ($resolved.HelpUri) { $helpUri = [string]$resolved.HelpUri }
+elseif ($help.relatedLinks -and $help.relatedLinks.navigationLink) {
+  $firstUri = ($help.relatedLinks.navigationLink | Where-Object { $_.uri } | Select-Object -First 1).uri
+  if ($firstUri) { $helpUri = [string]$firstUri }
+}
+$helpParamDesc = @{}
+if ($help.parameters -and $help.parameters.parameter) {
+  foreach ($hp in $help.parameters.parameter) {
+    $pName = [string]$hp.name
+    $pText = (($hp.description | ForEach-Object { $_.Text }) -join ' ').Trim()
+    if ($pName -and $pText) { $helpParamDesc[$pName.ToLowerInvariant()] = $pText }
+  }
+}
+$syntaxLines = @()
+if ($resolved.ParameterSets) {
+  foreach ($ps in $resolved.ParameterSets) {
+    $s = ($resolved.Name + ' ' + $ps.ToString()).Trim()
+    if ($s) { $syntaxLines += $s }
+  }
+}
+if ($syntaxLines.Count -eq 0 -and $defText) {
+  $syntaxLines = @($defText -split '\r?\n' | Where-Object { $_.Trim() -ne '' } | Select-Object -First 6)
+}
+$paramMap = [ordered]@{}
+if ($resolved.ParameterSets) {
+  foreach ($ps in $resolved.ParameterSets) {
+    foreach ($p in $ps.Parameters) {
+      $k = $p.Name.ToLowerInvariant()
+      if (-not $paramMap.Contains($k)) {
+        $validVals = @()
+        try {
+          if ($p.ParameterType -and $p.ParameterType.IsEnum) {
+            $validVals = @([Enum]::GetNames($p.ParameterType) | Select-Object -First 24)
+          }
+        } catch {}
+        if ($validVals.Count -eq 0 -and $p.Attributes) {
+          foreach ($attr in $p.Attributes) {
+            if ($attr -is [System.Management.Automation.ValidateSetAttribute]) {
+              $validVals = @($attr.ValidValues | Select-Object -First 24)
+              break
+            }
+          }
+        }
+        $pDesc = if ($helpParamDesc.ContainsKey($k)) { $helpParamDesc[$k] } else { '' }
+        $paramMap[$k] = [pscustomobject]@{
+          name = $p.Name
+          type = if ($p.ParameterType) { $p.ParameterType.Name } else { 'Object' }
+          mandatory = [bool]$p.IsMandatory
+          position = if ($p.Position -ge 0) { [int]$p.Position } else { $null }
+          pipeline = [bool]($p.ValueFromPipeline -or $p.ValueFromPipelineByPropertyName)
+          aliases = @($p.Aliases)
+          validValues = $validVals
+          parameterSets = @($ps.Name)
+          description = $pDesc
+        }
+      } else {
+        $ex = $paramMap[$k]
+        if ($p.IsMandatory) { $ex.mandatory = $true }
+        if ($null -eq $ex.position -and $p.Position -ge 0) { $ex.position = [int]$p.Position }
+        if ($p.ValueFromPipeline -or $p.ValueFromPipelineByPropertyName) { $ex.pipeline = $true }
+        if ($ex.parameterSets -notcontains $ps.Name) { $ex.parameterSets += $ps.Name }
+      }
+    }
+  }
+}
+$result = [pscustomobject]@{
+  psVersion = $PSVersionTable.PSVersion.ToString()
+  name = $resolved.Name
+  queriedName = $cmd.Name
+  aliasFor = $aliasFor
+  commandType = [string]$resolved.CommandType
+  moduleName = [string]$resolved.ModuleName
+  moduleVersion = if ($resolved.Module -and $resolved.Module.Version) { $resolved.Module.Version.ToString() } else { '' }
+  helpUri = $helpUri
+  syntax = $syntaxLines
+  synopsis = $synopsis
+  description = $desc
+  parameters = @($paramMap.Values)
+}
+$result | ConvertTo-Json -Depth 6 -Compress"#;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PsRawParam {
+    name: String,
+    #[serde(default, rename = "type")]
+    type_name: String,
+    #[serde(default)]
+    mandatory: bool,
+    #[serde(default)]
+    position: Option<i32>,
+    #[serde(default)]
+    pipeline: bool,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    valid_values: Vec<String>,
+    #[serde(default)]
+    parameter_sets: Vec<String>,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PsCmdletMeta {
+    #[serde(default)]
+    ps_version: String,
+    name: String,
+    #[serde(default)]
+    queried_name: String,
+    #[serde(default)]
+    alias_for: Option<String>,
+    #[serde(default)]
+    command_type: String,
+    #[serde(default)]
+    module_name: String,
+    #[serde(default)]
+    module_version: String,
+    #[serde(default)]
+    help_uri: String,
+    #[serde(default)]
+    syntax: Vec<String>,
+    #[serde(default)]
+    synopsis: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    parameters: Vec<PsRawParam>,
+}
+
+static PS_CMD_CACHE: OnceLock<Mutex<HashMap<String, Option<PsCmdletMeta>>>> = OnceLock::new();
+
+fn ps_cmd_cache() -> &'static Mutex<HashMap<String, Option<PsCmdletMeta>>> {
+    PS_CMD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_valid_ps_command_name(name: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_.-]{0,80}$").expect("ps cmd regex"))
+        .is_match(name)
+}
+
+fn is_valid_ps_param_name(name: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_]{0,80}$").expect("ps param regex"))
+        .is_match(name)
+}
+
+fn is_valid_exec_name(name: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    !name.contains("..")
+        && RE
+            .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,80}$").expect("exec regex"))
+            .is_match(name)
+}
+
+fn is_ps_common_parameter(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "verbose"
+            | "debug"
+            | "erroraction"
+            | "warningaction"
+            | "informationaction"
+            | "progressaction"
+            | "errorvariable"
+            | "warningvariable"
+            | "informationvariable"
+            | "outvariable"
+            | "outbuffer"
+            | "pipelinevariable"
+    )
+}
+
+fn find_executable_on_path(name: &str) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if !is_valid_exec_name(trimmed) {
+        return None;
+    }
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let ds = dir.to_string_lossy();
+            if ds.is_empty() || ds.starts_with(r"\\") || ds.starts_with("//") {
+                continue;
+            }
+            if !search_dirs.contains(&dir) {
+                search_dirs.push(dir);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let win_apps = PathBuf::from(local).join("Microsoft").join("WindowsApps");
+            if win_apps.is_dir() && !search_dirs.contains(&win_apps) {
+                search_dirs.push(win_apps);
+            }
+        }
+        let ps7 = PathBuf::from(r"C:\Program Files\PowerShell\7");
+        if ps7.is_dir() && !search_dirs.contains(&ps7) {
+            search_dirs.push(ps7);
+        }
+    }
+
+    #[cfg(windows)]
+    let exts: Vec<String> = if Path::new(trimmed).extension().is_some() {
+        vec![String::new()]
+    } else {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect()
+    };
+
+    for dir in search_dirs {
+        #[cfg(windows)]
+        {
+            for ext in &exts {
+                let cand = if ext.is_empty() {
+                    dir.join(trimmed)
+                } else {
+                    dir.join(format!("{trimmed}{ext}"))
+                };
+                // Note: Windows App Execution Aliases (like `wt.exe`) can be reparse points;
+                // `symlink_metadata` / `exists` detects them cleanly!
+                if cand.is_file() || std::fs::symlink_metadata(&cand).is_ok_and(|m| !m.is_dir()) {
+                    return Some(cand);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cand = dir.join(trimmed);
+            if cand.is_file()
+                && std::fs::metadata(&cand)
+                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn find_powershell_host_binary() -> Option<PathBuf> {
+    if let Some(p) = find_executable_on_path("pwsh") {
+        return Some(p);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(p) = find_executable_on_path("powershell.exe") {
+            return Some(p);
+        }
+        let sys_ps = PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        if sys_ps.is_file() {
+            return Some(sys_ps);
+        }
+    }
+    None
+}
+
+fn run_ps_reflection_subprocess(cmd_name: &str) -> Option<PsCmdletMeta> {
+    let host_bin = find_powershell_host_binary()?;
+    let mut cmd = std::process::Command::new(&host_bin);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-OutputFormat",
+        "Text",
+        "-Command",
+        PS_REFLECTION_SCRIPT,
+    ])
+    .env("BYNDERY_PS_CMD", cmd_name)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+
+    // Read stdout on a tiny helper thread so large JSON never fills the OS pipe buffer and deadlocks.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::with_capacity(4096);
+        let _ = (&mut stdout).take(512 * 1024).read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + PS_REFLECTION_TIMEOUT;
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+
+    let raw_bytes = reader.join().ok()?;
+    if !exited_ok || raw_bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&raw_bytes);
+    let trimmed = text.trim();
+    // Skip any stray leading BOM or prefix before JSON `{`
+    let json_start = trimmed.find('{')?;
+    serde_json::from_str::<PsCmdletMeta>(&trimmed[json_start..]).ok()
+}
+
+fn query_ps_cmdlet_cached(cmd_name: &str) -> Option<PsCmdletMeta> {
+    if !is_valid_ps_command_name(cmd_name) {
+        return None;
+    }
+    let key = cmd_name.to_ascii_lowercase();
+    {
+        let cache = ps_cmd_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(&key) {
+            return cached.clone();
+        }
+    }
+    let fetched = run_ps_reflection_subprocess(cmd_name);
+    {
+        let mut cache = ps_cmd_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_PS_CACHE_ENTRIES && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, fetched.clone());
+    }
+    fetched
+}
+
+fn format_ps_param_signature(p: &PsRawParam) -> String {
+    let t = p.type_name.trim();
+    if t.eq_ignore_ascii_case("SwitchParameter") || t.is_empty() {
+        format!("-{}", p.name)
+    } else {
+        format!("-{} <{t}>", p.name)
+    }
+}
+
+fn to_external_ps_param(p: &PsRawParam) -> ExternalSymbolParam {
+    ExternalSymbolParam {
+        name: format!("-{}", p.name),
+        type_name: (!p.type_name.trim().is_empty()).then(|| p.type_name.clone()),
+        default_value: None,
+        description: (!p.description.trim().is_empty()).then(|| p.description.trim().to_string()),
+        mandatory: p.mandatory,
+        position: p.position,
+        pipeline: p.pipeline,
+        aliases: p.aliases.clone(),
+        valid_values: p.valid_values.clone(),
+        parameter_sets: p
+            .parameter_sets
+            .iter()
+            .filter(|s| *s != "__AllParameterSets")
+            .cloned()
+            .collect(),
+    }
+}
+
+fn lookup_path_executable(exec_name: &str) -> Option<ExternalSymbolDoc> {
+    let clean = exec_name.trim().trim_matches(['"', '\'']);
+    let resolved = find_executable_on_path(clean)?;
+    let norm = normalize_path(&resolved);
+    let fname = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(clean)
+        .to_string();
+    let size_note = std::fs::metadata(&resolved)
+        .ok()
+        .filter(|m| m.len() > 0)
+        .map(|m| {
+            if m.len() >= 1024 * 1024 {
+                format!(" ({:.1} MiB)", m.len() as f64 / (1024.0 * 1024.0))
+            } else if m.len() >= 1024 {
+                format!(" ({:.1} KiB)", m.len() as f64 / 1024.0)
+            } else {
+                format!(" ({} B)", m.len())
+            }
+        })
+        .unwrap_or_default();
+    let summary = format!("Executable resolved on PATH at {norm}{size_note}.");
+    Some(ExternalSymbolDoc {
+        name: fname.clone(),
+        qualified_name: fname,
+        kind: "executable".into(),
+        language: "powershell".into(),
+        source_label: "PATH executable".into(),
+        package_name: None,
+        version: None,
+        signature: Some(norm.clone()),
+        return_type: None,
+        summary: Some(summary.clone()),
+        doc: Some(summary),
+        parameters: Vec::new(),
+        members: Vec::new(),
+        source_path: Some(norm),
+        line: None,
+        docs_url: None,
+    })
+}
+
+fn lookup_powershell_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymbolDoc> {
+    let mod_clean = module.trim();
+    if mod_clean == "__exec__" {
+        let exec = symbol.map(str::trim).filter(|s| !s.is_empty())?;
+        return lookup_path_executable(exec);
+    }
+
+    let meta = query_ps_cmdlet_cached(mod_clean)?;
+    let source_label = if !meta.ps_version.is_empty() {
+        let major_minor: Vec<&str> = meta.ps_version.split('.').take(2).collect();
+        format!("PowerShell {}", major_minor.join("."))
+    } else {
+        "PowerShell".to_string()
+    };
+    let package_name = (!meta.module_name.trim().is_empty()).then(|| meta.module_name.clone());
+    let version = (!meta.module_version.trim().is_empty()).then(|| meta.module_version.clone());
+    let docs_url = (!meta.help_uri.trim().is_empty()).then(|| meta.help_uri.clone());
+
+    // Parameter lookup: e.g. `module: "Start-Process"`, `symbol: Some("-Verb")` or `Some("Verb")`
+    if let Some(raw_param) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_param = raw_param.trim_start_matches('-');
+        if !is_valid_ps_param_name(clean_param) {
+            return None;
+        }
+        let found = meta.parameters.iter().find(|p| {
+            p.name.eq_ignore_ascii_case(clean_param)
+                || p.aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(clean_param))
+        })?;
+
+        let param_struct = to_external_ps_param(found);
+        let sig = format_ps_param_signature(found);
+        let mut meta_notes: Vec<String> = Vec::new();
+        meta_notes.push(if found.mandatory {
+            "Required".into()
+        } else {
+            "Optional".into()
+        });
+        if let Some(pos) = found.position {
+            meta_notes.push(format!("Position {pos}"));
+        } else {
+            meta_notes.push("Named".into());
+        }
+        if found.pipeline {
+            meta_notes.push("Accepts pipeline input".into());
+        }
+        let non_all_sets: Vec<&str> = found
+            .parameter_sets
+            .iter()
+            .map(String::as_str)
+            .filter(|s| *s != "__AllParameterSets")
+            .collect();
+        if !non_all_sets.is_empty() {
+            meta_notes.push(format!("Parameter set: {}", non_all_sets.join(", ")));
+        }
+        if !found.valid_values.is_empty() {
+            meta_notes.push(format!("Allowed values: {}", found.valid_values.join(", ")));
+        }
+        if !found.aliases.is_empty() {
+            let alias_list: Vec<String> = found.aliases.iter().map(|a| format!("-{a}")).collect();
+            meta_notes.push(format!("Aliases: {}", alias_list.join(", ")));
+        }
+
+        let help_desc = found.description.trim();
+        let summary = if !help_desc.is_empty() {
+            Some(clip_chars(help_desc, 260))
+        } else {
+            None
+        };
+        let doc = if !help_desc.is_empty() {
+            Some(format!("{help_desc}\n\n{}", meta_notes.join(" · ")))
+        } else {
+            Some(meta_notes.join(" · "))
+        };
+
+        return Some(ExternalSymbolDoc {
+            name: format!("-{}", found.name),
+            qualified_name: format!("{} -{}", meta.name, found.name),
+            kind: "parameter".into(),
+            language: "powershell".into(),
+            source_label,
+            package_name,
+            version,
+            signature: Some(sig),
+            return_type: (!found.type_name.trim().is_empty()).then(|| found.type_name.clone()),
+            summary,
+            doc,
+            parameters: vec![param_struct],
+            members: Vec::new(),
+            source_path: None,
+            line: None,
+            docs_url,
+        });
+    }
+
+    // Cmdlet / Function / Alias lookup
+    let kind = match meta.command_type.to_ascii_lowercase().as_str() {
+        "cmdlet" => "cmdlet",
+        "function" | "filter" => "function",
+        "alias" => "alias",
+        "application" => "executable",
+        _ => "cmdlet",
+    };
+
+    let visible_params: Vec<&PsRawParam> = meta
+        .parameters
+        .iter()
+        .filter(|p| !is_ps_common_parameter(&p.name))
+        .collect();
+    let parameters: Vec<ExternalSymbolParam> = visible_params
+        .iter()
+        .map(|p| to_external_ps_param(p))
+        .collect();
+    let members: Vec<ExternalSymbolMember> = visible_params
+        .iter()
+        .take(MAX_EXTERNAL_MEMBERS)
+        .map(|p| ExternalSymbolMember {
+            name: format!("-{}", p.name),
+            kind: "parameter".into(),
+            signature: Some(format_ps_param_signature(p)),
+            summary: (!p.description.trim().is_empty())
+                .then(|| clip_chars(p.description.trim(), 160)),
+            line: None,
+        })
+        .collect();
+
+    let signature = if !meta.syntax.is_empty() {
+        Some(meta.syntax.join("\n"))
+    } else {
+        Some(meta.name.clone())
+    };
+    let synopsis = meta.synopsis.trim();
+    let description = meta.description.trim();
+    let summary = if !synopsis.is_empty() {
+        Some(clip_chars(synopsis, 260))
+    } else if !description.is_empty() {
+        first_doc_summary(description)
+    } else {
+        meta.alias_for
+            .as_ref()
+            .map(|target| format!("Alias for {target}."))
+    };
+    let doc = if !description.is_empty() {
+        Some(clip_chars(description, 2_000))
+    } else {
+        summary.clone()
+    };
+    let qname = if !meta.queried_name.is_empty()
+        && !meta.queried_name.eq_ignore_ascii_case(&meta.name)
+    {
+        format!("{} ({})", meta.name, meta.queried_name)
+    } else {
+        meta.name.clone()
+    };
+
+    Some(ExternalSymbolDoc {
+        name: meta.name,
+        qualified_name: qname,
+        kind: kind.into(),
+        language: "powershell".into(),
+        source_label,
+        package_name,
+        version,
+        signature,
+        return_type: None,
+        summary,
+        doc,
+        parameters,
+        members,
+        source_path: None,
+        line: None,
+        docs_url,
+    })
+}
+
+/// Resolves an external library module, multi-hop symbol chain, or PowerShell cmdlet/parameter
+/// (Python stdlib/site-packages/builtins, PowerShell reflection + PATH executables,
 /// JS/TS `node_modules`/`@types`, Rust stdlib/Cargo registry, Go stdlib/GOMODCACHE)
 /// without requiring an LSP server to be installed.
 pub fn lookup_external(
@@ -4492,9 +7245,17 @@ pub fn lookup_external(
     let lang = language_id.trim().to_ascii_lowercase();
     let res = match lang.as_str() {
         "python" | "py" | "pyi" => lookup_python_external(&root_norm, mod_clean, symbol),
+        "powershell" | "ps1" | "psm1" | "psd1" | "pwsh" => {
+            lookup_powershell_external(mod_clean, symbol)
+        }
         "typescript" | "typescriptreact" | "tsx" | "javascript" | "javascriptreact" | "jsx"
         | "ts" | "js" | "mjs" | "cjs" => {
-            let canonical = if lang.contains("java") || lang == "js" || lang == "jsx" || lang == "mjs" || lang == "cjs" {
+            let canonical = if lang.contains("java")
+                || lang == "js"
+                || lang == "jsx"
+                || lang == "mjs"
+                || lang == "cjs"
+            {
                 "javascript"
             } else {
                 "typescript"
@@ -4931,5 +7692,227 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multi_hop_python_resolution_distills_docs_and_walks_factory_bases_and_builtins() {
+        // 1. Docstring distiller strips `This exports:` walls, Sphinx markup, and `D.pop(...) -> v,` echoes
+        let raw_os_doc = "OS routines for NT or Posix depending on what system we're on.\n\nThis exports:\n  - all functions from posix or nt\n  - os.path is either posixpath or ntpath\n\nPrograms that import and use 'os' stand a better chance of being portable.\n";
+        let (sum, cleaned) = distill_external_doc(raw_os_doc);
+        assert_eq!(
+            sum.as_deref(),
+            Some("OS routines for NT or Posix depending on what system we're on.")
+        );
+        assert!(!cleaned.as_deref().unwrap().contains("This exports:"));
+        assert!(!cleaned.as_deref().unwrap().contains("Programs that import"));
+
+        let (pop_sum, _) = distill_external_doc("D.pop(k[,d]) -> v, remove specified key and return the corresponding value.");
+        assert_eq!(
+            pop_sum.as_deref(),
+            Some("Remove specified key and return the corresponding value.")
+        );
+
+        // 2. Python signature cleanup & parameter parsing
+        let cleaned_sig = clean_py_signature("def pop(self, key: str, default=__marker) -> str:");
+        assert_eq!(cleaned_sig, "def pop(self, key: str, default=...) -> str:");
+        let params = parse_py_signature_params(&cleaned_sig);
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].name, "key");
+        assert_eq!(params[0].type_name.as_deref(), Some("str"));
+        assert!(params[0].mandatory);
+        assert_eq!(params[1].name, "default");
+        assert_eq!(params[1].default_value.as_deref(), Some("..."));
+        assert!(!params[1].mandatory);
+
+        // 3. Synthetic multi-hop Python package: factory function -> class -> cross-file base -> method + alias submodule
+        let dir = std::env::temp_dir().join(format!("byndery-multihop-{}", uuid::Uuid::new_v4()));
+        let site = if cfg!(windows) {
+            dir.join(".venv").join("Lib").join("site-packages")
+        } else {
+            dir.join(".venv").join("lib").join("python3.12").join("site-packages")
+        };
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(
+            site.join("fake_abc.py"),
+            "class FakeMapping:\n    def get(self, key, default=None):\n        \"\"\"D.get(k[,d]) -> D[k] if k in D, else d.\"\"\"\n        return default\n\nclass FakeMutableMapping(FakeMapping):\n    def pop(self, key, default=__marker):\n        \"\"\"D.pop(k[,d]) -> v, remove specified key and return the corresponding value.\"\"\"\n        pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            site.join("fake_path_impl.py"),
+            "def join(a: str, *paths: str) -> str:\n    \"\"\"Join two or more pathname components.\"\"\"\n    return a\n",
+        )
+        .unwrap();
+        std::fs::write(
+            site.join("fake_os.py"),
+            "\"\"\"Operating system helpers.\n\nThis exports:\n  - lots of noise\n\"\"\"\nfrom fake_abc import FakeMutableMapping\nimport fake_path_impl as path\n\nclass _FakeEnviron(FakeMutableMapping):\n    \"\"\"Mapping representing process environment variables.\"\"\"\n    def copy(self):\n        return {}\n\ndef _createenviron():\n    return _FakeEnviron()\n\nenviron = _createenviron()\n",
+        )
+        .unwrap();
+
+        let root = normalize_path(&dir);
+
+        // `fake_os` + `environ.pop` AND `fake_os.environ` + `pop` both resolve to `fake_abc.py`!
+        for (m, s) in [("fake_os", Some("environ.pop")), ("fake_os.environ", Some("pop"))] {
+            let doc = lookup_external(&root, "python", m, s, None)
+                .unwrap()
+                .expect("resolve multi-hop environ.pop");
+            assert_eq!(doc.name, "pop");
+            assert_eq!(doc.qualified_name, "fake_os.environ.pop");
+            assert_eq!(doc.kind, "method");
+            assert!(doc.signature.as_deref().unwrap().contains("default=..."));
+            assert!(doc.source_path.as_deref().unwrap().ends_with("fake_abc.py"));
+            assert!(doc.summary.as_deref().unwrap().starts_with("Remove specified key"));
+            assert_eq!(doc.parameters.len(), 2);
+        }
+
+        // 2-level inheritance: `_FakeEnviron` -> `FakeMutableMapping` -> `FakeMapping.get`!
+        let get_doc = lookup_external(&root, "python", "fake_os", Some("environ.get"), None)
+            .unwrap()
+            .expect("resolve 2-level inherited environ.get");
+        assert_eq!(get_doc.name, "get");
+        assert!(get_doc.source_path.as_deref().unwrap().ends_with("fake_abc.py"));
+
+        // `fake_os.environ` returns variable with inferred type + inherited members (`pop`, `get`, `copy`)!
+        let env_doc = lookup_external(&root, "python", "fake_os", Some("environ"), None)
+            .unwrap()
+            .expect("resolve fake_os.environ");
+        assert!(env_doc.signature.as_deref().unwrap().contains("_FakeEnviron"));
+        assert!(env_doc.members.iter().any(|m| m.name == "pop"));
+        assert!(env_doc.members.iter().any(|m| m.name == "copy"));
+
+        // `fake_os.path.join` follows `import fake_path_impl as path`!
+        let join_doc = lookup_external(&root, "python", "fake_os.path", Some("join"), None)
+            .unwrap()
+            .expect("resolve fake_os.path.join");
+        assert_eq!(join_doc.name, "join");
+        assert_eq!(join_doc.return_type.as_deref(), Some("str"));
+        assert!(join_doc.source_path.as_deref().unwrap().ends_with("fake_path_impl.py"));
+
+        // Builtin types resolve directly (`dict.pop`, `str.split`, `Path.read_text`)
+        let dict_pop = lookup_external(&root, "python", "dict", Some("pop"), None)
+            .unwrap()
+            .expect("resolve dict.pop");
+        assert_eq!(dict_pop.kind, "method");
+        assert_eq!(dict_pop.return_type.as_deref(), Some("_VT | _T"));
+        assert_eq!(dict_pop.parameters.len(), 2);
+
+        let str_split = lookup_external(&root, "python", "builtins", Some("str.split"), None)
+            .unwrap()
+            .expect("resolve builtins.str.split");
+        assert_eq!(str_split.return_type.as_deref(), Some("list[str]"));
+
+        // 4. Real host Python stdlib test for `os.environ.pop`, `os.path.join`, and `pathlib.Path.read_text`!
+        if let Ok(Some(os_mod)) = lookup_external(&root, "python", "os", None, None) {
+            assert!(!os_mod.doc.as_deref().unwrap_or("").contains("This exports:"));
+            let pop_real = lookup_external(&root, "python", "os", Some("environ.pop"), None)
+                .unwrap()
+                .expect("real host os.environ.pop must resolve");
+            assert_eq!(pop_real.name, "pop");
+            assert_eq!(pop_real.qualified_name, "os.environ.pop");
+            assert!(pop_real.signature.as_deref().unwrap().contains("def pop("));
+            assert!(!pop_real.signature.as_deref().unwrap().contains("__marker"));
+            assert!(pop_real.source_path.as_deref().unwrap_or("").contains("_collections_abc.py"));
+
+            let pop_alt = lookup_external(&root, "python", "os.environ", Some("pop"), None)
+                .unwrap()
+                .expect("real host (os.environ, pop) must resolve");
+            assert_eq!(pop_alt.name, "pop");
+
+            let join_real = lookup_external(&root, "python", "os.path", Some("join"), None)
+                .unwrap()
+                .expect("real host os.path.join must resolve");
+            assert_eq!(join_real.name, "join");
+
+            let read_text = lookup_external(&root, "python", "pathlib", Some("Path.read_text"), None)
+                .unwrap()
+                .expect("real host pathlib.Path.read_text must resolve");
+            assert_eq!(read_text.name, "read_text");
+        }
+
+        // 5. JS/TS multi-hop class member resolution
+        let nm_pkg = dir.join("node_modules").join("multi-kit");
+        std::fs::create_dir_all(&nm_pkg).unwrap();
+        std::fs::write(
+            nm_pkg.join("package.json"),
+            r#"{"name":"multi-kit","version":"1.0.0","types":"index.d.ts"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nm_pkg.join("index.d.ts"),
+            "export declare class ApiClient {\n  /** Sends an RPC request. */\n  send(endpoint: string): Promise<Response>;\n}\n",
+        )
+        .unwrap();
+        let ts_meth = lookup_external(&root, "typescript", "multi-kit", Some("ApiClient.send"), None)
+            .unwrap()
+            .expect("resolve multi-kit ApiClient.send");
+        assert_eq!(ts_meth.kind, "method");
+        assert!(ts_meth.summary.as_deref().unwrap().contains("RPC request"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn powershell_reflection_validates_inputs_and_resolves_start_process_and_verb() {
+        // Strict validation blocks injection payloads before spawning anything.
+        assert!(is_valid_ps_command_name("Start-Process"));
+        assert!(is_valid_ps_command_name("Get-ChildItem"));
+        assert!(!is_valid_ps_command_name("Start-Process; calc"));
+        assert!(!is_valid_ps_command_name("$(whoami)"));
+        assert!(!is_valid_ps_command_name("Start-Process | Out-Null"));
+        assert!(!is_valid_ps_command_name("Start-Process`nwhoami"));
+        assert!(!is_valid_ps_param_name("Verb; rm -rf"));
+        assert!(!is_valid_exec_name("../cmd.exe"));
+        assert!(!is_valid_exec_name("wt.exe;calc"));
+
+        assert_eq!(
+            lookup_external("", "powershell", "Start-Process; calc", None, None).unwrap(),
+            None
+        );
+
+        // Live host PowerShell reflection check when pwsh or powershell.exe is installed
+        if find_powershell_host_binary().is_some() {
+            let sp = lookup_external("", "powershell", "Start-Process", None, None)
+                .unwrap()
+                .expect("resolve Start-Process via PowerShell reflection");
+            assert_eq!(sp.name, "Start-Process");
+            assert_eq!(sp.kind, "cmdlet");
+            assert_eq!(sp.package_name.as_deref(), Some("Microsoft.PowerShell.Management"));
+            assert!(sp.signature.as_deref().unwrap().contains("-FilePath"));
+            assert!(sp.parameters.iter().any(|p| p.name == "-Verb"));
+            assert!(sp.parameters.iter().any(|p| p.name == "-FilePath" && p.mandatory && p.position == Some(0)));
+            let ws_param = sp
+                .parameters
+                .iter()
+                .find(|p| p.name == "-WindowStyle")
+                .expect("-WindowStyle param present");
+            assert!(ws_param.valid_values.iter().any(|v| v == "Hidden"));
+
+            // Parameter-specific lookup: `-Verb` AND `Verb`
+            let verb = lookup_external("", "powershell", "Start-Process", Some("-Verb"), None)
+                .unwrap()
+                .expect("resolve Start-Process -Verb");
+            assert_eq!(verb.name, "-Verb");
+            assert_eq!(verb.qualified_name, "Start-Process -Verb");
+            assert_eq!(verb.kind, "parameter");
+            assert_eq!(verb.signature.as_deref(), Some("-Verb <String>"));
+            assert_eq!(verb.parameters.len(), 1);
+            assert!(verb.parameters[0].parameter_sets.iter().any(|s| s == "UseShellExecute"));
+
+            // Alias lookup (`saps` -> `Start-Process`)
+            let alias = lookup_external("", "powershell", "saps", None, None)
+                .unwrap()
+                .expect("resolve alias saps");
+            assert_eq!(alias.name, "Start-Process");
+
+            // Executable lookup via `__exec__`
+            let ps_exec = lookup_external("", "powershell", "__exec__", Some("powershell.exe"), None).unwrap();
+            #[cfg(windows)]
+            {
+                let ex = ps_exec.expect("resolve powershell.exe on PATH");
+                assert_eq!(ex.kind, "executable");
+                assert!(ex.source_path.as_deref().unwrap().to_ascii_lowercase().ends_with("powershell.exe"));
+            }
+            #[cfg(not(windows))]
+            let _ = ps_exec;
+        }
     }
 }
