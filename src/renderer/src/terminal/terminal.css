@@ -1,72 +1,65 @@
-/* Terminal workspace: tab bar, progress rings, status dots, binary-tree split
-   panes with compact headers, draggable sashes, per-profile backgrounds,
-   opaque text rendering, floating Find pill, and unified shell picker. */
+/* Terminal workspace — Acrylic × Material Design 3
+   Floating capsule tabs, rounded MD3 split pane cards with breathable 6px
+   Acrylic gutters, subtle focus elevation (zero VS Code blue hairlines!),
+   progress rings, frosted Find pill, and frosted Shell Profile popover. */
 
 /* ── Tab Bar & Actions ────────────────────────────────────────────────────── */
 
 #terminals {
   position: relative;
-  --admin-accent: #9a6518;
+  --admin-accent: #a66914;
 }
 
 :root[data-theme='dark'] #terminals {
-  --admin-accent: #d8a64e;
+  --admin-accent: #e4b156;
 }
 
 .term-tabbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: var(--pane-head);
   flex: 0 0 var(--pane-head);
-  padding: 0 6px;
+  padding: 0 8px;
   min-width: 0;
 }
 
 :root[data-translucent='1'] #term-tabs:not(.single-hidden) {
-  background: var(--titlebar-bg);
+  background: var(--tab-well-bg);
 }
 
 :root[data-density='compact'] .term-tabbar {
-  padding: 0 5px;
+  padding: 0 6px;
 }
 
 .term-tabbar .icon-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
+  width: var(--ctrl-h);
+  height: var(--ctrl-h);
+  border-radius: var(--radius-xs);
 }
 
 .term-tabbar .icon-btn svg {
-  width: 15px;
-  height: 15px;
+  width: var(--ic-md);
+  height: var(--ic-md);
 }
 
-:root[data-density='compact'] .term-tabbar .icon-btn {
-  width: 24px;
-  height: 24px;
-}
-
-:root[data-density='compact'] .term-tabbar .icon-btn svg {
-  width: 14px;
-  height: 14px;
-}
-
-/* Never hide terminal controls completely: collapse single-tab bar into a compact floating hover strip. */
+/* Compact floating frosted strip when single-tab bar is hidden */
 .term-tabbar.single-hidden {
   position: absolute;
-  top: 6px;
+  top: 8px;
   right: 10px;
   z-index: 18;
-  height: 34px;
+  height: 36px;
   flex: 0 0 auto;
-  padding: 0 5px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-raised);
+  padding: 0 6px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-pill);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-sm);
-  opacity: 0.28;
-  transition: opacity 150ms var(--ease);
+  opacity: 0.34;
+  transition: opacity var(--dur-med) var(--ease-standard);
 }
 
 .term-tabbar.single-hidden:hover,
@@ -79,18 +72,19 @@
 }
 
 .term-tabbar.single-hidden .term-pane-actions {
-  border-left-color: var(--line);
+  border-left-color: var(--md-outline-variant);
 }
 
 .term-tabs-strip {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
   height: 100%;
+  padding: 4px 0;
 }
 
 .term-tabs-strip::-webkit-scrollbar {
@@ -102,33 +96,33 @@
   align-items: center;
   flex: 0 0 auto;
   margin-left: 2px;
-  border-radius: var(--radius);
+  border-radius: var(--radius-xs);
 }
 
 .term-new-btn {
-  border-top-right-radius: 3px;
-  border-bottom-right-radius: 3px;
+  border-top-right-radius: 4px;
+  border-bottom-right-radius: 4px;
 }
 
 .term-tabbar .term-profile-menu-btn {
-  width: 22px;
-  border-top-left-radius: 3px;
-  border-bottom-left-radius: 3px;
+  width: 24px;
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
 }
 
 .term-tabbar .term-profile-menu-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
 }
 
 .term-pane-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex: 0 0 auto;
   margin-left: 4px;
-  padding-left: 6px;
-  border-left: 1px solid var(--line);
+  padding-left: 7px;
+  border-left: 1px solid var(--md-outline-variant);
 }
 
 .term-pane-actions .icon-btn:disabled {
@@ -142,35 +136,36 @@
   color: var(--text-3);
 }
 
-/* ── Individual Terminal Tabs ─────────────────────────────────────────────── */
+/* ── Individual Terminal Tabs (MD3 Capsule matching Editor Tabs) ──────────── */
 
 .term-tab {
   position: relative;
   overflow: hidden;
-  height: 26px;
-  padding: 0 5px 0 8px;
-  gap: 6px;
-  max-width: 240px;
+  height: 31px;
+  padding: 0 7px 0 10px;
+  gap: 7px;
+  max-width: 250px;
   font-size: 13px;
+  border-radius: var(--radius-sm);
 }
 
 :root[data-density='compact'] .term-tab {
-  height: 22px;
-  font-size: 12px;
-  padding: 0 4px 0 7px;
-  gap: 5px;
+  height: 27px;
+  font-size: 12.5px;
+  padding: 0 5px 0 8px;
+  gap: 6px;
 }
 
 .term-tab-shell-ic {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   flex: 0 0 auto;
   color: var(--text-3);
 }
 
 .term-tab.active .term-tab-shell-ic,
 .term-tab:hover .term-tab-shell-ic {
-  color: var(--text-2);
+  color: var(--accent-text);
 }
 
 .term-tab .close {
@@ -179,41 +174,47 @@
 }
 
 .term-tab .close svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .term-tab .term-split-badge {
   flex: 0 0 auto;
-  font: 600 10.5px/1 var(--font-mono);
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: var(--bg-hover);
-  color: var(--text-3);
+  font: 600 11px/1 var(--font-mono);
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--md-surface-container-highest);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 
 .term-tab.active .term-split-badge {
-  background: var(--accent-soft, var(--accent-weak));
-  color: var(--accent-text, var(--accent));
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
 }
 
-/* ── Restrained Elevated (Administrator / Root) Tab Distinction ───────────── */
-
+/* Elevated (Admin / Root) Tab — warm tonal tint instead of top hairline */
 .term-tab.is-elevated.active {
-  box-shadow: inset 0 2px 0 0 var(--admin-accent);
+  background: color-mix(in srgb, var(--admin-accent) 16%, var(--md-surface-container-lowest));
+  border-color: color-mix(in srgb, var(--admin-accent) 32%, var(--md-outline-variant));
+}
+
+:root[data-theme='dark'] .term-tab.is-elevated.active {
+  background: color-mix(in srgb, var(--admin-accent) 18%, var(--md-surface-container-high));
+  border-color: color-mix(in srgb, var(--admin-accent) 34%, var(--md-outline-variant));
 }
 
 .term-admin-ic {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
   color: var(--admin-accent);
 }
 
 .term-tab.has-attention {
   color: var(--text);
-  box-shadow: inset 0 -2px 0 0 color-mix(in srgb, var(--warn) 65%, transparent);
+  background: var(--md-warn-container);
+  border-color: color-mix(in srgb, var(--md-warn) 34%, transparent);
 }
 
 .term-tab.has-progress {
@@ -227,14 +228,14 @@
 /* ── Status Dots ──────────────────────────────────────────────────────────── */
 
 .term-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
   flex: 0 0 auto;
   background: transparent;
-  border: 1.2px solid var(--text-3);
+  border: 1.4px solid var(--text-3);
   opacity: 0.45;
-  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease), opacity var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
 }
 
 .term-status-dot.status-busy {
@@ -247,8 +248,8 @@
   background: var(--warn);
   border-color: var(--warn);
   opacity: 1;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 28%, transparent);
-  animation: term-attention-pulse 1.8s ease-in-out infinite;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--warn) 28%, transparent);
+  animation: term-attention-pulse 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .term-status-dot.status-failed {
@@ -278,50 +279,44 @@
 /* ── OSC 9;4 Progress Ring & Bottom Bar on Tab ────────────────────────────── */
 
 .term-progress-ring {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
   transform: rotate(-90deg);
 }
 
 .term-progress-ring .ring-track {
   fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 1.8;
+  stroke: var(--md-outline);
+  stroke-width: 1.9;
 }
 
 .term-progress-ring .ring-fill {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 1.8;
+  stroke-width: 1.9;
   stroke-linecap: round;
-  transition: stroke-dashoffset 140ms var(--ease);
+  transition: stroke-dashoffset 140ms var(--ease-standard);
 }
 
-.term-progress-ring.state-error .ring-fill {
-  stroke: var(--danger);
-}
-
-.term-progress-ring.state-paused .ring-fill {
-  stroke: var(--warn);
-}
+.term-progress-ring.state-error .ring-fill { stroke: var(--danger); }
+.term-progress-ring.state-paused .ring-fill { stroke: var(--warn); }
 
 .term-progress-ring.state-indeterminate {
   animation: term-ring-spin 0.9s linear infinite;
 }
 
 @keyframes term-ring-spin {
-  to {
-    transform: rotate(270deg);
-  }
+  to { transform: rotate(270deg); }
 }
 
 .term-tab-progress {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 6px;
+  right: 6px;
   bottom: 0;
   height: 2px;
+  border-radius: var(--radius-pill);
   pointer-events: none;
   overflow: hidden;
   background: transparent;
@@ -335,32 +330,23 @@
   bottom: 0;
   width: var(--progress, 0%);
   background: var(--accent);
-  transition: width 140ms var(--ease);
+  transition: width 140ms var(--ease-standard);
 }
 
-.term-tab-progress.state-error::after {
-  background: var(--danger);
-}
-
-.term-tab-progress.state-paused::after {
-  background: var(--warn);
-}
+.term-tab-progress.state-error::after { background: var(--danger); }
+.term-tab-progress.state-paused::after { background: var(--warn); }
 
 .term-tab-progress.state-indeterminate::after {
   width: 38%;
-  animation: term-bar-indeterminate 1.2s ease-in-out infinite;
+  animation: term-bar-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes term-bar-indeterminate {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(300%);
-  }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
 }
 
-/* ── Terminal Host, Views & Split Tree ────────────────────────────────────── */
+/* ── Terminal Host, Views & Split Tree (Rounded MD3 Cards + 6px Gutters!) ── */
 
 .term-host-root {
   flex: 1;
@@ -375,8 +361,6 @@
   inset: 0;
 }
 
-/* Optional unfocused-window dim applied as a subtle scrim over terminal panes
-   (never via CSS opacity on terminal text). */
 .term-host-root.window-unfocused::after {
   content: '';
   position: absolute;
@@ -399,6 +383,12 @@
   pointer-events: auto;
 }
 
+/* When split, breathe with Acrylic gutters around rounded MD3 pane cards */
+.term-tab-view.has-splits:not(.zoomed) {
+  padding: 6px;
+  background: transparent;
+}
+
 .term-split {
   display: flex;
   min-width: 0;
@@ -406,13 +396,8 @@
   overflow: hidden;
 }
 
-.term-split-h {
-  flex-direction: row;
-}
-
-.term-split-v {
-  flex-direction: column;
-}
+.term-split-h { flex-direction: row; }
+.term-split-v { flex-direction: column; }
 
 .term-pane-slot {
   position: relative;
@@ -422,7 +407,6 @@
   overflow: hidden;
 }
 
-/* Zero-reparenting pane zoom: hides sibling splits/panes while preserving WebGL contexts. */
 .term-tab-view.zoomed .term-split:not(.zoom-path),
 .term-tab-view.zoomed .term-pane-slot:not(.zoom-target),
 .term-tab-view.zoomed .term-sash {
@@ -434,24 +418,46 @@
   flex: 1 1 100% !important;
 }
 
-/* ── Split Sashes ─────────────────────────────────────────────────────────── */
+/* ── Split Sashes (6px Breathable Acrylic Gutter + Subtle Hover Pill Grip) ── */
 
 .term-sash {
   position: relative;
-  flex: 0 0 1px;
-  background: var(--line);
+  flex: 0 0 6px;
+  background: transparent;
   z-index: 6;
-  transition: background var(--quick) var(--ease);
 }
 
 .term-sash-h {
-  width: 1px;
+  width: 6px;
   cursor: col-resize;
 }
 
 .term-sash-v {
-  height: 1px;
+  height: 6px;
   cursor: row-resize;
+}
+
+.term-sash::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-med) var(--ease-emphasized);
+}
+
+.term-sash-h::before {
+  width: 3px;
+  height: 32px;
+  transform: translate(-50%, -50%) scaleY(0.6);
+}
+
+.term-sash-v::before {
+  height: 3px;
+  width: 32px;
+  transform: translate(-50%, -50%) scaleX(0.6);
 }
 
 .term-sash::after {
@@ -460,21 +466,22 @@
 }
 
 .term-sash-h::after {
-  inset: 0 -4px;
+  inset: 0 -3px;
   cursor: col-resize;
 }
 
 .term-sash-v::after {
-  inset: -4px 0;
+  inset: -3px 0;
   cursor: row-resize;
 }
 
-.term-sash:hover,
-.term-sash.dragging {
-  background: var(--accent);
+.term-sash:hover::before,
+.term-sash.dragging::before {
+  opacity: 0.85;
+  transform: translate(-50%, -50%) scale(1);
 }
 
-/* ── Single Terminal Pane, Split Header & Visual Layers ───────────────────── */
+/* ── Single Terminal Pane, Split Card Header & Visual Layers ──────────────── */
 
 .term-pane {
   position: relative;
@@ -487,33 +494,33 @@
   isolation: isolate;
 }
 
-.term-tab-view.has-splits:not(.zoomed) .term-pane.focused::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1px solid color-mix(in srgb, var(--accent) 44%, transparent);
-  pointer-events: none;
-  z-index: 8;
+/* Gently rounded MD3 surface cards inside split groups (ZERO blue hairlines!) */
+.term-tab-view.has-splits:not(.zoomed) .term-pane {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--md-outline-variant);
+  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 
-/* Compact 28px split-pane header bar shown whenever a tab has > 1 split pane. */
+.term-tab-view.has-splits:not(.zoomed) .term-pane.focused {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--md-outline));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent), 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+/* 34px Tonal Split-Pane Header Bar (zero top blue stripe!) */
 .term-pane-header {
   display: none;
   position: relative;
   z-index: 4;
-  height: 28px;
-  flex: 0 0 28px;
+  height: 34px;
+  flex: 0 0 34px;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 0 6px 0 10px;
-  background: color-mix(in srgb, var(--bg-chrome) 92%, transparent);
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  background: var(--tab-well-bg);
+  border-bottom: 1px solid var(--md-outline-variant);
   user-select: none;
-}
-
-:root[data-translucent='1'] .term-pane-header {
-  background: var(--titlebar-bg);
+  transition: background var(--dur-fast) var(--ease-standard);
 }
 
 .term-tab-view.has-splits .term-pane-header {
@@ -521,22 +528,17 @@
 }
 
 .term-pane.focused .term-pane-header {
-  background: color-mix(in srgb, var(--bg-chrome) 98%, transparent);
-  box-shadow: inset 0 2px 0 0 var(--accent);
-}
-
-:root[data-translucent='1'] .term-pane.focused .term-pane-header {
-  background: color-mix(in srgb, var(--titlebar-bg), var(--text) 4%);
+  background: color-mix(in srgb, var(--accent) 9%, var(--md-surface-container));
 }
 
 .term-pane.is-elevated.focused .term-pane-header {
-  box-shadow: inset 0 2px 0 0 var(--admin-accent, #9a6518);
+  background: color-mix(in srgb, var(--admin-accent) 13%, var(--md-surface-container));
 }
 
 .term-pane-head-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -549,24 +551,24 @@
 }
 
 .term-pane-head-ic {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   color: var(--text-3);
 }
 
 .term-pane.focused .term-pane-head-ic {
-  color: var(--text-2);
+  color: var(--accent-text);
 }
 
 .term-pane-head-shield {
-  width: 13px;
-  height: 13px;
-  color: var(--admin-accent, #9a6518);
+  width: 15px;
+  height: 15px;
+  color: var(--admin-accent);
 }
 
 .term-pane-head-title {
-  font: 500 12.5px/1.2 var(--font-ui);
-  color: var(--text-3);
+  font: 500 13px/1.2 var(--font-ui);
+  color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -574,6 +576,7 @@
 
 .term-pane.focused .term-pane-head-title {
   color: var(--text);
+  font-weight: 600;
 }
 
 .term-pane-head-actions {
@@ -581,8 +584,8 @@
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
-  opacity: 0.54;
-  transition: opacity var(--quick) var(--ease);
+  opacity: 0.6;
+  transition: opacity var(--dur-fast) var(--ease-standard);
 }
 
 .term-pane.active .term-pane-head-actions,
@@ -592,35 +595,35 @@
 }
 
 .term-pane-head-btn {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-2);
-  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .term-pane-head-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .term-pane-head-btn:hover,
 .term-pane-head-btn:focus-visible {
-  background: var(--bg-hover);
+  background: var(--md-state-hover);
   color: var(--text);
 }
 
 .term-pane-head-btn[aria-pressed='true'] {
-  background: var(--accent-soft, var(--accent-weak));
-  color: var(--accent-text, var(--accent));
+  background: var(--md-secondary-container);
+  color: var(--md-on-primary-container);
 }
 
 .term-pane-head-close:hover,
 .term-pane-head-close:focus-visible {
-  background: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
 }
 
 .term-bg-floor {
@@ -657,7 +660,6 @@
   z-index: 2;
 }
 
-/* Padding belongs on .xterm (not its wrapper) so FitAddon subtracts it cleanly. */
 .term-pane .xterm {
   position: relative;
   z-index: 3;
@@ -676,7 +678,7 @@
   background-color: var(--term-solid-bg, var(--bg-pane)) !important;
 }
 
-/* Subtle restrained top accent hairline on single-pane elevated terminals. */
+/* Subtle warm amber tint edge for single-pane elevated terminal */
 .term-elevated-bar {
   position: absolute;
   top: 0;
@@ -685,20 +687,19 @@
   height: 2px;
   z-index: 9;
   pointer-events: none;
-  background: var(--admin-accent, #9a6518);
+  background: var(--admin-accent);
   opacity: 0.45;
-  transition: opacity 140ms var(--ease);
+  transition: opacity 140ms var(--ease-standard);
 }
 
 .term-pane.is-elevated.focused .term-elevated-bar {
-  opacity: 0.9;
+  opacity: 0.85;
 }
 
 .term-tab-view.has-splits .term-elevated-bar {
   display: none;
 }
 
-/* Gentle unfocused split pane cue without ever applying CSS opacity to terminal text. */
 .term-pane.unfocused-split .term-xterm-wrap::after {
   content: '';
   position: absolute;
@@ -708,7 +709,6 @@
   background: color-mix(in srgb, var(--term-solid-bg, var(--bg-pane)) calc(var(--unfocused-dim, 0.18) * 100%), transparent);
 }
 
-/* Pointer cursor on terminal links ONLY when Ctrl/Cmd modifier is held. */
 body.mod-held .term-pane.term-link-hover .xterm-screen {
   cursor: pointer !important;
 }
@@ -717,52 +717,56 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   position: fixed;
   z-index: 95;
   pointer-events: none;
-  padding: 3px 7px;
-  border-radius: 5px;
-  font: 11px/1.3 var(--font-ui);
-  color: var(--text-2);
-  background: var(--bg-raised);
-  border: 1px solid var(--line-strong);
+  padding: 5px 10px;
+  border-radius: var(--radius-xs);
+  font: 12px/1.3 var(--font-ui);
+  color: var(--text);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--md-outline);
   box-shadow: var(--shadow-sm);
   white-space: nowrap;
 }
 
-/* Inline exited / failed pane action bar. */
+/* Inline exited / failed pane action bar */
 .term-dead-bar {
   position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
   z-index: 16;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: var(--bg-raised);
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   isolation: isolate;
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line-strong));
-  box-shadow: var(--shadow-sm);
+  border: 1px solid color-mix(in srgb, var(--md-warn) 38%, var(--md-outline));
+  box-shadow: var(--shadow-elevated);
 }
 
 .term-dead-ic {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  color: var(--warn);
+  color: var(--md-warn);
 }
 
 .term-dead-info {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
   flex: 1 1 auto;
   user-select: text;
 }
 
 .term-dead-msg {
-  font: 600 12.5px/1.3 var(--font-ui);
+  font: 600 13.5px/1.35 var(--font-ui);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -770,41 +774,41 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-dead-hint {
-  font: 11px/1.3 var(--font-ui);
+  font: 12px/1.35 var(--font-ui);
   color: var(--text-3);
 }
 
 .term-dead-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex: 0 0 auto;
 }
 
 .term-dead-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font: 500 12px/1 var(--font-ui);
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font: 550 12.5px/1 var(--font-ui);
   color: var(--text);
-  background: var(--bg-chrome);
-  border: 1px solid var(--line-strong);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
   cursor: pointer;
-  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .term-dead-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--text-3);
+  background: var(--md-surface-container-highest);
+  border-color: var(--md-outline);
 }
 
 .term-dead-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--accent-fg, #0c1412);
+  color: var(--accent-fg);
 }
 
 .term-dead-btn-primary:hover {
@@ -814,22 +818,18 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-dead-btn-ic {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
 }
 
-/* Empty state when all terminal tabs are closed. */
+/* Empty state when all terminal tabs are closed */
 .term-empty {
   position: absolute;
   inset: 0;
   z-index: 12;
   display: grid;
   place-items: center;
-  padding: 24px;
-  background: var(--bg-pane);
-}
-
-:root[data-translucent='1'] .term-empty {
+  padding: 28px;
   background: var(--surface-bg);
 }
 
@@ -838,24 +838,24 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 10px;
-  max-width: 340px;
+  gap: 12px;
+  max-width: 380px;
   user-select: text;
 }
 
 .term-empty-ic {
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   color: var(--text-3);
 }
 
 .term-empty-title {
-  font: 600 15px/1.3 var(--font-ui);
+  font: 600 16px/1.3 var(--font-display);
   color: var(--text);
 }
 
 .term-empty-sub {
-  font: 13px/1.5 var(--font-ui);
+  font: var(--ui-size)/1.5 var(--font-ui);
   color: var(--text-2);
 }
 
@@ -871,27 +871,27 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 .term-empty-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: var(--radius);
-  font: 500 13.5px/1 var(--font-ui);
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  font: 550 var(--ui-size)/1 var(--font-ui);
   color: var(--text);
-  background: var(--bg-raised);
-  border: 1px solid var(--line-strong);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
   cursor: pointer;
-  transition: background var(--quick) var(--ease), border-color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .term-empty-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--text-3);
+  background: var(--md-surface-container-highest);
+  border-color: var(--md-outline);
 }
 
 .term-empty-btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--accent-fg, #0c1412);
+  color: var(--accent-fg);
 }
 
 .term-empty-btn-primary:hover {
@@ -901,11 +901,11 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-empty-btn-ic {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
 }
 
-/* Visual bell overlay. */
+/* Visual bell overlay */
 .term-bell-flash {
   position: absolute;
   inset: 0;
@@ -917,31 +917,26 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-bell-flash.flash {
-  animation: term-bell-pulse 230ms var(--ease);
+  animation: term-bell-pulse 230ms var(--ease-standard);
 }
 
 @keyframes term-bell-pulse {
-  0% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0;
-  }
+  0% { opacity: 0.9; }
+  100% { opacity: 0; }
 }
 
-/* Drop highlight when dragging files from OS or file tree. */
 .term-pane.drop-target::after {
   content: '';
   position: absolute;
-  inset: 4px;
+  inset: 6px;
   z-index: 9;
   border: 1.5px dashed var(--accent);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   pointer-events: none;
 }
 
-/* OSC 133 command prompt gutter marks & jump focus outline. */
+/* OSC 133 command prompt gutter marks */
 .term-pane .cmd-mark {
   pointer-events: none;
 }
@@ -953,7 +948,7 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   top: 25%;
   height: 50%;
   width: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--text-3);
   opacity: 0.55;
 }
@@ -974,138 +969,133 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 
 .term-pane .cmd-focus {
   pointer-events: none;
-  background: var(--accent-soft, var(--accent-weak));
+  background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-/* ── Floating Terminal Find Bar ───────────────────────────────────────────── */
+/* ── Frosted Floating Terminal Find Pill ──────────────────────────────────── */
 
 .term-search-bar {
   position: absolute;
-  top: 8px;
-  right: 10px;
+  top: 10px;
+  right: 12px;
   z-index: 24;
   width: fit-content;
-  max-width: min(340px, calc(100% - 20px));
+  max-width: min(370px, calc(100% - 24px));
   min-width: 0;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 6px 4px 10px;
-  border-radius: 8px;
-  background: var(--bg-raised);
+  gap: 6px;
+  padding: 5px 8px 5px 12px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   isolation: isolate;
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-sm);
-  animation: term-search-in 120ms var(--ease);
+  border: 1px solid var(--md-outline);
+  box-shadow: var(--shadow-elevated);
+  animation: term-search-in 150ms var(--ease-emphasized);
 }
 
 .term-host-root.has-active-splits .term-search-bar {
-  top: 36px;
+  top: 42px;
 }
 
 @keyframes term-search-in {
   from {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateY(-6px) scale(0.97);
   }
 }
 
 .term-search-field {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex: 1 1 auto;
   min-width: 0;
 }
 
 .term-search-ic {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   color: var(--text-3);
   flex: 0 0 auto;
 }
 
 .term-search-input {
   flex: 1 1 auto;
-  min-width: 40px;
-  width: 136px;
-  height: 24px;
+  min-width: 50px;
+  width: 148px;
+  height: 28px;
   border: 0;
   background: transparent;
   color: var(--text);
-  font: 13px/1 var(--font-ui);
+  font: var(--ui-size)/1 var(--font-ui);
   outline: none;
   user-select: text;
 }
 
-.term-search-input::placeholder {
-  color: var(--text-3);
-}
-
-.term-search-input.invalid {
-  color: var(--danger);
-}
+.term-search-input::placeholder { color: var(--text-3); }
+.term-search-input.invalid { color: var(--danger); }
 
 .term-search-count {
   flex: 0 0 auto;
-  font: 11.5px/1 var(--font-mono);
+  font: 12px/1 var(--font-mono);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   padding: 0 4px;
   white-space: nowrap;
 }
 
-.term-search-count.empty {
-  color: var(--danger);
-}
+.term-search-count.empty { color: var(--danger); }
 
 .term-search-group {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding-left: 5px;
-  border-left: 1px solid var(--line);
+  gap: 3px;
+  padding-left: 6px;
+  border-left: 1px solid var(--md-outline-variant);
 }
 
 .term-search-toggle {
-  min-width: 26px;
-  height: 24px;
-  padding: 0 5px;
-  border-radius: 5px;
-  font: 600 11.5px/1 var(--font-mono);
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  font: 600 12px/1 var(--font-mono);
   color: var(--text-3);
-  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .term-search-toggle:hover {
-  background: var(--bg-hover);
+  background: var(--md-state-hover);
   color: var(--text);
 }
 
 .term-search-toggle[aria-pressed='true'] {
-  background: var(--accent-soft, var(--accent-weak));
-  color: var(--accent-text, var(--accent));
+  background: var(--md-secondary-container);
+  color: var(--md-on-primary-container);
 }
 
 .term-search-btn {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-2);
-  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .term-search-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
 }
 
 .term-search-btn:hover {
-  background: var(--bg-hover);
+  background: var(--md-state-hover);
   color: var(--text);
 }
 
@@ -1113,49 +1103,51 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   transform: rotate(180deg);
 }
 
-/* ── Unified Multi-Shell Profile Popover ──────────────────────────────────── */
+/* ── Frosted Multi-Shell Profile Popover ──────────────────────────────────── */
 
 .term-profile-popover {
   position: fixed;
   z-index: 80;
-  min-width: 276px;
-  max-width: 344px;
+  min-width: 292px;
+  max-width: 360px;
   max-height: 70vh;
   overflow-y: auto;
-  padding: 6px;
-  border-radius: 10px;
-  background: var(--bg-raised);
+  padding: 7px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   isolation: isolate;
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow);
-  animation: term-popover-in 110ms var(--ease);
+  border: 1px solid var(--md-outline);
+  box-shadow: var(--shadow-elevated);
+  animation: term-popover-in 140ms var(--ease-emphasized);
   user-select: none;
 }
 
 @keyframes term-popover-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-5px) scale(0.97);
   }
 }
 
 .term-profile-sep {
   height: 1px;
-  margin: 5px 4px;
-  background: var(--line);
+  margin: 6px 6px;
+  background: var(--md-outline-variant);
 }
 
 .term-profile-row {
   position: relative;
   display: flex;
   align-items: center;
-  border-radius: 7px;
-  transition: background var(--quick) var(--ease);
+  border-radius: var(--radius-sm);
+  transition: background var(--dur-fast) var(--ease-standard);
 }
 
 .term-profile-row:hover,
 .term-profile-row:focus-within {
-  background: var(--bg-hover);
+  background: var(--md-state-hover);
 }
 
 .term-profile-main {
@@ -1163,41 +1155,39 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 36px;
-  padding: 0 8px 0 10px;
-  border-radius: 7px;
+  gap: 11px;
+  height: 38px;
+  padding: 0 10px 0 11px;
+  border-radius: var(--radius-sm);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--ui-size);
   text-align: left;
 }
 
-.term-profile-main:focus-visible {
-  outline: none;
-}
+.term-profile-main:focus-visible { outline: none; }
 
 .term-profile-row.is-active .term-profile-main {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .term-profile-active-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   flex: 0 0 auto;
 }
 
 .term-profile-ic {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   color: var(--text-2);
   flex: 0 0 auto;
 }
 
 .term-profile-row:hover .term-profile-ic,
 .term-profile-row.is-active .term-profile-ic {
-  color: var(--text);
+  color: var(--accent-text);
 }
 
 .term-profile-name {
@@ -1210,12 +1200,12 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 .term-profile-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding-right: 4px;
+  gap: 3px;
+  padding-right: 5px;
   flex: 0 0 auto;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--quick) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease-standard);
 }
 
 .term-profile-row:hover .term-profile-row-actions,
@@ -1225,61 +1215,56 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 }
 
 .term-profile-act {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   color: var(--text-2);
-  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .term-profile-act svg {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
 }
 
 .term-profile-act:hover,
 .term-profile-act:focus-visible {
-  background: var(--bg-active);
+  background: var(--md-state-press);
   color: var(--text);
   outline: none;
 }
 
 .term-profile-act-admin:hover,
 .term-profile-act-admin:focus-visible {
-  color: #9a6518;
-}
-
-:root[data-theme='dark'] .term-profile-act-admin:hover,
-:root[data-theme='dark'] .term-profile-act-admin:focus-visible {
-  color: #d8a64e;
+  color: var(--admin-accent);
 }
 
 .term-profile-hint {
-  padding: 7px 10px 3px;
-  font-size: 11.5px;
+  padding: 8px 11px 4px;
+  font-size: 12px;
   color: var(--text-3);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .term-profile-item {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 7px;
+  gap: 11px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: var(--ui-size);
   text-align: left;
-  transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .term-profile-item:hover,
 .term-profile-item:focus-visible {
-  background: var(--bg-hover);
+  background: var(--md-state-hover);
   color: var(--text);
   outline: none;
 }
@@ -1287,9 +1272,9 @@ body.mod-held .term-pane.term-link-hover .xterm-screen {
 :root[data-translucent='1'][data-glass-sheen='1'] .term-tabbar.single-hidden,
 :root[data-translucent='1'][data-glass-sheen='1'] .term-dead-bar,
 :root[data-translucent='1'][data-glass-sheen='1'] .term-search-bar {
-  box-shadow: inset 0 1px 0 var(--glass-specular, color-mix(in srgb, #ffffff 10%, transparent)), var(--shadow-sm);
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong), var(--shadow-elevated);
 }
 
 :root[data-translucent='1'][data-glass-sheen='1'] .term-profile-popover {
-  box-shadow: inset 0 1px 0 var(--glass-specular-strong, color-mix(in srgb, #ffffff 14%, transparent)), var(--shadow);
+  box-shadow: inset 0 1px 0 var(--glass-specular-strong), var(--shadow-elevated);
 }

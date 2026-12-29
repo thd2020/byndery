@@ -4,6 +4,13 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import {
+  SVG_ICONS,
+  fileIconFor,
+  fileIconToneClass,
+  svgIconHtml,
+  symbolIconFor
+} from '../src/renderer/src/icons.ts'
+import {
   ClosedEditorsStack,
   TreeSelectionModel,
   countPinnedTabs,
@@ -198,18 +205,22 @@ test('ClosedEditorsStack: LIFO reopen order, deduplication, and 30-entry cap', (
   assert.equal(stack.isEmpty, true)
 })
 
-test('Workbench & Settings UX hygiene: flat VS Code settings, 44px Activity Bar, virtual tabs, zero pill-slop', () => {
+test('Workbench & Settings UX hygiene: Acrylic × MD3 tokens, Navigation Rail, Material Symbols, vertical tabs, zero VS Code hairlines', () => {
   const indexHtml = readFileSync(resolve('src/renderer/index.html'), 'utf8')
   const stylesCss = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
   const settingsCss = readFileSync(resolve('src/renderer/src/settings/settings.css'), 'utf8')
+  const terminalCss = readFileSync(resolve('src/renderer/src/terminal/terminal.css'), 'utf8')
+  const editorCss = readFileSync(resolve('src/renderer/src/editor/editor.css'), 'utf8')
+  const iconsTs = readFileSync(resolve('src/renderer/src/icons.ts'), 'utf8')
   const settingsIndex = readFileSync(resolve('src/renderer/src/settings/index.ts'), 'utf8')
   const hostSrc = readFileSync(resolve('src/renderer/src/editor/host.ts'), 'utf8')
 
-  // Activity bar + 3 titlebar pane toggles, no 3-word segmented layout pill or palette footer clutter
+  // Activity rail + 3 titlebar pane toggles + top-right notification center trigger
   assert.equal(indexHtml.includes('id="activitybar"'), true)
   assert.equal(indexHtml.includes('id="sidebar-toggle"'), true)
   assert.equal(indexHtml.includes('id="terminal-toggle"'), true)
   assert.equal(indexHtml.includes('id="editor-toggle"'), true)
+  assert.equal(indexHtml.includes('id="notifications-toggle"'), true)
   assert.equal(indexHtml.includes('id="layout-switcher"'), false)
   assert.equal(indexHtml.includes('palette-modes'), false)
   assert.equal(indexHtml.includes('palette-foot'), false)
@@ -217,18 +228,33 @@ test('Workbench & Settings UX hygiene: flat VS Code settings, 44px Activity Bar,
   const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '')
   const stylesRules = stripComments(stylesCss)
   const settingsRules = stripComments(settingsCss)
-  const editorRules = stripComments(readFileSync(resolve('src/renderer/src/editor/editor.css'), 'utf8'))
-  const gitRules = stripComments(readFileSync(resolve('src/renderer/src/git-panel.css'), 'utf8'))
+  const terminalRules = stripComments(terminalCss)
+  const editorRules = stripComments(editorCss)
 
-  // Zero iOS toggle switches, zero conic-gradient candy wheels, zero 999px/99px pill badges
+  // Material Design 3 tonal surface tokens + Acrylic glass tokens + harmonized radii
+  assert.equal(stylesRules.includes('--md-surface-container-low'), true)
+  assert.equal(stylesRules.includes('--md-secondary-container'), true)
+  assert.equal(stylesRules.includes('--glass-blur'), true)
+  assert.equal(stylesRules.includes('--radius-pill: 999px'), true)
+
+  // Zero unscoped global `svg { fill: none;` that corrupts filled Material Symbols
+  assert.equal(/(?:^|\n)svg\s*\{[^}]*fill:\s*none/.test(stylesRules), false)
+  assert.equal(iconsTs.includes('fill="currentColor" stroke="none"'), true)
+  assert.equal(iconsTs.includes('export function symbolIconFor'), true)
+  assert.equal(iconsTs.includes('export function fileIconToneClass'), true)
+
+  // Zero VS Code blue top/left hairlines on tabs, rails, or split headers; zero conic-gradient slop
+  assert.equal(stylesRules.includes('inset 0 2px 0 var(--accent)'), false)
+  assert.equal(terminalRules.includes('inset 0 2px 0 0 var(--accent)'), false)
+  assert.equal(settingsRules.includes('inset 2.5px 0 0 var(--accent)'), false)
   assert.equal(settingsRules.includes('.st-switch'), false)
   assert.equal(settingsRules.includes('conic-gradient'), false)
-  assert.equal(/99\d?px/.test(settingsRules), false)
-  assert.equal(/99\d?px/.test(stylesRules), false)
-  assert.equal(/99\d?px/.test(editorRules), false)
-  assert.equal(/99\d?px/.test(gitRules), false)
 
-  // All 7 new EditorSettings keys exposed in flat VS Code Settings stream
+  // Arc / MD3 Vertical tabs support in EditorArea & editor.css
+  assert.equal(hostSrc.includes('is-vertical-tabs'), true)
+  assert.equal(editorRules.includes('#editor.is-vertical-tabs'), true)
+
+  // All 7 new EditorSettings keys exposed in Settings stream
   for (const key of [
     'inlineDiagnostics',
     'inlayHints',
@@ -251,4 +277,55 @@ test('Workbench & Settings UX hygiene: flat VS Code settings, 44px Activity Bar,
   ]) {
     assert.equal(hostSrc.includes(uri), true, `Expected ${uri} in editor/host.ts`)
   }
+})
+
+test('Material Symbols Rounded icons: rich folder/file tree categories, tonal classes, and code-intel symbols', () => {
+  // Special semantic folders (closed & open)
+  assert.equal(fileIconFor('src', true, false), 'folderSrc')
+  assert.equal(fileIconFor('src', true, true), 'folderSrcOpen')
+  assert.equal(fileIconFor('docs', true, false), 'folderDocs')
+  assert.equal(fileIconFor('tests', true, false), 'folderTest')
+  assert.equal(fileIconFor('.github', true, false), 'folderGit')
+  assert.equal(fileIconFor('assets', true, false), 'folderAssets')
+  assert.equal(fileIconFor('scripts', true, false), 'folderConfig')
+  assert.equal(fileIconFor('node_modules', true, false), 'folderPackages')
+  assert.equal(fileIconFor('random-dir', true, false), 'folder')
+  assert.equal(fileIconFor('random-dir', true, true), 'folderOpen')
+
+  // Rich file categories
+  assert.equal(fileIconFor('deploy.ps1', false), 'fileShell')
+  assert.equal(fileIconFor('build.bat', false), 'fileShell')
+  assert.equal(fileIconFor('desktop.ini', false), 'fileConfig')
+  assert.equal(fileIconFor('server.log', false), 'fileLog')
+  assert.equal(fileIconFor('cert.pem', false), 'fileCert')
+  assert.equal(fileIconFor('Inter.woff2', false), 'font')
+  assert.equal(fileIconFor('book.epub', false), 'fileBook')
+  assert.equal(fileIconFor('invite.ics', false), 'fileMail')
+  assert.equal(fileIconFor('region.geojson', false), 'fileMap')
+  assert.equal(fileIconFor('main.py', false), 'filePy')
+  assert.equal(fileIconFor('lib.rs', false), 'fileRust')
+  assert.equal(fileIconFor('app.tsx', false), 'fileTs')
+  assert.equal(fileIconFor('analysis.ipynb', false), 'fileNotebook')
+  assert.equal(fileIconFor('package-lock.json', false), 'fileLock')
+
+  // Every returned icon maps to a valid Material Symbols Rounded filled SVG and M3 tone class
+  for (const name of [
+    'folderSrc', 'fileShell', 'fileLog', 'fileCert', 'filePy',
+    'notifications', 'viewTabsVertical', 'symbolFunction', 'symbolClass'
+  ] as const) {
+    assert.ok(SVG_ICONS[name], `Missing icon path for ${name}`)
+    const markup = svgIconHtml(name, 'ic')
+    assert.ok(markup.includes('viewBox="0 0 24 24"'))
+    assert.ok(markup.includes('fill="currentColor" stroke="none"'))
+    assert.ok(fileIconToneClass(name).startsWith('ic-tone-'))
+  }
+
+  // Code intelligence symbol kind mapping
+  assert.equal(symbolIconFor('function'), 'symbolFunction')
+  assert.equal(symbolIconFor('cmdlet'), 'symbolFunction')
+  assert.equal(symbolIconFor('class'), 'symbolClass')
+  assert.equal(symbolIconFor('module'), 'symbolModule')
+  assert.equal(symbolIconFor('package'), 'symbolPackage')
+  assert.equal(symbolIconFor('method'), 'symbolMethod')
+  assert.equal(symbolIconFor('interface'), 'symbolInterface')
 })

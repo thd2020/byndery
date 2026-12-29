@@ -23,7 +23,7 @@ import { Sidebar, type SidebarTab } from './sidebar'
 import { StatusBar } from './statusbar'
 import { TerminalArea } from './terminal/index'
 import { applyAppAppearance, cssVar, isDark, onThemeChange, resolveEffectiveMaterial } from './theme'
-import { showToast } from './toast'
+import { initNotificationCenter, showToast } from './toast'
 
 // ============================================================================
 // Custom Menu, Instant Custom Confirm Modal & Global Context Menu Guard
@@ -345,19 +345,21 @@ async function bootSettingsWindow(): Promise<void> {
     currentState = next
     applyingSettingsTheme = true
     try {
-      applyAppAppearance(next.effective, { forceSolid: true })
+      applyAppAppearance(next.effective)
     } finally {
       applyingSettingsTheme = false
     }
     api.win.setTheme(next.effective.general.theme)
     keymap.setOverrides(next.effective.keys)
-    void api.win.setEffects('solid', isDark())
+    const mat = resolveEffectiveMaterial(next.effective.window.material, api.sys.windowsBuild)
+    void api.win.setEffects(mat, isDark())
     sheet?.refresh()
   }
 
   onThemeChange(() => {
     if (applyingSettingsTheme) return
-    void api.win.setEffects('solid', isDark())
+    const mat = resolveEffectiveMaterial(currentState.effective.window.material, api.sys.windowsBuild)
+    void api.win.setEffects(mat, isDark())
     sheet?.refresh()
   })
 
@@ -456,9 +458,9 @@ function captionSvg(kind: 'maximize' | 'restore'): SVGSVGElement {
   const t = document.createElement('template')
   const inner =
     kind === 'restore'
-      ? '<path d="M3.75 3.75V1.75h6.5v6.5h-2" /><rect x="1.75" y="3.75" width="6.5" height="6.5" rx="0.5" />'
-      : '<rect x="1.75" y="1.75" width="8.5" height="8.5" rx="0.5" />'
-  t.innerHTML = `<svg viewBox="0 0 12 12" aria-hidden="true">${inner}</svg>`
+      ? '<path d="M3.75 3.75V1.75h6.5v6.5h-2" /><rect x="1.75" y="3.75" width="6.5" height="6.5" rx="1" />'
+      : '<rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1" />'
+  t.innerHTML = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">${inner}</svg>`
   return t.content.firstElementChild as SVGSVGElement
 }
 
@@ -781,11 +783,12 @@ function bootWorkspaceWindow(): void {
   })
   syncChrome()
 
-  // Populate 3 VS Code Titlebar Pane Toggle Icons
+  // Populate Titlebar Pane Toggle Icons & Notification Center trigger
   $('#sidebar-toggle').append(svgIcon('layoutSidebar', 'ic'))
   $('#terminal-toggle').append(svgIcon('layoutTerminal', 'ic'))
   $('#editor-toggle').append(svgIcon('layoutEditor', 'ic'))
   $('#tree-cd').append(svgIcon('terminal', 'ic'))
+  initNotificationCenter($('#notifications-toggle') as HTMLButtonElement | null)
 
   // Populate 44px Left Activity Bar Icons
   const AB_VIEW_META: Record<SidebarTab, { label: string; icon: IconName; actionId?: string }> = {
@@ -1368,7 +1371,7 @@ function bootWorkspaceWindow(): void {
     const layoutEl = $('#layout')
     const totalW = layoutEl.getBoundingClientRect().width
     if (totalW <= 0) return desired
-    const abW = $('#activitybar')?.getBoundingClientRect().width || 44
+    const abW = $('#activitybar')?.getBoundingClientRect().width || 52
     const sbHidden = isSidebarHidden()
     const sbW = sbHidden ? 0 : (prefs.sidebarByMode[layoutMode] ?? 272)
     const minTermW = 220
@@ -1499,7 +1502,7 @@ function bootWorkspaceWindow(): void {
       sash.classList.add('dragging')
       const which = sash.dataset.sash
       const rect = $('#layout').getBoundingClientRect()
-      const abW = $('#activitybar')?.getBoundingClientRect().width || 44
+      const abW = $('#activitybar')?.getBoundingClientRect().width || 52
       let ended = false
 
       const move = (ev: PointerEvent): void => {
