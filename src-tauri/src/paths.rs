@@ -194,7 +194,10 @@ pub fn to_forward_slash(p: &str) -> String {
 pub fn normalize(p: &str) -> String {
     let mut s = to_forward_slash(p);
     // Strip Windows extended-length verbatim prefixes (`\\?\C:\...`, `\\?\UNC\server\share`).
-    if s.len() >= 8 && s[..8].eq_ignore_ascii_case("//?/UNC/") {
+    if s.as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"//?/UNC/"))
+    {
         s = format!("//{}", &s[8..]);
     } else if let Some(rest) = s.strip_prefix("//?/") {
         s = rest.to_string();
@@ -323,6 +326,10 @@ mod tests {
         assert_eq!(to_dialect("C:/Users/me", PathDialect::Wsl), "/mnt/c/Users/me");
         assert!(is_windows_path("d:\\x"));
         assert!(!is_windows_path("/c/x"));
+        // Multi-byte CJK straddling byte index 8 must never panic.
+        assert_eq!(normalize("C:\\中文\\目录\\配置.ini"), "C:/中文/目录/配置.ini");
+        assert_eq!(normalize("中文中文中文\\文件.txt"), "中文中文中文/文件.txt");
+        assert_eq!(to_wsl("\\\\wsl.localhost\\Ubuntu\\中文\\测试.py"), "/中文/测试.py");
     }
 
     #[test]
