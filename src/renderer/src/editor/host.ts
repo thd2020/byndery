@@ -107,7 +107,7 @@ interface EditorTab {
   reloadSeq: number
   deletedOnDisk: boolean
   unreadableOnDisk?: 'binary' | 'too-large' | 'permission' | 'directory' | 'error'
-  conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r' }
+  conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r'; encoding?: string }
   externalNoticeTimer?: number
   externalNoticeVisible: boolean
 }
@@ -981,6 +981,7 @@ export class EditorArea {
           kind: 'text',
           text: r.text,
           savedText: r.text,
+          encoding: r.encoding,
           bom: !!r.bom,
           eol: r.eol ?? '\n',
           mtime: r.mtime,
@@ -1283,7 +1284,8 @@ export class EditorArea {
       }
       const mtime = await api.fs.write(tab.doc.path, text, {
         bom: tab.doc.bom,
-        eol: tab.doc.eol
+        eol: tab.doc.eol,
+        encoding: tab.doc.encoding
       })
       tab.reloadSeq++
       tab.doc.mtime = mtime
@@ -1432,7 +1434,8 @@ export class EditorArea {
       }
       const bom = tab.doc.kind === 'text' ? tab.doc.bom : false
       const eol = tab.doc.kind === 'text' ? tab.doc.eol : '\n'
-      const mtime = await api.fs.write(normDest, text, { bom, eol })
+      const encoding = tab.doc.kind === 'text' ? tab.doc.encoding : undefined
+      const mtime = await api.fs.write(normDest, text, { bom, eol, encoding })
       tab.reloadSeq++
 
       const dup = this.tabs.find(
@@ -1449,6 +1452,7 @@ export class EditorArea {
       tab.doc.bytes = null
       tab.doc.bom = bom
       tab.doc.eol = eol
+      tab.doc.encoding = encoding
       tab.doc.mtime = mtime
       tab.doc.text = text
       tab.doc.savedText = text
@@ -2069,6 +2073,7 @@ export class EditorArea {
       tab.doc.mtime = r.mtime
       tab.doc.bom = !!r.bom
       tab.doc.eol = r.eol ?? '\n'
+      tab.doc.encoding = r.encoding
       tab.doc.savedText = r.text
       tab.doc.conflict = undefined
       tab.conflictMeta = undefined
@@ -2087,7 +2092,7 @@ export class EditorArea {
 
     if (this.isTabDirty(tab)) {
       tab.doc.conflict = r.text
-      tab.conflictMeta = { mtime: r.mtime, bom: !!r.bom, eol: r.eol ?? '\n' }
+      tab.conflictMeta = { mtime: r.mtime, bom: !!r.bom, eol: r.eol ?? '\n', encoding: r.encoding }
       this.renderTab(tab)
       if (tab === this.active) this.renderChrome()
       return
@@ -2097,6 +2102,7 @@ export class EditorArea {
     tab.doc.mtime = r.mtime
     tab.doc.bom = !!r.bom
     tab.doc.eol = r.eol ?? '\n'
+    tab.doc.encoding = r.encoding
     tab.doc.text = r.text
     tab.doc.savedText = r.text
     tab.doc.conflict = undefined
@@ -2818,13 +2824,13 @@ export class EditorArea {
   private async readPreservedFormat(
     filePath: string,
     openTab?: EditorTab
-  ): Promise<{ bom?: boolean; eol?: '\n' | '\r\n' | '\r' }> {
+  ): Promise<{ bom?: boolean; eol?: '\n' | '\r\n' | '\r'; encoding?: string }> {
     if (openTab) {
-      return { bom: openTab.doc.bom, eol: openTab.doc.eol }
+      return { bom: openTab.doc.bom, eol: openTab.doc.eol, encoding: openTab.doc.encoding }
     }
     const existing = await api.fs.read(filePath).catch(() => null)
     if (existing && existing.text != null) {
-      return { bom: !!existing.bom, eol: existing.eol ?? '\n' }
+      return { bom: !!existing.bom, eol: existing.eol ?? '\n', encoding: existing.encoding }
     }
     return {}
   }
@@ -2990,6 +2996,7 @@ export class EditorArea {
     openTab.doc.mtime = r.mtime
     openTab.doc.bom = !!r.bom
     openTab.doc.eol = r.eol ?? '\n'
+    openTab.doc.encoding = r.encoding
     openTab.doc.text = r.text
     openTab.doc.savedText = r.text
     openTab.doc.conflict = undefined
@@ -3420,6 +3427,7 @@ export class EditorArea {
           tab.doc.mtime = tab.conflictMeta.mtime
           tab.doc.bom = tab.conflictMeta.bom
           tab.doc.eol = tab.conflictMeta.eol
+          tab.doc.encoding = tab.conflictMeta.encoding
         }
         tab.doc.text = nextText
         tab.doc.savedText = nextText

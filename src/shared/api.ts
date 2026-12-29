@@ -131,6 +131,7 @@ export interface ReadResult {
   mtime: number
   bom?: boolean
   eol?: '\n' | '\r\n' | '\r'
+  encoding?: string
 }
 
 export type DetectedFileKind =
@@ -816,15 +817,20 @@ export interface Bridge {
   }
   fs: {
     list(dir: string): Promise<DirEntry[]>
-    read(path: string): Promise<ReadResult>
+    read(path: string, opts?: { encoding?: string | null; allowLarge?: boolean | null }): Promise<ReadResult>
     probe(path: string): Promise<FileProbe | null>
     readHex(path: string, offset: number, length: number, includeMeta?: boolean): Promise<HexSlice>
     inspectArchive(path: string): Promise<ArchiveListing>
     readArchiveEntry(path: string, entryPath: string): Promise<ReadResult>
+    readArchiveEntryBytes?(path: string, entryPath: string): Promise<Uint8Array>
     inspectSqlite(path: string): Promise<SqliteOverview>
     querySqlite(path: string, sql: string, limit?: number, offset?: number): Promise<SqliteQueryResult>
     inspectFont(path: string): Promise<FontOverview>
-    write(path: string, text: string, opts?: { bom?: boolean; eol?: '\n' | '\r\n' | '\r' }): Promise<number>
+    write(
+      path: string,
+      text: string,
+      opts?: { bom?: boolean; eol?: '\n' | '\r\n' | '\r'; encoding?: string | null }
+    ): Promise<number>
     inspectBinary(path: string): Promise<BinaryFileMeta>
     readBytes(path: string): Promise<Uint8Array>
     writeBytes(path: string, bytes: Uint8Array, opts?: { createParents?: boolean }): Promise<number>

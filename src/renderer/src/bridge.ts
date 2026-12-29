@@ -168,17 +168,31 @@ function createTauriBridge(): Bridge {
     },
     fs: {
       list: (dir) => invoke('fs_list', { dir }),
-      read: (path) => invoke('fs_read', { path }),
+      read: (path, opts) =>
+        invoke('fs_read', {
+          path,
+          encoding: opts?.encoding ?? null,
+          allowLarge: opts?.allowLarge ?? null
+        }),
       probe: (path) => invoke('fs_probe', { path }),
       readHex: (path, offset, length, includeMeta) =>
         invoke('fs_read_hex', { path, offset, length, includeMeta: !!includeMeta }),
       inspectArchive: (path) => invoke('fs_inspect_archive', { path }),
       readArchiveEntry: (path, entryPath) => invoke('fs_read_archive_entry', { path, entryPath }),
+      readArchiveEntryBytes: async (path, entryPath) =>
+        toUint8(await invoke('fs_read_archive_entry_bytes', { path, entryPath })),
       inspectSqlite: (path) => invoke('fs_inspect_sqlite', { path }),
       querySqlite: (path, sql, limit, offset) =>
         invoke('fs_query_sqlite', { path, sql, limit: limit ?? 200, offset: offset ?? 0 }),
       inspectFont: (path) => invoke('fs_inspect_font', { path }),
-      write: (path, text, opts) => invoke('fs_write', { path, text, bom: opts?.bom ?? null, eol: opts?.eol ?? null }),
+      write: (path, text, opts) =>
+        invoke('fs_write', {
+          path,
+          text,
+          bom: opts?.bom ?? null,
+          eol: opts?.eol ?? null,
+          encoding: opts?.encoding ?? null
+        }),
       inspectBinary: (path) => invoke('fs_inspect_binary', { path }),
       readBytes: async (path) => toUint8(await invoke('fs_read_bytes', { path })),
       writeBytes: (path, bytes, opts) =>
