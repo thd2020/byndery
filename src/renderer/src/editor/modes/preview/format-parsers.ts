@@ -16,12 +16,19 @@ export interface ParsedLogEntry {
   /** 1-based line number in source file */
   line: number
   level: LogLevel
+  /** Original raw severity tag when more specific than `level` (e.g. 'VERBOSE1', 'CRITICAL', 'HTTP 502') */
+  levelDetail?: string | null
   timestamp: string | null
   source: string | null
+  /** Full unshortened source path/logger when `source` was shortened (shown in tooltip) */
+  sourceFull?: string | null
+  pid?: string | null
+  tid?: string | null
   message: string
   raw: string
   jsonPayload?: Record<string, unknown> | null
   stackFrames: string[]
+  stackLines: string[]
 }
 
 export interface ParsedLogDocument {
@@ -42,35 +49,362 @@ const SYSLOG_TS_RE =
 const APACHE_TS_RE =
   /\[(\d{2}\/[A-Z][a-z]{2}\/\d{4}:\d{2}:\d{2}:\d{2}(?:\s+[+-]\d{4})?)\]/
 
+// Chromium / Electron / Chrome Updater: `[pid:tid:MMDD/HHMMSS.mmm:VERBOSE1:path\file.cc:509] msg`
+const CHROMIUM_LOG_RE =
+  /^\[(\d+)(?::(\d+))?:(?:(\d{4})(\d{2})(\d{2})\/|(\d{2})(\d{2})\/)?(\d{2})(\d{2})(\d{2})(?:\.(\d{1,6}))?:(VERBOSE\d*|VLOG\d*|INFO|WARN(?:ING)?|ERROR|FATAL|DFATAL|DEBUG|TRACE):([^\]]+)\]\s*(.*)$/i
+
+// Google glog: `I20261229 16:58:34.865123 23872 file.cc:509] msg` or `W1119 16:58:34.865 23872 file.cc:12] msg`
+const GLOG_RE =
+  /^([IWEFV])(\d{4}|\d{8})\s+(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)\s+(\d+)\s+([^\]]+)\]\s*(.*)$/
+
+// Windows CBS / DISM: `2026-12-29 11:40:01, Info                  CBS    Message`
+const WIN_CBS_RE =
+  /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?),\s*(Info|Warning|Warn|Error|Fatal|Critical|Debug|Trace|Verbose)\s+([A-Za-z0-9_.-]{2,32})\s+(.*)$/i
+
+// Windows MSI Installer: `MSI (s) (A4:BC) [11:40:01:234]: Message`
+const WIN_MSI_RE =
+  /^MSI\s+\(([a-z])\)\s+\(([0-9A-Fa-f]+):([0-9A-Fa-f]+)\)\s+\[([^\]]+)\]:\s*(.*)$/i
+
+// Windows SetupAPI: `>>>  [Section]`, `<<<  Section end`, `!!!  dvi: err`, `!    sig: warn`
+const WIN_SETUPAPI_RE = /^(>>>|<<<|!!!|!)\s+(?:([a-z]{2,8}):\s+)?(.*)$/i
+
+// RFC 5424 Syslog: `<134>1 2026-12-29T16:58:34Z host app 1234 - - message`
+const RFC5424_RE =
+  /^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|\[[^\]]+\])\s*(.*)$/
+
+// BSD Syslog / journald: `Dec 29 16:58:34 host sshd[1234]: message`
+const BSD_SYSLOG_RE =
+  /^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+\S+\s+([A-Za-z0-9_./@-]+?)(?:\[(\d+)\])?:\s*(.*)$/
+
+// Nginx error log: `2026/12/29 16:58:34 [error] 1234#5678: *99 message`
+const NGINX_ERR_RE =
+  /^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(emerg|alert|crit|error|warn|notice|info|debug)\]\s+(\d+)#(\d+):\s*(.*)$/i
+
+// Apache error log: `[Tue Dec 29 16:58:34.123456 2026] [ssl:warn] [pid 1234:tid 5678] msg`
+const APACHE_ERR_RE =
+  /^\[([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d{4})\]\s+\[(?:([^:\]]+):)?(emerg|alert|crit|error|warn|notice|info|debug|trace\d*)\](?:\s+\[pid\s+(\d+)(?::tid\s+(\d+))?\])?\s*(.*)$/i
+
+// Apache / Nginx CLF access log: `127.0.0.1 - - [29/Dec/2026:16:58:34 +0000] "GET /x HTTP/1.1" 200 123`
+const ACCESS_CLF_RE =
+  /^(\S+)\s+\S+\s+\S+\s+\[(\d{2}\/[A-Z][a-z]{2}\/\d{4}:\d{2}:\d{2}:\d{2}(?:\s+[+-]\d{4})?)\]\s+"([A-Z]+)\s+([^"]+)"\s+(\d{3})\s+(\S+)(.*)$/
+
+// Serilog compact: `[16:58:34 INF] message` or `2026-12-29 16:58:34.865 +08:00 [WRN] message`
+const SERILOG_SHORT_RE =
+  /^\[(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+(FTL|CRIT|ERR|WRN|INF|DBG|TRC|VRB|FATAL|ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE|VERBOSE)\]\s*(?:\[([^\]]+)\]\s*)?(.*)$/i
+
+const SERILOG_TS_RE =
+  /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:\s*[+-]\d{2}:?\d{2}|Z)?)\s+\[(FTL|CRIT|ERR|WRN|INF|DBG|TRC|VRB|FATAL|ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE|VERBOSE\d*)\]\s*(?:\[([^\]]+)\]\s*)?(.*)$/i
+
+// Rust `env_logger`: `[2026-12-29T16:58:34Z WARN  crate::mod] message`
+const RUST_ENV_LOGGER_RE =
+  /^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)\s+(FATAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|DBG|TRACE|TRC)\s+([^\]]+)\]\s*(.*)$/i
+
+// Rust `tracing`: `2026-12-29T16:58:34.123456Z  INFO my_crate::server: listening`
+const RUST_TRACING_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)\s+(FATAL|ERROR|WARN|INFO|DEBUG|TRACE)\s+([A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)+):\s*(.*)$/
+
+// Java Log4j / Logback / SLF4J:
+// `2026-12-29 16:58:34.865 [main] INFO  com.example.App - Started`
+// `2026-12-29 16:58:34,865 WARN  [http-nio-1] com.example.App : Slow`
+const JAVA_LOG4J_A_RE =
+  /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+\[([^\]]{1,48})\]\s+(FATAL|ERROR|SEVERE|WARN(?:ING)?|INFO|DEBUG|TRACE|FINE(?:R|ST)?)\s+([A-Za-z0-9_.$]{2,80})\s*[-:]\s*(.*)$/i
+const JAVA_LOG4J_B_RE =
+  /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+(FATAL|ERROR|SEVERE|WARN(?:ING)?|INFO|DEBUG|TRACE|FINE(?:R|ST)?)\s+(?:\d+\s+---\s+)?\[([^\]]{1,48})\]\s+([A-Za-z0-9_.$]{2,80})\s*[:\-]\s*(.*)$/i
+
+// Python logging:
+// `2026-12-29 16:58:34,865 - my_app.worker - WARNING - Retrying`
+// `WARNING:urllib3.connectionpool:Retrying`
+const PY_DASH_LOG_RE =
+  /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+-\s+([A-Za-z0-9_.-]{1,64})\s+-\s+(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|TRACE|NOTSET)\s+-\s+(.*)$/i
+const PY_COLON_LOG_RE =
+  /^(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|TRACE):([A-Za-z0-9_.-]{1,64}):(.*)$/
+
+// MSBuild / Cargo / Clang / Rustc / TypeScript compiler diagnostics:
+// `src/main.rs:42:10: error[E0382]: borrow of moved value`
+// `C:\repo\app.cpp(128,5): warning C4101: unreferenced local variable`
+const COMPILER_DIAG_RE =
+  /^((?:[A-Za-z]:)?[^:\r\n(]+?(?:\.\w{1,8}))(?::(\d+)(?::\d+)?|\((\d+)(?:,\d+)?\)):\s*(fatal error|error|warning|note|info)(?:\s*[\[(]?([A-Za-z0-9_-]+)[\])]?)?:\s*(.*)$/i
+const CARGO_BARE_DIAG_RE =
+  /^(error|warning)(?:\[([A-Za-z0-9_-]+)\])?:\s+(.+)$/
+
+const LEVEL_TOKEN_SRC =
+  'FATAL|FTL|CRITICAL|CRIT|EMERG(?:ENCY)?|ALERT|PANIC|DFATAL|ERROR|ERR|SEVERE|WARN(?:ING)?|WRN|INFO(?:RMATION)?|INF|NOTICE|DEBUG|DBG|TRACE|TRC|VERBOSE\\d*|VLOG\\d*|VRB|VERB|FINEST|FINER|FINE'
+
+const GENERIC_LEVEL_STRIP_RE = new RegExp(
+  `^(?:\\[\\s*|\\(\\s*)?(${LEVEL_TOKEN_SRC})(?:\\s*\\]|\\s*\\))?[\\s:|\\-]+`,
+  'i'
+)
+
+function shortenSourcePath(rawSource: string): { short: string; full: string } {
+  const full = rawSource.trim()
+  if (!full) return { short: '', full: '' }
+  // Extract optional trailing `:line` or `:line:col` or `(line)` / `(line,col)`
+  let base = full
+  let suffix = ''
+  const colonLine = /:(\d+)(?::\d+)?$/.exec(full)
+  if (colonLine) {
+    base = full.slice(0, colonLine.index)
+    suffix = `:${colonLine[1]}`
+  } else {
+    const parenLine = /\((\d+)(?:,\d+)?\)$/.exec(full)
+    if (parenLine) {
+      base = full.slice(0, parenLine.index)
+      suffix = `:${parenLine[1]}`
+    }
+  }
+  const slashIdx = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'))
+  if (slashIdx >= 0 && slashIdx < base.length - 1) {
+    return { short: `${base.slice(slashIdx + 1)}${suffix}`, full: `${base}${suffix}` }
+  }
+  // Shorten very long Java/dotted logger names (`com.example.foo.bar.Baz` -> `c.e.f.b.Baz` or `Baz`)
+  if (!suffix && base.length > 30 && base.includes('.')) {
+    const parts = base.split('.')
+    if (parts.length >= 3) {
+      const compact = `${parts.slice(0, -1).map((p) => p[0] || '').join('.')}.${parts[parts.length - 1]}`
+      return { short: compact, full }
+    }
+  }
+  return { short: `${base}${suffix}`, full: `${base}${suffix}` }
+}
+
 function classifyLevelFromString(raw: string): LogLevel {
   const s = raw.trim().toLowerCase()
-  if (s === 'fatal' || s === 'critical' || s === 'crit' || s === 'emerg' || s === 'alert' || s === 'panic' || s === '60') return 'fatal'
-  if (s === 'error' || s === 'err' || s === 'severe' || s === 'fail' || s === 'failed' || s === '50') return 'error'
-  if (s === 'warn' || s === 'warning' || s === 'caution' || s === '40') return 'warn'
-  if (s === 'info' || s === 'notice' || s === 'ok' || s === '30') return 'info'
-  if (s === 'debug' || s === 'dbg' || s === '20') return 'debug'
-  if (s === 'trace' || s === 'trc' || s === 'verbose' || s === 'fine' || s === '10') return 'trace'
+  if (
+    s === 'fatal' ||
+    s === 'ftl' ||
+    s === 'critical' ||
+    s === 'crit' ||
+    s === 'emerg' ||
+    s === 'emergency' ||
+    s === 'alert' ||
+    s === 'panic' ||
+    s === 'dfatal' ||
+    s === 'fatal error' ||
+    s === '60'
+  ) {
+    return 'fatal'
+  }
+  if (
+    s === 'error' ||
+    s === 'err' ||
+    s === 'e' ||
+    s === 'severe' ||
+    s === 'fail' ||
+    s === 'failed' ||
+    s === 'failure' ||
+    s === '50'
+  ) {
+    return 'error'
+  }
+  if (s === 'warn' || s === 'warning' || s === 'wrn' || s === 'w' || s === 'caution' || s === '40') {
+    return 'warn'
+  }
+  if (s === 'info' || s === 'inf' || s === 'information' || s === 'i' || s === 'notice' || s === 'note' || s === 'ok' || s === '30') {
+    return 'info'
+  }
+  if (s === 'debug' || s === 'dbg' || s === 'd' || s === 'fine' || s === '20') {
+    return 'debug'
+  }
+  if (
+    s === 'trace' ||
+    s === 'trc' ||
+    s === 't' ||
+    s === 'vrb' ||
+    s === 'verb' ||
+    s === 'verbose' ||
+    s === 'finer' ||
+    s === 'finest' ||
+    s === '10' ||
+    /^(?:verbose|vlog|trace)\d+$/.test(s)
+  ) {
+    return 'trace'
+  }
   return 'other'
 }
 
-function detectLineLevel(line: string): LogLevel {
-  if (/(?:^|[\s\[(|])(?:FATAL|CRITICAL|CRIT|EMERG|ALERT|PANIC|SEGFAULT|Segmentation fault|SIGSEGV|OutOfMemoryError|OOMKilled)\b/i.test(line)) return 'fatal'
-  if (/(?:^|[\s\[(|])(?:ERROR|ERR|SEVERE|UnhandledException|Traceback \(most recent call last\):)\b|^[A-Za-z_][\w.]*(?:Exception|Error):/i.test(line)) return 'error'
-  if (/(?:^|[\s\[(|])(?:WARN(?:ING)?|DEPRECATED|ETIMEDOUT|ECONNREFUSED|timed?\s*out|HTTP\/[\d.]+"\s*(?:429|500|502|503|504)\b)/i.test(line)) return 'warn'
-  if (/(?:^|[\s\[(|])(?:INFO|NOTICE|READY|STARTED)\b/i.test(line)) return 'info'
-  if (/(?:^|[\s\[(|])(?:DEBUG|DBG)\b/i.test(line)) return 'debug'
-  if (/(?:^|[\s\[(|])(?:TRACE|TRC|VERBOSE)\b/i.test(line)) return 'trace'
-  return 'other'
+function extractLevelDetail(rawTag: string, normalized: LogLevel): string | null {
+  const upper = rawTag.trim().toUpperCase()
+  if (!upper) return null
+  if (/^(?:VERBOSE\d*|VLOG\d*)$/.test(upper)) return upper
+  if (
+    upper === 'CRITICAL' ||
+    upper === 'CRIT' ||
+    upper === 'ALERT' ||
+    upper === 'EMERG' ||
+    upper === 'PANIC' ||
+    upper === 'SEVERE' ||
+    upper === 'NOTICE' ||
+    upper === 'FINE' ||
+    upper === 'FINER' ||
+    upper === 'FINEST' ||
+    upper === 'VRB' ||
+    upper === 'FTL'
+  ) {
+    return upper
+  }
+  if (normalized === 'trace' && upper !== 'TRACE' && upper !== 'TRC') return upper
+  return null
 }
 
-function isStackContinuation(rawLine: string): boolean {
+function detectLineLevel(line: string): { level: LogLevel; detail: string | null } {
+  const fatalM = /(?:^|[\s\[(|,:])(FATAL|FTL|CRITICAL|CRIT|EMERG(?:ENCY)?|ALERT|PANIC|DFATAL|SEGFAULT|Segmentation fault|SIGSEGV|OutOfMemoryError|OOMKilled)\b/i.exec(line)
+  if (fatalM) return { level: 'fatal', detail: extractLevelDetail(fatalM[1], 'fatal') }
+
+  const errM = /(?:^|[\s\[(|,:])(ERROR|ERR|SEVERE|UnhandledException|Traceback \(most recent call last\):)\b|^[A-Za-z_][\w.]*(?:Exception|Error):/i.exec(line)
+  if (errM) return { level: 'error', detail: errM[1] ? extractLevelDetail(errM[1], 'error') : null }
+
+  const warnM = /(?:^|[\s\[(|,:])(WARN(?:ING)?|WRN|DEPRECATED|ETIMEDOUT|ECONNREFUSED|timed?\s*out|HTTP\/[\d.]+"\s*(?:429|500|502|503|504)\b)/i.exec(line)
+  if (warnM) return { level: 'warn', detail: null }
+
+  const infoM = /(?:^|[\s\[(|,:])(INFO|INF|NOTICE|READY|STARTED)\b/i.exec(line)
+  if (infoM) return { level: 'info', detail: extractLevelDetail(infoM[1], 'info') }
+
+  const dbgM = /(?:^|[\s\[(|,:])(DEBUG|DBG|FINE)\b/i.exec(line)
+  if (dbgM) return { level: 'debug', detail: extractLevelDetail(dbgM[1], 'debug') }
+
+  const trcM = /(?:^|[\s\[(|,:])(TRACE|TRC|VERBOSE\d*|VLOG\d*|VRB|FINER|FINEST)\b/i.exec(line)
+  if (trcM) return { level: 'trace', detail: extractLevelDetail(trcM[1], 'trace') }
+
+  return { level: 'other', detail: null }
+}
+
+function isErrorStackFrame(rawLine: string): boolean {
   return (
-    /^(?:\s+(?:at\s+|in\s+|File\s+"|\.\.\.\s+\d+\s+more|from\s+)|Caused by:|--- End of )/.test(rawLine) ||
+    /^(?:\s+(?:at\s+|in\s+|File\s+"|\.\.\.\s+\d+\s+more|from\s+|-->\s+)|Caused by:|--- End of |goroutine\s+\d+\s+\[)/.test(rawLine) ||
+    /^\t[^\s]+\.go:\d+/.test(rawLine) ||
     /^\s+\^+\s*$/.test(rawLine)
   )
 }
 
-/** Pure parser for plain logs, syslog, Apache/Nginx logs, stack traces, and JSONL/NDJSON. */
+function startsNewLogRecord(trimmed: string): boolean {
+  return (
+    trimmed.startsWith('{') ||
+    CHROMIUM_LOG_RE.test(trimmed) ||
+    GLOG_RE.test(trimmed) ||
+    WIN_CBS_RE.test(trimmed) ||
+    WIN_MSI_RE.test(trimmed) ||
+    WIN_SETUPAPI_RE.test(trimmed) ||
+    RFC5424_RE.test(trimmed) ||
+    BSD_SYSLOG_RE.test(trimmed) ||
+    NGINX_ERR_RE.test(trimmed) ||
+    APACHE_ERR_RE.test(trimmed) ||
+    ACCESS_CLF_RE.test(trimmed) ||
+    SERILOG_SHORT_RE.test(trimmed) ||
+    SERILOG_TS_RE.test(trimmed) ||
+    RUST_ENV_LOGGER_RE.test(trimmed) ||
+    RUST_TRACING_RE.test(trimmed) ||
+    JAVA_LOG4J_A_RE.test(trimmed) ||
+    JAVA_LOG4J_B_RE.test(trimmed) ||
+    PY_DASH_LOG_RE.test(trimmed) ||
+    PY_COLON_LOG_RE.test(trimmed) ||
+    COMPILER_DIAG_RE.test(trimmed) ||
+    ISO_TS_RE.test(trimmed) ||
+    SYSLOG_TS_RE.test(trimmed) ||
+    SHORT_TS_RE.test(trimmed)
+  )
+}
+
+function isIndentedContinuation(rawLine: string, prevEntry: ParsedLogEntry): boolean {
+  if (/^(?:\t| {2,})\S/.test(rawLine)) {
+    return !startsNewLogRecord(rawLine.trim())
+  }
+  const trimmed = rawLine.trim()
+  // Rust / Clang diagnostic gutter lines (` | ...`, `12 | ...`, `= note: ...`, `= help: ...`)
+  if (/^(?:\d*\s*\||=\s*(?:note|help):)/.test(trimmed)) return true
+  // Closing brace/bracket of a multi-line pretty JSON block attached to previous entry
+  if (/^[\]}],?$/.test(trimmed)) {
+    const prevTail = prevEntry.stackFrames.length > 0 ? prevEntry.stackFrames[prevEntry.stackFrames.length - 1] : prevEntry.raw
+    if (/[{\[]\s*$/.test(prevEntry.raw) || /^\s+/.test(prevTail)) return true
+  }
+  // Python exception line right after a `Traceback` / `File "..."` stack frame
+  if (
+    prevEntry.stackFrames.length > 0 &&
+    /^[A-Za-z_][\w.]*(?:Error|Exception|Warning|Interrupt|Exit)(?::|$)/.test(trimmed)
+  ) {
+    return true
+  }
+  return false
+}
+
+function parseLogfmtLine(trimmed: string): {
+  level: LogLevel
+  levelDetail: string | null
+  timestamp: string | null
+  source: string | null
+  sourceFull: string | null
+  pid: string | null
+  tid: string | null
+  message: string
+  payload: Record<string, unknown> | null
+} | null {
+  if (!/(?:^|\s)level=[^\s]+/i.test(trimmed) || !/(?:^|\s)(?:msg|message|time|ts)=/i.test(trimmed)) {
+    return null
+  }
+  const pairs: Record<string, string> = {}
+  const kvRe = /([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|\S+)/g
+  let m: RegExpExecArray | null
+  while ((m = kvRe.exec(trimmed)) !== null) {
+    const key = m[1]
+    let val = m[2]
+    if (val.startsWith('"') && val.endsWith('"')) {
+      val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+    }
+    pairs[key] = val
+  }
+  const rawLvl = pairs.level ?? pairs.lvl ?? pairs.severity
+  if (!rawLvl) return null
+  const level = classifyLevelFromString(rawLvl)
+  const levelDetail = extractLevelDetail(rawLvl, level)
+  const timestamp = pairs.time ?? pairs.ts ?? pairs.timestamp ?? null
+  const rawSrc = pairs.source ?? pairs.logger ?? pairs.component ?? pairs.target ?? pairs.module ?? null
+  const srcInfo = rawSrc ? shortenSourcePath(rawSrc) : null
+  const pid = pairs.pid ?? null
+  const tid = pairs.tid ?? null
+  const msgCore = pairs.msg ?? pairs.message ?? pairs.event ?? ''
+
+  const extraPairs: Record<string, unknown> = {}
+  const extraInline: string[] = []
+  const skip = new Set(['level', 'lvl', 'severity', 'time', 'ts', 'timestamp', 'source', 'logger', 'component', 'target', 'module', 'pid', 'tid', 'msg', 'message', 'event'])
+  for (const [k, v] of Object.entries(pairs)) {
+    if (skip.has(k)) continue
+    extraPairs[k] = v
+    extraInline.push(`${k}=${v}`)
+  }
+  const message = msgCore
+    ? extraInline.length > 0
+      ? `${msgCore}  ${extraInline.join(' ')}`
+      : msgCore
+    : trimmed
+
+  return {
+    level,
+    levelDetail,
+    timestamp,
+    source: srcInfo?.short || null,
+    sourceFull: srcInfo && srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+    pid,
+    tid,
+    message,
+    payload: Object.keys(extraPairs).length > 0 ? extraPairs : null
+  }
+}
+
+function tryExtractTrailingJson(rest: string): Record<string, unknown> | null {
+  const braceIdx = rest.indexOf('{')
+  if (braceIdx >= 0 && rest.endsWith('}')) {
+    try {
+      const obj = JSON.parse(rest.slice(braceIdx))
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        return obj as Record<string, unknown>
+      }
+    } catch {
+      // ignore invalid trailing JSON
+    }
+  }
+  return null
+}
+
+/** Pure parser for Chromium/glog, Windows CBS/DISM/MSI/SetupAPI, Python/Java/Rust/Go/Serilog, Syslog, Nginx/Apache, compiler diagnostics, stack traces, and JSONL/NDJSON. */
 export function parseLogDocument(text: string): ParsedLogDocument {
   const lines = text.split(/\r?\n/)
   const entries: ParsedLogEntry[] = []
@@ -78,87 +412,549 @@ export function parseLogDocument(text: string): ParsedLogDocument {
   let jsonLines = 0
   let nonEmpty = 0
 
+  const pushEntry = (e: Omit<ParsedLogEntry, 'index' | 'stackFrames' | 'stackLines'>, stack: string[] = []): void => {
+    const entry: ParsedLogEntry = {
+      ...e,
+      index: entries.length,
+      stackFrames: stack,
+      stackLines: stack
+    }
+    entries.push(entry)
+    counts[entry.level]++
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
     const trimmed = raw.trim()
     if (!trimmed) continue
     nonEmpty++
 
-    if (entries.length > 0 && isStackContinuation(raw)) {
+    // Multi-line continuation & stack-trace grouping (prevents false OTHER explosion)
+    if (entries.length > 0) {
       const prev = entries[entries.length - 1]
-      prev.stackFrames.push(raw)
-      if (prev.level === 'other') {
-        counts.other = Math.max(0, counts.other - 1)
-        prev.level = 'error'
-        counts.error++
+      const isErrFrame = isErrorStackFrame(raw)
+      if (isErrFrame || isIndentedContinuation(raw, prev)) {
+        prev.stackFrames.push(raw)
+        if (isErrFrame && prev.level === 'other') {
+          counts.other = Math.max(0, counts.other - 1)
+          prev.level = 'error'
+          counts.error++
+        }
+        continue
       }
-      continue
     }
 
-    let level: LogLevel = 'other'
-    let timestamp: string | null = null
-    let source: string | null = null
-    let message = trimmed
-    let jsonPayload: Record<string, unknown> | null = null
+    const lineNum = i + 1
 
+    // 1. JSONL / NDJSON
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         const parsed = JSON.parse(trimmed)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           jsonLines++
-          jsonPayload = parsed as Record<string, unknown>
-          const rawLvl = jsonPayload.level ?? jsonPayload.severity ?? jsonPayload.lvl ?? jsonPayload.log_level
-          level = rawLvl != null ? classifyLevelFromString(String(rawLvl)) : detectLineLevel(trimmed)
-          const rawTs = jsonPayload.timestamp ?? jsonPayload.time ?? jsonPayload.ts ?? jsonPayload['@timestamp'] ?? jsonPayload.date
-          if (rawTs != null) timestamp = String(rawTs)
-          const rawSrc = jsonPayload.logger ?? jsonPayload.service ?? jsonPayload.component ?? jsonPayload.module ?? jsonPayload.name
-          if (rawSrc != null) source = String(rawSrc)
-          const rawMsg = jsonPayload.msg ?? jsonPayload.message ?? jsonPayload.event ?? jsonPayload.error ?? jsonPayload.err
-          message = rawMsg != null ? String(rawMsg) : trimmed
-          if (typeof jsonPayload.stack === 'string') {
-            const frames = jsonPayload.stack.split('\n').slice(1).filter(Boolean)
-            entries.push({ index: entries.length, line: i + 1, level, timestamp, source, message, raw, jsonPayload, stackFrames: frames })
-            counts[level]++
-            continue
+          const obj = parsed as Record<string, unknown>
+          const rawLvl = obj.level ?? obj.severity ?? obj.lvl ?? obj.log_level ?? obj.levelname ?? obj['@l'] ?? obj.severityText
+          let level: LogLevel
+          let levelDetail: string | null = null
+          if (rawLvl != null) {
+            const s = String(rawLvl)
+            level = classifyLevelFromString(s)
+            levelDetail = extractLevelDetail(s, level)
+          } else {
+            const det = detectLineLevel(trimmed)
+            level = det.level
+            levelDetail = det.detail
           }
+          const rawTs = obj.timestamp ?? obj.time ?? obj.ts ?? obj['@timestamp'] ?? obj['@t'] ?? obj.date ?? obj.asctime
+          const timestamp = rawTs != null ? String(rawTs) : null
+          const rawSrc = obj.logger ?? obj.service ?? obj.component ?? obj.target ?? obj.module ?? obj.name ?? obj.SourceContext ?? obj.source
+          const srcInfo = rawSrc != null ? shortenSourcePath(String(rawSrc)) : null
+          const rawPid = obj.pid ?? obj.process ?? obj.proc_id
+          const rawTid = obj.tid ?? obj.thread ?? obj.thread_id
+          const rawMsg = obj.msg ?? obj.message ?? obj['@m'] ?? obj['@mt'] ?? obj.event ?? obj.error ?? obj.err
+          const message = rawMsg != null ? String(rawMsg) : trimmed
+          const rawStack = obj.stack ?? obj.stack_trace ?? obj.traceback ?? obj['@x']
+          const frames = typeof rawStack === 'string' ? rawStack.split('\n').slice(1).filter(Boolean) : []
+          pushEntry(
+            {
+              line: lineNum,
+              level,
+              levelDetail,
+              timestamp,
+              source: srcInfo?.short || null,
+              sourceFull: srcInfo && srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+              pid: rawPid != null ? String(rawPid) : null,
+              tid: rawTid != null ? String(rawTid) : null,
+              message,
+              raw,
+              jsonPayload: obj
+            },
+            frames
+          )
+          continue
         }
       } catch {
         // Fall through
       }
     }
 
-    if (!jsonPayload) {
-      let rest = trimmed
-      const tsM = ISO_TS_RE.exec(rest) ?? SYSLOG_TS_RE.exec(rest) ?? SHORT_TS_RE.exec(rest)
-      if (tsM) {
-        timestamp = tsM[1]
-        rest = rest.slice(tsM[0].length)
-      } else {
-        const apM = APACHE_TS_RE.exec(rest)
-        if (apM) timestamp = apM[1]
-      }
-      level = detectLineLevel(trimmed)
-      const lvlStrip = /^(?:\[\s*)?(?:FATAL|CRITICAL|CRIT|EMERG|ALERT|PANIC|ERROR|ERR|SEVERE|WARN(?:ING)?|INFO|NOTICE|DEBUG|DBG|TRACE|TRC|VERBOSE)(?:\s*\])?[\s:|-]+/i.exec(rest)
-      if (lvlStrip) rest = rest.slice(lvlStrip[0].length)
-      const srcM = /^\[([A-Za-z0-9_.:/@ -]{1,36})\]\s*/.exec(rest)
-      if (srcM) {
-        source = srcM[1]
-        rest = rest.slice(srcM[0].length)
-      }
-      const braceIdx = rest.indexOf('{')
-      if (braceIdx >= 0 && rest.endsWith('}')) {
-        try {
-          const obj = JSON.parse(rest.slice(braceIdx))
-          if (obj && typeof obj === 'object' && !Array.isArray(obj)) jsonPayload = obj as Record<string, unknown>
-        } catch {
-          // ignore
-        }
-      }
-      message = rest || trimmed
+    // 2. Chromium / Electron / Chrome Updater: `[pid:tid:MMDD/HHMMSS.mmm:VERBOSE1:path\file.cc:509] msg`
+    const chrM = CHROMIUM_LOG_RE.exec(trimmed)
+    if (chrM) {
+      const pid = chrM[1]
+      const tid = chrM[2] ?? null
+      const dateStr = chrM[3]
+        ? `${chrM[3]}-${chrM[4]}-${chrM[5]} `
+        : chrM[6]
+          ? `${chrM[6]}-${chrM[7]} `
+          : ''
+      const frac = chrM[11] ? `.${chrM[11]}` : ''
+      const timestamp = `${dateStr}${chrM[8]}:${chrM[9]}:${chrM[10]}${frac}`
+      const rawTag = chrM[12].toUpperCase()
+      const level = classifyLevelFromString(rawTag)
+      const levelDetail = extractLevelDetail(rawTag, level)
+      const srcInfo = shortenSourcePath(chrM[13])
+      const message = chrM[14] || ''
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail,
+        timestamp,
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid,
+        tid,
+        message,
+        raw,
+        jsonPayload: tryExtractTrailingJson(message)
+      })
+      continue
     }
 
-    entries.push({ index: entries.length, line: i + 1, level, timestamp, source, message, raw, jsonPayload, stackFrames: [] })
-    counts[level]++
+    // 3. Google glog: `I20261229 16:58:34.865123 23872 file.cc:509] msg`
+    const glogM = GLOG_RE.exec(trimmed)
+    if (glogM) {
+      const tagMap: Record<string, { lvl: LogLevel; det: string | null }> = {
+        I: { lvl: 'info', det: null },
+        W: { lvl: 'warn', det: null },
+        E: { lvl: 'error', det: null },
+        F: { lvl: 'fatal', det: null },
+        V: { lvl: 'trace', det: 'VLOG' }
+      }
+      const mapped = tagMap[glogM[1]] ?? { lvl: 'info', det: null }
+      const rawDate = glogM[2]
+      const fmtDate =
+        rawDate.length === 8
+          ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+          : `${rawDate.slice(0, 2)}-${rawDate.slice(2, 4)}`
+      const srcInfo = shortenSourcePath(glogM[5])
+      const message = glogM[6] || ''
+      pushEntry({
+        line: lineNum,
+        level: mapped.lvl,
+        levelDetail: mapped.det,
+        timestamp: `${fmtDate} ${glogM[3]}`,
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: glogM[4],
+        tid: null,
+        message,
+        raw,
+        jsonPayload: tryExtractTrailingJson(message)
+      })
+      continue
+    }
+
+    // 4. Windows CBS / DISM: `2026-12-29 11:40:01, Info                  CBS    msg`
+    const cbsM = WIN_CBS_RE.exec(trimmed)
+    if (cbsM) {
+      const level = classifyLevelFromString(cbsM[2])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(cbsM[2], level),
+        timestamp: cbsM[1],
+        source: cbsM[3],
+        sourceFull: null,
+        pid: null,
+        tid: null,
+        message: cbsM[4],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    // 5. Windows MSI Installer: `MSI (s) (A4:BC) [11:40:01:234]: msg`
+    const msiM = WIN_MSI_RE.exec(trimmed)
+    if (msiM) {
+      const det = detectLineLevel(msiM[5])
+      pushEntry({
+        line: lineNum,
+        level: det.level === 'other' ? 'info' : det.level,
+        levelDetail: det.detail,
+        timestamp: msiM[4],
+        source: `MSI (${msiM[1]})`,
+        sourceFull: null,
+        pid: msiM[2],
+        tid: msiM[3],
+        message: msiM[5],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    // 6. Windows SetupAPI
+    const setupM = WIN_SETUPAPI_RE.exec(trimmed)
+    if (setupM) {
+      const sym = setupM[1]
+      const level: LogLevel = sym === '!!!' ? 'error' : sym === '!' ? 'warn' : 'info'
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: null,
+        timestamp: null,
+        source: setupM[2] || 'SetupAPI',
+        sourceFull: null,
+        pid: null,
+        tid: null,
+        message: setupM[3],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    // 7. RFC 5424 Syslog
+    const rfcM = RFC5424_RE.exec(trimmed)
+    if (rfcM) {
+      const sev = Number(rfcM[1]) % 8
+      const level: LogLevel = sev <= 2 ? 'fatal' : sev === 3 ? 'error' : sev === 4 ? 'warn' : sev <= 6 ? 'info' : 'debug'
+      const levelDetail = sev === 0 ? 'EMERG' : sev === 1 ? 'ALERT' : sev === 2 ? 'CRIT' : sev === 5 ? 'NOTICE' : null
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail,
+        timestamp: rfcM[3] !== '-' ? rfcM[3] : null,
+        source: rfcM[5] !== '-' ? rfcM[5] : rfcM[4] !== '-' ? rfcM[4] : null,
+        sourceFull: null,
+        pid: rfcM[6] !== '-' ? rfcM[6] : null,
+        tid: null,
+        message: rfcM[8],
+        raw,
+        jsonPayload: tryExtractTrailingJson(rfcM[8])
+      })
+      continue
+    }
+
+    // 8. Apache / Nginx Error & Access Logs
+    const ngxM = NGINX_ERR_RE.exec(trimmed)
+    if (ngxM) {
+      const level = classifyLevelFromString(ngxM[2])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(ngxM[2], level),
+        timestamp: ngxM[1],
+        source: 'nginx',
+        sourceFull: null,
+        pid: ngxM[3],
+        tid: ngxM[4],
+        message: ngxM[5],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    const apErrM = APACHE_ERR_RE.exec(trimmed)
+    if (apErrM) {
+      const level = classifyLevelFromString(apErrM[3])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(apErrM[3], level),
+        timestamp: apErrM[1],
+        source: apErrM[2] || 'apache',
+        sourceFull: null,
+        pid: apErrM[4] ?? null,
+        tid: apErrM[5] ?? null,
+        message: apErrM[6],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    const clfM = ACCESS_CLF_RE.exec(trimmed)
+    if (clfM) {
+      const status = Number(clfM[5])
+      const level: LogLevel = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info'
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: `HTTP ${status}`,
+        timestamp: clfM[2],
+        source: clfM[1],
+        sourceFull: null,
+        pid: null,
+        tid: null,
+        message: `${clfM[3]} ${clfM[4]} (${status}, ${clfM[6]} B)`,
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    // 9. Go slog / logfmt (`time=... level=... msg=...`)
+    const logfmt = parseLogfmtLine(trimmed)
+    if (logfmt) {
+      pushEntry({
+        line: lineNum,
+        level: logfmt.level,
+        levelDetail: logfmt.levelDetail,
+        timestamp: logfmt.timestamp,
+        source: logfmt.source,
+        sourceFull: logfmt.sourceFull,
+        pid: logfmt.pid,
+        tid: logfmt.tid,
+        message: logfmt.message,
+        raw,
+        jsonPayload: logfmt.payload
+      })
+      continue
+    }
+
+    // 10. .NET Serilog (`[16:58:34 INF]` / `2026-12-29 ... [WRN]`)
+    const seriM = SERILOG_SHORT_RE.exec(trimmed) ?? SERILOG_TS_RE.exec(trimmed)
+    if (seriM) {
+      const level = classifyLevelFromString(seriM[2])
+      const srcInfo = seriM[3] ? shortenSourcePath(seriM[3]) : null
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(seriM[2], level),
+        timestamp: seriM[1],
+        source: srcInfo?.short || null,
+        sourceFull: srcInfo && srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: null,
+        message: seriM[4],
+        raw,
+        jsonPayload: tryExtractTrailingJson(seriM[4])
+      })
+      continue
+    }
+
+    // 11. Rust `env_logger` & `tracing`
+    const envLogM = RUST_ENV_LOGGER_RE.exec(trimmed) ?? RUST_TRACING_RE.exec(trimmed)
+    if (envLogM) {
+      const level = classifyLevelFromString(envLogM[2])
+      const srcInfo = shortenSourcePath(envLogM[3])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(envLogM[2], level),
+        timestamp: envLogM[1],
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: null,
+        message: envLogM[4],
+        raw,
+        jsonPayload: tryExtractTrailingJson(envLogM[4])
+      })
+      continue
+    }
+
+    // 12. Java Log4j / Logback / SLF4J
+    const jA = JAVA_LOG4J_A_RE.exec(trimmed)
+    if (jA) {
+      const level = classifyLevelFromString(jA[3])
+      const srcInfo = shortenSourcePath(jA[4])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(jA[3], level),
+        timestamp: jA[1],
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: jA[2],
+        message: jA[5],
+        raw,
+        jsonPayload: tryExtractTrailingJson(jA[5])
+      })
+      continue
+    }
+    const jB = JAVA_LOG4J_B_RE.exec(trimmed)
+    if (jB) {
+      const level = classifyLevelFromString(jB[2])
+      const srcInfo = shortenSourcePath(jB[4])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(jB[2], level),
+        timestamp: jB[1],
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: jB[3],
+        message: jB[5],
+        raw,
+        jsonPayload: tryExtractTrailingJson(jB[5])
+      })
+      continue
+    }
+
+    // 13. Python `logging`
+    const pyDash = PY_DASH_LOG_RE.exec(trimmed)
+    if (pyDash) {
+      const level = classifyLevelFromString(pyDash[3])
+      const srcInfo = shortenSourcePath(pyDash[2])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(pyDash[3], level),
+        timestamp: pyDash[1],
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: null,
+        message: pyDash[4],
+        raw,
+        jsonPayload: tryExtractTrailingJson(pyDash[4])
+      })
+      continue
+    }
+    const pyCol = PY_COLON_LOG_RE.exec(trimmed)
+    if (pyCol) {
+      const level = classifyLevelFromString(pyCol[1])
+      const srcInfo = shortenSourcePath(pyCol[2])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: extractLevelDetail(pyCol[1], level),
+        timestamp: null,
+        source: srcInfo.short || null,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: null,
+        message: pyCol[3].trim(),
+        raw,
+        jsonPayload: tryExtractTrailingJson(pyCol[3].trim())
+      })
+      continue
+    }
+
+    // 14. BSD Syslog / journald (`Dec 29 16:58:34 host sshd[1234]: msg`)
+    const bsdM = BSD_SYSLOG_RE.exec(trimmed)
+    if (bsdM) {
+      const det = detectLineLevel(bsdM[4])
+      pushEntry({
+        line: lineNum,
+        level: det.level === 'other' ? 'info' : det.level,
+        levelDetail: det.detail,
+        timestamp: bsdM[1],
+        source: bsdM[2],
+        sourceFull: null,
+        pid: bsdM[3] ?? null,
+        tid: null,
+        message: bsdM[4],
+        raw,
+        jsonPayload: tryExtractTrailingJson(bsdM[4])
+      })
+      continue
+    }
+
+    // 15. MSBuild / Cargo / Clang / Rustc / TS compiler diagnostics
+    const compM = COMPILER_DIAG_RE.exec(trimmed)
+    if (compM) {
+      const fullLoc = `${compM[1]}:${compM[2] ?? compM[3]}`
+      const srcInfo = shortenSourcePath(fullLoc)
+      const level = classifyLevelFromString(compM[4])
+      const code = compM[5] ? `[${compM[5]}] ` : ''
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: compM[5] || null,
+        timestamp: null,
+        source: srcInfo.short,
+        sourceFull: srcInfo.full !== srcInfo.short ? srcInfo.full : null,
+        pid: null,
+        tid: null,
+        message: `${code}${compM[6]}`,
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+    const cargoM = CARGO_BARE_DIAG_RE.exec(trimmed)
+    if (cargoM) {
+      const level = classifyLevelFromString(cargoM[1])
+      pushEntry({
+        line: lineNum,
+        level,
+        levelDetail: cargoM[2] || null,
+        timestamp: null,
+        source: 'compiler',
+        sourceFull: null,
+        pid: null,
+        tid: null,
+        message: cargoM[3],
+        raw,
+        jsonPayload: null
+      })
+      continue
+    }
+
+    // 16. Generic timestamp + level + [source] + message fallback
+    let rest = trimmed
+    let timestamp: string | null = null
+    let source: string | null = null
+    let sourceFull: string | null = null
+
+    const tsM = ISO_TS_RE.exec(rest) ?? SYSLOG_TS_RE.exec(rest) ?? SHORT_TS_RE.exec(rest)
+    if (tsM) {
+      timestamp = tsM[1]
+      rest = rest.slice(tsM[0].length)
+    } else {
+      const apM = APACHE_TS_RE.exec(rest)
+      if (apM) timestamp = apM[1]
+    }
+    const det = detectLineLevel(trimmed)
+    let level = det.level
+    let levelDetail = det.detail
+    const lvlStrip = GENERIC_LEVEL_STRIP_RE.exec(rest)
+    if (lvlStrip) {
+      level = classifyLevelFromString(lvlStrip[1])
+      levelDetail = extractLevelDetail(lvlStrip[1], level)
+      rest = rest.slice(lvlStrip[0].length)
+    }
+    const srcM = /^\[([A-Za-z0-9_.:/@\\ -]{1,48})\]\s*/.exec(rest)
+    if (srcM) {
+      const srcInfo = shortenSourcePath(srcM[1])
+      source = srcInfo.short
+      sourceFull = srcInfo.full !== srcInfo.short ? srcInfo.full : null
+      rest = rest.slice(srcM[0].length)
+    }
+    const jsonPayload = tryExtractTrailingJson(rest)
+    const message = rest || trimmed
+
+    pushEntry({
+      line: lineNum,
+      level,
+      levelDetail,
+      timestamp,
+      source,
+      sourceFull,
+      pid: null,
+      tid: null,
+      message,
+      raw,
+      jsonPayload
+    })
   }
 
   const bucketCount = Math.min(BUCKET_COUNT, Math.max(1, entries.length))

@@ -354,16 +354,18 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const refBtn = h('button', 'ed-tb-btn')
+    const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
     refBtn.title = 'Reload Archive'
+    refBtn.setAttribute('aria-label', 'Reload Archive')
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => void loadListing())
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open Externally'
-    extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Open'))
+    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
     toolbar.append(refBtn, extBtn)

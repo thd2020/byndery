@@ -1149,28 +1149,32 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     segBtns.clear()
 
     const seg = h('div', 'pv-seg')
-    const defs: Array<{ id: NotebookViewMode; label: string }> = [
-      { id: 'notebook', label: 'Notebook' },
-      { id: 'json', label: 'Raw JSON' }
+    const defs: Array<{ id: NotebookViewMode; label: string; icon: 'fileNotebook' | 'code'; tip: string }> = [
+      { id: 'notebook', label: 'Notebook', icon: 'fileNotebook', tip: 'Notebook view (Ctrl+E)' },
+      { id: 'json', label: 'JSON', icon: 'code', tip: 'Raw JSON source (Ctrl+E)' }
     ]
     for (const d of defs) {
-      const b = h('button', 'pv-seg-btn', d.label)
+      const b = h('button', 'pv-seg-btn')
       b.type = 'button'
+      b.title = d.tip
+      b.setAttribute('aria-label', d.label)
       b.setAttribute('aria-pressed', String(viewMode === d.id))
+      b.append(svgIcon(d.icon, 'pv-ic-xs'), h('span', '', d.label))
       b.addEventListener('click', () => setViewMode(d.id))
       segBtns.set(d.id, b)
       seg.append(b)
     }
 
-    const outBtn = h('button', 'ed-tb-btn')
+    const outBtn = h('button', 'ed-tb-btn ed-tb-icon')
     outBtn.type = 'button'
-    outBtn.title = 'Toggle Notebook Outline Rail'
+    outBtn.title = 'Toggle Notebook Outline'
+    outBtn.setAttribute('aria-label', 'Toggle Notebook Outline')
     outBtn.setAttribute('aria-pressed', String(outlineOpen))
-    outBtn.append(svgIcon('outline', 'ed-tb-ic'), h('span', '', 'Outline'))
+    outBtn.append(svgIcon('outline', 'ed-tb-ic'))
     outBtn.addEventListener('click', () => toggleOutline())
     outlineBtnEl = outBtn
 
-    toolbar.append(seg, h('span', 'pv-tb-sep'), outBtn)
+    toolbar.append(seg, outBtn)
   }
 
   function updateStatus(): void {

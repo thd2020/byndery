@@ -85,19 +85,21 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const refBtn = h('button', 'ed-tb-btn')
+    const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
     refBtn.title = 'Reload PDF'
-    refBtn.append(svgIcon('refresh', 'ed-tb-ic'), h('span', '', 'Reload'))
+    refBtn.setAttribute('aria-label', 'Reload PDF')
+    refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => {
       reloadNonce++
       reloadFrame()
     })
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open PDF in External Viewer'
-    extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Open Externally'))
+    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
     toolbar.append(refBtn, extBtn)

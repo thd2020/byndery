@@ -1,8 +1,8 @@
 // Interactive Log Studio Mode (`.log`, `.out`, `.err`, `.trace`, `.syslog`, `.jsonl`, `.ndjson`).
-// Supports both normal text files and >8 MiB files (reads decoded tail/slice safely without
-// forcing raw Hex view), with live severity filter pills, regex/text search, clickable
-// severity timeline, expandable JSON payloads, stack-trace grouping, and a 1-click
-// `Log Studio | Raw Source` view toggle.
+// Parses Chromium/glog, Windows CBS/DISM/MSI/SetupAPI, Python/Java/Rust/Go/Serilog,
+// Syslog/RFC5424, Apache/Nginx, compiler diagnostics, and JSONL/NDJSON with smart
+// non-zero severity filtering, case/regex/invert search, stack/continuation grouping,
+// and instant `Studio | Source` switching.
 
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -31,6 +31,7 @@ interface StashedLogState {
   viewMode: 'studio' | 'source'
   activeLevels: LogLevel[]
   query: string
+  matchCase: boolean
   useRegex: boolean
   invertMatch: boolean
   wrapLines: boolean
@@ -38,7 +39,18 @@ interface StashedLogState {
 }
 
 const ALL_LEVELS: readonly LogLevel[] = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'other']
-const LEVEL_LABELS: Record<LogLevel, string> = {
+
+const LEVEL_FILTER_LABELS: Record<LogLevel, string> = {
+  fatal: 'Fatal',
+  error: 'Error',
+  warn: 'Warn',
+  info: 'Info',
+  debug: 'Debug',
+  trace: 'Trace',
+  other: 'Other'
+}
+
+const LEVEL_ROW_LABELS: Record<LogLevel, string> = {
   fatal: 'FATAL',
   error: 'ERROR',
   warn: 'WARN',
@@ -64,11 +76,13 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
   let viewMode: 'studio' | 'source' = 'studio'
   let activeLevels = new Set<LogLevel>(ALL_LEVELS)
   let query = ''
+  let matchCase = false
   let useRegex = false
   let invertMatch = false
   let wrapLines = true
   let scrollTop = 0
   let currentErrorIdx = -1
+  let regexInvalid = false
   let expandedEntries = new Set<number>()
   let largeTailNotice: string | null = null
   let loadedText = doc.text ?? ''
@@ -85,14 +99,21 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
   let slots: ModeChromeSlots | null = null
   let rootEl: HTMLDivElement | null = null
   let listEl: HTMLDivElement | null = null
+  let searchWrapEl: HTMLDivElement | null = null
   let searchInputEl: HTMLInputElement | null = null
+  let caseBtnEl: HTMLButtonElement | null = null
   let regexBtnEl: HTMLButtonElement | null = null
   let invertBtnEl: HTMLButtonElement | null = null
-  let countBadgeEl: HTMLSpanElement | null = null
-  let pillsWrapEl: HTMLDivElement | null = null
+  let countReadoutEl: HTMLSpanElement | null = null
+  let filterRowEl: HTMLDivElement | null = null
+  let filtersWrapEl: HTMLDivElement | null = null
   let sparkWrapEl: HTMLDivElement | null = null
   let noticeEl: HTMLDivElement | null = null
   let rowEls = new Map<number, HTMLDivElement>()
+
+  function hasErrors(): boolean {
+    return parsed.counts.fatal + parsed.counts.error > 0
+  }
 
   function recomputeParsed(): void {
     parsed = parseLogDocument(loadedText)
@@ -102,21 +123,27 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
   function recomputeFiltered(): void {
     const q = query.trim()
     let re: RegExp | null = null
-    let regexError = false
+    regexInvalid = false
     if (q && useRegex) {
       try {
-        re = new RegExp(q, 'i')
+        re = new RegExp(q, matchCase ? '' : 'i')
       } catch {
-        regexError = true
+        regexInvalid = true
       }
     }
-    const lowerQ = q.toLowerCase()
+    if (searchWrapEl) {
+      searchWrapEl.classList.toggle('is-invalid', regexInvalid)
+    }
+    const needle = matchCase ? q : q.toLowerCase()
 
     filtered = parsed.entries.filter((entry) => {
       if (!activeLevels.has(entry.level)) return false
-      if (!q || regexError) return true
-      const haystack = entry.stackFrames.length > 0 ? `${entry.raw}\n${entry.stackFrames.join('\n')}` : entry.raw
-      const matched = re ? re.test(haystack) : haystack.toLowerCase().includes(lowerQ)
+      if (!q || regexInvalid) return true
+      const haystack =
+        entry.stackLines.length > 0 ? `${entry.raw}\n${entry.stackLines.join('\n')}` : entry.raw
+      const matched = re
+        ? re.test(haystack)
+        : (matchCase ? haystack : haystack.toLowerCase()).includes(needle)
       return invertMatch ? !matched : matched
     })
   }
@@ -127,10 +154,14 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     const tailBytes = 256 * 1024
     const startOffset = Math.max(0, totalSize - tailBytes)
     try {
-      const slice = await api.fs.readHex(doc.path, startOffset, Math.min(tailBytes, totalSize || tailBytes), false)
+      const slice = await api.fs.readHex(
+        doc.path,
+        startOffset,
+        Math.min(tailBytes, totalSize || tailBytes),
+        false
+      )
       if (disposed) return
       const text = decodeLargeBytes(new Uint8Array(slice.bytes))
-      // Drop partial first line if we jumped into middle of file
       const firstNl = startOffset > 0 ? text.indexOf('\n') : -1
       loadedText = firstNl >= 0 ? text.slice(firstNl + 1) : text
       largeTailNotice =
@@ -138,9 +169,10 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
           ? `Large log (${(totalSize / (1024 * 1024)).toFixed(1)} MB) — streaming last ${Math.round(slice.bytes.length / 1024)} KB tail.`
           : null
       recomputeParsed()
-      if (viewMode === 'studio') {
+      if (viewMode === 'studio' && slots) {
+        renderToolbar(slots.toolbar)
         renderNotice()
-        renderPills()
+        renderFilters()
         renderSparkline()
         renderRows()
         updateStatus()
@@ -162,55 +194,77 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     noticeEl.textContent = largeTailNotice
   }
 
-  function renderPills(): void {
-    if (!pillsWrapEl) return
-    pillsWrapEl.replaceChildren()
+  function renderFilters(): void {
+    if (!filtersWrapEl || !filterRowEl) return
+    filtersWrapEl.replaceChildren()
 
-    const allSelected = activeLevels.size === ALL_LEVELS.length
-    const allBtn = h('button', `pv-log-pill pv-log-pill-all${allSelected ? ' is-active' : ''}`)
+    const presentLevels = ALL_LEVELS.filter((lvl) => parsed.counts[lvl] > 0)
+    if (presentLevels.length === 0) {
+      filterRowEl.hidden = true
+      return
+    }
+    filterRowEl.hidden = false
+
+    const allSelected = presentLevels.every((lvl) => activeLevels.has(lvl))
+    const allBtn = h('button', `pv-log-filter pv-log-filter-all${allSelected ? ' is-active' : ''}`)
     allBtn.type = 'button'
-    allBtn.append(h('span', '', 'All'), h('span', 'pv-log-pill-cnt', String(parsed.entries.length)))
+    allBtn.setAttribute('aria-pressed', String(allSelected))
+    allBtn.title = 'Show all severity levels'
+    allBtn.append(
+      h('span', 'pv-log-filter-lbl', 'All'),
+      h('span', 'pv-log-filter-cnt', parsed.entries.length.toLocaleString())
+    )
     allBtn.addEventListener('click', () => {
       activeLevels = new Set(ALL_LEVELS)
       recomputeFiltered()
-      renderPills()
+      renderFilters()
       renderRows()
       updateStatus()
     })
-    pillsWrapEl.append(allBtn)
+    filtersWrapEl.append(allBtn)
 
-    for (const lvl of ALL_LEVELS) {
+    // Smart severity filter strip: ONLY show levels with count > 0 (zero empty bubbles!)
+    for (const lvl of presentLevels) {
       const cnt = parsed.counts[lvl]
-      if (cnt === 0 && lvl === 'other') continue
       const on = activeLevels.has(lvl)
-      const btn = h('button', `pv-log-pill pv-log-pill-${lvl}${on ? ' is-active' : ''}`)
+      const btn = h(
+        'button',
+        `pv-log-filter pv-log-filter-${lvl}${on && !allSelected ? ' is-active' : on ? ' is-included' : ''}`
+      )
       btn.type = 'button'
-      btn.title = `Toggle ${LEVEL_LABELS[lvl]} (Shift+Click to solo)`
-      btn.append(h('span', '', LEVEL_LABELS[lvl]), h('span', 'pv-log-pill-cnt', String(cnt)))
+      btn.setAttribute('aria-pressed', String(on))
+      btn.title = `Filter ${LEVEL_FILTER_LABELS[lvl]} (${cnt.toLocaleString()}) — Shift+Click to solo`
+      btn.append(
+        h('span', `pv-log-dot pv-log-dot-${lvl}`),
+        h('span', 'pv-log-filter-lbl', LEVEL_FILTER_LABELS[lvl]),
+        h('span', 'pv-log-filter-cnt', cnt.toLocaleString())
+      )
       btn.addEventListener('click', (ev) => {
-        if (ev.shiftKey) {
-          activeLevels = new Set([lvl])
-        } else if (activeLevels.size === ALL_LEVELS.length) {
+        if (ev.shiftKey || allSelected) {
           activeLevels = new Set([lvl])
         } else if (activeLevels.has(lvl)) {
           activeLevels.delete(lvl)
-          if (activeLevels.size === 0) activeLevels = new Set(ALL_LEVELS)
+          const anyPresent = presentLevels.some((p) => activeLevels.has(p))
+          if (!anyPresent) activeLevels = new Set(ALL_LEVELS)
         } else {
           activeLevels.add(lvl)
+          if (presentLevels.every((p) => activeLevels.has(p))) {
+            activeLevels = new Set(ALL_LEVELS)
+          }
         }
         recomputeFiltered()
-        renderPills()
+        renderFilters()
         renderRows()
         updateStatus()
       })
-      pillsWrapEl.append(btn)
+      filtersWrapEl.append(btn)
     }
   }
 
   function renderSparkline(): void {
     if (!sparkWrapEl) return
     sparkWrapEl.replaceChildren()
-    if (parsed.buckets.length === 0) {
+    if (parsed.buckets.length <= 1) {
       sparkWrapEl.hidden = true
       return
     }
@@ -219,7 +273,7 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     for (const bucket of parsed.buckets) {
       const bar = h('button', 'pv-log-spark-bar')
       bar.type = 'button'
-      const pct = Math.max(14, Math.round((bucket.total / maxTotal) * 100))
+      const pct = Math.max(16, Math.round((bucket.total / maxTotal) * 100))
       bar.style.height = `${pct}%`
       if (bucket.errors > 0) bar.classList.add('has-error')
       else if (bucket.warns > 0) bar.classList.add('has-warn')
@@ -238,8 +292,8 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     rowEls.clear()
     listEl.classList.toggle('is-nowrap', !wrapLines)
 
-    if (countBadgeEl) {
-      countBadgeEl.textContent =
+    if (countReadoutEl) {
+      countReadoutEl.textContent =
         filtered.length === parsed.entries.length
           ? `${parsed.entries.length.toLocaleString()} entries`
           : `${filtered.length.toLocaleString()} / ${parsed.entries.length.toLocaleString()}`
@@ -261,7 +315,7 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
 
     for (let i = 0; i < limit; i++) {
       const entry = filtered[i]
-      const hasDetail = !!entry.jsonPayload || entry.stackFrames.length > 0
+      const hasDetail = !!entry.jsonPayload || entry.stackLines.length > 0
       const isExpanded = expandedEntries.has(entry.index)
 
       const row = h('div', `pv-log-row pv-log-lvl-${entry.level}`)
@@ -275,30 +329,46 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
         setViewMode('source', entry.line)
       })
 
-      const badge = h('span', `pv-log-lvl-tag pv-log-lvl-tag-${entry.level}`, LEVEL_LABELS[entry.level])
+      const tagLabel = entry.levelDetail || LEVEL_ROW_LABELS[entry.level]
+      const badge = h('span', `pv-log-lvl-tag pv-log-lvl-tag-${entry.level}`, tagLabel)
+      if (entry.levelDetail && entry.levelDetail !== LEVEL_ROW_LABELS[entry.level]) {
+        badge.title = `${entry.levelDetail} (${LEVEL_FILTER_LABELS[entry.level]})`
+      }
       main.append(lnBtn, badge)
 
       if (entry.timestamp) {
         main.append(h('span', 'pv-log-ts', entry.timestamp))
       }
+      if (entry.pid || entry.tid) {
+        const pidText = entry.pid && entry.tid ? `${entry.pid}:${entry.tid}` : (entry.pid ?? entry.tid ?? '')
+        const pidEl = h('span', 'pv-log-pid', pidText)
+        pidEl.title = entry.pid && entry.tid
+          ? `PID ${entry.pid} · TID ${entry.tid}`
+          : entry.pid
+            ? `PID ${entry.pid}`
+            : `TID ${entry.tid}`
+        main.append(pidEl)
+      }
       if (entry.source) {
-        main.append(h('span', 'pv-log-src', entry.source))
+        const srcEl = h('span', 'pv-log-src', entry.source)
+        if (entry.sourceFull) {
+          srcEl.title = entry.sourceFull
+        }
+        main.append(srcEl)
       }
 
       const msgEl = h('span', 'pv-log-msg', entry.message)
       main.append(msgEl)
 
       if (hasDetail) {
-        const expBtn = h(
-          'button',
-          'pv-log-exp-btn',
-          isExpanded
-            ? 'Hide'
-            : entry.stackFrames.length > 0
-              ? `Stack (${entry.stackFrames.length})`
-              : 'JSON'
-        )
+        const expLabel = isExpanded
+          ? 'Hide'
+          : entry.stackLines.length > 0
+            ? `+${entry.stackLines.length} lines`
+            : 'JSON'
+        const expBtn = h('button', 'pv-log-exp-btn', expLabel)
         expBtn.type = 'button'
+        expBtn.title = isExpanded ? 'Collapse details' : 'Expand continuation lines / JSON payload'
         expBtn.addEventListener('click', () => {
           if (expandedEntries.has(entry.index)) expandedEntries.delete(entry.index)
           else expandedEntries.add(entry.index)
@@ -312,8 +382,8 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       if (hasDetail && isExpanded) {
         const detail = h('pre', 'pv-log-detail')
         const parts: string[] = []
-        if (entry.stackFrames.length > 0) {
-          parts.push(entry.stackFrames.join('\n'))
+        if (entry.stackLines.length > 0) {
+          parts.push(entry.stackLines.join('\n'))
         }
         if (entry.jsonPayload) {
           parts.push(JSON.stringify(entry.jsonPayload, null, 2))
@@ -361,56 +431,77 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
 
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
+
+    // Compact icon-first Studio | Raw Source toggle
     const seg = h('div', 'pv-seg')
-    const studioBtn = h('button', 'pv-seg-btn', 'Log Studio')
+    const studioBtn = h('button', 'pv-seg-btn')
     studioBtn.type = 'button'
+    studioBtn.title = 'Log Studio view (Ctrl+E)'
+    studioBtn.setAttribute('aria-label', 'Log Studio')
     studioBtn.setAttribute('aria-pressed', String(viewMode === 'studio'))
+    studioBtn.append(svgIcon('filter', 'pv-ic-xs'), h('span', '', 'Studio'))
     studioBtn.addEventListener('click', () => setViewMode('studio'))
 
-    const srcBtn = h('button', 'pv-seg-btn', 'Raw Source')
+    const srcBtn = h('button', 'pv-seg-btn')
     srcBtn.type = 'button'
     srcBtn.disabled = doc.kind === 'binary' && doc.text == null
-    srcBtn.title = srcBtn.disabled ? 'File exceeds text editor size cap' : 'Switch to Raw Source editor (Ctrl+E)'
+    srcBtn.title = srcBtn.disabled ? 'File exceeds text editor size cap' : 'Raw Source editor (Ctrl+E)'
+    srcBtn.setAttribute('aria-label', 'Raw Source')
     srcBtn.setAttribute('aria-pressed', String(viewMode === 'source'))
+    srcBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
     srcBtn.addEventListener('click', () => setViewMode('source'))
 
     seg.append(studioBtn, srcBtn)
     toolbar.append(seg)
 
     if (viewMode === 'studio') {
-      const errBtn = h('button', 'ed-tb-btn')
-      errBtn.type = 'button'
-      errBtn.title = 'Jump to Next Error (F8)'
-      errBtn.append(svgIcon('alertCircle', 'ed-tb-ic'), h('span', '', 'Next Error'))
-      errBtn.addEventListener('click', () => jumpNextError(1))
+      // Only show Next Error icon button when errors actually exist in the file
+      if (hasErrors()) {
+        const errBtn = h('button', 'ed-tb-btn ed-tb-icon')
+        errBtn.type = 'button'
+        errBtn.title = `Jump to Next Error (F8) — ${(parsed.counts.fatal + parsed.counts.error).toLocaleString()} error(s)`
+        errBtn.setAttribute('aria-label', 'Jump to Next Error')
+        errBtn.append(svgIcon('alertCircle', 'ed-tb-ic'))
+        errBtn.addEventListener('click', () => jumpNextError(1))
+        toolbar.append(errBtn)
+      }
 
-      const tailBtn = h('button', 'ed-tb-btn', 'Tail ↓')
+      const tailBtn = h('button', 'ed-tb-btn ed-tb-icon')
       tailBtn.type = 'button'
-      tailBtn.title = 'Jump to bottom of log'
+      tailBtn.title = 'Jump to Bottom (Tail)'
+      tailBtn.setAttribute('aria-label', 'Jump to Bottom')
+      tailBtn.append(svgIcon('chevronDown', 'ed-tb-ic'))
       tailBtn.addEventListener('click', () => {
         if (listEl) listEl.scrollTop = listEl.scrollHeight
       })
 
-      const wrapBtn = h('button', 'ed-tb-btn', 'Wrap')
+      const wrapBtn = h('button', 'ed-tb-btn ed-tb-icon')
       wrapBtn.type = 'button'
+      wrapBtn.title = wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap'
+      wrapBtn.setAttribute('aria-label', 'Toggle Word Wrap')
       wrapBtn.setAttribute('aria-pressed', String(wrapLines))
+      wrapBtn.append(svgIcon('alignLeft', 'ed-tb-ic'))
       wrapBtn.addEventListener('click', () => {
         wrapLines = !wrapLines
         wrapBtn.setAttribute('aria-pressed', String(wrapLines))
+        wrapBtn.title = wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap'
         listEl?.classList.toggle('is-nowrap', !wrapLines)
       })
 
-      const copyBtn = h('button', 'ed-tb-btn')
+      const copyBtn = h('button', 'ed-tb-btn ed-tb-icon')
       copyBtn.type = 'button'
-      copyBtn.title = 'Copy filtered lines'
+      copyBtn.title = 'Copy Filtered Log Entries'
+      copyBtn.setAttribute('aria-label', 'Copy Filtered Log Entries')
       copyBtn.append(svgIcon('copy', 'ed-tb-ic'))
       copyBtn.addEventListener('click', () => {
-        const text = filtered.map((e) => (e.stackFrames.length ? `${e.raw}\n${e.stackFrames.join('\n')}` : e.raw)).join('\n')
+        const text = filtered
+          .map((e) => (e.stackLines.length ? `${e.raw}\n${e.stackLines.join('\n')}` : e.raw))
+          .join('\n')
         api.clipboard.write(text)
         ctx.notify(`Copied ${filtered.length} filtered log entries`, 'success')
       })
 
-      toolbar.append(errBtn, tailBtn, wrapBtn, copyBtn)
+      toolbar.append(tailBtn, wrapBtn, copyBtn)
     }
   }
 
@@ -419,10 +510,14 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     const items = h('div', 'ed-status-items')
     const errs = parsed.counts.fatal + parsed.counts.error
     const warns = parsed.counts.warn
+    items.append(h('span', 'ed-status-item ed-status-lang', parsed.isJsonl ? 'JSONL Log' : 'Log Studio'))
+    if (errs > 0) {
+      items.append(h('span', 'ed-status-item ed-status-prob-err', `✕ ${errs.toLocaleString()}`))
+    }
+    if (warns > 0) {
+      items.append(h('span', 'ed-status-item ed-status-prob-warn', `⚠ ${warns.toLocaleString()}`))
+    }
     items.append(
-      h('span', 'ed-status-item ed-status-lang', parsed.isJsonl ? 'JSONL Log' : 'Log Studio'),
-      h('span', `ed-status-item${errs > 0 ? ' ed-status-prob-err' : ''}`, `✕ ${errs}`),
-      h('span', `ed-status-item${warns > 0 ? ' ed-status-prob-warn' : ''}`, `⚠ ${warns}`),
       h('span', 'ed-status-item', `${parsed.entries.length.toLocaleString()} entries`),
       h('span', 'ed-status-item', `${parsed.totalLines.toLocaleString()} lines`)
     )
@@ -437,14 +532,17 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     const root = h('div', 'pv-root pv-log-root')
     rootEl = root
 
+    // Crisp 4px Fluent search bar with compact inline Aa / .* / ! toggles
     const bar = h('div', 'pv-bar pv-log-bar')
-    const inpWrap = h('div', 'pv-input-wrap')
-    inpWrap.style.flex = '1 1 220px'
+    const inpWrap = h('div', 'pv-input-wrap pv-log-search-wrap')
+    searchWrapEl = inpWrap
+
     const inp = document.createElement('input')
     inp.type = 'search'
-    inp.placeholder = 'Filter logs… (text or regex)'
+    inp.placeholder = 'Filter log entries…'
     inp.value = query
     inp.setAttribute('data-own-keys', '1')
+    inp.setAttribute('aria-label', 'Filter log entries')
     inp.addEventListener('input', () => {
       query = inp.value
       currentErrorIdx = -1
@@ -452,11 +550,26 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       renderRows()
     })
     searchInputEl = inp
-    inpWrap.append(svgIcon('search', 'pv-ic-xs'), inp)
 
-    const rxBtn = h('button', 'pv-btn pv-btn-ghost', '.*')
+    const inlineToggles = h('div', 'pv-log-search-toggles')
+
+    const caseBtn = h('button', 'pv-log-opt-btn', 'Aa')
+    caseBtn.type = 'button'
+    caseBtn.title = 'Match Case'
+    caseBtn.setAttribute('aria-label', 'Match Case')
+    caseBtn.setAttribute('aria-pressed', String(matchCase))
+    caseBtn.addEventListener('click', () => {
+      matchCase = !matchCase
+      caseBtn.setAttribute('aria-pressed', String(matchCase))
+      recomputeFiltered()
+      renderRows()
+    })
+    caseBtnEl = caseBtn
+
+    const rxBtn = h('button', 'pv-log-opt-btn', '.*')
     rxBtn.type = 'button'
-    rxBtn.title = 'Toggle Regular Expression search'
+    rxBtn.title = 'Use Regular Expression'
+    rxBtn.setAttribute('aria-label', 'Use Regular Expression')
     rxBtn.setAttribute('aria-pressed', String(useRegex))
     rxBtn.addEventListener('click', () => {
       useRegex = !useRegex
@@ -466,9 +579,10 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     })
     regexBtnEl = rxBtn
 
-    const invBtn = h('button', 'pv-btn pv-btn-ghost', 'Invert')
+    const invBtn = h('button', 'pv-log-opt-btn', '!')
     invBtn.type = 'button'
-    invBtn.title = 'Show non-matching lines'
+    invBtn.title = 'Invert Match (exclude matching lines)'
+    invBtn.setAttribute('aria-label', 'Invert Match')
     invBtn.setAttribute('aria-pressed', String(invertMatch))
     invBtn.addEventListener('click', () => {
       invertMatch = !invertMatch
@@ -478,17 +592,21 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     })
     invertBtnEl = invBtn
 
-    const cntBadge = h('span', 'pv-badge', '0 entries')
-    countBadgeEl = cntBadge
+    inlineToggles.append(caseBtn, rxBtn, invBtn)
+    inpWrap.append(svgIcon('search', 'pv-ic-xs'), inp, inlineToggles)
 
-    bar.append(inpWrap, rxBtn, invBtn, cntBadge)
+    const cntReadout = h('span', 'pv-log-count-readout', '0 entries')
+    countReadoutEl = cntReadout
 
-    const pillsRow = h('div', 'pv-log-pills-row')
-    const pillsWrap = h('div', 'pv-log-pills')
-    pillsWrapEl = pillsWrap
+    bar.append(inpWrap, cntReadout)
+
+    const filterRow = h('div', 'pv-log-filters-row')
+    filterRowEl = filterRow
+    const filtersWrap = h('div', 'pv-log-filters')
+    filtersWrapEl = filtersWrap
     const sparkWrap = h('div', 'pv-log-spark')
     sparkWrapEl = sparkWrap
-    pillsRow.append(pillsWrap, sparkWrap)
+    filterRow.append(filtersWrap, sparkWrap)
 
     const notice = h('div', 'pv-hex-banner')
     notice.hidden = true
@@ -500,12 +618,12 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
     })
     listEl = list
 
-    root.append(bar, pillsRow, notice, list)
+    root.append(bar, filterRow, notice, list)
     hostEl.replaceChildren(root)
 
     renderToolbar(slots.toolbar)
     renderNotice()
-    renderPills()
+    renderFilters()
     renderSparkline()
     renderRows()
     updateStatus()
@@ -530,7 +648,6 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       })
       sourceMode.configure(currentSettings, currentDark)
     }
-    // Mount source code editor, then prepend our view toggle into the toolbar
     const innerToolbar = h('div', 'pv-inline-tb-host')
     const proxySlots: ModeChromeSlots = {
       toolbar: innerToolbar,
@@ -589,11 +706,14 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       }
       hostEl = null
       listEl = null
+      searchWrapEl = null
       searchInputEl = null
+      caseBtnEl = null
       regexBtnEl = null
       invertBtnEl = null
-      countBadgeEl = null
-      pillsWrapEl = null
+      countReadoutEl = null
+      filterRowEl = null
+      filtersWrapEl = null
       sparkWrapEl = null
       noticeEl = null
       rowEls.clear()
@@ -611,6 +731,7 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
         viewMode,
         activeLevels: [...activeLevels],
         query,
+        matchCase,
         useRegex,
         invertMatch,
         wrapLines,
@@ -626,16 +747,18 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
         activeLevels = new Set(s.activeLevels)
       }
       if (typeof s.query === 'string') query = s.query
+      if (typeof s.matchCase === 'boolean') matchCase = s.matchCase
       if (typeof s.useRegex === 'boolean') useRegex = s.useRegex
       if (typeof s.invertMatch === 'boolean') invertMatch = s.invertMatch
       if (typeof s.wrapLines === 'boolean') wrapLines = s.wrapLines
       if (typeof s.scrollTop === 'number') scrollTop = s.scrollTop
       recomputeFiltered()
       if (searchInputEl) searchInputEl.value = query
+      if (caseBtnEl) caseBtnEl.setAttribute('aria-pressed', String(matchCase))
       if (regexBtnEl) regexBtnEl.setAttribute('aria-pressed', String(useRegex))
       if (invertBtnEl) invertBtnEl.setAttribute('aria-pressed', String(invertMatch))
       if (viewMode === 'studio') {
-        renderPills()
+        renderFilters()
         renderRows()
       }
     },
@@ -651,8 +774,9 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       doc.savedText = text
       if (sourceMode) sourceMode.applyExternalChange(text, opts)
       recomputeParsed()
-      if (viewMode === 'studio') {
-        renderPills()
+      if (viewMode === 'studio' && slots) {
+        renderToolbar(slots.toolbar)
+        renderFilters()
         renderSparkline()
         renderRows()
         updateStatus()
@@ -717,7 +841,7 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
           run: () => {
             activeLevels = new Set(['fatal', 'error'])
             recomputeFiltered()
-            renderPills()
+            renderFilters()
             renderRows()
           }
         },
@@ -728,7 +852,7 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
           run: () => {
             activeLevels = new Set(ALL_LEVELS)
             recomputeFiltered()
-            renderPills()
+            renderFilters()
             renderRows()
           }
         }

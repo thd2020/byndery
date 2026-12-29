@@ -57,16 +57,23 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     slots.toolbar.replaceChildren()
     const seg = h('div', 'pv-seg')
     const label = kind === 'eml' ? 'Email' : kind === 'ics' ? 'Calendar' : 'Contacts'
-    const pvBtn = h('button', 'pv-seg-btn', label)
+    const iconName = kind === 'eml' ? 'mail' : kind === 'ics' ? 'calendar' : 'info'
+    const pvBtn = h('button', 'pv-seg-btn')
     pvBtn.type = 'button'
+    pvBtn.title = `${label} View`
+    pvBtn.setAttribute('aria-label', `${label} View`)
     pvBtn.setAttribute('aria-pressed', String(viewMode === 'preview'))
+    pvBtn.append(svgIcon(iconName, 'pv-ic-xs'), h('span', '', label))
     pvBtn.addEventListener('click', () => {
       viewMode = 'preview'
       render()
     })
-    const rawBtn = h('button', 'pv-seg-btn', 'Raw Source')
+    const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
+    rawBtn.title = 'Raw Source (Ctrl+E)'
+    rawBtn.setAttribute('aria-label', 'Raw Source')
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()

@@ -78,9 +78,12 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
     if (!slots) return
     slots.toolbar.replaceChildren()
 
-    const prevBtn = h('button', 'ed-tb-btn', '← Prev')
+    const prevBtn = h('button', 'ed-tb-btn ed-tb-icon')
     prevBtn.type = 'button'
+    prevBtn.title = 'Previous Chapter'
+    prevBtn.setAttribute('aria-label', 'Previous Chapter')
     prevBtn.disabled = !book || chapterIdx <= 0
+    prevBtn.append(svgIcon('chevronLeft', 'ed-tb-ic'))
     prevBtn.addEventListener('click', () => {
       if (chapterIdx > 0) {
         chapterIdx--
@@ -88,9 +91,12 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
       }
     })
 
-    const nextBtn = h('button', 'ed-tb-btn', 'Next →')
+    const nextBtn = h('button', 'ed-tb-btn ed-tb-icon')
     nextBtn.type = 'button'
+    nextBtn.title = 'Next Chapter'
+    nextBtn.setAttribute('aria-label', 'Next Chapter')
     nextBtn.disabled = !book || chapterIdx >= book.chapters.length - 1
+    nextBtn.append(svgIcon('chevronRight', 'ed-tb-ic'))
     nextBtn.addEventListener('click', () => {
       if (book && chapterIdx < book.chapters.length - 1) {
         chapterIdx++
@@ -100,7 +106,8 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const decBtn = h('button', 'ed-tb-btn', 'A-')
     decBtn.type = 'button'
-    decBtn.title = 'Decrease font size'
+    decBtn.title = 'Decrease Font Size'
+    decBtn.setAttribute('aria-label', 'Decrease Font Size')
     decBtn.addEventListener('click', () => {
       fontSize = Math.max(13, fontSize - 1)
       render()
@@ -108,16 +115,19 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const incBtn = h('button', 'ed-tb-btn', 'A+')
     incBtn.type = 'button'
-    incBtn.title = 'Increase font size'
+    incBtn.title = 'Increase Font Size'
+    incBtn.setAttribute('aria-label', 'Increase Font Size')
     incBtn.addEventListener('click', () => {
       fontSize = Math.min(26, fontSize + 1)
       render()
     })
 
-    const tocBtn = h('button', 'ed-tb-btn')
+    const tocBtn = h('button', 'ed-tb-btn ed-tb-icon')
     tocBtn.type = 'button'
+    tocBtn.title = tocOpen ? 'Hide Table of Contents' : 'Show Table of Contents'
+    tocBtn.setAttribute('aria-label', 'Toggle Table of Contents')
     tocBtn.setAttribute('aria-pressed', String(tocOpen))
-    tocBtn.append(svgIcon('outline', 'ed-tb-ic'), h('span', '', 'Contents'))
+    tocBtn.append(svgIcon('outline', 'ed-tb-ic'))
     tocBtn.addEventListener('click', () => {
       tocOpen = !tocOpen
       render()

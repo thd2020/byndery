@@ -1153,8 +1153,8 @@
 }
 
 .wb-type-bar {
-  height: 6px;
-  border-radius: 99px;
+  height: 5px;
+  border-radius: 3px;
   background: var(--bg-subtle);
   overflow: hidden;
   display: flex;
@@ -1185,10 +1185,9 @@
 }
 
 .wb-stat-lbl {
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 .wb-stat-val {

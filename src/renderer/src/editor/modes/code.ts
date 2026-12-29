@@ -399,19 +399,6 @@ function localScopeCompletionSource(
   }
 }
 
-function formatEncodingLabel(doc: { encoding?: string; bom: boolean; probe?: { metadata?: Record<string, string | number | boolean> } | null }): string {
-  const raw = (doc.encoding || (typeof doc.probe?.metadata?.encoding === 'string' ? doc.probe.metadata.encoding : '') || 'utf-8').toLowerCase()
-  const base =
-    raw === 'utf-16le'
-      ? 'UTF-16 LE'
-      : raw === 'utf-16be'
-        ? 'UTF-16 BE'
-        : raw === 'utf-8'
-          ? 'UTF-8'
-          : raw.toUpperCase()
-  return doc.bom ? `${base} BOM` : base
-}
-
 interface StashedCodeState {
   editorState: EditorState
   scrollTop: number
@@ -499,14 +486,11 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let activeOutlineLine = -1
 
   // Chrome elements
-  let wrapBtn: HTMLButtonElement | null = null
   let outlineBtn: HTMLButtonElement | null = null
   let statusProblemsBtn: HTMLButtonElement | null = null
   let statusLspEl: HTMLSpanElement | null = null
   let statusPosEl: HTMLSpanElement | null = null
   let statusIndentEl: HTMLSpanElement | null = null
-  let statusEolBtn: HTMLButtonElement | null = null
-  let statusEncEl: HTMLSpanElement | null = null
   let statusLangEl: HTMLSpanElement | null = null
 
   const isDirty = (): boolean => currentText !== savedText || ctx.doc.eol !== savedEol
@@ -1134,23 +1118,19 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     const effects = wrapSlot.reconfigure(wordWrap ? EditorView.lineWrapping : [])
     if (view) view.dispatch({ effects })
     else if (stashedState) stashedState = stashedState.update({ effects }).state
-    if (wrapBtn) {
-      wrapBtn.setAttribute('aria-pressed', String(wordWrap))
-      wrapBtn.title = wordWrap ? 'Disable word wrap' : 'Enable word wrap'
-    }
+    ctx.onCommandsChange()
+  }
+
+  function setEol(nextEol: '\n' | '\r\n' | '\r'): void {
+    if (ctx.doc.eol === nextEol) return
+    ctx.doc.eol = nextEol
+    ctx.onDirtyChange(isDirty())
+    updateStatusBar(view?.state ?? stashedState ?? undefined)
     ctx.onCommandsChange()
   }
 
   function toggleEol(): void {
-    ctx.doc.eol = ctx.doc.eol === '\r\n' ? '\n' : '\r\n'
-    if (statusEolBtn) statusEolBtn.textContent = formatEol(ctx.doc.eol)
-    ctx.onDirtyChange(isDirty())
-  }
-
-  function formatEol(eol: '\n' | '\r\n' | '\r'): string {
-    if (eol === '\r\n') return 'CRLF'
-    if (eol === '\r') return 'CR'
-    return 'LF'
+    setEol(ctx.doc.eol === '\r\n' ? '\n' : '\r\n')
   }
 
   function openInIde(): void {
@@ -1176,11 +1156,12 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     inspectorBtn = null
 
     if (detectConfigFormat(ctx.doc.path, languageId) !== null) {
-      const insp = h('button', 'ed-tb-btn')
+      const insp = h('button', 'ed-tb-btn ed-tb-icon')
       insp.type = 'button'
       insp.setAttribute('aria-pressed', String(inspectorOpen))
+      insp.setAttribute('aria-label', 'Toggle Structured Config Inspector')
       insp.title = 'Toggle Structured Config Inspector (Ctrl+E)'
-      insp.append(svgIcon('table', 'ed-tb-ic'), h('span', '', 'Inspector'))
+      insp.append(svgIcon('table', 'ed-tb-ic'))
       insp.addEventListener('click', () => {
         void toggleConfigInspector()
       })
@@ -1188,48 +1169,18 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       toolbar.append(insp)
     }
 
-    const outline = h('button', 'ed-tb-btn')
+    const outline = h('button', 'ed-tb-btn ed-tb-icon')
     outline.type = 'button'
     outline.setAttribute('aria-pressed', String(outlineOpen))
+    outline.setAttribute('aria-label', outlineOpen ? 'Hide Code Outline' : 'Show Code Outline')
     outline.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
-    outline.append(svgIcon('outline', 'ed-tb-ic'), h('span', '', 'Outline'))
+    outline.append(svgIcon('outline', 'ed-tb-ic'))
     outline.addEventListener('click', () => {
       toggleOutline()
       view?.focus()
     })
     outlineBtn = outline
     toolbar.append(outline)
-
-    const fmt = h('button', 'ed-tb-btn')
-    fmt.type = 'button'
-    fmt.title = 'Format Document (Alt+Shift+F)'
-    fmt.append(svgIcon('sparkle', 'ed-tb-ic'), h('span', '', 'Format'))
-    fmt.addEventListener('click', () => {
-      formatDocument()
-      view?.focus()
-    })
-    toolbar.append(fmt)
-
-    const wrap = h('button', 'ed-tb-btn')
-    wrap.type = 'button'
-    wrap.textContent = 'Wrap'
-    wrap.setAttribute('aria-pressed', String(wordWrap))
-    wrap.title = wordWrap ? 'Disable word wrap' : 'Enable word wrap'
-    wrap.addEventListener('click', () => {
-      toggleWrap()
-      view?.focus()
-    })
-    wrapBtn = wrap
-    toolbar.append(wrap)
-
-    if (!ctx.doc.untitled) {
-      const ide = h('button', 'ed-tb-btn')
-      ide.type = 'button'
-      ide.title = 'Open in External IDE'
-      ide.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'IDE'))
-      ide.addEventListener('click', () => openInIde())
-      toolbar.append(ide)
-    }
   }
 
   function updateProblemsBadge(): void {
@@ -1291,12 +1242,6 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     statusPosEl = h('span', 'ed-status-item ed-status-pos')
     statusIndentEl = h('span', 'ed-status-item')
-    statusEolBtn = h('button', 'ed-status-item ed-status-btn')
-    statusEolBtn.type = 'button'
-    statusEolBtn.title = 'Switch line endings (LF / CRLF)'
-    statusEolBtn.addEventListener('click', () => toggleEol())
-
-    statusEncEl = h('span', 'ed-status-item')
     statusLangEl = h('span', 'ed-status-item ed-status-lang')
 
     wrap.append(
@@ -1304,8 +1249,6 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       statusLspEl,
       statusPosEl,
       statusIndentEl,
-      statusEolBtn,
-      statusEncEl,
       statusLangEl
     )
     status.append(wrap)
@@ -1315,7 +1258,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function updateStatusBar(state?: EditorState): void {
-    if (!statusPosEl || !statusIndentEl || !statusEolBtn || !statusEncEl || !statusLangEl) return
+    if (!statusPosEl || !statusIndentEl || !statusLangEl) return
     if (state) {
       const sel = state.selection.main
       const headLine = state.doc.lineAt(sel.head)
@@ -1334,8 +1277,6 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     }
     const tabSize = Math.max(1, Math.min(16, Math.round(currentSettings.tabSize || 4)))
     statusIndentEl.textContent = `Spaces: ${tabSize}`
-    statusEolBtn.textContent = formatEol(ctx.doc.eol)
-    statusEncEl.textContent = formatEncodingLabel(ctx.doc)
     statusLangEl.textContent = languageName
   }
 
@@ -1438,7 +1379,6 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         slots.rail.hidden = true
         slots = null
       }
-      wrapBtn = null
       outlineBtn = null
       outlineListEl = null
       outlineCountEl = null
@@ -1448,8 +1388,6 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       statusLspEl = null
       statusPosEl = null
       statusIndentEl = null
-      statusEolBtn = null
-      statusEncEl = null
       statusLangEl = null
     },
 
@@ -1714,6 +1652,17 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           run: () => toggleEol()
         }
       ]
+      if (detectConfigFormat(ctx.doc.path, languageId) !== null) {
+        cmds.push({
+          id: 'code.toggleInspector',
+          label: inspectorOpen ? 'Hide Structured Config Inspector' : 'Open Structured Config Inspector',
+          category: 'Editor',
+          shortcut: 'Mod+E',
+          run: () => {
+            void toggleConfigInspector()
+          }
+        })
+      }
       if (!ctx.doc.untitled) {
         cmds.push({
           id: 'code.openInIde',
@@ -1769,13 +1718,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         triggerLintNow(true)
       }
 
-      if (wrapBtn) {
-        wrapBtn.setAttribute('aria-pressed', String(wordWrap))
-        wrapBtn.title = wordWrap ? 'Disable word wrap' : 'Enable word wrap'
-      }
       if (outlineBtn) {
         outlineBtn.setAttribute('aria-pressed', String(outlineOpen))
         outlineBtn.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+        outlineBtn.setAttribute('aria-label', outlineOpen ? 'Hide Code Outline' : 'Show Code Outline')
       }
       mountOutlineRail()
       updateProblemsBadge()
@@ -1811,6 +1757,26 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       }
       if (actionId === 'editor.gotoDefinition') {
         return gotoDefinition()
+      }
+      if (actionId === 'editor.setEol:lf') {
+        setEol('\n')
+        return true
+      }
+      if (actionId === 'editor.setEol:crlf') {
+        setEol('\r\n')
+        return true
+      }
+      if (actionId === 'editor.setEol:cr') {
+        setEol('\r')
+        return true
+      }
+      if (actionId === 'editor.toggleEol') {
+        toggleEol()
+        return true
+      }
+      if (actionId === 'editor.refreshStatus') {
+        updateStatusBar(view?.state ?? stashedState ?? undefined)
+        return true
       }
       return false
     },

@@ -240,9 +240,9 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
   function updateBgButton(): void {
     if (!bgBtnEl) return
-    const label = bg === 'checker' ? 'Checker' : bg === 'dark' ? 'Dark' : 'Light'
-    bgBtnEl.textContent = `BG: ${label}`
-    bgBtnEl.title = `Background: ${label} (click to cycle Checkerboard / Dark / Light)`
+    const label = bg === 'checker' ? 'Checkerboard' : bg === 'dark' ? 'Dark' : 'Light'
+    bgBtnEl.title = `Background: ${label} (click to cycle)`
+    bgBtnEl.setAttribute('aria-label', `Background: ${label}`)
   }
 
   function toggleRail(): void {
@@ -410,83 +410,59 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
+    actualBtnEl = null
+    flipBtnEl = null
 
-    const zoomOutBtn = h('button', 'ed-tb-btn')
+    const zoomOutBtn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomOutBtn.type = 'button'
     zoomOutBtn.title = 'Zoom Out (-)'
+    zoomOutBtn.setAttribute('aria-label', 'Zoom Out')
     zoomOutBtn.append(svgIcon('zoomOut', 'ed-tb-ic'))
     zoomOutBtn.addEventListener('click', () => setZoom(zoom / ZOOM_STEP))
 
     const readout = h('span', 'pv-tb-readout', `${Math.round(zoom * 100)}%`)
     zoomReadoutEl = readout
 
-    const zoomInBtn = h('button', 'ed-tb-btn')
+    const zoomInBtn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomInBtn.type = 'button'
     zoomInBtn.title = 'Zoom In (+)'
+    zoomInBtn.setAttribute('aria-label', 'Zoom In')
     zoomInBtn.append(svgIcon('zoomIn', 'ed-tb-ic'))
     zoomInBtn.addEventListener('click', () => setZoom(zoom * ZOOM_STEP))
 
-    const fitBtn = h('button', 'ed-tb-btn', 'Fit')
+    const fitBtn = h('button', 'ed-tb-btn ed-tb-icon')
     fitBtn.type = 'button'
     fitBtn.title = 'Fit to Window (0)'
+    fitBtn.setAttribute('aria-label', 'Fit to Window')
     fitBtn.setAttribute('aria-pressed', String(fitMode))
+    fitBtn.append(svgIcon('zoom', 'ed-tb-ic'))
     fitBtn.addEventListener('click', () => setFit())
     fitBtnEl = fitBtn
 
-    const actualBtn = h('button', 'ed-tb-btn', '1:1')
-    actualBtn.type = 'button'
-    actualBtn.title = 'Actual Pixels 100% (1)'
-    actualBtn.setAttribute('aria-pressed', String(!fitMode && Math.abs(zoom - 1) < 0.005))
-    actualBtn.addEventListener('click', () => setActual())
-    actualBtnEl = actualBtn
-
-    const rotBtn = h('button', 'ed-tb-btn')
+    const rotBtn = h('button', 'ed-tb-btn ed-tb-icon')
     rotBtn.type = 'button'
     rotBtn.title = 'Rotate 90° Clockwise (R)'
+    rotBtn.setAttribute('aria-label', 'Rotate 90° Clockwise')
     rotBtn.append(svgIcon('rotateCw', 'ed-tb-ic'))
     rotBtn.addEventListener('click', () => rotateCw())
 
-    const flipBtn = h('button', 'ed-tb-btn', 'Flip')
-    flipBtn.type = 'button'
-    flipBtn.title = 'Flip Horizontal (F)'
-    flipBtn.setAttribute('aria-pressed', String(flipH))
-    flipBtn.addEventListener('click', () => toggleFlipH())
-    flipBtnEl = flipBtn
-
-    const bgBtn = h('button', 'ed-tb-btn')
+    const bgBtn = h('button', 'ed-tb-btn ed-tb-icon')
     bgBtn.type = 'button'
+    bgBtn.append(svgIcon('palette', 'ed-tb-ic'))
     bgBtn.addEventListener('click', () => cycleBg())
     bgBtnEl = bgBtn
     updateBgButton()
 
-    const infoBtn = h('button', 'ed-tb-btn')
+    const infoBtn = h('button', 'ed-tb-btn ed-tb-icon')
     infoBtn.type = 'button'
     infoBtn.title = 'Toggle Image Info & Eyedropper Rail (I)'
+    infoBtn.setAttribute('aria-label', 'Toggle Image Info')
     infoBtn.setAttribute('aria-pressed', String(railOpen))
-    infoBtn.append(svgIcon('info', 'ed-tb-ic'), h('span', '', 'Info'))
+    infoBtn.append(svgIcon('info', 'ed-tb-ic'))
     infoBtn.addEventListener('click', () => toggleRail())
     railBtnEl = infoBtn
 
-    const extBtn = h('button', 'ed-tb-btn')
-    extBtn.type = 'button'
-    extBtn.title = 'Open in External App'
-    extBtn.append(svgIcon('external', 'ed-tb-ic'))
-    extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
-
-    toolbar.append(
-      zoomOutBtn,
-      readout,
-      zoomInBtn,
-      fitBtn,
-      actualBtn,
-      h('span', 'pv-tb-sep'),
-      rotBtn,
-      flipBtn,
-      bgBtn,
-      h('span', 'pv-tb-sep'),
-      infoBtn,
-      extBtn
-    )
+    toolbar.append(zoomOutBtn, readout, zoomInBtn, fitBtn, rotBtn, bgBtn, infoBtn)
   }
 
   function renderRail(): void {

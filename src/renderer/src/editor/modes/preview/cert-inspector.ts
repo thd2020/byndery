@@ -110,17 +110,23 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     if (!slots) return
     slots.toolbar.replaceChildren()
     const seg = h('div', 'pv-seg')
-    const inspBtn = h('button', 'pv-seg-btn', 'Certificate')
+    const inspBtn = h('button', 'pv-seg-btn')
     inspBtn.type = 'button'
+    inspBtn.title = 'Certificate Inspector'
+    inspBtn.setAttribute('aria-label', 'Certificate Inspector')
     inspBtn.setAttribute('aria-pressed', String(viewMode === 'inspector'))
+    inspBtn.append(svgIcon('shield', 'pv-ic-xs'), h('span', '', 'Cert'))
     inspBtn.addEventListener('click', () => {
       viewMode = 'inspector'
       render()
     })
-    const rawBtn = h('button', 'pv-seg-btn', 'Raw PEM')
+    const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
     rawBtn.disabled = rawSourceText == null
+    rawBtn.title = 'Raw PEM Source'
+    rawBtn.setAttribute('aria-label', 'Raw PEM Source')
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'PEM'))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()

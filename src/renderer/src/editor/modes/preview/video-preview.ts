@@ -145,21 +145,23 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
     rateSel.addEventListener('change', () => setRate(Number(rateSel.value) || 1))
     rateSelEl = rateSel
 
-    const lp = h('button', 'ed-tb-btn')
+    const lp = h('button', 'ed-tb-btn ed-tb-icon')
     lp.type = 'button'
     lp.title = 'Loop video'
+    lp.setAttribute('aria-label', 'Loop video')
     lp.setAttribute('aria-pressed', String(loop))
-    lp.append(svgIcon('refresh', 'ed-tb-ic'), h('span', '', 'Loop'))
+    lp.append(svgIcon('refresh', 'ed-tb-ic'))
     lp.addEventListener('click', () => toggleLoop())
     loopBtnEl = lp
 
-    const extBtn = h('button', 'ed-tb-btn')
+    const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
     extBtn.title = 'Open in External Player'
-    extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Open'))
+    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
-    toolbar.append(fit, actual, h('span', 'pv-tb-sep'), rateSel, lp, h('span', 'pv-tb-sep'), extBtn)
+    toolbar.append(fit, actual, rateSel, lp, extBtn)
   }
 
   function updateStatus(): void {

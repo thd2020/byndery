@@ -389,9 +389,9 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
   function updateBackdropBtn(): void {
     if (!bgBtnEl) return
-    const label = backdrop === 'checker' ? 'Checker' : backdrop === 'dark' ? 'Dark' : 'Light'
-    bgBtnEl.textContent = `BG: ${label}`
-    bgBtnEl.title = `Backdrop: ${label} (click to cycle Checkerboard / Dark / Light)`
+    const label = backdrop === 'checker' ? 'Checkerboard' : backdrop === 'dark' ? 'Dark' : 'Light'
+    bgBtnEl.title = `Backdrop: ${label} (click to cycle)`
+    bgBtnEl.setAttribute('aria-label', `Backdrop: ${label}`)
   }
 
   function toggleRail(): void {
@@ -720,55 +720,40 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     segBtns.clear()
 
     const seg = h('div', 'pv-seg')
-    const modes: Array<{ id: VectorDiagramViewMode; label: string }> = [
-      { id: 'visual', label: 'Visual' },
-      { id: 'split', label: 'Split' },
-      { id: 'source', label: 'Source' }
+    const modes: Array<{ id: VectorDiagramViewMode; label: string; icon: 'eye' | 'columns' | 'code' }> = [
+      { id: 'visual', label: 'Visual', icon: 'eye' },
+      { id: 'split', label: 'Split', icon: 'columns' },
+      { id: 'source', label: 'Source', icon: 'code' }
     ]
     for (const m of modes) {
-      const btn = h('button', 'pv-seg-btn', m.label)
+      const btn = h('button', 'pv-seg-btn')
       btn.type = 'button'
+      btn.title = `${m.label} View`
+      btn.setAttribute('aria-label', `${m.label} View`)
       btn.setAttribute('aria-pressed', String(viewMode === m.id))
+      btn.append(svgIcon(m.icon, 'pv-ic-xs'), h('span', '', m.label))
       btn.addEventListener('click', () => setViewMode(m.id))
       segBtns.set(m.id, btn)
       seg.append(btn)
     }
 
-    const bgBtn = h('button', 'ed-tb-btn')
+    const bgBtn = h('button', 'ed-tb-btn ed-tb-icon')
     bgBtn.type = 'button'
+    bgBtn.append(svgIcon('palette', 'ed-tb-ic'))
     bgBtn.addEventListener('click', () => cycleBackdrop())
     bgBtnEl = bgBtn
     updateBackdropBtn()
 
-    const exportPngBtn = h('button', 'ed-tb-btn')
-    exportPngBtn.type = 'button'
-    exportPngBtn.title = 'Export 2× PNG'
-    exportPngBtn.append(svgIcon('download', 'ed-tb-ic'), h('span', '', 'PNG'))
-    exportPngBtn.addEventListener('click', () => void exportPng())
-
-    const exportSvgBtn = h('button', 'ed-tb-btn')
-    exportSvgBtn.type = 'button'
-    exportSvgBtn.title = 'Export SVG'
-    exportSvgBtn.append(svgIcon('export', 'ed-tb-ic'), h('span', '', 'SVG'))
-    exportSvgBtn.addEventListener('click', () => void exportSvg())
-
-    const infoBtn = h('button', 'ed-tb-btn')
+    const infoBtn = h('button', 'ed-tb-btn ed-tb-icon')
     infoBtn.type = 'button'
     infoBtn.title = 'Toggle Inspector Rail'
+    infoBtn.setAttribute('aria-label', 'Toggle Inspector Rail')
     infoBtn.setAttribute('aria-pressed', String(railOpen))
-    infoBtn.append(svgIcon('info', 'ed-tb-ic'), h('span', '', 'Inspect'))
+    infoBtn.append(svgIcon('info', 'ed-tb-ic'))
     infoBtn.addEventListener('click', () => toggleRail())
     railBtnEl = infoBtn
 
-    toolbar.append(seg, h('span', 'pv-tb-sep'), bgBtn)
-    if (kind === 'svg') {
-      const fmtBtn = h('button', 'ed-tb-btn', 'Format')
-      fmtBtn.type = 'button'
-      fmtBtn.title = 'Format SVG XML'
-      fmtBtn.addEventListener('click', () => formatCurrentSvg())
-      toolbar.append(fmtBtn)
-    }
-    toolbar.append(h('span', 'pv-tb-sep'), exportPngBtn, exportSvgBtn, infoBtn)
+    toolbar.append(seg, bgBtn, infoBtn)
   }
 
   function renderRail(): void {

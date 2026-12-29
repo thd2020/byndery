@@ -9,7 +9,10 @@ import {
   findBuiltinLanguageForPath,
   listSupportedLanguageIds
 } from '../src/renderer/src/editor/languages.ts'
-import { analyzeDocumentScope } from '../src/renderer/src/editor/intelligence/scope-analyzer.ts'
+import {
+  analyzeDocumentScope,
+  resolveSymbolAt
+} from '../src/renderer/src/editor/intelligence/scope-analyzer.ts'
 import { runSemanticLint } from '../src/renderer/src/editor/intelligence/semantic-lint.ts'
 import {
   detectConfigFormat,
@@ -443,4 +446,201 @@ test('EditorModeRegistry routes UTF-16 INI to code, large logs to Log Studio, EP
 
   const epubDoc: EditorDocument = { path: '/books/guide.epub', kind: 'binary', text: null, savedText: null, bom: false, eol: '\n', mtime: 1 }
   assert.equal(reg.resolve('/books/guide.epub', epubDoc).id, 'epub-reader', '.epub must route to EPUB Reader over Archive Explorer')
+})
+
+// ── 4. Wave 2: Real-World Multi-Format Log Parser & Highlighting ─────────────
+
+test('parseLogDocument parses Chromium/glog, Windows CBS/MSI/SetupAPI, Python/Java/Rust/Go/Serilog, Syslog, Nginx/Apache, compiler diags, and multi-line continuations without false OTHER', () => {
+  const chromiumSample = [
+    '[23872:21848:1119/165834.865:VERBOSE1:chrome\\updater\\win\\installer\\installer.cc:509] Command line: "C:\\Program Files\\Google\\Updater\\updater.exe"',
+    '    --install --system --enable-logging',
+    '[23872:21848:1119/165835.120:WARNING:chrome\\updater\\win\\installer\\installer.cc:612] Elevation required',
+    '[23872:21848:1119/165836.004:ERROR:chrome\\updater\\win\\installer\\installer.cc:701] Failed to unpack archive',
+    'I20261229 16:58:37.123456 23872 updater_main.cc:88] Updater initialized'
+  ].join('\n')
+
+  const chr = parseLogDocument(chromiumSample)
+  assert.equal(chr.counts.other, 0, 'Chromium/glog lines + wrapped continuation must produce ZERO OTHER entries')
+  assert.equal(chr.entries.length, 4, 'indented continuation line must attach to previous entry')
+
+  const e0 = chr.entries[0]
+  assert.equal(e0.level, 'trace')
+  assert.equal(e0.levelDetail, 'VERBOSE1')
+  assert.equal(e0.pid, '23872')
+  assert.equal(e0.tid, '21848')
+  assert.equal(e0.timestamp, '11-19 16:58:34.865')
+  assert.equal(e0.source, 'installer.cc:509')
+  assert.equal(e0.sourceFull, 'chrome\\updater\\win\\installer\\installer.cc:509')
+  assert.equal(e0.stackLines.length, 1)
+  assert.ok(e0.stackLines[0].includes('--enable-logging'))
+
+  assert.equal(chr.entries[1].level, 'warn')
+  assert.equal(chr.entries[2].level, 'error')
+  assert.equal(chr.entries[3].level, 'info')
+  assert.equal(chr.entries[3].pid, '23872')
+  assert.equal(chr.entries[3].source, 'updater_main.cc:88')
+
+  const multiFormat = [
+    '2026-12-29 11:40:01, Info                  CBS    Starting TrustedInstaller initialization.',
+    'MSI (s) (A4:BC) [11:40:01:234]: Product: Byndery -- Installation completed successfully.',
+    '!!!  dvi: Failed to install driver package',
+    '[16:58:34 WRN] [MyApp.Worker] Slow query detected',
+    '[16:58:35 FTL] Unhandled crash',
+    '2026-12-29 16:58:34,865 - my_app.worker - WARNING - Retrying request',
+    'INFO:uvicorn.access:127.0.0.1 - "GET / HTTP/1.1" 200 OK',
+    '2026-12-29 16:58:34.865 [main] ERROR com.example.service.auth.TokenValidator - Token expired',
+    '2026-12-29T16:58:34.123456Z  INFO byndery::server: listening on 127.0.0.1:8080',
+    '[2026-12-29T16:58:35Z WARN  byndery::lsp] fallback mode enabled',
+    'time=2026-12-29T16:58:36Z level=ERROR source=cmd/main.go:42 msg="bind failed" port=8080',
+    '<131>1 2026-12-29T16:58:37Z host01 sshd 1234 - - Failed publickey for root',
+    'Dec 29 16:58:38 host01 systemd[1]: Started Byndery Agent.',
+    '2026/12/29 16:58:39 [error] 412#889: *12 connect() failed',
+    '127.0.0.1 - - [29/Dec/2026:16:58:40 +0000] "GET /api/health HTTP/1.1" 502 128',
+    'src/main.rs:42:10: error[E0382]: borrow of moved value',
+    'C:\\repo\\app.cpp(128,5): warning C4101: unreferenced local variable',
+    '{"ts":"2026-12-29T16:58:41Z","lvl":"vrb","target":"worker","msg":"tick","pid":99}'
+  ].join('\n')
+
+  const parsed = parseLogDocument(multiFormat)
+  assert.equal(parsed.counts.other, 0, 'all 18 real-world log formats must classify cleanly without OTHER')
+  assert.equal(parsed.entries.length, 18)
+  assert.equal(parsed.entries[0].source, 'CBS')
+  assert.equal(parsed.entries[1].pid, 'A4')
+  assert.equal(parsed.entries[1].tid, 'BC')
+  assert.equal(parsed.entries[2].level, 'error')
+  assert.equal(parsed.entries[3].level, 'warn')
+  assert.equal(parsed.entries[4].level, 'fatal')
+  assert.equal(parsed.entries[5].level, 'warn')
+  assert.equal(parsed.entries[6].source, 'uvicorn.access')
+  assert.equal(parsed.entries[7].tid, 'main')
+  assert.equal(parsed.entries[7].sourceFull, 'com.example.service.auth.TokenValidator')
+  assert.equal(parsed.entries[8].source, 'byndery::server')
+  assert.equal(parsed.entries[9].level, 'warn')
+  assert.equal(parsed.entries[10].source, 'main.go:42')
+  assert.equal(parsed.entries[10].jsonPayload?.port, '8080')
+  assert.equal(parsed.entries[11].level, 'error')
+  assert.equal(parsed.entries[11].pid, '1234')
+  assert.equal(parsed.entries[12].level, 'info')
+  assert.equal(parsed.entries[13].pid, '412')
+  assert.equal(parsed.entries[13].tid, '889')
+  assert.equal(parsed.entries[14].level, 'error')
+  assert.equal(parsed.entries[14].levelDetail, 'HTTP 502')
+  assert.equal(parsed.entries[15].source, 'main.rs:42')
+  assert.equal(parsed.entries[16].source, 'app.cpp:128')
+  assert.equal(parsed.entries[17].level, 'trace')
+  assert.equal(parsed.entries[17].pid, '99')
+
+  // Log grammar highlights Chromium VERBOSE1 & source path cleanly in Raw Source view
+  const chrToks = tokenizeWith(
+    'updater.log',
+    '[23872:21848:1119/165834.865:VERBOSE1:chrome\\updater\\win\\installer\\installer.cc:509] Ready\n'
+  )
+  assert.ok(chrToks.some((t) => t.text === 'VERBOSE1' && t.name.includes('comment')))
+  assert.ok(chrToks.some((t) => t.text.includes('installer.cc:509') && t.name.includes('label')))
+})
+
+// ── 5. Wave 2: PowerShell, Batch, Shell & Python Deep Tokenization & Types ──
+
+test('PowerShell grammar and scope-analyzer handle cmdlets, -Parameters, bareword args, variables, attributes, and .NET calls cleanly', () => {
+  const psLine = 'Start-Process "wt.exe" -Verb RunAs'
+  const toks = tokenizeWith('launch.ps1', `${psLine}\n[CmdletBinding()]\n[System.IO.Path]::Combine($env:PATH, $_)\n`)
+  assert.ok(toks.some((t) => t.text === 'Start-Process' && t.name.includes('label')), 'Start-Process must highlight as cmdlet')
+  assert.ok(toks.some((t) => t.text === '"wt.exe"' && t.name.includes('string')), '"wt.exe" must highlight as string')
+  assert.ok(toks.some((t) => t.text === '-Verb' && t.name.includes('property')), '-Verb must highlight as parameter')
+  assert.ok(toks.some((t) => t.text === 'RunAs' && t.name.includes('atom')), 'RunAs bareword param value must highlight as atom')
+  assert.ok(toks.some((t) => t.text === '[System.IO.Path]' && t.name.includes('type')), '.NET type must highlight as typeName')
+  assert.ok(toks.some((t) => t.text === '$env:PATH' && t.name.includes('variable')), '$env:PATH must highlight as variable')
+
+  const psDoc = [
+    psLine,
+    '# $env:PATH suppressed in comment',
+    '$p = [System.IO.Path]::Combine($env:USERPROFILE, $_)',
+    '$map = @{ Key = "Val" }',
+    '$list = @(1, 2, 3)',
+    '$sb = New-Object System.Text.StringBuilder',
+    'Get-Item HKLM:\\Software'
+  ].join('\n')
+  const state = EditorState.create({ doc: psDoc })
+  const analysis = analyzeDocumentScope(state, 'powershell', '/repo/launch.ps1')
+
+  // Hovering on Start, `-`, and Process all resolve unbroken `Start-Process`
+  for (const offset of [0, 5, 8]) {
+    const hit = resolveSymbolAt(analysis, state, offset)
+    assert.ok(hit && hit.word === 'Start-Process', `offset ${offset} must resolve unbroken Start-Process`)
+  }
+  const verbHit = resolveSymbolAt(analysis, state, psDoc.indexOf('-Verb') + 2)
+  assert.ok(verbHit && verbHit.word === '-Verb' && verbHit.tokenCategory === 'cmdlet-flag')
+  const runAsHit = resolveSymbolAt(analysis, state, psDoc.indexOf('RunAs') + 2)
+  assert.ok(runAsHit && runAsHit.word === 'RunAs' && runAsHit.tokenCategory === 'symbol')
+
+  // Comment suppression preserved
+  assert.equal(resolveSymbolAt(analysis, state, psDoc.indexOf('$env:PATH') + 2), null)
+
+  // .NET static type, automatic vars, provider drive, and inferred binding types
+  const netTypeHit = resolveSymbolAt(analysis, state, psDoc.indexOf('IO.Path') + 1)
+  assert.ok(netTypeHit && netTypeHit.word === 'System.IO.Path')
+  const combineHit = resolveSymbolAt(analysis, state, psDoc.indexOf('Combine') + 2)
+  assert.ok(combineHit && combineHit.word === 'Combine')
+  const envHit = resolveSymbolAt(analysis, state, psDoc.indexOf('$env:USERPROFILE') + 3)
+  assert.ok(envHit && envHit.word === '$env:USERPROFILE' && envHit.tokenCategory === 'env-var')
+  const pipeVarHit = resolveSymbolAt(analysis, state, psDoc.indexOf('$_') + 1)
+  assert.ok(pipeVarHit && pipeVarHit.word === '$_')
+  const hklmHit = resolveSymbolAt(analysis, state, psDoc.indexOf('HKLM:') + 2)
+  assert.ok(hklmHit && hklmHit.word === 'HKLM:')
+
+  assert.equal(analysis.bindings.find((b) => b.name === 'map')?.typeAnnotation, 'Hashtable')
+  assert.equal(analysis.bindings.find((b) => b.name === 'list')?.typeAnnotation, 'Array')
+  assert.equal(analysis.bindings.find((b) => b.name === 'sb')?.typeAnnotation, 'System.Text.StringBuilder')
+  assert.equal(analysis.bindings.find((b) => b.name === 'p')?.typeAnnotation, 'string')
+})
+
+test('Batch switches, Shell CLI flags, and Python variable/constructor/attribute type inference resolve cleanly', () => {
+  const batDoc = '@echo off\nfor /f "tokens=*" %%i in (a.txt) do robocopy src dst /mir\n'
+  const batState = EditorState.create({ doc: batDoc })
+  const batAnalysis = analyzeDocumentScope(batState, 'bat', '/repo/sync.bat')
+  const fFlag = resolveSymbolAt(batAnalysis, batState, batDoc.indexOf('/f') + 1)
+  assert.ok(fFlag && fFlag.word === '/f' && fFlag.tokenCategory === 'cmdlet-flag')
+  const mirFlag = resolveSymbolAt(batAnalysis, batState, batDoc.indexOf('/mir') + 2)
+  assert.ok(mirFlag && mirFlag.word === '/mir' && mirFlag.tokenCategory === 'cmdlet-flag')
+
+  const shDoc = '#!/usr/bin/env bash\nset -euo pipefail\ngit commit --amend\n'
+  const shState = EditorState.create({ doc: shDoc })
+  const shAnalysis = analyzeDocumentScope(shState, 'shellscript', '/repo/run.sh')
+  const euoHit = resolveSymbolAt(shAnalysis, shState, shDoc.indexOf('-euo') + 2)
+  assert.ok(euoHit && euoHit.word === '-euo' && euoHit.tokenCategory === 'cmdlet-flag')
+  const amendHit = resolveSymbolAt(shAnalysis, shState, shDoc.indexOf('--amend') + 3)
+  assert.ok(amendHit && amendHit.word === '--amend' && amendHit.tokenCategory === 'cmdlet-flag')
+
+  const pyDoc = [
+    'import os, re, pathlib',
+    'from pathlib import Path',
+    'env = os.environ',
+    'p = Path("README.md")',
+    'p2 = pathlib.Path(".")',
+    'd = {}',
+    's = {1, 2, 3}',
+    'items = []',
+    'rx = re.compile(r"\\d+")',
+    'raw = b"bytes"',
+    'label = "hello"',
+    'host: str',
+    'with open("a.txt") as fh:',
+    '    fh.read()'
+  ].join('\n')
+  const pyState = EditorState.create({ doc: pyDoc })
+  const pyAnalysis = analyzeDocumentScope(pyState, 'python', '/repo/demo.py')
+  const typeOf = (name: string): string | null | undefined =>
+    pyAnalysis.bindings.find((b) => b.name === name)?.typeAnnotation
+
+  assert.equal(typeOf('env'), 'os._Environ')
+  assert.equal(typeOf('p'), 'Path')
+  assert.equal(typeOf('p2'), 'pathlib.Path')
+  assert.equal(typeOf('d'), 'dict')
+  assert.equal(typeOf('s'), 'set')
+  assert.equal(typeOf('items'), 'list')
+  assert.equal(typeOf('rx'), 're.Pattern')
+  assert.equal(typeOf('raw'), 'bytes')
+  assert.equal(typeOf('label'), 'str')
+  assert.equal(typeOf('host'), 'str')
+  assert.equal(typeOf('fh'), 'TextIO')
 })

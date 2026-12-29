@@ -1690,7 +1690,31 @@ export function inferInitializerTypeAndValue(
     }
   }
 
-  // Quoted string
+  // PowerShell booleans & null (`$true`, `$false`, `$null`) and collections (`@(...)`, `@{...}`)
+  if (langId === 'powershell') {
+    const lowerPs = rhs.toLowerCase()
+    if (lowerPs === '$true' || lowerPs === '$false') return { type: 'bool', valuePreview: rhs }
+    if (lowerPs === '$null') return { type: 'null', valuePreview: rhs }
+    if (rhs.startsWith('@(') && rhs.endsWith(')')) {
+      return { type: 'Array', valuePreview: rhs.length <= 44 ? rhs : '@(…)' }
+    }
+    if (rhs.startsWith('@{') && rhs.endsWith('}')) {
+      return { type: 'Hashtable', valuePreview: rhs.length <= 44 ? rhs : '@{…}' }
+    }
+    const newObjM = /^New-Object\s+(?:-TypeName\s+)?["']?([A-Za-z_][A-Za-z0-9_.]*)["']?/i.exec(rhs)
+    if (newObjM) {
+      return { type: newObjM[1], valuePreview: rhs.length <= 44 ? rhs : `New-Object ${newObjM[1]}` }
+    }
+    const psNewM = /^\[([A-Za-z_][A-Za-z0-9_.]*(?:\[[^\]]*\])?)\]::new\s*\(/i.exec(rhs)
+    if (psNewM) {
+      return { type: psNewM[1], valuePreview: rhs.length <= 44 ? rhs : `[${psNewM[1]}]::new(…)` }
+    }
+    if (/^\[(?:System\.)?IO\.Path\]::(?:Combine|GetFileName|GetDirectoryName|GetExtension|GetFullPath|ChangeExtension)\s*\(/i.test(rhs)) {
+      return { type: 'string', valuePreview: rhs.length <= 44 ? rhs : null }
+    }
+  }
+
+  // Quoted string / bytes
   if (
     (rhs.startsWith('"') && rhs.endsWith('"')) ||
     (rhs.startsWith("'") && rhs.endsWith("'")) ||
@@ -1698,7 +1722,9 @@ export function inferInitializerTypeAndValue(
     (/^[frbu]{1,2}["']/i.test(rhs) && (rhs.endsWith('"') || rhs.endsWith("'")))
   ) {
     const preview = rhs.length > 48 ? `${rhs.slice(0, 45)}…${rhs[rhs.length - 1]}` : rhs
-    return { type: langId === 'rust' ? '&str' : 'string', valuePreview: preview }
+    const isPyBytes = langId === 'python' && /^[rb]{1,2}["']/i.test(rhs) && rhs.toLowerCase().includes('b') && !rhs.startsWith('"') && !rhs.startsWith("'")
+    const strType = langId === 'rust' ? '&str' : langId === 'python' ? (isPyBytes ? 'bytes' : 'str') : 'string'
+    return { type: strType, valuePreview: preview }
   }
 
   // Boolean
@@ -1745,13 +1771,19 @@ export function inferInitializerTypeAndValue(
     }
   }
 
-  // Object / Record / Dict
+  // Object / Record / Dict / Python Set
   if (rhs.startsWith('{') && rhs.endsWith('}')) {
     const inner = rhs.slice(1, -1).trim()
     if (!inner) {
       return { type: langId === 'python' ? 'dict' : 'Record', valuePreview: '{}' }
     }
     const parts = splitTopLevelCommas(inner)
+    if (langId === 'python' && parts.every((p) => !p.includes(':'))) {
+      return {
+        type: 'set',
+        valuePreview: `{ ${parts.length} item${parts.length === 1 ? '' : 's'} }`
+      }
+    }
     const keys: string[] = []
     for (const p of parts) {
       const km = /^(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*(?::|$)/.exec(p.trim())
@@ -1764,6 +1796,36 @@ export function inferInitializerTypeAndValue(
     return {
       type: langId === 'python' ? 'dict' : 'Record',
       valuePreview: preview
+    }
+  }
+
+  // Python tuple literals, stdlib attributes, and constructors (`os.environ`, `Path(...)`, `open(...)`, `re.compile(...)`, `dict()`, `set()`, `ClassName(...)`)
+  if (langId === 'python') {
+    if (rhs.startsWith('(') && rhs.endsWith(')') && splitTopLevelCommas(rhs.slice(1, -1)).length >= 2) {
+      return { type: 'tuple', valuePreview: rhs.length <= 44 ? rhs : '(…)' }
+    }
+    if (rhs === 'os.environ') return { type: 'os._Environ', valuePreview: 'os.environ' }
+    if (/^os\.environ\.copy\s*\(\s*\)$/.test(rhs)) return { type: 'dict[str, str]', valuePreview: rhs }
+    if (rhs === 'os.path') return { type: 'os.path', valuePreview: 'os.path' }
+    if (rhs === 'sys.stdout' || rhs === 'sys.stderr' || rhs === 'sys.stdin') return { type: 'TextIO', valuePreview: rhs }
+    if (rhs === 'sys.argv') return { type: 'list[str]', valuePreview: 'sys.argv' }
+    if (/^(?:io\.)?open\s*\(/.test(rhs) || /\.open\s*\(/.test(rhs)) {
+      return { type: 'TextIO', valuePreview: rhs.length <= 44 ? rhs : 'open(…)' }
+    }
+    if (/^re\.compile\s*\(/.test(rhs)) {
+      return { type: 're.Pattern', valuePreview: rhs.length <= 44 ? rhs : 're.compile(…)' }
+    }
+    const pyBuiltinCtor = /^(dict|list|set|frozenset|tuple|str|bytes|bytearray|int|float|bool)\s*\(/.exec(rhs)
+    if (pyBuiltinCtor) {
+      return { type: pyBuiltinCtor[1], valuePreview: rhs.length <= 44 ? rhs : `${pyBuiltinCtor[1]}(…)` }
+    }
+    const pyCollCtor = /^(?:collections\.)?(defaultdict|deque|OrderedDict|ChainMap)\s*\(/.exec(rhs)
+    if (pyCollCtor) {
+      return { type: pyCollCtor[1], valuePreview: rhs.length <= 44 ? rhs : `${pyCollCtor[1]}(…)` }
+    }
+    const pyClassCtor = /^((?:[A-Za-z_]\w*\.)*[A-Z][A-Za-z0-9_]*)\s*\(/.exec(rhs)
+    if (pyClassCtor) {
+      return { type: pyClassCtor[1], valuePreview: rhs.length <= 44 ? rhs : `${pyClassCtor[1]}(…)` }
     }
   }
 
@@ -3659,18 +3721,20 @@ function analyzePython(
       continue
     }
 
-    // `with ctx() as name:` (supports multiple `with a() as x, b() as y:`)
+    // `with ctx() as name:` (supports multiple `with a() as x, b() as y:` and infers context types like `open(...)` -> `TextIO`)
     if (/^(?:async\s+)?with\b/.test(trimmed)) {
       const scopeVars = declaredByScope.get(currentScope.id)
-      const asRe = /\bas\s+([A-Za-z_]\w*)\b/g
+      const asRe = /([^,:]+?)\bas\s+([A-Za-z_]\w*)\b/g
       let am: RegExpExecArray | null
       while ((am = asRe.exec(text)) !== null) {
-        const vName = am[1]
+        const vName = am[2]
         if (RESERVED_WORDS.has(vName)) continue
         const namePos = am.index + am[0].lastIndexOf(vName)
         if (isMaskedOffset(trivia.maskedIntervals, lineObj.from + namePos)) continue
         if (scopeVars && !scopeVars.has(vName)) {
           scopeVars.add(vName)
+          const ctxExpr = am[1].replace(/^\s*(?:async\s+)?with\s+/, '').trim()
+          const inf = inferInitializerTypeAndValue(ctxExpr, 'python')
           addBinding({
             name: vName,
             kind: 'variable',
@@ -3680,9 +3744,9 @@ function analyzePython(
             statementTo: lineObj.to,
             scopeId: currentScope.id,
             mutable: true,
-            typeAnnotation: null,
+            typeAnnotation: inf.type,
             inferredType: true,
-            valuePreview: null,
+            valuePreview: inf.valuePreview,
             signature: trimmed,
             parameters: [],
             docComment: null,
@@ -3837,6 +3901,43 @@ function analyzePython(
           exported: currentScope.id === 0 && !vName.startsWith('_'),
           containerName: currentScope.kind === 'class' ? currentScope.name : undefined
         })
+      }
+      continue
+    }
+
+    // Type-only variable or dataclass field annotation `name: Type` (without `=`)
+    const annOnlyMatch = /^([A-Za-z_]\w*)\s*:\s*([^=#:\r\n]+?)(?:\s*#.*)?$/.exec(trimmed)
+    if (annOnlyMatch) {
+      const vName = annOnlyMatch[1]
+      const typeStr = annOnlyMatch[2].trim()
+      if (!RESERVED_WORDS.has(vName) && typeStr && !/^(?:else|finally|try|match|case)$/.test(vName)) {
+        const scopeVars = declaredByScope.get(currentScope.id)!
+        if (!scopeVars.has(vName)) {
+          scopeVars.add(vName)
+          const idx = text.indexOf(vName)
+          const isConst = /^[A-Z][A-Z0-9_]*$/.test(vName)
+          const preDoc = findPrecedingDocComment(state, trivia, ln)
+          addBinding({
+            name: vName,
+            kind: isConst ? 'constant' : currentScope.kind === 'class' ? 'property' : 'variable',
+            declFrom: lineObj.from + idx,
+            declTo: lineObj.from + idx + vName.length,
+            statementFrom: lineObj.from,
+            statementTo: lineObj.to,
+            scopeId: currentScope.id,
+            mutable: !isConst,
+            typeAnnotation: typeStr,
+            inferredType: false,
+            valuePreview: null,
+            signature: `${vName}: ${typeStr}`,
+            parameters: [],
+            docComment: preDoc.docComment,
+            parsedDoc: preDoc.parsedDoc,
+            deprecated: preDoc.deprecated,
+            exported: currentScope.id === 0 && !vName.startsWith('_'),
+            containerName: currentScope.kind === 'class' ? currentScope.name : undefined
+          })
+        }
       }
     }
   }
@@ -7094,8 +7195,8 @@ export function resolveSymbolAt(
         }
       }
     }
-    // `$env:NAME`, `$script:NAME`, `$_`, `$?`, `$PSScriptRoot`, etc.
-    const psVarRe = /\$(?:([A-Za-z_][A-Za-z0-9_]*):([A-Za-z0-9_.-]+)|([?^$]|[A-Za-z_][A-Za-z0-9_]*))/g
+    // `${braced var}`, `$env:NAME`, `$script:NAME`, `$_`, `$?`, `$PSScriptRoot`, etc.
+    const psVarRe = /\$(?:\{[^}\r\n]+\}|([A-Za-z_][A-Za-z0-9_]*):([A-Za-z0-9_.-]+)|([?^$]|[A-Za-z_][A-Za-z0-9_]*))/g
     let pvm: RegExpExecArray | null
     while ((pvm = psVarRe.exec(txt)) !== null) {
       if (rel >= pvm.index && rel <= pvm.index + pvm[0].length) {
@@ -7110,8 +7211,25 @@ export function resolveSymbolAt(
         }
       }
     }
-    // PowerShell `-eq`, `-match`, `-Parameter`
-    const psFlagRe = /(?:^|[\s(|])(-[A-Za-z_][A-Za-z0-9_]*)\b/g
+    // PowerShell .NET type expressions (`[System.IO.Path]`, `[string[]]`) — resolve full qualified type name cleanly!
+    const psTypeRe = /\[([A-Za-z_][A-Za-z0-9_.]*)(?:\[\])*\]/g
+    let ptm: RegExpExecArray | null
+    while ((ptm = psTypeRe.exec(txt)) !== null) {
+      const tStart = ptm.index + 1
+      const tEnd = tStart + ptm[1].length
+      if (rel >= tStart && rel <= tEnd) {
+        return {
+          binding: null,
+          word: ptm[1],
+          from: lineObj.from + tStart,
+          to: lineObj.from + tEnd,
+          isDeclaration: false,
+          tokenCategory: 'symbol'
+        }
+      }
+    }
+    // PowerShell `-eq`, `-match`, `-Verb`, `-FilePath`, `-Confirm:$false`
+    const psFlagRe = /(?:^|[\s(|{;,])(-[A-Za-z_][A-Za-z0-9_]*)(?=$|[\s:;,|)}])/g
     let pfm: RegExpExecArray | null
     while ((pfm = psFlagRe.exec(txt)) !== null) {
       const fStart = pfm.index + pfm[0].indexOf(pfm[1])
@@ -7173,6 +7291,23 @@ export function resolveSymbolAt(
           to: lineObj.from + bfm.index + bfm[0].length,
           isDeclaration: false,
           tokenCategory: 'symbol'
+        }
+      }
+    }
+    // Batch switches (`/f`, `/r`, `/d`, `/s`, `/q`, `/i`, `/a`, `/p`, `/mir`)
+    const batFlagRe = /(?:^|[\s(])(\/[A-Za-z0-9?][A-Za-z0-9_-]*)(?=$|[\s:;,|&")])/g
+    let bsw: RegExpExecArray | null
+    while ((bsw = batFlagRe.exec(txt)) !== null) {
+      const fStart = bsw.index + bsw[0].indexOf(bsw[1])
+      const fEnd = fStart + bsw[1].length
+      if (rel >= fStart && rel <= fEnd) {
+        return {
+          binding: null,
+          word: bsw[1],
+          from: lineObj.from + fStart,
+          to: lineObj.from + fEnd,
+          isDeclaration: false,
+          tokenCategory: 'cmdlet-flag'
         }
       }
     }
@@ -7246,22 +7381,20 @@ export function resolveSymbolAt(
         }
       }
     }
-    // `[ ... ]` / `[[ ... ]]` test flags like `-f`, `-d`, `-z`, `-n`, `-eq`
-    if (/[\[\]]|\btest\b/.test(txt)) {
-      const shFlagRe = /(?:^|[\s\[])(-[A-Za-z]{1,2})\b/g
-      let sfm: RegExpExecArray | null
-      while ((sfm = shFlagRe.exec(txt)) !== null) {
-        const fStart = sfm.index + sfm[0].indexOf(sfm[1])
-        const fEnd = fStart + sfm[1].length
-        if (rel >= fStart && rel <= fEnd) {
-          return {
-            binding: null,
-            word: sfm[1],
-            from: lineObj.from + fStart,
-            to: lineObj.from + fEnd,
-            isDeclaration: false,
-            tokenCategory: 'cmdlet-flag'
-          }
+    // Shell CLI flags & test operators (`-euo`, `-rf`, `-f`, `-d`, `-z`, `--amend`, `--rm`)
+    const shFlagRe = /(?:^|[\s\[(|;])(--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9]+)(?=$|[\s=;,|)\]])/g
+    let sfm: RegExpExecArray | null
+    while ((sfm = shFlagRe.exec(txt)) !== null) {
+      const fStart = sfm.index + sfm[0].indexOf(sfm[1])
+      const fEnd = fStart + sfm[1].length
+      if (rel >= fStart && rel <= fEnd) {
+        return {
+          binding: null,
+          word: sfm[1],
+          from: lineObj.from + fStart,
+          to: lineObj.from + fEnd,
+          isDeclaration: false,
+          tokenCategory: 'cmdlet-flag'
         }
       }
     }
@@ -7353,6 +7486,18 @@ export function resolveSymbolAt(
   // Include Rust macro `!` suffix (`println!`, `vec!`, `assert_eq!`)
   if (langId === 'rust' && word && txt[e] === '!') {
     word += '!'
+    e++
+  }
+
+  // Include PowerShell provider drive colon (`HKLM:`, `HKCU:`, `Env:`, `Cert:`)
+  if (
+    langId === 'powershell' &&
+    word &&
+    txt[e] === ':' &&
+    txt[e + 1] !== ':' &&
+    /^(?:HKLM|HKCU|HKCR|HKU|HKCC|Env|Cert|Alias|Function|Variable|WSMan)$/i.test(word)
+  ) {
+    word += ':'
     e++
   }
 

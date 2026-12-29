@@ -31,16 +31,22 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
     if (!slots) return
     slots.toolbar.replaceChildren()
     const seg = h('div', 'pv-seg')
-    const pBtn = h('button', 'pv-seg-btn', 'Patch View')
+    const pBtn = h('button', 'pv-seg-btn')
     pBtn.type = 'button'
+    pBtn.title = 'Patch View'
+    pBtn.setAttribute('aria-label', 'Patch View')
     pBtn.setAttribute('aria-pressed', String(viewMode === 'patch'))
+    pBtn.append(svgIcon('diff', 'pv-ic-xs'), h('span', '', 'Patch'))
     pBtn.addEventListener('click', () => {
       viewMode = 'patch'
       render()
     })
-    const rBtn = h('button', 'pv-seg-btn', 'Raw Source')
+    const rBtn = h('button', 'pv-seg-btn')
     rBtn.type = 'button'
+    rBtn.title = 'Raw Source (Ctrl+E)'
+    rBtn.setAttribute('aria-label', 'Raw Source')
     rBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
+    rBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
     rBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
