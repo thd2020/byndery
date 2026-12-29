@@ -19,7 +19,7 @@ import {
   type DecorationSet,
   type ViewUpdate
 } from '@codemirror/view'
-import type { LspTextEdit } from '../../../../shared/api.ts'
+import type { ExternalSymbolDoc, LspTextEdit } from '../../../../shared/api.ts'
 import { basename, dirname, normalize, relativeFrom } from '../../../../shared/paths.ts'
 import {
   analyzeDocumentScope,
@@ -31,6 +31,21 @@ import {
   type SymbolBinding
 } from './scope-analyzer.ts'
 
+export interface ExtendedIntelligenceBridge extends IntelligenceBridge {
+  lsp?: IntelligenceBridge['lsp'] & {
+    getServerInfo?(path: string): { label: string; command: string } | null
+  }
+  symbols?: IntelligenceBridge['symbols'] & {
+    lookupExternal?(
+      root: string,
+      languageId: string,
+      module: string,
+      symbol?: string | null,
+      fromPath?: string | null
+    ): Promise<ExternalSymbolDoc | null>
+  }
+}
+
 export interface NavigationContextOptions {
   getPath: () => string
   getLanguageId: () => string
@@ -39,7 +54,7 @@ export interface NavigationContextOptions {
   openFile?: (path: string, opts?: { line?: number; col?: number; pin?: boolean }) => Promise<void>
   openExternal?: (url: string) => void
   notify?: (message: string, kind?: 'info' | 'success' | 'warn' | 'error') => void
-  bridge?: IntelligenceBridge
+  bridge?: ExtendedIntelligenceBridge
 }
 
 export interface PeekLocationItem {
@@ -75,6 +90,29 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(
   if (text !== undefined) node.textContent = text
   return node
 }
+
+function makeMsIcon(d: string, size = 16, cls = 'ms-ic'): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('fill', 'currentColor')
+  svg.setAttribute('stroke', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('class', cls)
+  const p = document.createElementNS(ns, 'path')
+  p.setAttribute('d', d)
+  svg.append(p)
+  return svg
+}
+
+const MS_CLOSE_PATH =
+  'M12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275-.275-.7.275-.7l4.9-4.9-4.9-4.9q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.9 4.9 4.9-4.9q.275-.275.7-.275t.7.275.275.7-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7-.7.275-.7-.275L12 13.4z'
+const MS_OPEN_IN_NEW_PATH =
+  'M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h6q.425 0 .713.288T12 4t-.288.713T11 5H5v14h14v-6q0-.425.288-.712T20 12t.713.288T21 13v6q0 .825-.587 1.413T19 21H5zm4.7-5.3q-.275-.275-.275-.7t.275-.7L17.6 6H15q-.425 0-.712-.288T14 5t.288-.712T15 4h5q.425 0 .713.288T21 5v5q0 .425-.288.713T20 11t-.712-.288T19 10V7.4l-7.9 7.9q-.275.275-.7.275t-.7-.275z'
+const MS_CODE_PATH =
+  'M8.7 17.3q-.275.275-.7.275t-.7-.275l-4.6-4.6q-.15-.15-.212-.325T2.425 12t.063-.375.212-.325l4.6-4.6q.275-.275.7-.275t.7.275.275.7-.275.7L4.825 12l3.875 3.9q.275.275.275.7t-.275.7zm6.6 0q-.275-.275-.275-.7t.275-.7L19.175 12 15.3 8.1q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.6 4.6q.15.15.213.325t.062.375-.062.375-.213.325l-4.6 4.6q-.275.275-.7.275t-.7-.275z'
 
 function normPathKey(p: string, platform?: string): string {
   const n = normalize(p || '')
@@ -273,6 +311,35 @@ export async function collectDefinitionLocations(
           ]
         }
       }
+      // External library module link (`from asyncio import ...`, `import ... from 'node:fs'`)
+      if (
+        resolved.link.kind === 'import' &&
+        !filePart.startsWith('.') &&
+        !filePart.startsWith('/') &&
+        bridge?.symbols?.lookupExternal
+      ) {
+        try {
+          const ext = await bridge.symbols.lookupExternal(root, langId, filePart, null, docPath)
+          if (ext?.sourcePath) {
+            return {
+              symbolName: ext.name || filePart,
+              items: [
+                {
+                  path: ext.sourcePath,
+                  relPath: displayRelPath(root, ext.sourcePath),
+                  line: Math.max(1, ext.line ?? 1),
+                  col: 1,
+                  lineText: ext.signature || ext.qualifiedName || filePart,
+                  isDefinition: true,
+                  isCurrentBuffer: false
+                }
+              ]
+            }
+          }
+        } catch {
+          // Fall through
+        }
+      }
     }
   }
 
@@ -309,7 +376,7 @@ export async function collectDefinitionLocations(
     }
   }
 
-  // If the local binding is an `import` specifier (`import { foo } from './bar'`), try resolving the real definition across files first!
+  // If the local binding is an `import` specifier (`import { foo } from './bar'`), try resolving the real definition across files or external libraries first!
   if (resolved.binding && resolved.binding.kind === 'import') {
     const lookupName =
       resolved.binding.importedName &&
@@ -318,13 +385,17 @@ export async function collectDefinitionLocations(
         ? resolved.binding.importedName
         : resolved.binding.name
 
+    const modSpec = resolved.binding.importSource || ''
+    const isRelative = modSpec.startsWith('.') || modSpec.startsWith('/')
+
     if (bridge?.symbols?.lookupDefinitions && root) {
       try {
         const wsDefs = await bridge.symbols.lookupDefinitions(root, lookupName, docPath, 20)
+        // Exact symbol match only — prevent prefix hijacks (e.g. `asyncio_helper` hijacking `asyncio`)!
         const external = (wsDefs ?? []).filter(
-          (m) => !isSamePath(m.path, docPath, bridge.platform)
+          (m) => m.name === lookupName && !isSamePath(m.path, docPath, bridge.platform)
         )
-        if (external.length > 0) {
+        if (external.length > 0 && (isRelative || !modSpec)) {
           return {
             symbolName: lookupName,
             items: external.map((m) => ({
@@ -340,13 +411,13 @@ export async function collectDefinitionLocations(
           }
         }
       } catch {
-        // Ignore and try resolveImport
+        // Ignore and try resolveImport / lookupExternal
       }
     }
 
-    if (resolved.binding.importSource && bridge?.symbols?.resolveImport && root && docPath) {
+    if (modSpec && bridge?.symbols?.resolveImport && root && docPath) {
       try {
-        const modPath = await bridge.symbols.resolveImport(root, docPath, resolved.binding.importSource)
+        const modPath = await bridge.symbols.resolveImport(root, docPath, modSpec)
         if (modPath) {
           return {
             symbolName: resolved.binding.name,
@@ -356,7 +427,38 @@ export async function collectDefinitionLocations(
                 relPath: displayRelPath(root, modPath),
                 line: 1,
                 col: 1,
-                lineText: `module ${resolved.binding.importSource}`,
+                lineText: `module ${modSpec}`,
+                isDefinition: true,
+                isCurrentBuffer: false
+              }
+            ]
+          }
+        }
+      } catch {
+        // Fall through to external library resolver
+      }
+    }
+
+    // External library resolution (`import asyncio`, `from claude_agent_sdk import ClaudeSDKClient`, etc.)
+    if (modSpec && !isRelative && bridge?.symbols?.lookupExternal) {
+      try {
+        const symArg =
+          resolved.binding.importedName &&
+          resolved.binding.importedName !== 'default' &&
+          resolved.binding.importedName !== '*'
+            ? resolved.binding.importedName
+            : null
+        const ext = await bridge.symbols.lookupExternal(root, langId, modSpec, symArg, docPath)
+        if (ext?.sourcePath) {
+          return {
+            symbolName: ext.name || resolved.binding.name,
+            items: [
+              {
+                path: ext.sourcePath,
+                relPath: displayRelPath(root, ext.sourcePath),
+                line: Math.max(1, ext.line ?? 1),
+                col: 1,
+                lineText: ext.signature || ext.qualifiedName || ext.name,
                 isDefinition: true,
                 isCurrentBuffer: false
               }
@@ -389,14 +491,16 @@ export async function collectDefinitionLocations(
     }
   }
 
-  // Stage 4: Cross-file `api.symbols.lookupDefinitions`
+  // Stage 4: Cross-file `api.symbols.lookupDefinitions` (exact match first!)
   if (bridge?.symbols?.lookupDefinitions && root && resolved.word) {
     try {
       const matches = await bridge.symbols.lookupDefinitions(root, resolved.word, docPath, 25)
-      if (Array.isArray(matches) && matches.length > 0) {
+      const exact = (Array.isArray(matches) ? matches : []).filter((m) => m.name === resolved.word)
+      const chosen = exact.length > 0 ? exact : Array.isArray(matches) ? matches : []
+      if (chosen.length > 0) {
         return {
           symbolName: resolved.word,
-          items: matches.map((m) => {
+          items: chosen.map((m) => {
             const same = isSamePath(m.path, docPath, bridge.platform)
             return {
               path: m.path,
@@ -413,6 +517,39 @@ export async function collectDefinitionLocations(
       }
     } catch {
       // Ignore workspace index errors
+    }
+  }
+
+  // Stage 5: External library lookup for multi-line Python imports (`from pkg import (\n Sym\n)`)
+  if (langId === 'python' && bridge?.symbols?.lookupExternal && resolved.word) {
+    const docText = state.doc.sliceString(0, Math.min(state.doc.length, 80_000))
+    const esc = resolved.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const pyMulti = new RegExp(
+      `^[ \\t]*from[ \\t]+([A-Za-z0-9_.]+)[ \\t]+import[ \\t]+\\(?[\\s\\S]*?\\b${esc}\\b`,
+      'm'
+    ).exec(docText)
+    if (pyMulti && !pyMulti[1].startsWith('.')) {
+      try {
+        const ext = await bridge.symbols.lookupExternal(root, langId, pyMulti[1], resolved.word, docPath)
+        if (ext?.sourcePath) {
+          return {
+            symbolName: ext.name || resolved.word,
+            items: [
+              {
+                path: ext.sourcePath,
+                relPath: displayRelPath(root, ext.sourcePath),
+                line: Math.max(1, ext.line ?? 1),
+                col: 1,
+                lineText: ext.signature || ext.qualifiedName || resolved.word,
+                isDefinition: true,
+                isCurrentBuffer: false
+              }
+            ]
+          }
+        }
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -705,6 +842,8 @@ class PeekSplitWidget extends WidgetType {
     // Header Bar
     const header = makeEl('div', 'ci-peek-head')
     const titleWrap = makeEl('div', 'ci-peek-title')
+    const iconBadge = makeEl('span', 'ci-peek-ic-badge')
+    iconBadge.append(makeMsIcon(MS_CODE_PATH, 15, 'ms-ic ci-peek-ic'))
     const symBadge = makeEl('span', 'ci-peek-sym', payload.symbolName)
 
     const uniqueFiles = new Set(payload.items.map((it) => it.relPath)).size
@@ -715,14 +854,17 @@ class PeekSplitWidget extends WidgetType {
           : `${payload.items.length} Definitions — ${uniqueFiles} files`
         : `${payload.items.length} Reference${payload.items.length === 1 ? '' : 's'} — ${uniqueFiles} file${uniqueFiles === 1 ? '' : 's'}`
     const modeSpan = makeEl('span', 'ci-peek-meta', metaLabel)
-    titleWrap.append(symBadge, modeSpan)
+    titleWrap.append(iconBadge, symBadge, modeSpan)
 
     const actionsWrap = makeEl('div', 'ci-peek-actions')
-    const openTabBtn = makeEl('button', 'ci-peek-btn', 'Open in Tab')
+    const openTabBtn = makeEl('button', 'ci-peek-btn')
     openTabBtn.type = 'button'
-    const closeBtn = makeEl('button', 'ci-peek-close', '×')
+    openTabBtn.append(makeMsIcon(MS_OPEN_IN_NEW_PATH, 14, 'ms-ic'), makeEl('span', '', 'Open in Tab'))
+    const closeBtn = makeEl('button', 'ci-peek-close')
     closeBtn.type = 'button'
     closeBtn.title = 'Close Peek (Escape)'
+    closeBtn.setAttribute('aria-label', 'Close Peek')
+    closeBtn.append(makeMsIcon(MS_CLOSE_PATH, 16, 'ms-ic'))
     actionsWrap.append(openTabBtn, closeBtn)
     header.append(titleWrap, actionsWrap)
 

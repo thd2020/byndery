@@ -391,6 +391,31 @@ export interface WorkspaceReferenceMatch {
   isDefinition: boolean
 }
 
+export interface ExternalSymbolMember {
+  name: string
+  kind: string
+  signature?: string | null
+  summary?: string | null
+  line?: number | null
+}
+
+export interface ExternalSymbolDoc {
+  name: string
+  qualifiedName: string
+  kind: string
+  language: string
+  sourceLabel: string
+  packageName?: string | null
+  version?: string | null
+  signature?: string | null
+  summary?: string | null
+  doc?: string | null
+  members: ExternalSymbolMember[]
+  sourcePath?: string | null
+  line?: number | null
+  docsUrl?: string | null
+}
+
 export interface WorkspaceSearchMatch {
   line: number
   col: number
@@ -903,6 +928,13 @@ export interface Bridge {
     ): Promise<WorkspaceSymbolMatch[]>
     findReferences(root: string, symbol: string, limit?: number): Promise<WorkspaceReferenceMatch[]>
     resolveImport(root: string, fromPath: string, specifier: string): Promise<string | null>
+    lookupExternal?(
+      root: string,
+      languageId: string,
+      module: string,
+      symbol?: string | null,
+      fromPath?: string | null
+    ): Promise<ExternalSymbolDoc | null>
     searchText(
       root: string,
       query: string,

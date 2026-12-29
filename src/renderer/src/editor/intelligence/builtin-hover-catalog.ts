@@ -15,12 +15,21 @@ export interface BuiltinHoverParam {
   doc?: string
 }
 
+export interface BuiltinHoverExport {
+  name: string
+  /** Optional qualified key for clicking to drill in, e.g. `asyncio.run` */
+  target?: string
+  kind?: string
+  summary?: string
+}
+
 export interface BuiltinHoverInfo {
   name: string
   cardType: 'variable' | 'definition'
   kindChip: string
   symbolKind: string
   originLabel: string
+  moduleName?: string
   signature: string
   typeBadge?: string
   containerName?: string
@@ -28,6 +37,10 @@ export interface BuiltinHoverInfo {
   exampleCode?: string
   parameters?: BuiltinHoverParam[]
   returnsDoc?: string
+  throwsDoc?: string
+  notes?: string[]
+  exports?: BuiltinHoverExport[]
+  docsUrl?: string
   deprecated?: boolean | string
   aliases?: string[]
   isBuiltin: true
@@ -50,7 +63,14 @@ function makeVar(
   originLabel: string,
   typeBadge: string,
   docSummary: string,
-  opts?: { kindChip?: string; signature?: string; exampleCode?: string; deprecated?: boolean | string }
+  opts?: {
+    kindChip?: string
+    signature?: string
+    exampleCode?: string
+    notes?: string[]
+    docsUrl?: string
+    deprecated?: boolean | string
+  }
 ): BuiltinHoverInfo {
   return {
     name,
@@ -62,6 +82,8 @@ function makeVar(
     typeBadge,
     docSummary,
     exampleCode: opts?.exampleCode,
+    notes: opts?.notes,
+    docsUrl: opts?.docsUrl,
     deprecated: opts?.deprecated,
     isBuiltin: true
   }
@@ -534,7 +556,8 @@ for (const spec of PS_CMDLET_SPECS) {
     returnsDoc: spec.returns,
     exampleCode: spec.example,
     aliases: spec.aliases,
-    deprecated: spec.deprecated
+    deprecated: spec.deprecated,
+    docsUrl: `https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/${spec.name.toLowerCase()}`
   })
   PS_CMDLETS_MAP.set(spec.name.toLowerCase(), card)
   if (spec.aliases) {
@@ -548,6 +571,18 @@ for (const spec of PS_CMDLET_SPECS) {
       })
     }
   }
+}
+
+const PS_PROVIDERS: Record<string, [string, string, string?]> = {
+  'env:': ['Environment Provider', 'Exposes process environment variables as a PowerShell drive (`Get-ChildItem Env:`, `$env:PATH`).', 'Get-ChildItem Env: | Sort-Object Name'],
+  'hklm:': ['Registry Provider (HKLM)', 'Maps `HKEY_LOCAL_MACHINE` Windows Registry hive as a navigable drive.', 'Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"'],
+  'hkcu:': ['Registry Provider (HKCU)', 'Maps `HKEY_CURRENT_USER` Windows Registry hive as a navigable drive.', 'Get-ChildItem HKCU:\\Environment'],
+  'registry::': ['Registry Provider', 'Provider-qualified prefix for accessing any Windows Registry path including `HKEY_CLASSES_ROOT` or `HKEY_USERS`.'],
+  'cert:': ['Certificate Provider', 'Exposes Windows X.509 certificate stores (`Cert:\\CurrentUser\\My`, `Cert:\\LocalMachine\\Root`).'],
+  'alias:': ['Alias Provider', 'Exposes all active PowerShell command aliases in the current session.'],
+  'function:': ['Function Provider', 'Exposes all defined PowerShell functions and filters in the current session.'],
+  'variable:': ['Variable Provider', 'Exposes all PowerShell variables in the current scope as drive items.'],
+  'filesystem::': ['FileSystem Provider', 'Explicitly qualifies a filesystem path (useful for UNC paths or paths with brackets).']
 }
 
 const PS_AUTO_VARS: Record<string, [string, string, string?]> = {
@@ -585,7 +620,12 @@ const PS_AUTO_VARS: Record<string, [string, string, string?]> = {
   $null: ['null', 'Represents an absent or empty value. Always place `$null` on the LEFT of `-eq` / `-ne` comparisons.'],
   $iswindows: ['bool', '`$true` when running on Windows (PowerShell 6+).'],
   $islinux: ['bool', '`$true` when running on Linux (PowerShell 6+).'],
-  $ismacos: ['bool', '`$true` when running on macOS (PowerShell 6+).']
+  $ismacos: ['bool', '`$true` when running on macOS (PowerShell 6+).'],
+  $psboundparameters: ['Dictionary<string, Object>', 'Dictionary of named parameters explicitly passed to the current script or function — ideal for splatting (`@PSBoundParameters`).', 'Invoke-Helper @PSBoundParameters'],
+  $pscmdlet: ['PSCmdlet', 'Available inside `[CmdletBinding()]` advanced functions; exposes `.ShouldProcess()`, `.ParameterSetName`, and `.ThrowTerminatingError()`.'],
+  $foreach: ['IEnumerator', 'Enumerator for the active `foreach` loop (`$foreach.MoveNext()`, `$foreach.Current`).'],
+  $switch: ['IEnumerator', 'Enumerator for the active `switch` statement.'],
+  $psstyle: ['PSStyle', 'PowerShell 7.2+ ANSI escape formatting helper (`$PSStyle.Foreground.Green`, `$PSStyle.Reset`).']
 }
 
 const PS_OPERATORS: Record<string, [string, string, string?]> = {
@@ -975,6 +1015,171 @@ const SHELL_BUILTINS: Record<string, [string, string, string?]> = {
   readarray: ['readarray -t array', 'Synonym for `mapfile`. Reads lines from stdin into a Bash array.']
 }
 
+const POSIX_CLI_TOOLS: Record<string, StdlibEntry> = {
+  awk: {
+    chip: 'cli', kind: 'function', origin: 'POSIX / GNU Text Processing',
+    sig: "awk [-F fs] 'pattern { action }' [file...]",
+    doc: 'Pattern-scanning and structured column text-processing language. Splits each input line into `$1`, `$2`, ..., `$NF` (`$0` is the full line).',
+    params: [
+      { name: '-F fs', type: 'string', doc: 'Field separator regex (e.g. `-F,` or `-F:`)' },
+      { name: '-v var=val', type: 'assign', doc: 'Pass a shell variable safely into Awk' }
+    ],
+    example: "awk -F, 'NR > 1 { sum += $3 } END { print sum }' sales.csv",
+    docsUrl: 'https://www.gnu.org/software/gawk/manual/gawk.html'
+  },
+  sed: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Stream Editor',
+    sig: "sed [-E] [-n] [-i[suffix]] 's/pattern/replacement/flags' [file...]",
+    doc: 'Non-interactive stream editor for filtering and transforming text line-by-line.',
+    params: [
+      { name: '-E / -r', type: 'flag', doc: 'Use Extended Regular Expressions (ERE)' },
+      { name: '-n', type: 'flag', doc: 'Suppress automatic printing (print only lines with `p`)' },
+      { name: '-i', type: 'flag', doc: 'Edit files in-place (macOS BSD sed requires `-i ""`)' }
+    ],
+    example: "sed -E 's/version = \"[^\"]+\"/version = \"2.0.0\"/' Cargo.toml",
+    docsUrl: 'https://www.gnu.org/software/sed/manual/sed.html'
+  },
+  grep: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Pattern Search',
+    sig: 'grep [-E|-F|-P] [-i] [-n] [-r] [-v] [-c] pattern [file...]',
+    doc: 'Searches input or files for lines matching a regular expression or fixed string. Exits `0` if matched, `1` if none, `2` on error.',
+    params: [
+      { name: '-E', type: 'flag', doc: 'Extended regex (ERE); `-F` for fixed literal string' },
+      { name: '-i / -n', type: 'flag', doc: 'Case-insensitive match / show 1-based line numbers' },
+      { name: '-r / -v', type: 'flag', doc: 'Recursive directory search / invert match' }
+    ],
+    example: 'grep -rnE "TODO|FIXME" src/',
+    docsUrl: 'https://www.gnu.org/software/grep/manual/grep.html'
+  },
+  find: {
+    chip: 'cli', kind: 'function', origin: 'POSIX File Search',
+    sig: 'find [path...] [-name glob] [-type f|d|l] [-maxdepth n] [-exec cmd {} + | -print0]',
+    doc: 'Recursively walks directory trees matching files by name, type, size, or timestamp.',
+    params: [
+      { name: '-type f|d|l', type: 'filter', doc: 'Filter regular files (`f`), directories (`d`), or symlinks (`l`)' },
+      { name: '-name / -iname', type: 'glob', doc: 'Match filename glob (quote globs so the shell does not expand them!)' },
+      { name: '-print0', type: 'action', doc: 'Null-delimited output for safe pairing with `xargs -0`' }
+    ],
+    notes: ['Always pair `-print0` with `xargs -0` to handle filenames containing spaces or newlines safely.'],
+    example: 'find ./logs -type f -name "*.log" -mtime +7 -print0 | xargs -0 rm -f',
+    docsUrl: 'https://www.gnu.org/software/findutils/manual/html_mono/find.html'
+  },
+  xargs: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Argument Builder',
+    sig: 'xargs [-0] [-n max-args] [-P max-procs] [-I replace] [command [initial-args]]',
+    doc: 'Builds and executes command lines from standard input, optionally in parallel with `-P`.',
+    params: [
+      { name: '-0', type: 'flag', doc: 'Split input on NUL bytes instead of whitespace (safe for spaces)' },
+      { name: '-P n', type: 'int', doc: 'Run up to `n` commands in parallel (`-P 0` uses all available)' },
+      { name: '-I {}', type: 'str', doc: 'Replace `{}` in command args once per input item' }
+    ],
+    example: 'find src -name "*.ts" -print0 | xargs -0 -P 4 wc -l'
+  },
+  curl: {
+    chip: 'cli', kind: 'function', origin: 'HTTP / Transfer CLI',
+    sig: 'curl [-sSfL] [-X METHOD] [-H "Header: Val"] [-d data] [-o file] URL',
+    doc: 'Transfers data over HTTP, HTTPS, FTP, SFTP, and more. Use `-fsSL` in scripts for silent, fail-on-HTTP-error, redirect-following requests.',
+    params: [
+      { name: '-f / --fail', type: 'flag', doc: 'Exit non-zero on HTTP 4xx/5xx error responses' },
+      { name: '-sS', type: 'flag', doc: 'Silent progress bar while still showing error messages' },
+      { name: '-L', type: 'flag', doc: 'Follow HTTP 3xx redirects' },
+      { name: '-H / -d', type: 'str', doc: 'Add request header / send POST body payload' }
+    ],
+    example: 'curl -fsSL -H "Accept: application/json" https://api.github.com/zen',
+    docsUrl: 'https://curl.se/docs/manpage.html'
+  },
+  tar: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Archive Utility',
+    sig: 'tar [-c|-x|-t] [-z|-j|-J|--zstd] [-v] [-f archive] [-C dir] [files...]',
+    doc: 'Creates (`-c`), extracts (`-x`), or lists (`-t`) tape/compressed archives (`.tar.gz`, `.tar.xz`, `.tar.zst`).',
+    params: [
+      { name: '-c / -x / -t', type: 'mode', doc: 'Create, extract, or list archive contents' },
+      { name: '-z / -J', type: 'compress', doc: 'Filter through gzip (`.tar.gz`) or xz (`.tar.xz`)' },
+      { name: '-C dir', type: 'path', doc: 'Change to directory `dir` before archiving or extracting' }
+    ],
+    example: 'tar -czf release.tar.gz -C dist .'
+  },
+  git: {
+    chip: 'cli', kind: 'function', origin: 'Distributed VCS',
+    sig: 'git [status | diff | add | commit | switch | rebase | log | stash | worktree] ...',
+    doc: 'Distributed version control system. Common script flags: `git rev-parse --show-toplevel`, `git status --porcelain=v2`, `git diff --cached`.',
+    example: 'git log --oneline --graph --decorate -n 15',
+    docsUrl: 'https://git-scm.com/docs'
+  },
+  jq: {
+    chip: 'cli', kind: 'function', origin: 'JSON Stream Processor',
+    sig: "jq [-r] [-c] [-e] [--arg k v] 'filter' [file...]",
+    doc: 'Lightweight command-line JSON processor for querying, filtering, and transforming JSON streams.',
+    params: [
+      { name: '-r', type: 'flag', doc: 'Raw string output (strips JSON quotes around strings)' },
+      { name: '-c', type: 'flag', doc: 'Compact single-line JSON output (JSONL/NDJSON)' },
+      { name: '-e', type: 'flag', doc: 'Set exit status based on output (`false`/`null` -> exit 1)' }
+    ],
+    example: "curl -s https://api.example.com/items | jq -r '.items[] | select(.active) | .name'",
+    docsUrl: 'https://jqlang.github.io/jq/manual/'
+  },
+  rsync: {
+    chip: 'cli', kind: 'function', origin: 'Incremental File Sync',
+    sig: 'rsync [-avz] [--delete] [--dry-run] src/ dst/',
+    doc: 'Fast incremental file transfer utility syncing local or SSH remote directories (`-a` archive preserves perms/symlinks/times).',
+    notes: ['A trailing slash on `src/` copies the directory contents; omitting it copies the directory itself.'],
+    example: 'rsync -avz --delete --exclude node_modules ./dist/ server:/var/www/app/'
+  },
+  chmod: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Permissions',
+    sig: 'chmod [-R] mode file...',
+    doc: 'Changes file access permissions using symbolic (`+x`, `u+rw,go-w`) or octal (`0755`, `0600`) modes.',
+    example: 'chmod +x scripts/deploy.sh && chmod 600 ~/.ssh/id_ed25519'
+  },
+  docker: {
+    chip: 'cli', kind: 'function', origin: 'Container Runtime CLI',
+    sig: 'docker [build | run | compose | ps | logs | exec] ...',
+    doc: 'Builds, runs, and manages OCI containers and images.',
+    example: 'docker build --platform linux/amd64 -t myapp:latest .'
+  },
+  mktemp: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Temp File Creator',
+    sig: 'mktemp [-d] [template.XXXXXX]',
+    doc: 'Safely creates a unique temporary file (or directory with `-d`) with `0600`/`0700` permissions. Pair with `trap` for cleanup.',
+    example: 'tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT'
+  },
+  sort: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Line Sorter',
+    sig: 'sort [-n|-V|-h] [-r] [-u] [-k field] [-t delim] [file...]',
+    doc: 'Sorts lines of text (`-n` numeric, `-V` version sort, `-h` human sizes, `-u` unique, `-r` reverse).',
+    example: 'du -sh * | sort -hr | head -n 10'
+  },
+  uniq: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Duplicate Filter',
+    sig: 'uniq [-c] [-d] [-u] [-i] [input]',
+    doc: 'Filters or counts (`-c`) adjacent duplicate lines. Almost always preceded by `sort`.',
+    example: 'sort access.log | uniq -c | sort -nr | head -20'
+  },
+  wc: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Word/Line Count',
+    sig: 'wc [-l] [-w] [-c] [-m] [file...]',
+    doc: 'Prints newline (`-l`), word (`-w`), byte (`-c`), or character (`-m`) counts for each input file.'
+  },
+  cut: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Column Extractor',
+    sig: 'cut -d delim -f fields [file...]',
+    doc: 'Extracts sections from each line by delimiter (`-d`) and 1-based field list (`-f 1,3`).',
+    example: 'cut -d: -f1,7 /etc/passwd'
+  },
+  tr: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Character Translator',
+    sig: "tr [-d] [-s] 'set1' ['set2']",
+    doc: 'Translates, squeezes (`-s`), or deletes (`-d`) characters from stdin.',
+    example: "tr -d '\\r' < windows.txt > unix.txt"
+  },
+  tee: {
+    chip: 'cli', kind: 'function', origin: 'POSIX Stream Splitter',
+    sig: 'tee [-a] [file...]',
+    doc: 'Reads stdin and writes simultaneously to stdout and one or more files (`-a` appends instead of overwriting).',
+    example: 'npm test 2>&1 | tee test-run.log'
+  }
+}
+
 const SHELL_TEST_FLAGS: Record<string, string> = {
   '-e': 'True if file or directory exists (follows symlinks).',
   '-f': 'True if path exists and is a regular file.',
@@ -1100,21 +1305,41 @@ function decodeShellExpansion(raw: string): BuiltinHoverInfo | null {
 
 // ── 5. General Language Keywords (Tailored Per Language!) ────────────────────
 
-type LangFamily = 'jsts' | 'python' | 'rust' | 'go' | 'cfamily' | 'sql' | 'vbscript' | 'powershell' | 'shell' | 'bat' | 'css' | 'generic'
+type LangFamily =
+  | 'jsts'
+  | 'python'
+  | 'rust'
+  | 'go'
+  | 'cfamily'
+  | 'sql'
+  | 'vbscript'
+  | 'powershell'
+  | 'shell'
+  | 'bat'
+  | 'css'
+  | 'dockerfile'
+  | 'yaml'
+  | 'toml'
+  | 'ini'
+  | 'generic'
 
 function toLangFamily(langId: string): LangFamily {
   const l = langId.toLowerCase()
-  if (l === 'typescript' || l === 'typescriptreact' || l === 'javascript' || l === 'javascriptreact') return 'jsts'
-  if (l === 'python') return 'python'
-  if (l === 'rust') return 'rust'
-  if (l === 'go') return 'go'
-  if (l === 'c' || l === 'cpp' || l === 'java' || l === 'csharp') return 'cfamily'
+  if (l === 'typescript' || l === 'typescriptreact' || l === 'javascript' || l === 'javascriptreact' || l === 'ts' || l === 'js') return 'jsts'
+  if (l === 'python' || l === 'py') return 'python'
+  if (l === 'rust' || l === 'rs') return 'rust'
+  if (l === 'go' || l === 'golang') return 'go'
+  if (l === 'c' || l === 'cpp' || l === 'c++' || l === 'java' || l === 'csharp') return 'cfamily'
   if (l === 'sql') return 'sql'
   if (l === 'vbscript' || l === 'wsf') return 'vbscript'
-  if (l === 'powershell') return 'powershell'
-  if (l === 'shellscript') return 'shell'
-  if (l === 'bat') return 'bat'
+  if (l === 'powershell' || l === 'ps1' || l === 'pwsh') return 'powershell'
+  if (l === 'shellscript' || l === 'bash' || l === 'sh' || l === 'zsh') return 'shell'
+  if (l === 'bat' || l === 'batch' || l === 'cmd') return 'bat'
   if (l === 'css' || l === 'scss' || l === 'less') return 'css'
+  if (l === 'dockerfile' || l === 'docker') return 'dockerfile'
+  if (l === 'yaml' || l === 'yml') return 'yaml'
+  if (l === 'toml') return 'toml'
+  if (l === 'ini' || l === 'cfg' || l === 'conf' || l === 'dotenv' || l === 'properties') return 'ini'
   return 'generic'
 }
 
@@ -1130,6 +1355,10 @@ const LANG_DISPLAY: Record<LangFamily, string> = {
   shell: 'Shell',
   bat: 'Batch / CMD',
   css: 'CSS',
+  dockerfile: 'Dockerfile',
+  yaml: 'YAML / GitHub Actions',
+  toml: 'TOML',
+  ini: 'INI / Config',
   generic: 'Language'
 }
 
@@ -1319,21 +1548,101 @@ interface StdlibEntry {
   chip: string
   kind: string
   origin: string
+  moduleName?: string
   sig: string
   doc: string
+  params?: BuiltinHoverParam[]
+  returns?: string
+  throws?: string
+  notes?: string[]
+  exports?: BuiltinHoverExport[]
   example?: string
+  docsUrl?: string
+  deprecated?: boolean | string
+}
+
+function stdlibToInfo(name: string, s: StdlibEntry): BuiltinHoverInfo {
+  return makeDef({
+    name,
+    kindChip: s.chip,
+    symbolKind: s.kind,
+    originLabel: s.origin,
+    moduleName: s.moduleName,
+    signature: s.sig,
+    docSummary: s.doc,
+    parameters: s.params,
+    returnsDoc: s.returns,
+    throwsDoc: s.throws,
+    notes: s.notes,
+    exports: s.exports,
+    exampleCode: s.example,
+    docsUrl: s.docsUrl,
+    deprecated: s.deprecated
+  })
 }
 
 const JSTS_STDLIB: Record<string, StdlibEntry> = {
-  Promise: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface Promise<T>', doc: 'Represents the eventual completion (or failure) of an asynchronous operation and its resulting value.', example: 'const data: Promise<string> = fetchText(url)' },
-  Map: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface Map<K, V>', doc: 'Ordered key-value collection allowing keys of any type with O(1) lookup, insertion, and deletion.' },
-  Set: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface Set<T>', doc: 'Ordered collection of unique values with O(1) membership checks (`has`, `add`, `delete`).' },
+  // Core ES & TypeScript Built-ins
+  Promise: {
+    chip: 'class', kind: 'class', origin: 'ES Standard Library',
+    sig: 'interface Promise<T>',
+    doc: 'Represents the eventual completion (or failure) of an asynchronous operation and its resulting value.',
+    exports: [
+      { name: 'all', target: 'Promise.all', kind: 'method' },
+      { name: 'allSettled', target: 'Promise.allSettled', kind: 'method' },
+      { name: 'race', target: 'Promise.race', kind: 'method' },
+      { name: 'withResolvers', target: 'Promise.withResolvers', kind: 'method' }
+    ],
+    example: 'const [users, posts] = await Promise.all([fetchUsers(), fetchPosts()])',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise'
+  },
+  'Promise.all': {
+    chip: 'method', kind: 'method', origin: 'ES Standard Library', moduleName: 'Promise',
+    sig: 'Promise.all<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>[]>',
+    doc: 'Runs promises concurrently and fulfills with an array of results in input order. Rejects immediately if any input rejects.',
+    params: [{ name: 'values', type: 'Iterable<PromiseLike<T>>', doc: 'Iterable of promises or values to await concurrently' }],
+    returns: '`Promise<T[]>` resolving when every promise fulfills',
+    notes: ['Use `Promise.allSettled()` when you need partial results even if some promises reject.'],
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all'
+  },
+  'Promise.allSettled': {
+    chip: 'method', kind: 'method', origin: 'ES Standard Library', moduleName: 'Promise',
+    sig: 'Promise.allSettled<T>(values: Iterable<T | PromiseLike<T>>): Promise<PromiseSettledResult<Awaited<T>>[]>',
+    doc: 'Waits for all input promises to either fulfill or reject and returns an array of `{ status: "fulfilled", value }` or `{ status: "rejected", reason }` objects.',
+    returns: 'Array of settled outcome descriptors (never rejects)',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled'
+  },
+  'Promise.race': {
+    chip: 'method', kind: 'method', origin: 'ES Standard Library', moduleName: 'Promise',
+    sig: 'Promise.race<T>(values: Iterable<T | PromiseLike<T>>): Promise<Awaited<T>>',
+    doc: 'Settles with the outcome of whichever input promise settles first (fulfilled or rejected).',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/race'
+  },
+  'Promise.withResolvers': {
+    chip: 'method', kind: 'method', origin: 'ES2024', moduleName: 'Promise',
+    sig: 'Promise.withResolvers<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (err?: unknown) => void }',
+    doc: 'Creates a new Promise together with its `resolve` and `reject` functions without a callback wrapper.',
+    example: 'const { promise, resolve } = Promise.withResolvers<string>()',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/withResolvers'
+  },
+  Map: {
+    chip: 'class', kind: 'class', origin: 'ES Standard Library',
+    sig: 'interface Map<K, V>',
+    doc: 'Ordered key-value collection allowing keys of any type with O(1) lookup, insertion, and deletion (`get`, `set`, `has`, `delete`).',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map'
+  },
+  Set: {
+    chip: 'class', kind: 'class', origin: 'ES Standard Library',
+    sig: 'interface Set<T>',
+    doc: 'Ordered collection of unique values with O(1) membership checks (`has`, `add`, `delete`, `union`, `intersection`).',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set'
+  },
   WeakMap: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface WeakMap<K extends WeakKey, V>', doc: 'Key-value map holding weak references to object keys so entries are garbage-collected automatically.' },
   WeakSet: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface WeakSet<T extends WeakKey>', doc: 'Set holding weak references to objects without preventing garbage collection.' },
-  Array: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface Array<T>', doc: 'Dynamic, ordered list supporting functional transforms (`map`, `filter`, `reduce`, `find`, `flatMap`).' },
+  Array: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'interface Array<T>', doc: 'Dynamic, ordered list supporting functional transforms (`map`, `filter`, `reduce`, `find`, `flatMap`, `toSorted`).', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array' },
   ReadonlyArray: { chip: 'interface', kind: 'interface', origin: 'TypeScript Built-in', sig: 'interface ReadonlyArray<T>', doc: 'Immutable view of an array disallowing mutating methods (`push`, `splice`, index assignment).' },
-  Record: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Record<K extends keyof any, T> = { [P in K]: T }', doc: 'Constructs an object type whose property keys are `K` and whose property values are `T`.', example: 'const scores: Record<string, number> = { alice: 10 }' },
-  Partial: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Partial<T> = { [P in keyof T]?: T[P] }', doc: 'Constructs a type with all properties of `T` set to optional.' },
+  Record: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Record<K extends keyof any, T> = { [P in K]: T }', doc: 'Constructs an object type whose property keys are `K` and whose property values are `T`.', example: 'const scores: Record<string, number> = { alice: 10 }', docsUrl: 'https://www.typescriptlang.org/docs/handbook/utility-types.html#recordkeys-type' },
+  Partial: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Partial<T> = { [P in keyof T]?: T[P] }', doc: 'Constructs a type with all properties of `T` set to optional.', docsUrl: 'https://www.typescriptlang.org/docs/handbook/utility-types.html#partialtype' },
   Required: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Required<T> = { [P in keyof T]-?: T[P] }', doc: 'Constructs a type with all optional properties of `T` made required.' },
   Readonly: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Readonly<T> = { readonly [P in keyof T]: T[P] }', doc: 'Constructs a type with all properties of `T` marked `readonly`.' },
   Pick: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Pick<T, K extends keyof T> = { [P in K]: T[P] }', doc: 'Constructs a type by picking only the specified property keys `K` from `T`.' },
@@ -1344,43 +1653,516 @@ const JSTS_STDLIB: Record<string, StdlibEntry> = {
   ReturnType: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type ReturnType<T extends (...args: any) => any>', doc: 'Extracts the return type of function type `T`.' },
   Parameters: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Parameters<T extends (...args: any) => any>', doc: 'Extracts the parameter list of function type `T` as a tuple type.' },
   Awaited: { chip: 'type', kind: 'type', origin: 'TypeScript Utility Type', sig: 'type Awaited<T>', doc: 'Recursively unwraps the resolved value type of a `Promise` or thenable (mirrors `await`).' },
+  Intl: {
+    chip: 'namespace', kind: 'namespace', origin: 'ECMA-402 Internationalization',
+    sig: 'namespace Intl',
+    doc: 'Locale-aware string comparison, number/currency formatting, date/time formatting, relative times, and plural rules.',
+    exports: [
+      { name: 'DateTimeFormat', target: 'Intl.DateTimeFormat', kind: 'class' },
+      { name: 'NumberFormat', target: 'Intl.NumberFormat', kind: 'class' },
+      { name: 'Collator', kind: 'class' },
+      { name: 'RelativeTimeFormat', kind: 'class' },
+      { name: 'Segmenter', kind: 'class' }
+    ],
+    example: 'new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(42.5)',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl'
+  },
+  'Intl.DateTimeFormat': {
+    chip: 'class', kind: 'class', origin: 'ECMA-402', moduleName: 'Intl',
+    sig: 'new Intl.DateTimeFormat(locales?: string | string[], options?: Intl.DateTimeFormatOptions)',
+    doc: 'Formats dates and times according to locale and timezone rules (`dateStyle`, `timeStyle`, `timeZone`).',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat'
+  },
+  'Intl.NumberFormat': {
+    chip: 'class', kind: 'class', origin: 'ECMA-402', moduleName: 'Intl',
+    sig: 'new Intl.NumberFormat(locales?: string | string[], options?: Intl.NumberFormatOptions)',
+    doc: 'Formats numbers, currencies, units, percentages, and compact notation (`1.2K`, `$49.99`).',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat'
+  },
   console: { chip: 'object', kind: 'namespace', origin: 'Web / Node Global', sig: 'var console: Console', doc: 'Provides debugging console output methods (`log`, `warn`, `error`, `table`, `time`, `assert`).' },
   Math: { chip: 'object', kind: 'namespace', origin: 'ES Standard Library', sig: 'var Math: Math', doc: 'Built-in namespace of mathematical constants (`PI`, `E`) and functions (`min`, `max`, `floor`, `round`, `random`).' },
   JSON: { chip: 'object', kind: 'namespace', origin: 'ES Standard Library', sig: 'var JSON: JSON', doc: 'Built-in JSON serializer (`JSON.stringify`) and parser (`JSON.parse`).' },
-  Object: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'var Object: ObjectConstructor', doc: 'Root prototype constructor providing `keys`, `values`, `entries`, `assign`, `freeze`, and `fromEntries`.' },
-  Error: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'class Error(message?: string, options?: { cause?: unknown })', doc: 'Base runtime exception capturing a message, stack trace, and optional `cause`.' },
+  Object: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'var Object: ObjectConstructor', doc: 'Root prototype constructor providing `keys`, `values`, `entries`, `assign`, `freeze`, `groupBy`, and `fromEntries`.' },
+  Error: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'class Error(message?: string, options?: { cause?: unknown })', doc: 'Base runtime exception capturing a message, stack trace, and optional chained `cause`.' },
   RegExp: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'class RegExp(pattern: string | RegExp, flags?: string)', doc: 'Regular expression object for pattern matching (`test`, `exec`).' },
   Date: { chip: 'class', kind: 'class', origin: 'ES Standard Library', sig: 'class Date', doc: 'Represents a single moment in time in UTC milliseconds since Unix epoch (1970-01-01T00:00:00Z).' },
   Uint8Array: { chip: 'class', kind: 'class', origin: 'ES TypedArray', sig: 'class Uint8Array', doc: 'Typed array of 8-bit unsigned integers (`0..255`) backed by an `ArrayBuffer`.' },
-  URL: { chip: 'class', kind: 'class', origin: 'WHATWG URL API', sig: 'class URL(url: string, base?: string)', doc: 'Parses, validates, and manipulates URLs (`protocol`, `hostname`, `pathname`, `searchParams`).' },
-  AbortController: { chip: 'class', kind: 'class', origin: 'Web / Node API', sig: 'class AbortController', doc: 'Signals cancellation to `fetch`, timers, and async operations via its `.signal` (`AbortSignal`).' },
-  fetch: { chip: 'fn', kind: 'function', origin: 'Web / Node API', sig: 'function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>', doc: 'Performs an asynchronous HTTP/HTTPS request and resolves with a `Response` object.' },
-  setTimeout: { chip: 'fn', kind: 'function', origin: 'Web / Node Timer', sig: 'function setTimeout(handler: () => void, ms?: number): number', doc: 'Schedules a callback to execute once after at least `ms` milliseconds.' },
-  structuredClone: { chip: 'fn', kind: 'function', origin: 'Web / Node Global', sig: 'function structuredClone<T>(value: T): T', doc: 'Creates a deep clone of a value supporting Maps, Sets, Dates, RegExps, TypedArrays, and cyclic references.' },
+  URL: { chip: 'class', kind: 'class', origin: 'WHATWG URL API', sig: 'class URL(url: string, base?: string)', doc: 'Parses, validates, and manipulates URLs (`protocol`, `hostname`, `pathname`, `searchParams`).', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/URL' },
+  URLSearchParams: { chip: 'class', kind: 'class', origin: 'WHATWG URL API', sig: 'class URLSearchParams(init?: string | Record<string, string>)', doc: 'Reads and writes URL query string parameters (`get`, `set`, `append`, `toString`).' },
+  AbortController: {
+    chip: 'class', kind: 'class', origin: 'Web / Node API',
+    sig: 'class AbortController { readonly signal: AbortSignal; abort(reason?: unknown): void }',
+    doc: 'Signals cooperative cancellation to `fetch`, streams, event listeners, and async operations via `.signal`.',
+    example: 'const ac = new AbortController()\nconst res = await fetch(url, { signal: ac.signal })',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController'
+  },
+  AbortSignal: {
+    chip: 'class', kind: 'class', origin: 'Web / Node API',
+    sig: 'interface AbortSignal extends EventTarget',
+    doc: 'Cancellation token passed to async APIs. Includes static helpers `AbortSignal.timeout(ms)` and `AbortSignal.any(signals)`.',
+    example: 'await fetch(url, { signal: AbortSignal.timeout(5000) })',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal'
+  },
+  fetch: {
+    chip: 'fn', kind: 'function', origin: 'Web / Node API',
+    sig: 'function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>',
+    doc: 'Performs an asynchronous HTTP/HTTPS request and resolves with a `Response` object once headers arrive.',
+    params: [
+      { name: 'input', type: 'string | URL | Request', doc: 'Resource URL or `Request` object' },
+      { name: 'init', type: 'RequestInit', doc: 'Optional `method`, `headers`, `body`, `signal`, `redirect`, `credentials`' }
+    ],
+    returns: '`Promise<Response>` (check `res.ok` — HTTP 4xx/5xx do NOT reject!)',
+    notes: ['Always check `if (!res.ok) throw new Error(...)`; `fetch` only rejects on network failures or aborts.'],
+    example: 'const res = await fetch("/api/health", { signal: AbortSignal.timeout(5000) })\nif (!res.ok) throw new Error(`HTTP ${res.status}`)\nconst data = await res.json()',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch'
+  },
+  setTimeout: {
+    chip: 'fn', kind: 'function', origin: 'Web / Node Timer',
+    sig: 'function setTimeout(handler: () => void, ms?: number): ReturnType<typeof setTimeout>',
+    doc: 'Schedules a callback to execute once after at least `ms` milliseconds. Cancel with `clearTimeout(id)`.',
+    params: [
+      { name: 'handler', type: '() => void', doc: 'Callback executed after the timer expires' },
+      { name: 'ms', type: 'number', defaultValue: '0', doc: 'Minimum delay in milliseconds' }
+    ]
+  },
+  structuredClone: {
+    chip: 'fn', kind: 'function', origin: 'Web / Node Global',
+    sig: 'function structuredClone<T>(value: T, options?: StructuredSerializeOptions): T',
+    doc: 'Creates a deep clone of a value supporting Maps, Sets, Dates, RegExps, TypedArrays, and cyclic references.',
+    throws: '`DataCloneError` if `value` contains functions or DOM nodes',
+    docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone'
+  },
+  TextEncoder: { chip: 'class', kind: 'class', origin: 'WHATWG Encoding API', sig: 'class TextEncoder { encode(input?: string): Uint8Array }', doc: 'Encodes JavaScript strings into UTF-8 `Uint8Array` bytes.' },
+  TextDecoder: { chip: 'class', kind: 'class', origin: 'WHATWG Encoding API', sig: 'class TextDecoder(label?: string, options?: TextDecoderOptions)', doc: 'Decodes binary buffers (`Uint8Array` / `ArrayBuffer`) into text strings (UTF-8, UTF-16LE, GB18030, etc.).' },
   string: { chip: 'type', kind: 'type', origin: 'TypeScript Primitive', sig: 'primitive string', doc: 'UTF-16 immutable text string primitive type.' },
   number: { chip: 'type', kind: 'type', origin: 'TypeScript Primitive', sig: 'primitive number', doc: 'IEEE 754 double-precision 64-bit floating-point number primitive.' },
   boolean: { chip: 'type', kind: 'type', origin: 'TypeScript Primitive', sig: 'primitive boolean', doc: 'Logical truth primitive (`true` or `false`).' },
-  bigint: { chip: 'type', kind: 'type', origin: 'TypeScript Primitive', sig: 'primitive bigint', doc: 'Arbitrary-precision signed integer primitive (`123n`).' }
+  bigint: { chip: 'type', kind: 'type', origin: 'TypeScript Primitive', sig: 'primitive bigint', doc: 'Arbitrary-precision signed integer primitive (`123n`).' },
+
+  // Node.js Built-in Modules & Core APIs (`node:*` normalized automatically!)
+  fs: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:fs',
+    sig: "import * as fs from 'node:fs'",
+    doc: 'Filesystem API providing synchronous, callback, and promise-based (`fs.promises` / `node:fs/promises`) file I/O, directory traversal, watchers, and streams.',
+    exports: [
+      { name: 'readFile', target: 'fs.readFile', kind: 'function' },
+      { name: 'writeFile', target: 'fs.writeFile', kind: 'function' },
+      { name: 'readFileSync', kind: 'function' },
+      { name: 'createReadStream', kind: 'function' },
+      { name: 'promises', target: 'fs/promises', kind: 'namespace' },
+      { name: 'statSync', kind: 'function' },
+      { name: 'watch', kind: 'function' }
+    ],
+    notes: ['Prefer `import { readFile } from "node:fs/promises"` for non-blocking async/await code.'],
+    example: "import { readFile } from 'node:fs/promises'\nconst text = await readFile('package.json', 'utf8')",
+    docsUrl: 'https://nodejs.org/api/fs.html'
+  },
+  'fs/promises': {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:fs/promises',
+    sig: "import * as fs from 'node:fs/promises'",
+    doc: 'Promise-based asynchronous filesystem operations (`readFile`, `writeFile`, `mkdir`, `readdir`, `stat`, `rm`, `cp`, `rename`).',
+    exports: [
+      { name: 'readFile', target: 'fs.readFile', kind: 'function' },
+      { name: 'writeFile', target: 'fs.writeFile', kind: 'function' },
+      { name: 'mkdir', kind: 'function' },
+      { name: 'readdir', kind: 'function' },
+      { name: 'stat', kind: 'function' },
+      { name: 'rm', kind: 'function' }
+    ],
+    example: "import { mkdir, writeFile } from 'node:fs/promises'\nawait mkdir('dist', { recursive: true })\nawait writeFile('dist/out.json', JSON.stringify(data, null, 2))",
+    docsUrl: 'https://nodejs.org/api/fs.html#promises-api'
+  },
+  'fs.readFile': {
+    chip: 'fn', kind: 'function', origin: 'node:fs/promises', moduleName: 'fs/promises',
+    sig: 'function readFile(path: PathLike, options?: { encoding?: BufferEncoding; signal?: AbortSignal } | BufferEncoding): Promise<string | Buffer>',
+    doc: 'Asynchronously reads the entire contents of a file. Returns a `string` when `encoding` (e.g. `"utf8"`) is passed, otherwise a `Buffer`.',
+    params: [
+      { name: 'path', type: 'string | URL', doc: 'File path or `file:` URL' },
+      { name: 'options', type: 'BufferEncoding | object', doc: 'Encoding (`"utf8"`) or `{ encoding, flag, signal }`' }
+    ],
+    returns: '`Promise<string>` if encoding is specified, else `Promise<Buffer>`',
+    docsUrl: 'https://nodejs.org/api/fs.html#fspromisesreadfilepath-options'
+  },
+  'fs.writeFile': {
+    chip: 'fn', kind: 'function', origin: 'node:fs/promises', moduleName: 'fs/promises',
+    sig: 'function writeFile(file: PathLike, data: string | Uint8Array, options?: WriteFileOptions): Promise<void>',
+    doc: 'Asynchronously writes data to a file, replacing the file if it already exists.',
+    params: [
+      { name: 'file', type: 'string | URL', doc: 'Destination file path' },
+      { name: 'data', type: 'string | Uint8Array', doc: 'Text or binary contents to write' },
+      { name: 'options', type: 'BufferEncoding | object', defaultValue: "'utf8'", doc: 'Encoding, file `mode`, `flag`, or `signal`' }
+    ],
+    docsUrl: 'https://nodejs.org/api/fs.html#fspromiseswritefilefile-data-options'
+  },
+  path: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:path',
+    sig: "import * as path from 'node:path'",
+    doc: 'Cross-platform utilities for joining, normalizing, parsing, and resolving filesystem paths (`join`, `resolve`, `dirname`, `basename`, `extname`, `relative`).',
+    exports: [
+      { name: 'join', target: 'path.join', kind: 'function' },
+      { name: 'resolve', target: 'path.resolve', kind: 'function' },
+      { name: 'dirname', kind: 'function' },
+      { name: 'basename', kind: 'function' },
+      { name: 'extname', kind: 'function' },
+      { name: 'relative', kind: 'function' },
+      { name: 'posix', kind: 'namespace' }
+    ],
+    example: "import path from 'node:path'\nconst full = path.resolve(import.meta.dirname, '..', 'config.json')",
+    docsUrl: 'https://nodejs.org/api/path.html'
+  },
+  'path.join': {
+    chip: 'fn', kind: 'function', origin: 'node:path', moduleName: 'path',
+    sig: 'function join(...paths: string[]): string',
+    doc: 'Joins all given path segments together using the platform-specific separator (`\\` on Windows, `/` on POSIX), then normalizes the result.',
+    returns: 'Normalized joined path string',
+    docsUrl: 'https://nodejs.org/api/path.html#pathjoinpaths'
+  },
+  'path.resolve': {
+    chip: 'fn', kind: 'function', origin: 'node:path', moduleName: 'path',
+    sig: 'function resolve(...paths: string[]): string',
+    doc: 'Resolves a sequence of paths or segments from right to left into an absolute path (falling back to `process.cwd()`).',
+    returns: 'Absolute normalized path',
+    docsUrl: 'https://nodejs.org/api/path.html#pathresolvepaths'
+  },
+  http: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:http',
+    sig: "import * as http from 'node:http'",
+    doc: 'Node.js HTTP/1.1 server and client primitives (`createServer`, `request`, `get`, `IncomingMessage`, `ServerResponse`, `Agent`).',
+    exports: [
+      { name: 'createServer', kind: 'function' },
+      { name: 'request', kind: 'function' },
+      { name: 'STATUS_CODES', kind: 'constant' },
+      { name: 'Agent', kind: 'class' }
+    ],
+    example: "const server = http.createServer((req, res) => {\n  res.writeHead(200, { 'content-type': 'text/plain' })\n  res.end('OK')\n})\nserver.listen(3000)",
+    docsUrl: 'https://nodejs.org/api/http.html'
+  },
+  https: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:https',
+    sig: "import * as https from 'node:https'",
+    doc: 'HTTP over TLS/SSL server and client module (`createServer`, `request`, `get`).',
+    docsUrl: 'https://nodejs.org/api/https.html'
+  },
+  crypto: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:crypto',
+    sig: "import * as crypto from 'node:crypto'",
+    doc: 'Cryptographic utilities: hashing (`createHash`, `createHmac`), random generation (`randomBytes`, `randomUUID`), key derivation (`scrypt`, `pbkdf2`), ciphers, and WebCrypto (`subtle`).',
+    exports: [
+      { name: 'randomUUID', target: 'crypto.randomUUID', kind: 'function' },
+      { name: 'createHash', target: 'crypto.createHash', kind: 'function' },
+      { name: 'randomBytes', kind: 'function' },
+      { name: 'timingSafeEqual', kind: 'function' },
+      { name: 'subtle', kind: 'namespace' }
+    ],
+    example: "import { createHash, randomUUID } from 'node:crypto'\nconst digest = createHash('sha256').update(payload).digest('hex')",
+    docsUrl: 'https://nodejs.org/api/crypto.html'
+  },
+  'crypto.randomUUID': {
+    chip: 'fn', kind: 'function', origin: 'node:crypto / Web Crypto', moduleName: 'crypto',
+    sig: 'function randomUUID(options?: { disableEntropyCache?: boolean }): string',
+    doc: 'Generates a cryptographically strong RFC 4122 version 4 UUID string.',
+    returns: '36-character lowercase UUID v4 string'
+  },
+  'crypto.createHash': {
+    chip: 'fn', kind: 'function', origin: 'node:crypto', moduleName: 'crypto',
+    sig: "function createHash(algorithm: 'sha256' | 'sha512' | 'sha1' | 'md5' | string): Hash",
+    doc: 'Creates a streaming `Hash` digest object. Feed chunks with `.update(data)` and finalize once with `.digest("hex" | "base64")`.'
+  },
+  child_process: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:child_process',
+    sig: "import { spawn, execFile } from 'node:child_process'",
+    doc: 'Spawns OS subprocesses with streaming stdio (`spawn`), buffered execution (`execFile`), or IPC Node workers (`fork`).',
+    exports: [
+      { name: 'spawn', target: 'child_process.spawn', kind: 'function' },
+      { name: 'execFile', target: 'child_process.execFile', kind: 'function' },
+      { name: 'execFileSync', kind: 'function' },
+      { name: 'fork', kind: 'function' }
+    ],
+    notes: ['Prefer `execFile` / `spawn` with an argv array over `exec` to prevent shell command injection.'],
+    example: "import { execFile } from 'node:child_process'\nexecFile('git', ['status', '-sb'], (_err, stdout) => console.log(stdout))",
+    docsUrl: 'https://nodejs.org/api/child_process.html'
+  },
+  'child_process.spawn': {
+    chip: 'fn', kind: 'function', origin: 'node:child_process', moduleName: 'child_process',
+    sig: 'function spawn(command: string, args?: readonly string[], options?: SpawnOptions): ChildProcess',
+    doc: 'Launches a subprocess streaming stdout/stderr without buffering the entire output in memory.',
+    params: [
+      { name: 'command', type: 'string', doc: 'Executable path or command on PATH' },
+      { name: 'args', type: 'string[]', defaultValue: '[]', doc: 'Argument list passed directly without shell expansion' },
+      { name: 'options', type: 'SpawnOptions', doc: '`cwd`, `env`, `stdio`, `shell`, `signal`, `windowsHide`' }
+    ],
+    returns: '`ChildProcess` emitting `exit`, `close`, `error` events'
+  },
+  'child_process.execFile': {
+    chip: 'fn', kind: 'function', origin: 'node:child_process', moduleName: 'child_process',
+    sig: 'function execFile(file: string, args?: readonly string[], options?: ExecFileOptions, callback?): ChildProcess',
+    doc: 'Executes a binary directly (without spawning a shell by default) and buffers stdout/stderr. Commonly wrapped with `util.promisify`.',
+    example: "const execFileAsync = promisify(execFile)\nconst { stdout } = await execFileAsync('node', ['-v'])"
+  },
+  stream: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:stream',
+    sig: "import { Readable, Writable, Transform, pipeline } from 'node:stream'",
+    doc: 'Abstract interface for streaming data (`Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `pipeline`, `finished`).',
+    notes: ['Use `pipeline()` from `node:stream/promises` instead of `.pipe()` so errors and cleanup propagate automatically.'],
+    docsUrl: 'https://nodejs.org/api/stream.html'
+  },
+  'stream/promises': {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:stream/promises',
+    sig: "import { pipeline, finished } from 'node:stream/promises'",
+    doc: 'Promise-based `pipeline(...)` and `finished(...)` helpers for safe async/await stream composition with backpressure and error cleanup.',
+    docsUrl: 'https://nodejs.org/api/stream.html#streams-promises-api'
+  },
+  url: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:url',
+    sig: "import { fileURLToPath, pathToFileURL, URL } from 'node:url'",
+    doc: 'URL parsing and filesystem conversion helpers (`fileURLToPath(import.meta.url)`, `pathToFileURL`).',
+    docsUrl: 'https://nodejs.org/api/url.html'
+  },
+  util: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:util',
+    sig: "import { promisify, inspect, parseArgs, styleText } from 'node:util'",
+    doc: 'Node.js utility suite: `promisify`, `inspect`, `parseArgs` (built-in CLI flag parser), `stripVTControlCharacters`, and `types`.',
+    docsUrl: 'https://nodejs.org/api/util.html'
+  },
+  os: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:os',
+    sig: "import * as os from 'node:os'",
+    doc: 'Operating system metadata (`platform()`, `arch()`, `cpus()`, `homedir()`, `tmpdir()`, `EOL`, `availableParallelism()`).',
+    docsUrl: 'https://nodejs.org/api/os.html'
+  },
+  events: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:events',
+    sig: "import { EventEmitter, once, on } from 'node:events'",
+    doc: 'Node.js asynchronous event-driven architecture (`EventEmitter`, async `once(emitter, event)`).',
+    docsUrl: 'https://nodejs.org/api/events.html'
+  },
+  zlib: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:zlib',
+    sig: "import * as zlib from 'node:zlib'",
+    doc: 'Compression and decompression using Gzip, Deflate, Brotli, and Zstd streams/buffers.',
+    docsUrl: 'https://nodejs.org/api/zlib.html'
+  },
+  worker_threads: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:worker_threads',
+    sig: "import { Worker, isMainThread, parentPort } from 'node:worker_threads'",
+    doc: 'Runs CPU-intensive JavaScript in parallel OS threads with `MessagePort` and `SharedArrayBuffer` support.',
+    docsUrl: 'https://nodejs.org/api/worker_threads.html'
+  },
+  'node:test': {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:test',
+    sig: "import { test, describe, it, mock } from 'node:test'",
+    doc: 'Zero-dependency built-in Node.js test runner supporting subtests, mocking, snapshots, and parallel execution.',
+    docsUrl: 'https://nodejs.org/api/test.html'
+  },
+  assert: {
+    chip: 'module', kind: 'namespace', origin: 'Node.js Built-in', moduleName: 'node:assert/strict',
+    sig: "import assert from 'node:assert/strict'",
+    doc: 'Built-in assertion library (`assert.ok`, `assert.equal`, `assert.deepEqual`, `assert.rejects`, `assert.throws`).',
+    docsUrl: 'https://nodejs.org/api/assert.html'
+  },
+  process: {
+    chip: 'object', kind: 'namespace', origin: 'Node.js Global', moduleName: 'node:process',
+    sig: 'var process: NodeJS.Process',
+    doc: 'Current Node.js process control and metadata (`process.env`, `process.argv`, `process.cwd()`, `process.exit()`, `process.platform`, `process.stdin/stdout`).',
+    docsUrl: 'https://nodejs.org/api/process.html'
+  }
 }
 
 const RUST_STDLIB: Record<string, StdlibEntry> = {
-  Option: { chip: 'enum', kind: 'enum', origin: 'std::option', sig: 'pub enum Option<T> { None, Some(T) }', doc: 'Represents an optional value: every `Option` is either `Some(T)` containing a value or `None`.', example: 'let name = opt.unwrap_or("guest");' },
-  Result: { chip: 'enum', kind: 'enum', origin: 'std::result', sig: 'pub enum Result<T, E> { Ok(T), Err(E) }', doc: 'Type used for returning and propagating recoverable errors (`?` operator).' },
-  Vec: { chip: 'struct', kind: 'struct', origin: 'std::vec', sig: 'pub struct Vec<T>', doc: 'Contiguous, heap-allocated growable array type with O(1) indexed access and amortized O(1) push.' },
-  String: { chip: 'struct', kind: 'struct', origin: 'std::string', sig: 'pub struct String', doc: 'Owned, heap-allocated, growable UTF-8 encoded string.' },
+  // Core Rust modules & crates
+  std: {
+    chip: 'crate', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std',
+    sig: 'crate std',
+    doc: 'The Rust Standard Library providing portable collections, I/O, threads, synchronization, networking, filesystem access, and smart pointers.',
+    exports: [
+      { name: 'fs', target: 'std::fs', kind: 'module' },
+      { name: 'io', target: 'std::io', kind: 'module' },
+      { name: 'sync', target: 'std::sync', kind: 'module' },
+      { name: 'collections', target: 'std::collections', kind: 'module' },
+      { name: 'path', target: 'std::path', kind: 'module' },
+      { name: 'env', target: 'std::env', kind: 'module' },
+      { name: 'thread', target: 'std::thread', kind: 'module' }
+    ],
+    docsUrl: 'https://doc.rust-lang.org/std/'
+  },
+  'std::fs': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::fs',
+    sig: 'mod std::fs',
+    doc: 'Filesystem manipulation operations: reading/writing files, creating directories, inspecting metadata, and iterating directory entries.',
+    exports: [
+      { name: 'read_to_string', target: 'std::fs::read_to_string', kind: 'function' },
+      { name: 'write', target: 'std::fs::write', kind: 'function' },
+      { name: 'File', kind: 'struct' },
+      { name: 'OpenOptions', kind: 'struct' },
+      { name: 'create_dir_all', kind: 'function' },
+      { name: 'read_dir', kind: 'function' }
+    ],
+    example: 'let text = std::fs::read_to_string("Cargo.toml")?;',
+    docsUrl: 'https://doc.rust-lang.org/std/fs/index.html'
+  },
+  'std::fs::read_to_string': {
+    chip: 'fn', kind: 'function', origin: 'std::fs', moduleName: 'std::fs',
+    sig: 'pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String>',
+    doc: 'Reads the entire contents of a file into a UTF-8 `String` in one convenience call.',
+    params: [{ name: 'path', type: 'P: AsRef<Path>', doc: 'Path to the file to read' }],
+    returns: '`io::Result<String>` — fails if file is missing, unreadable, or invalid UTF-8',
+    docsUrl: 'https://doc.rust-lang.org/std/fs/fn.read_to_string.html'
+  },
+  'std::fs::write': {
+    chip: 'fn', kind: 'function', origin: 'std::fs', moduleName: 'std::fs',
+    sig: 'pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result<()>',
+    doc: 'Writes a slice of bytes or string as the entire contents of a file, creating or truncating it.',
+    params: [
+      { name: 'path', type: 'P: AsRef<Path>', doc: 'Target file path' },
+      { name: 'contents', type: 'C: AsRef<[u8]>', doc: 'Bytes or UTF-8 string to write' }
+    ],
+    returns: '`io::Result<()>`',
+    docsUrl: 'https://doc.rust-lang.org/std/fs/fn.write.html'
+  },
+  'std::io': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::io',
+    sig: 'mod std::io',
+    doc: 'Core traits, helpers, and error types for synchronous I/O (`Read`, `Write`, `BufRead`, `BufReader`, `BufWriter`, `Result`, `Error`, `stdin`, `stdout`).',
+    exports: [
+      { name: 'Read', kind: 'trait' },
+      { name: 'Write', kind: 'trait' },
+      { name: 'BufReader', kind: 'struct' },
+      { name: 'Error', kind: 'struct' },
+      { name: 'Result', kind: 'type' }
+    ],
+    docsUrl: 'https://doc.rust-lang.org/std/io/index.html'
+  },
+  'std::sync': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::sync',
+    sig: 'mod std::sync',
+    doc: 'Thread-safe synchronization primitives (`Arc`, `Mutex`, `RwLock`, `OnceLock`, `Condvar`, `Barrier`, `mpsc`, `atomic`).',
+    exports: [
+      { name: 'Arc', target: 'Arc', kind: 'struct' },
+      { name: 'Mutex', target: 'Mutex', kind: 'struct' },
+      { name: 'RwLock', target: 'RwLock', kind: 'struct' },
+      { name: 'OnceLock', kind: 'struct' },
+      { name: 'mpsc', kind: 'module' }
+    ],
+    docsUrl: 'https://doc.rust-lang.org/std/sync/index.html'
+  },
+  'std::collections': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::collections',
+    sig: 'mod std::collections',
+    doc: 'Standard collection data structures: `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `VecDeque`, `BinaryHeap`, `LinkedList`.',
+    exports: [
+      { name: 'HashMap', target: 'HashMap', kind: 'struct' },
+      { name: 'HashSet', target: 'HashSet', kind: 'struct' },
+      { name: 'BTreeMap', target: 'BTreeMap', kind: 'struct' },
+      { name: 'VecDeque', kind: 'struct' },
+      { name: 'BinaryHeap', kind: 'struct' }
+    ],
+    docsUrl: 'https://doc.rust-lang.org/std/collections/index.html'
+  },
+  'std::path': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::path',
+    sig: 'mod std::path',
+    doc: 'Cross-platform path manipulation (`Path` borrowed slice and `PathBuf` owned buffer).',
+    exports: [
+      { name: 'Path', target: 'Path', kind: 'struct' },
+      { name: 'PathBuf', target: 'PathBuf', kind: 'struct' }
+    ],
+    docsUrl: 'https://doc.rust-lang.org/std/path/index.html'
+  },
+  'std::env': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::env',
+    sig: 'mod std::env',
+    doc: 'Process environment inspection (`var`, `var_os`, `args`, `current_dir`, `current_exe`, `temp_dir`).',
+    docsUrl: 'https://doc.rust-lang.org/std/env/index.html'
+  },
+  'std::process': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::process',
+    sig: 'mod std::process',
+    doc: 'Working with child processes and current process exit (`Command`, `Stdio`, `Child`, `Output`, `exit`).',
+    docsUrl: 'https://doc.rust-lang.org/std/process/index.html'
+  },
+  'std::thread': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::thread',
+    sig: 'mod std::thread',
+    doc: 'Native OS thread spawning (`spawn`, `scope`, `sleep`, `available_parallelism`, `JoinHandle`).',
+    docsUrl: 'https://doc.rust-lang.org/std/thread/index.html'
+  },
+  'std::time': {
+    chip: 'module', kind: 'namespace', origin: 'Rust Standard Library', moduleName: 'std::time',
+    sig: 'mod std::time',
+    doc: 'Temporal quantification (`Instant` monotonic clock, `SystemTime` wall clock, `Duration`).',
+    docsUrl: 'https://doc.rust-lang.org/std/time/index.html'
+  },
+  tokio: {
+    chip: 'crate', kind: 'namespace', origin: 'crates.io · tokio', moduleName: 'tokio',
+    sig: 'crate tokio',
+    doc: 'Event-driven, non-blocking asynchronous runtime for Rust providing multi-threaded task scheduling, async I/O, timers, channels, and synchronization.',
+    exports: [
+      { name: 'spawn', target: 'tokio::spawn', kind: 'function' },
+      { name: 'select!', kind: 'macro' },
+      { name: 'sync', kind: 'module' },
+      { name: 'time', kind: 'module' },
+      { name: 'fs', kind: 'module' },
+      { name: 'net', kind: 'module' },
+      { name: 'task', kind: 'module' }
+    ],
+    example: '#[tokio::main]\nasync fn main() {\n    let handle = tokio::spawn(async { 42 });\n    assert_eq!(handle.await.unwrap(), 42);\n}',
+    docsUrl: 'https://docs.rs/tokio/latest/tokio/'
+  },
+  'tokio::spawn': {
+    chip: 'fn', kind: 'function', origin: 'tokio', moduleName: 'tokio',
+    sig: "pub fn spawn<F>(future: F) -> JoinHandle<F::Output> where F: Future + Send + 'static, F::Output: Send + 'static",
+    doc: 'Spawns a new asynchronous task onto the Tokio runtime, returning a `JoinHandle` to await or abort it.',
+    params: [{ name: 'future', type: "F: Future + Send + 'static", doc: 'Async block or future to run concurrently' }],
+    returns: '`JoinHandle<F::Output>` resolving to `Result<T, JoinError>`',
+    docsUrl: 'https://docs.rs/tokio/latest/tokio/task/fn.spawn.html'
+  },
+  serde: {
+    chip: 'crate', kind: 'namespace', origin: 'crates.io · serde', moduleName: 'serde',
+    sig: 'crate serde',
+    doc: 'Generic, zero-copy Rust serialization and deserialization framework (`Serialize`, `Deserialize`, `#[serde(...)]`).',
+    exports: [
+      { name: 'Serialize', kind: 'trait' },
+      { name: 'Deserialize', kind: 'trait' }
+    ],
+    example: '#[derive(Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\nstruct Config { port: u16 }',
+    docsUrl: 'https://serde.rs/'
+  },
+  serde_json: {
+    chip: 'crate', kind: 'namespace', origin: 'crates.io · serde_json', moduleName: 'serde_json',
+    sig: 'crate serde_json',
+    doc: 'Strongly-typed and dynamic (`Value`, `json!`) JSON serialization/deserialization for Serde (`from_str`, `to_string_pretty`).',
+    docsUrl: 'https://docs.rs/serde_json/latest/serde_json/'
+  },
+  anyhow: {
+    chip: 'crate', kind: 'namespace', origin: 'crates.io · anyhow', moduleName: 'anyhow',
+    sig: 'crate anyhow',
+    doc: 'Ergonomic application error handling (`anyhow::Result<T>`, `anyhow::Error`, `.context("...")`, `bail!`).',
+    docsUrl: 'https://docs.rs/anyhow/latest/anyhow/'
+  },
+  thiserror: {
+    chip: 'crate', kind: 'namespace', origin: 'crates.io · thiserror', moduleName: 'thiserror',
+    sig: 'crate thiserror',
+    doc: 'Derive macro (`#[derive(thiserror::Error)]`) for ergonomic library error enums implementing `std::error::Error`.',
+    docsUrl: 'https://docs.rs/thiserror/latest/thiserror/'
+  },
+  // Core Rust types & traits
+  Option: { chip: 'enum', kind: 'enum', origin: 'std::option', sig: 'pub enum Option<T> { None, Some(T) }', doc: 'Represents an optional value: every `Option` is either `Some(T)` containing a value or `None`.', example: 'let name = opt.unwrap_or("guest");', docsUrl: 'https://doc.rust-lang.org/std/option/enum.Option.html' },
+  Result: { chip: 'enum', kind: 'enum', origin: 'std::result', sig: 'pub enum Result<T, E> { Ok(T), Err(E) }', doc: 'Type used for returning and propagating recoverable errors (`?` operator).', docsUrl: 'https://doc.rust-lang.org/std/result/enum.Result.html' },
+  Vec: { chip: 'struct', kind: 'struct', origin: 'std::vec', sig: 'pub struct Vec<T>', doc: 'Contiguous, heap-allocated growable array type with O(1) indexed access and amortized O(1) push.', docsUrl: 'https://doc.rust-lang.org/std/vec/struct.Vec.html' },
+  String: { chip: 'struct', kind: 'struct', origin: 'std::string', sig: 'pub struct String', doc: 'Owned, heap-allocated, growable UTF-8 encoded string.', docsUrl: 'https://doc.rust-lang.org/std/string/struct.String.html' },
   str: { chip: 'type', kind: 'type', origin: 'Rust Primitive', sig: 'primitive str (usually borrowed as &str)', doc: 'Dynamically sized UTF-8 string slice primitive.' },
   Box: { chip: 'struct', kind: 'struct', origin: 'std::boxed', sig: 'pub struct Box<T: ?Sized>', doc: 'Smart pointer for single-ownership heap allocation (also used for recursive types and `Box<dyn Trait>`).' },
-  Arc: { chip: 'struct', kind: 'struct', origin: 'std::sync', sig: 'pub struct Arc<T: ?Sized>', doc: 'Thread-safe atomically reference-counted smart pointer for shared ownership across threads.' },
+  Arc: { chip: 'struct', kind: 'struct', origin: 'std::sync', sig: 'pub struct Arc<T: ?Sized>', doc: 'Thread-safe atomically reference-counted smart pointer for shared ownership across threads.', docsUrl: 'https://doc.rust-lang.org/std/sync/struct.Arc.html' },
   Rc: { chip: 'struct', kind: 'struct', origin: 'std::rc', sig: 'pub struct Rc<T: ?Sized>', doc: 'Single-threaded reference-counted smart pointer for shared ownership.' },
-  Mutex: { chip: 'struct', kind: 'struct', origin: 'std::sync', sig: 'pub struct Mutex<T: ?Sized>', doc: 'Mutual exclusion primitive protecting shared data across threads (call `.lock()` to obtain a guard).' },
+  Mutex: { chip: 'struct', kind: 'struct', origin: 'std::sync', sig: 'pub struct Mutex<T: ?Sized>', doc: 'Mutual exclusion primitive protecting shared data across threads (call `.lock()` to obtain a guard).', docsUrl: 'https://doc.rust-lang.org/std/sync/struct.Mutex.html' },
   RwLock: { chip: 'struct', kind: 'struct', origin: 'std::sync', sig: 'pub struct RwLock<T: ?Sized>', doc: 'Reader-writer lock allowing multiple concurrent readers or one exclusive writer.' },
   RefCell: { chip: 'struct', kind: 'struct', origin: 'std::cell', sig: 'pub struct RefCell<T: ?Sized>', doc: 'Mutable memory container with dynamically checked borrow rules at runtime (single-threaded).' },
-  HashMap: { chip: 'struct', kind: 'struct', origin: 'std::collections', sig: 'pub struct HashMap<K, V, S = RandomState>', doc: 'Hash table mapping keys `K: Eq + Hash` to values `V` with O(1) average lookup.' },
+  HashMap: { chip: 'struct', kind: 'struct', origin: 'std::collections', sig: 'pub struct HashMap<K, V, S = RandomState>', doc: 'Hash table mapping keys `K: Eq + Hash` to values `V` with O(1) average lookup.', docsUrl: 'https://doc.rust-lang.org/std/collections/struct.HashMap.html' },
   HashSet: { chip: 'struct', kind: 'struct', origin: 'std::collections', sig: 'pub struct HashSet<T, S = RandomState>', doc: 'Hash set storing unique values of type `T: Eq + Hash`.' },
   BTreeMap: { chip: 'struct', kind: 'struct', origin: 'std::collections', sig: 'pub struct BTreeMap<K, V>', doc: 'Sorted map implemented as a B-Tree (`K: Ord`) supporting range queries.' },
   Path: { chip: 'struct', kind: 'struct', origin: 'std::path', sig: 'pub struct Path', doc: 'Borrowed filesystem path slice (analogous to `&str` for `PathBuf`).' },
   PathBuf: { chip: 'struct', kind: 'struct', origin: 'std::path', sig: 'pub struct PathBuf', doc: 'Owned, mutable filesystem path buffer (analogous to `String` for `Path`).' },
-  Cow: { chip: 'enum', kind: 'enum', origin: 'std::borrow', sig: 'pub enum Cow<\'a, B: ?Sized + ToOwned> { Borrowed(&\'a B), Owned(B::Owned) }', doc: 'Clone-on-write smart pointer that avoids allocation when data is only read.' },
+  Cow: { chip: 'enum', kind: 'enum', origin: 'std::borrow', sig: "pub enum Cow<'a, B: ?Sized + ToOwned> { Borrowed(&'a B), Owned(B::Owned) }", doc: 'Clone-on-write smart pointer that avoids allocation when data is only read.' },
   Duration: { chip: 'struct', kind: 'struct', origin: 'std::time', sig: 'pub struct Duration', doc: 'Span of time with nanosecond precision (`Duration::from_millis(250)`).' },
   Iterator: { chip: 'trait', kind: 'trait', origin: 'std::iter', sig: 'pub trait Iterator { type Item; fn next(&mut self) -> Option<Self::Item>; }', doc: 'Core trait for lazy iteration with combinators (`map`, `filter`, `fold`, `collect`).' },
   Clone: { chip: 'trait', kind: 'trait', origin: 'std::clone', sig: 'pub trait Clone { fn clone(&self) -> Self; }', doc: 'Explicit value duplication trait.' },
@@ -1406,24 +2188,544 @@ const RUST_STDLIB: Record<string, StdlibEntry> = {
 }
 
 const PYTHON_STDLIB: Record<string, StdlibEntry> = {
-  str: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class str(object="")', doc: 'Immutable Unicode text sequence supporting slicing, f-strings, `.split()`, `.join()`, and `.strip()`.' },
+  // ── Python Standard Library Modules (Deep Curated Reference + Drill-Down Members!) ──
+  asyncio: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'asyncio',
+    sig: 'module asyncio',
+    doc: 'Python\'s built-in asynchronous I/O framework for writing single-threaded concurrent code using `async`/`await` coroutines, event loops, tasks, streams, queues, subprocesses, and synchronization primitives.',
+    exports: [
+      { name: 'run', target: 'asyncio.run', kind: 'function', summary: 'Run main coroutine and manage event loop lifecycle' },
+      { name: 'gather', target: 'asyncio.gather', kind: 'function', summary: 'Run awaitables concurrently and collect results' },
+      { name: 'create_task', target: 'asyncio.create_task', kind: 'function', summary: 'Schedule coroutine as a concurrent Task' },
+      { name: 'TaskGroup', target: 'asyncio.TaskGroup', kind: 'class', summary: 'Structured concurrency task group (3.11+)' },
+      { name: 'sleep', target: 'asyncio.sleep', kind: 'function', summary: 'Non-blocking coroutine delay' },
+      { name: 'wait_for', target: 'asyncio.wait_for', kind: 'function', summary: 'Await with a timeout' },
+      { name: 'timeout', target: 'asyncio.timeout', kind: 'function', summary: 'Async timeout context manager (3.11+)' },
+      { name: 'to_thread', target: 'asyncio.to_thread', kind: 'function', summary: 'Offload blocking sync function to worker thread' },
+      { name: 'Queue', target: 'asyncio.Queue', kind: 'class', summary: 'Async FIFO producer/consumer queue' },
+      { name: 'Lock', target: 'asyncio.Lock', kind: 'class', summary: 'Async mutex lock' },
+      { name: 'Semaphore', target: 'asyncio.Semaphore', kind: 'class', summary: 'Bounded concurrency semaphore' },
+      { name: 'Event', target: 'asyncio.Event', kind: 'class', summary: 'Async event notification flag' },
+      { name: 'create_subprocess_exec', target: 'asyncio.create_subprocess_exec', kind: 'function', summary: 'Spawn async subprocess' }
+    ],
+    notes: [
+      'Never call blocking I/O (`time.sleep`, `requests.get`) directly inside an async coroutine — wrap sync calls with `await asyncio.to_thread(fn, ...)`.'
+    ],
+    example: 'import asyncio\n\nasync def main() -> None:\n    async with asyncio.TaskGroup() as tg:\n        t1 = tg.create_task(fetch("a"))\n        t2 = tg.create_task(fetch("b"))\n    print(t1.result(), t2.result())\n\nasyncio.run(main())',
+    docsUrl: 'https://docs.python.org/3/library/asyncio.html'
+  },
+  'asyncio.run': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'def asyncio.run(main: Coroutine[Any, Any, T], *, debug: bool | None = None, loop_factory: Callable[[], AbstractEventLoop] | None = None) -> T',
+    doc: 'Executes the coroutine `main`, automatically creating a new event loop, running `main` until completion, cancelling lingering tasks, and closing the loop cleanly.',
+    params: [
+      { name: 'main', type: 'Coroutine[..., T]', doc: 'Top-level entry-point coroutine to execute' },
+      { name: 'debug', type: 'bool | None', defaultValue: 'None', doc: 'Enable asyncio event loop debug mode (slow callback warnings)' },
+      { name: 'loop_factory', type: 'Callable | None', defaultValue: 'None', doc: 'Optional custom loop factory (Python 3.12+)' }
+    ],
+    returns: 'The return value `T` of the `main` coroutine',
+    throws: '`RuntimeError` if called when another asyncio event loop is already running in the same thread',
+    example: 'result = asyncio.run(main())',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-runner.html#asyncio.run'
+  },
+  'asyncio.gather': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'def asyncio.gather(*aws: Awaitable[Any], return_exceptions: bool = False) -> Future[list[Any]]',
+    doc: 'Runs multiple awaitables concurrently and returns a list of their results in the exact order they were passed.',
+    params: [
+      { name: '*aws', type: 'Awaitable[Any]', doc: 'Coroutines, Tasks, or Futures to schedule concurrently' },
+      { name: 'return_exceptions', type: 'bool', defaultValue: 'False', doc: 'If `True`, exceptions are returned as items in the result list instead of raising immediately' }
+    ],
+    returns: '`list` of results aligned with `*aws`',
+    notes: ['On Python 3.11+, prefer `asyncio.TaskGroup` for structured cancellation when one sibling task fails.'],
+    example: 'user, prefs = await asyncio.gather(get_user(uid), get_prefs(uid))',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.gather'
+  },
+  'asyncio.create_task': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'def asyncio.create_task(coro: Coroutine[Any, Any, T], *, name: str | None = None, context: Context | None = None) -> Task[T]',
+    doc: 'Wraps a coroutine in a `Task` and schedules its execution immediately on the running event loop.',
+    params: [
+      { name: 'coro', type: 'Coroutine[..., T]', doc: 'Coroutine to schedule in the background' },
+      { name: 'name', type: 'str | None', defaultValue: 'None', doc: 'Optional human-readable task name for debugging' }
+    ],
+    returns: '`asyncio.Task[T]` handle (await, cancel, or inspect result)',
+    notes: ['Keep a strong reference to fire-and-forget tasks (e.g. in a `set`) so garbage collection cannot destroy a running task mid-execution!'],
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task'
+  },
+  'asyncio.TaskGroup': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'class asyncio.TaskGroup',
+    doc: 'Structured concurrency async context manager (Python 3.11+). Waits for all tasks created with `tg.create_task(...)` on exit and cancels remaining tasks if any raises an error.',
+    throws: '`ExceptionGroup` if one or more child tasks fail',
+    example: 'async with asyncio.TaskGroup() as tg:\n    a = tg.create_task(step_one())\n    b = tg.create_task(step_two())',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#task-groups'
+  },
+  'asyncio.sleep': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'async def asyncio.sleep(delay: float, result: T = None) -> T',
+    doc: 'Suspends the current coroutine for `delay` seconds without blocking the event loop. `await asyncio.sleep(0)` yields control to other scheduled tasks.',
+    params: [
+      { name: 'delay', type: 'float', doc: 'Duration in seconds' },
+      { name: 'result', type: 'T', defaultValue: 'None', doc: 'Optional value returned when sleep completes' }
+    ],
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.sleep'
+  },
+  'asyncio.wait_for': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'async def asyncio.wait_for(aw: Awaitable[T], timeout: float | None) -> T',
+    doc: 'Waits for `aw` to complete within `timeout` seconds, cancelling the task and raising `TimeoutError` if the deadline expires.',
+    params: [
+      { name: 'aw', type: 'Awaitable[T]', doc: 'Coroutine or Task to await' },
+      { name: 'timeout', type: 'float | None', doc: 'Maximum wait seconds (`None` disables timeout)' }
+    ],
+    throws: '`TimeoutError` (alias `asyncio.TimeoutError`) if the timeout elapses',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.wait_for'
+  },
+  'asyncio.timeout': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'def asyncio.timeout(delay: float | None) -> Timeout',
+    doc: 'Async context manager (Python 3.11+) that cancels its body and raises `TimeoutError` if execution exceeds `delay` seconds.',
+    example: 'async with asyncio.timeout(10):\n    data = await fetch_stream()',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#timeouts'
+  },
+  'asyncio.to_thread': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'async def asyncio.to_thread(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R',
+    doc: 'Asynchronously executes a synchronous/blocking function in the default thread pool executor without stalling the event loop.',
+    example: 'raw = await asyncio.to_thread(Path("huge.json").read_text, encoding="utf-8")',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread'
+  },
+  'asyncio.Queue': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'class asyncio.Queue[T](maxsize: int = 0)',
+    doc: 'Async FIFO queue for producer/consumer pipelines (`await q.put(item)`, `item = await q.get()`, `q.task_done()`, `await q.join()`).',
+    params: [{ name: 'maxsize', type: 'int', defaultValue: '0', doc: 'Upper bound on items (`0` = unbounded)' }],
+    docsUrl: 'https://docs.python.org/3/library/asyncio-queue.html'
+  },
+  'asyncio.Lock': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'class asyncio.Lock',
+    doc: 'Mutual exclusion lock for asyncio tasks (not thread-safe). Acquire with `async with lock:`.',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-sync.html#asyncio.Lock'
+  },
+  'asyncio.Semaphore': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'class asyncio.Semaphore(value: int = 1)',
+    doc: 'Limits how many coroutines may enter a critical section simultaneously (ideal for rate-limiting concurrent HTTP requests).',
+    example: 'sem = asyncio.Semaphore(8)\nasync with sem:\n    await fetch(url)',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-sync.html#asyncio.Semaphore'
+  },
+  'asyncio.Event': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'class asyncio.Event',
+    doc: 'Synchronization flag allowing multiple tasks to `await event.wait()` until another task calls `event.set()`.',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-sync.html#asyncio.Event'
+  },
+  'asyncio.create_subprocess_exec': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · asyncio', moduleName: 'asyncio',
+    sig: 'async def asyncio.create_subprocess_exec(program, *args, stdin=None, stdout=None, stderr=None, **kwds) -> Process',
+    doc: 'Asynchronously launches a child process without shell interpolation and returns an `asyncio.subprocess.Process` handle.',
+    docsUrl: 'https://docs.python.org/3/library/asyncio-subprocess.html'
+  },
+  os: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'os',
+    sig: 'module os',
+    doc: 'Portable operating system interface for environment variables, process management, filesystem paths, file descriptors, and directory traversal.',
+    exports: [
+      { name: 'environ', target: 'os.environ', kind: 'variable' },
+      { name: 'getenv', target: 'os.getenv', kind: 'function' },
+      { name: 'path', target: 'os.path', kind: 'module' },
+      { name: 'getcwd', kind: 'function' },
+      { name: 'makedirs', target: 'os.makedirs', kind: 'function' },
+      { name: 'walk', target: 'os.walk', kind: 'function' },
+      { name: 'listdir', kind: 'function' },
+      { name: 'cpu_count', kind: 'function' }
+    ],
+    notes: ['For modern path manipulation, prefer `pathlib.Path` over `os.path`.'],
+    example: 'import os\ntoken = os.getenv("API_TOKEN", "")\nos.makedirs("build/out", exist_ok=True)',
+    docsUrl: 'https://docs.python.org/3/library/os.html'
+  },
+  'os.environ': {
+    chip: 'var', kind: 'variable', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'os.environ: os._Environ[str]',
+    doc: 'Mutable mapping object representing the current process environment variables (`os.environ.get("PATH")`).',
+    docsUrl: 'https://docs.python.org/3/library/os.html#os.environ'
+  },
+  'os.getenv': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.getenv(key: str, default: str | None = None) -> str | None',
+    doc: 'Returns the value of environment variable `key` if present, otherwise returns `default`.',
+    params: [
+      { name: 'key', type: 'str', doc: 'Environment variable name' },
+      { name: 'default', type: 'str | None', defaultValue: 'None', doc: 'Fallback value if unset' }
+    ]
+  },
+  'os.makedirs': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.makedirs(name: StrOrBytesPath, mode: int = 0o777, exist_ok: bool = False) -> None',
+    doc: 'Recursive directory creation function (`mkdir -p`). Pass `exist_ok=True` to avoid raising `FileExistsError`.'
+  },
+  'os.walk': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os', moduleName: 'os',
+    sig: 'def os.walk(top: PathLike, topdown: bool = True, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]',
+    doc: 'Recursively yields `(dirpath, dirnames, filenames)` tuples for every directory in the tree rooted at `top`.'
+  },
+  'os.path': {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib · os', moduleName: 'os.path',
+    sig: 'module os.path',
+    doc: 'Common pathname manipulations (`join`, `exists`, `isfile`, `isdir`, `abspath`, `dirname`, `basename`, `splitext`).',
+    exports: [
+      { name: 'join', target: 'os.path.join', kind: 'function' },
+      { name: 'exists', kind: 'function' },
+      { name: 'dirname', kind: 'function' },
+      { name: 'basename', kind: 'function' },
+      { name: 'splitext', kind: 'function' }
+    ],
+    docsUrl: 'https://docs.python.org/3/library/os.path.html'
+  },
+  'os.path.join': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · os.path', moduleName: 'os.path',
+    sig: 'def os.path.join(path: str, *paths: str) -> str',
+    doc: 'Intelligently joins path components with the OS directory separator. If a later component is absolute, earlier components are discarded.'
+  },
+  sys: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'sys',
+    sig: 'module sys',
+    doc: 'Access to Python interpreter runtime state, CLI arguments, import search path, standard streams, and exit handling.',
+    exports: [
+      { name: 'argv', target: 'sys.argv', kind: 'variable' },
+      { name: 'exit', target: 'sys.exit', kind: 'function' },
+      { name: 'path', kind: 'variable' },
+      { name: 'stdin', kind: 'variable' },
+      { name: 'stdout', kind: 'variable' },
+      { name: 'stderr', kind: 'variable' },
+      { name: 'platform', kind: 'variable' },
+      { name: 'version_info', kind: 'variable' }
+    ],
+    example: 'import sys\nif sys.version_info < (3, 11):\n    sys.exit("Python 3.11+ required")',
+    docsUrl: 'https://docs.python.org/3/library/sys.html'
+  },
+  'sys.argv': { chip: 'var', kind: 'variable', origin: 'Python stdlib · sys', moduleName: 'sys', sig: 'sys.argv: list[str]', doc: 'Command-line arguments passed to the Python script (`sys.argv[0]` is the script path).' },
+  'sys.exit': { chip: 'fn', kind: 'function', origin: 'Python stdlib · sys', moduleName: 'sys', sig: 'def sys.exit(status: int | str | None = None) -> NoReturn', doc: 'Exits the interpreter by raising `SystemExit` (`0` = success, non-zero int or error string = failure).' },
+  pathlib: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'pathlib',
+    sig: 'module pathlib',
+    doc: 'Object-oriented filesystem paths with clean `/` joining, encoding-aware file I/O, globbing, and cross-platform semantics.',
+    exports: [
+      { name: 'Path', target: 'Path', kind: 'class' },
+      { name: 'PurePath', kind: 'class' },
+      { name: 'PurePosixPath', kind: 'class' },
+      { name: 'PureWindowsPath', kind: 'class' }
+    ],
+    example: 'from pathlib import Path\nfor f in Path("src").rglob("*.py"):\n    print(f.name, f.stat().st_size)',
+    docsUrl: 'https://docs.python.org/3/library/pathlib.html'
+  },
+  Path: {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · pathlib', moduleName: 'pathlib',
+    sig: 'class pathlib.Path(*pathsegments: str | PathLike)',
+    doc: 'Concrete OS-appropriate filesystem path supporting `/` composition, `.read_text()`, `.write_text()`, `.exists()`, `.mkdir(parents=True, exist_ok=True)`, `.glob()`, and `.resolve()`.',
+    exports: [
+      { name: 'read_text', kind: 'method' },
+      { name: 'write_text', kind: 'method' },
+      { name: 'mkdir', kind: 'method' },
+      { name: 'glob', kind: 'method' },
+      { name: 'rglob', kind: 'method' },
+      { name: 'resolve', kind: 'method' }
+    ],
+    example: 'cfg = (Path(__file__).parent / "config.toml").read_text(encoding="utf-8")',
+    docsUrl: 'https://docs.python.org/3/library/pathlib.html#pathlib.Path'
+  },
+  'pathlib.Path': {
+    chip: 'class', kind: 'class', origin: 'Python stdlib · pathlib', moduleName: 'pathlib',
+    sig: 'class pathlib.Path(*pathsegments: str | PathLike)',
+    doc: 'Concrete OS-appropriate filesystem path supporting `/` composition, `.read_text()`, `.write_text()`, `.exists()`, `.mkdir()`, and `.rglob()`.',
+    example: 'p = Path(__file__).parent / "config.toml"',
+    docsUrl: 'https://docs.python.org/3/library/pathlib.html#pathlib.Path'
+  },
+  typing: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'typing',
+    sig: 'module typing',
+    doc: 'Runtime support for Python static type hints: generics, protocols, typed dicts, literals, callables, overloads, and structural typing.',
+    exports: [
+      { name: 'Any', target: 'Any', kind: 'type' },
+      { name: 'Optional', target: 'Optional', kind: 'type' },
+      { name: 'Callable', target: 'Callable', kind: 'type' },
+      { name: 'Literal', target: 'Literal', kind: 'type' },
+      { name: 'TypedDict', target: 'TypedDict', kind: 'class' },
+      { name: 'Protocol', target: 'Protocol', kind: 'class' },
+      { name: 'TypeVar', kind: 'class' },
+      { name: 'Annotated', kind: 'type' },
+      { name: 'Final', kind: 'type' }
+    ],
+    notes: ['On Python 3.9+, prefer built-in generic syntax (`list[str]`, `dict[str, int]`, `str | None`) over legacy `typing.List`/`Dict`/`Optional`.'],
+    docsUrl: 'https://docs.python.org/3/library/typing.html'
+  },
+  Optional: { chip: 'type', kind: 'type', origin: 'Python stdlib · typing', moduleName: 'typing', sig: 'Optional[T]  # equivalent to T | None', doc: 'Type annotation indicating a value of type `T` or `None`.' },
+  Any: { chip: 'type', kind: 'type', origin: 'Python stdlib · typing', moduleName: 'typing', sig: 'typing.Any', doc: 'Special dynamic type compatible with every type in static type checkers (disables type checking for that value).' },
+  Callable: { chip: 'type', kind: 'type', origin: 'collections.abc / typing', moduleName: 'typing', sig: 'Callable[[Arg1, Arg2], ReturnType]', doc: 'Type annotation for functions and callable objects.' },
+  Literal: { chip: 'type', kind: 'type', origin: 'Python stdlib · typing', moduleName: 'typing', sig: "Literal['read', 'write'] | Literal[1, 2]", doc: 'Constrains a parameter or variable to specific literal values.' },
+  TypedDict: { chip: 'class', kind: 'class', origin: 'Python stdlib · typing', moduleName: 'typing', sig: 'class MyDict(TypedDict, total=True): ...', doc: 'Declares a dictionary type with a fixed set of string keys and distinct per-key value types.' },
+  Protocol: { chip: 'class', kind: 'class', origin: 'Python stdlib · typing', moduleName: 'typing', sig: 'class SupportsClose(Protocol): def close(self) -> None: ...', doc: 'Structural subtyping ("static duck typing") base class checked without explicit inheritance.' },
+  dataclasses: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'dataclasses',
+    sig: 'module dataclasses',
+    doc: 'Generates boilerplate special methods (`__init__`, `__repr__`, `__eq__`, ordering, immutability, `__slots__`) from class field annotations.',
+    exports: [
+      { name: 'dataclass', target: '@dataclass', kind: 'decorator' },
+      { name: 'field', target: 'dataclasses.field', kind: 'function' },
+      { name: 'asdict', kind: 'function' },
+      { name: 'replace', kind: 'function' },
+      { name: 'fields', kind: 'function' }
+    ],
+    example: 'from dataclasses import dataclass, field\n\n@dataclass(slots=True)\nclass Point:\n    x: float\n    y: float\n    tags: list[str] = field(default_factory=list)',
+    docsUrl: 'https://docs.python.org/3/library/dataclasses.html'
+  },
+  'dataclasses.field': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · dataclasses', moduleName: 'dataclasses',
+    sig: 'def field(*, default=MISSING, default_factory=MISSING, init=True, repr=True, compare=True, kw_only=MISSING)',
+    doc: 'Customizes individual `@dataclass` field behavior. Always use `default_factory=list` / `dict` instead of mutable default values!'
+  },
+  json: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'json',
+    sig: 'module json',
+    doc: 'RFC 8259 JSON encoder and decoder supporting strings (`loads`/`dumps`) and file streams (`load`/`dump`).',
+    exports: [
+      { name: 'loads', target: 'json.loads', kind: 'function' },
+      { name: 'dumps', target: 'json.dumps', kind: 'function' },
+      { name: 'load', kind: 'function' },
+      { name: 'dump', kind: 'function' },
+      { name: 'JSONDecodeError', kind: 'class' }
+    ],
+    example: 'import json\ndata = json.loads(raw_text)\nout = json.dumps(data, indent=2, ensure_ascii=False)',
+    docsUrl: 'https://docs.python.org/3/library/json.html'
+  },
+  'json.loads': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · json', moduleName: 'json',
+    sig: 'def json.loads(s: str | bytes, *, object_hook=None, parse_float=None) -> Any',
+    doc: 'Deserializes a JSON string or UTF-8 bytes into Python dicts, lists, strings, ints, floats, bools, or `None`.',
+    throws: '`json.JSONDecodeError` on malformed JSON input'
+  },
+  'json.dumps': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · json', moduleName: 'json',
+    sig: 'def json.dumps(obj: Any, *, indent: int | str | None = None, ensure_ascii: bool = True, sort_keys: bool = False, default=None) -> str',
+    doc: 'Serializes a Python object to a JSON string. Pass `ensure_ascii=False` to preserve UTF-8/CJK characters directly.'
+  },
+  re: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 're',
+    sig: 'module re',
+    doc: 'Regular expression matching, searching, splitting, and substitution (`search`, `match`, `fullmatch`, `findall`, `finditer`, `sub`, `compile`).',
+    exports: [
+      { name: 'search', target: 're.search', kind: 'function' },
+      { name: 'match', kind: 'function' },
+      { name: 'fullmatch', kind: 'function' },
+      { name: 'findall', kind: 'function' },
+      { name: 'sub', target: 're.sub', kind: 'function' },
+      { name: 'compile', target: 're.compile', kind: 'function' }
+    ],
+    notes: ['Always use raw strings `r"\\d+"` for regex patterns; `re.match()` only checks at index 0 whereas `re.search()` scans anywhere.'],
+    example: 'import re\nm = re.search(r"v(?P<major>\\d+)\\.(?P<minor>\\d+)", text)',
+    docsUrl: 'https://docs.python.org/3/library/re.html'
+  },
+  're.search': { chip: 'fn', kind: 'function', origin: 'Python stdlib · re', moduleName: 're', sig: 'def re.search(pattern: str, string: str, flags: int = 0) -> re.Match[str] | None', doc: 'Scans through `string` looking for the first location where `pattern` produces a match.' },
+  're.sub': { chip: 'fn', kind: 'function', origin: 'Python stdlib · re', moduleName: 're', sig: 'def re.sub(pattern: str, repl: str | Callable, string: str, count: int = 0, flags: int = 0) -> str', doc: 'Replaces leftmost non-overlapping occurrences of `pattern` in `string` with `repl`.' },
+  're.compile': { chip: 'fn', kind: 'function', origin: 'Python stdlib · re', moduleName: 're', sig: 'def re.compile(pattern: str, flags: int = 0) -> re.Pattern[str]', doc: 'Compiles a regex pattern into a reusable `Pattern` object for repeated matching.' },
+  subprocess: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'subprocess',
+    sig: 'module subprocess',
+    doc: 'Spawns new processes, connects to their stdin/stdout/stderr pipes, and obtains their return codes.',
+    exports: [
+      { name: 'run', target: 'subprocess.run', kind: 'function' },
+      { name: 'Popen', kind: 'class' },
+      { name: 'CompletedProcess', kind: 'class' },
+      { name: 'CalledProcessError', kind: 'class' },
+      { name: 'PIPE', kind: 'constant' }
+    ],
+    notes: ['Pass arguments as a `list[str]` with `shell=False` (default) to avoid shell-injection bugs.'],
+    example: 'import subprocess\nres = subprocess.run(["git", "status", "-sb"], capture_output=True, text=True, check=True)',
+    docsUrl: 'https://docs.python.org/3/library/subprocess.html'
+  },
+  'subprocess.run': {
+    chip: 'fn', kind: 'function', origin: 'Python stdlib · subprocess', moduleName: 'subprocess',
+    sig: 'def subprocess.run(args: Sequence[str], *, capture_output: bool = False, text: bool = False, timeout: float | None = None, check: bool = False, cwd=None) -> CompletedProcess',
+    doc: 'Recommended high-level API to execute a command, wait for completion, and return a `CompletedProcess` instance.',
+    params: [
+      { name: 'args', type: 'Sequence[str]', doc: 'Executable and arguments list (e.g. `["python", "-V"]`)' },
+      { name: 'capture_output', type: 'bool', defaultValue: 'False', doc: 'Capture both stdout and stderr' },
+      { name: 'text', type: 'bool', defaultValue: 'False', doc: 'Decode streams as `str` instead of `bytes`' },
+      { name: 'check', type: 'bool', defaultValue: 'False', doc: 'Raise `CalledProcessError` if exit code is non-zero' }
+    ],
+    throws: '`CalledProcessError` when `check=True` and exit code != 0; `TimeoutExpired` on timeout'
+  },
+  collections: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'collections',
+    sig: 'module collections',
+    doc: 'High-performance specialized container datatypes complementing built-in `dict`, `list`, `set`, and `tuple`.',
+    exports: [
+      { name: 'defaultdict', target: 'collections.defaultdict', kind: 'class' },
+      { name: 'Counter', target: 'collections.Counter', kind: 'class' },
+      { name: 'deque', target: 'collections.deque', kind: 'class' },
+      { name: 'namedtuple', kind: 'function' },
+      { name: 'OrderedDict', kind: 'class' },
+      { name: 'ChainMap', kind: 'class' }
+    ],
+    docsUrl: 'https://docs.python.org/3/library/collections.html'
+  },
+  'collections.defaultdict': { chip: 'class', kind: 'class', origin: 'Python stdlib · collections', moduleName: 'collections', sig: 'class defaultdict[K, V](default_factory: Callable[[], V] | None = None)', doc: 'Dict subclass that calls `default_factory()` automatically to supply missing keys (e.g. `defaultdict(list)`).' },
+  'collections.Counter': { chip: 'class', kind: 'class', origin: 'Python stdlib · collections', moduleName: 'collections', sig: 'class Counter[T](iterable=None)', doc: 'Dict subclass for counting hashable objects with `.most_common(n)` and multiset arithmetic (`+`, `-`, `&`, `|`).' },
+  'collections.deque': { chip: 'class', kind: 'class', origin: 'Python stdlib · collections', moduleName: 'collections', sig: 'class deque[T](iterable=(), maxlen: int | None = None)', doc: 'Double-ended queue with O(1) `append`, `appendleft`, `pop`, `popleft`, and optional fixed-size ring buffer (`maxlen`).' },
+  itertools: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'itertools',
+    sig: 'module itertools',
+    doc: 'Memory-efficient iterator building blocks (`chain`, `islice`, `groupby`, `product`, `combinations`, `permutations`, `batched`, `accumulate`, `cycle`).',
+    exports: [
+      { name: 'chain', kind: 'function' },
+      { name: 'islice', kind: 'function' },
+      { name: 'groupby', kind: 'function' },
+      { name: 'product', kind: 'function' },
+      { name: 'batched', kind: 'function' }
+    ],
+    docsUrl: 'https://docs.python.org/3/library/itertools.html'
+  },
+  functools: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'functools',
+    sig: 'module functools',
+    doc: 'Higher-order functions and callable utilities (`lru_cache`, `cache`, `partial`, `wraps`, `reduce`, `singledispatch`, `cached_property`).',
+    exports: [
+      { name: 'lru_cache', target: '@lru_cache', kind: 'decorator' },
+      { name: 'cache', target: '@cache', kind: 'decorator' },
+      { name: 'wraps', target: '@wraps', kind: 'decorator' },
+      { name: 'partial', kind: 'class' },
+      { name: 'reduce', kind: 'function' },
+      { name: 'cached_property', kind: 'decorator' }
+    ],
+    docsUrl: 'https://docs.python.org/3/library/functools.html'
+  },
+  logging: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'logging',
+    sig: 'module logging',
+    doc: 'Flexible hierarchical event logging framework with log levels (`DEBUG`..`CRITICAL`), handlers, formatters, and filters.',
+    exports: [
+      { name: 'getLogger', target: 'logging.getLogger', kind: 'function' },
+      { name: 'basicConfig', kind: 'function' },
+      { name: 'Logger', kind: 'class' },
+      { name: 'StreamHandler', kind: 'class' }
+    ],
+    example: 'import logging\nlog = logging.getLogger(__name__)\nlog.info("Loaded %d records", count)',
+    docsUrl: 'https://docs.python.org/3/library/logging.html'
+  },
+  'logging.getLogger': { chip: 'fn', kind: 'function', origin: 'Python stdlib · logging', moduleName: 'logging', sig: 'def logging.getLogger(name: str | None = None) -> Logger', doc: 'Returns a named logger instance (conventionally `logging.getLogger(__name__)`).' },
+  datetime: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'datetime',
+    sig: 'module datetime',
+    doc: 'Date, time, timestamp, duration, and timezone classes (`datetime`, `date`, `time`, `timedelta`, `timezone`, `UTC`).',
+    exports: [
+      { name: 'datetime', kind: 'class' },
+      { name: 'date', kind: 'class' },
+      { name: 'timedelta', kind: 'class' },
+      { name: 'timezone', kind: 'class' },
+      { name: 'UTC', kind: 'constant' }
+    ],
+    notes: ['Always use timezone-aware datetimes: `datetime.now(timezone.utc)` instead of deprecated `datetime.utcnow()`.'],
+    docsUrl: 'https://docs.python.org/3/library/datetime.html'
+  },
+  threading: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'threading',
+    sig: 'module threading',
+    doc: 'Thread-based concurrency and synchronization primitives (`Thread`, `Lock`, `RLock`, `Event`, `Condition`, `Semaphore`, `local`).',
+    docsUrl: 'https://docs.python.org/3/library/threading.html'
+  },
+  multiprocessing: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'multiprocessing',
+    sig: 'module multiprocessing',
+    doc: 'Process-based parallelism bypassing the GIL (`Process`, `Pool`, `Queue`, `Pipe`, `Manager`, `shared_memory`).',
+    notes: ['Always guard process-spawning entry points under `if __name__ == "__main__":` for Windows/macOS `spawn` safety.'],
+    docsUrl: 'https://docs.python.org/3/library/multiprocessing.html'
+  },
+  'concurrent.futures': {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'concurrent.futures',
+    sig: 'module concurrent.futures',
+    doc: 'High-level interface for asynchronously executing callables across thread pools (`ThreadPoolExecutor`) or process pools (`ProcessPoolExecutor`).',
+    exports: [
+      { name: 'ThreadPoolExecutor', kind: 'class' },
+      { name: 'ProcessPoolExecutor', kind: 'class' },
+      { name: 'Future', kind: 'class' },
+      { name: 'as_completed', kind: 'function' }
+    ],
+    example: 'with ThreadPoolExecutor(max_workers=4) as pool:\n    results = list(pool.map(fetch, urls))',
+    docsUrl: 'https://docs.python.org/3/library/concurrent.futures.html'
+  },
+  http: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'http', sig: 'module http', doc: 'HTTP protocol package containing `HTTPStatus`, `HTTPMethod`, `http.client`, `http.server`, and `http.cookies`.', docsUrl: 'https://docs.python.org/3/library/http.html' },
+  urllib: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'urllib', sig: 'module urllib', doc: 'URL handling package (`urllib.request`, `urllib.parse`, `urllib.error`).', docsUrl: 'https://docs.python.org/3/library/urllib.html' },
+  'urllib.parse': { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'urllib.parse', sig: 'module urllib.parse', doc: 'URL splitting, joining, and percent-encoding (`urlparse`, `urljoin`, `urlencode`, `quote`, `parse_qs`).', docsUrl: 'https://docs.python.org/3/library/urllib.parse.html' },
+  'urllib.request': { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'urllib.request', sig: 'module urllib.request', doc: 'Extensible library for opening URLs (`urlopen`, `Request`).', docsUrl: 'https://docs.python.org/3/library/urllib.request.html' },
+  sqlite3: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'sqlite3',
+    sig: 'module sqlite3',
+    doc: 'Built-in DB-API 2.0 interface for embedded SQLite databases (`connect`, `Row`, `Cursor`).',
+    example: 'with sqlite3.connect("app.db") as con:\n    rows = con.execute("SELECT id, name FROM users WHERE active = ?", (1,)).fetchall()',
+    docsUrl: 'https://docs.python.org/3/library/sqlite3.html'
+  },
+  shutil: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'shutil', sig: 'module shutil', doc: 'High-level file/directory operations (`copy2`, `copytree`, `rmtree`, `move`, `which`, `disk_usage`, `make_archive`).', docsUrl: 'https://docs.python.org/3/library/shutil.html' },
+  tempfile: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'tempfile', sig: 'module tempfile', doc: 'Creates secure temporary files and directories (`TemporaryDirectory`, `NamedTemporaryFile`, `SpooledTemporaryFile`, `gettempdir`).', docsUrl: 'https://docs.python.org/3/library/tempfile.html' },
+  contextlib: {
+    chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'contextlib',
+    sig: 'module contextlib',
+    doc: 'Utilities for `with` and `async with` context managers (`@contextmanager`, `@asynccontextmanager`, `suppress`, `ExitStack`, `AsyncExitStack`, `closing`).',
+    docsUrl: 'https://docs.python.org/3/library/contextlib.html'
+  },
+  enum: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'enum', sig: 'module enum', doc: 'Symbolic enumeration types (`Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `auto`).', docsUrl: 'https://docs.python.org/3/library/enum.html' },
+  abc: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'abc', sig: 'module abc', doc: 'Abstract Base Classes infrastructure (`ABC`, `ABCMeta`, `@abstractmethod`).', docsUrl: 'https://docs.python.org/3/library/abc.html' },
+  argparse: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'argparse', sig: 'module argparse', doc: 'Built-in command-line option, argument, and subcommand parser (`ArgumentParser`).', docsUrl: 'https://docs.python.org/3/library/argparse.html' },
+  socket: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'socket', sig: 'module socket', doc: 'Low-level BSD networking interface for TCP/UDP/Unix sockets and DNS resolution.', docsUrl: 'https://docs.python.org/3/library/socket.html' },
+  ssl: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'ssl', sig: 'module ssl', doc: 'TLS/SSL wrapper for socket objects and X.509 certificate verification (`create_default_context`).', docsUrl: 'https://docs.python.org/3/library/ssl.html' },
+  hashlib: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'hashlib', sig: 'module hashlib', doc: 'Secure cryptographic hashes and message digests (`sha256`, `sha512`, `blake2b`, `file_digest`, `scrypt`).', example: 'digest = hashlib.sha256(data).hexdigest()', docsUrl: 'https://docs.python.org/3/library/hashlib.html' },
+  csv: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'csv', sig: 'module csv', doc: 'CSV reader and writer (`reader`, `writer`, `DictReader`, `DictWriter`). Pass `newline=""` to `open()`.', docsUrl: 'https://docs.python.org/3/library/csv.html' },
+  io: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'io', sig: 'module io', doc: 'Core streaming I/O classes (`StringIO`, `BytesIO`, `BufferedReader`, `TextIOWrapper`).', docsUrl: 'https://docs.python.org/3/library/io.html' },
+  time: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'time', sig: 'module time', doc: 'Time access and benchmarking (`sleep`, `perf_counter`, `monotonic`, `time`, `strftime`). Use `perf_counter()` for durations.', docsUrl: 'https://docs.python.org/3/library/time.html' },
+  inspect: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'inspect', sig: 'module inspect', doc: 'Live object introspection (`signature`, `getsource`, `getdoc`, `getmembers`, `iscoroutinefunction`, `currentframe`).', docsUrl: 'https://docs.python.org/3/library/inspect.html' },
+  importlib: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'importlib', sig: 'module importlib', doc: 'Programmatic module importing, package metadata (`importlib.metadata.version`), and bundled resource access (`importlib.resources`).', docsUrl: 'https://docs.python.org/3/library/importlib.html' },
+  unittest: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'unittest', sig: 'module unittest', doc: 'Built-in xUnit test framework (`TestCase`, `IsolatedAsyncioTestCase`, `unittest.mock.patch`, `MagicMock`).', docsUrl: 'https://docs.python.org/3/library/unittest.html' },
+  pytest: {
+    chip: 'module', kind: 'namespace', origin: 'PyPI · pytest', moduleName: 'pytest',
+    sig: 'module pytest',
+    doc: 'Python testing framework featuring plain `assert` introspection, composable `@pytest.fixture` dependency injection, `@pytest.mark.parametrize`, and `pytest.raises`.',
+    exports: [
+      { name: 'fixture', kind: 'decorator' },
+      { name: 'mark', kind: 'namespace' },
+      { name: 'raises', kind: 'function' },
+      { name: 'approx', kind: 'function' }
+    ],
+    example: '@pytest.mark.parametrize("a,b,want", [(1, 2, 3), (4, 5, 9)])\ndef test_add(a, b, want):\n    assert a + b == want',
+    docsUrl: 'https://docs.pytest.org/en/stable/'
+  },
+  math: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'math', sig: 'module math', doc: 'C-backed mathematical functions (`sqrt`, `floor`, `ceil`, `isclose`, `log`, `gcd`, `inf`, `nan`, `pi`).', docsUrl: 'https://docs.python.org/3/library/math.html' },
+  random: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'random', sig: 'module random', doc: 'Pseudo-random number generators (`choice`, `sample`, `shuffle`, `randint`, `uniform`). Use `secrets` for cryptographic tokens!', docsUrl: 'https://docs.python.org/3/library/random.html' },
+  secrets: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'secrets', sig: 'module secrets', doc: 'Cryptographically strong random numbers suitable for passwords, tokens, and session keys (`token_urlsafe`, `compare_digest`).', docsUrl: 'https://docs.python.org/3/library/secrets.html' },
+  uuid: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'uuid', sig: 'module uuid', doc: 'RFC 4122 UUID generation (`uuid4()`, `uuid5()`, `UUID`).', docsUrl: 'https://docs.python.org/3/library/uuid.html' },
+  tomllib: { chip: 'module', kind: 'namespace', origin: 'Python stdlib (3.11+)', moduleName: 'tomllib', sig: 'module tomllib', doc: 'Built-in read-only TOML 1.0 parser (`loads`, `load`). Note: open files in binary `"rb"` mode for `tomllib.load`.', docsUrl: 'https://docs.python.org/3/library/tomllib.html' },
+  configparser: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'configparser', sig: 'module configparser', doc: 'Reads and writes Windows INI-style `[section]` configuration files (`ConfigParser`).', docsUrl: 'https://docs.python.org/3/library/configparser.html' },
+  base64: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'base64', sig: 'module base64', doc: 'Base64, URL-safe Base64, Base32, and Base16 encoding/decoding (`b64encode`, `b64decode`, `urlsafe_b64encode`).', docsUrl: 'https://docs.python.org/3/library/base64.html' },
+  zipfile: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'zipfile', sig: 'module zipfile', doc: 'Reads, writes, and extracts ZIP archives (`ZipFile`, `ZIP_DEFLATED`).', docsUrl: 'https://docs.python.org/3/library/zipfile.html' },
+  tarfile: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'tarfile', sig: 'module tarfile', doc: 'Reads and writes tar/gzip/bzip2/lzma archives (`tarfile.open`). Pass `filter="data"` to `extractall()` on Python 3.12+.', docsUrl: 'https://docs.python.org/3/library/tarfile.html' },
+  glob: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'glob', sig: 'module glob', doc: 'Unix-style pathname glob expansion (`glob`, `iglob`, `escape`).', docsUrl: 'https://docs.python.org/3/library/glob.html' },
+  traceback: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'traceback', sig: 'module traceback', doc: 'Extracts, formats, and prints Python stack traces (`format_exc`, `print_exc`).', docsUrl: 'https://docs.python.org/3/library/traceback.html' },
+  copy: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'copy', sig: 'module copy', doc: 'Shallow (`copy.copy`) and recursive deep (`copy.deepcopy`) object copy operations.', docsUrl: 'https://docs.python.org/3/library/copy.html' },
+  struct: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'struct', sig: 'module struct', doc: 'Packs and unpacks Python values to/from C binary structs (`pack`, `unpack`, `calcsize`).', docsUrl: 'https://docs.python.org/3/library/struct.html' },
+  textwrap: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'textwrap', sig: 'module textwrap', doc: 'Text wrapping, indentation, and `textwrap.dedent()` for clean multi-line strings.', docsUrl: 'https://docs.python.org/3/library/textwrap.html' },
+  signal: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'signal', sig: 'module signal', doc: 'Asynchronous POSIX/OS signal handlers (`SIGINT`, `SIGTERM`).', docsUrl: 'https://docs.python.org/3/library/signal.html' },
+  platform: { chip: 'module', kind: 'namespace', origin: 'Python stdlib', moduleName: 'platform', sig: 'module platform', doc: 'Identifies OS, architecture, and Python implementation (`system()`, `machine()`, `python_version()`).', docsUrl: 'https://docs.python.org/3/library/platform.html' },
+
+  // Python Built-in Types & Functions
+  str: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class str(object="")', doc: 'Immutable Unicode text sequence supporting slicing, f-strings, `.split()`, `.join()`, `.strip()`, and `.removeprefix()`.', docsUrl: 'https://docs.python.org/3/library/stdtypes.html#str' },
   int: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class int(x=0, base=10)', doc: 'Arbitrary-precision signed integer type.' },
   float: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class float(x=0.0)', doc: 'Double-precision IEEE 754 floating-point number.' },
   bool: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class bool(x=False)', doc: 'Boolean type (`True` or `False`), subclass of `int`.' },
   list: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class list[T](iterable=())', doc: 'Mutable ordered sequence supporting indexing, slicing, `.append()`, `.extend()`, and comprehensions.' },
-  dict: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class dict[K, V](mapping)', doc: 'Insertion-ordered mutable hash map (`d.get(k, default)`, `d.items()`, `d.keys()`).' },
+  dict: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class dict[K, V](mapping)', doc: 'Insertion-ordered mutable hash map (`d.get(k, default)`, `d.items()`, `d.keys()`, merge `d1 | d2`).' },
   tuple: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class tuple[T, ...](iterable=())', doc: 'Immutable, hashable (when elements are hashable) ordered sequence.' },
   set: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class set[T](iterable=())', doc: 'Mutable unordered collection of unique hashable elements supporting union `|`, intersection `&`, difference `-`.' },
   bytes: { chip: 'class', kind: 'class', origin: 'Python Built-in', sig: 'class bytes(source)', doc: 'Immutable sequence of 8-bit integers (`0..255`).' },
-  Path: { chip: 'class', kind: 'class', origin: 'pathlib', sig: 'class pathlib.Path(*pathsegments)', doc: 'Object-oriented filesystem path supporting `/` joining, `.read_text()`, `.exists()`, and `.glob()`.', example: 'p = Path(__file__).parent / "config.toml"' },
-  asyncio: { chip: 'module', kind: 'namespace', origin: 'Python Stdlib', sig: 'module asyncio', doc: 'Asynchronous I/O framework providing event loops, `asyncio.run()`, `asyncio.gather()`, and `TaskGroup`.' },
-  os: { chip: 'module', kind: 'namespace', origin: 'Python Stdlib', sig: 'module os', doc: 'Operating system interface (`os.environ`, `os.getcwd()`, `os.makedirs()`, `os.path`).' },
-  sys: { chip: 'module', kind: 'namespace', origin: 'Python Stdlib', sig: 'module sys', doc: 'Python runtime parameters and streams (`sys.argv`, `sys.exit()`, `sys.stdin/stdout/stderr`, `sys.platform`).' },
-  json: { chip: 'module', kind: 'namespace', origin: 'Python Stdlib', sig: 'module json', doc: 'JSON encoder and decoder (`json.loads`, `json.dumps`, `json.load`, `json.dump`).' },
-  re: { chip: 'module', kind: 'namespace', origin: 'Python Stdlib', sig: 'module re', doc: 'Regular expression matching operations (`re.search`, `re.match`, `re.findall`, `re.sub`, `re.compile`).' },
-  Optional: { chip: 'type', kind: 'type', origin: 'typing', sig: 'Optional[T]  # equivalent to T | None', doc: 'Type annotation indicating a value of type `T` or `None`.' },
-  Any: { chip: 'type', kind: 'type', origin: 'typing', sig: 'typing.Any', doc: 'Special dynamic type compatible with every type in static type checkers.' },
-  Callable: { chip: 'type', kind: 'type', origin: 'collections.abc / typing', sig: 'Callable[[Arg1, ...], ReturnType]', doc: 'Type annotation for functions and callable objects.' },
   print: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def print(*values, sep=" ", end="\\n", file=sys.stdout, flush=False) -> None', doc: 'Prints objects to the text stream `file` (defaults to stdout).' },
   input: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def input(prompt="") -> str', doc: 'Reads a line from stdin, strips the trailing newline, and returns it as a string.' },
   len: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def len(obj: Sized) -> int', doc: 'Returns the number of items in a container or sequence.' },
@@ -1431,7 +2733,13 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
   enumerate: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def enumerate(iterable, start=0) -> Iterator[tuple[int, T]]', doc: 'Yields `(index, item)` pairs while iterating over `iterable`.' },
   zip: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def zip(*iterables, strict=False)', doc: 'Aggregates elements from multiple iterables into parallel tuples (pass `strict=True` to catch length mismatches).' },
   isinstance: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def isinstance(obj, class_or_tuple) -> bool', doc: 'Returns `True` if `obj` is an instance of the specified class or any subclass/type in the union.' },
-  open: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def open(file, mode="r", encoding=None)', doc: 'Opens a file and returns a file object. Always use inside a `with` statement so the file closes cleanly.' },
+  open: {
+    chip: 'fn', kind: 'function', origin: 'Python Built-in',
+    sig: 'def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None)',
+    doc: 'Opens a file and returns a file object. Always use inside a `with` statement and specify `encoding="utf-8"` for text files.',
+    example: 'with open("notes.txt", encoding="utf-8") as fh:\n    content = fh.read()',
+    docsUrl: 'https://docs.python.org/3/library/functions.html#open'
+  },
   sorted: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def sorted(iterable, *, key=None, reverse=False) -> list[T]', doc: 'Returns a new sorted list from the items in `iterable` (Timsort, stable).' },
   any: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def any(iterable) -> bool', doc: 'Returns `True` if any element of `iterable` is truthy (short-circuits).' },
   all: { chip: 'fn', kind: 'function', origin: 'Python Built-in', sig: 'def all(iterable) -> bool', doc: 'Returns `True` if all elements of `iterable` are truthy (or `iterable` is empty).' },
@@ -1439,6 +2747,7 @@ const PYTHON_STDLIB: Record<string, StdlibEntry> = {
 }
 
 const GO_STDLIB: Record<string, StdlibEntry> = {
+  // Go Built-ins
   error: { chip: 'interface', kind: 'interface', origin: 'Go Built-in', sig: 'type error interface { Error() string }', doc: 'Built-in interface representing an error condition (`nil` indicates success).' },
   make: { chip: 'fn', kind: 'function', origin: 'Go Built-in', sig: 'func make(t Type, size ...IntegerType) Type', doc: 'Allocates and initializes a slice, map, or channel (not a pointer).' },
   append: { chip: 'fn', kind: 'function', origin: 'Go Built-in', sig: 'func append(slice []T, elems ...T) []T', doc: 'Appends elements to the end of a slice, reallocating if capacity is exceeded.' },
@@ -1448,36 +2757,242 @@ const GO_STDLIB: Record<string, StdlibEntry> = {
   close: { chip: 'fn', kind: 'function', origin: 'Go Built-in', sig: 'func close(c chan<- T)', doc: 'Closes a channel, signaling receivers that no more values will be sent.' },
   panic: { chip: 'fn', kind: 'function', origin: 'Go Built-in', sig: 'func panic(v any)', doc: 'Stops normal execution of the current goroutine and runs deferred functions.' },
   recover: { chip: 'fn', kind: 'function', origin: 'Go Built-in', sig: 'func recover() any', doc: 'Regains control of a panicking goroutine when called directly inside a `defer` function.' },
-  context: { chip: 'package', kind: 'namespace', origin: 'Go Stdlib', sig: 'package context', doc: 'Carries deadlines, cancellation signals, and request-scoped values across API boundaries and goroutines.' },
-  fmt: { chip: 'package', kind: 'namespace', origin: 'Go Stdlib', sig: 'package fmt', doc: 'Formatted I/O (`fmt.Println`, `fmt.Sprintf`, `fmt.Errorf` with `%w` error wrapping).' },
-  sync: { chip: 'package', kind: 'namespace', origin: 'Go Stdlib', sig: 'package sync', doc: 'Synchronization primitives (`sync.Mutex`, `sync.RWMutex`, `sync.WaitGroup`, `sync.Once`).' }
+
+  // Go Standard Library Packages & Key APIs
+  fmt: {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'fmt',
+    sig: 'package fmt',
+    doc: 'Formatted I/O with verbs analogous to C `printf`/`scanf` plus `%v`, `%+v`, `%#v`, `%T`, and `%w` error wrapping.',
+    exports: [
+      { name: 'Println', target: 'fmt.Println', kind: 'function' },
+      { name: 'Printf', target: 'fmt.Printf', kind: 'function' },
+      { name: 'Sprintf', target: 'fmt.Sprintf', kind: 'function' },
+      { name: 'Errorf', target: 'fmt.Errorf', kind: 'function' }
+    ],
+    example: 'return fmt.Errorf("load config %q: %w", path, err)',
+    docsUrl: 'https://pkg.go.dev/fmt'
+  },
+  'fmt.Println': { chip: 'fn', kind: 'function', origin: 'Go stdlib · fmt', moduleName: 'fmt', sig: 'func fmt.Println(a ...any) (n int, err error)', doc: 'Formats operands with spaces between them and writes to stdout with a trailing newline.' },
+  'fmt.Printf': { chip: 'fn', kind: 'function', origin: 'Go stdlib · fmt', moduleName: 'fmt', sig: 'func fmt.Printf(format string, a ...any) (n int, err error)', doc: 'Formats according to a format specifier and writes to standard output.' },
+  'fmt.Sprintf': { chip: 'fn', kind: 'function', origin: 'Go stdlib · fmt', moduleName: 'fmt', sig: 'func fmt.Sprintf(format string, a ...any) string', doc: 'Formats according to a format specifier and returns the resulting string.' },
+  'fmt.Errorf': { chip: 'fn', kind: 'function', origin: 'Go stdlib · fmt', moduleName: 'fmt', sig: 'func fmt.Errorf(format string, a ...any) error', doc: 'Formats an error message; use `%w` to wrap underlying errors for `errors.Is` / `errors.As`.' },
+  os: {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'os',
+    sig: 'package os',
+    doc: 'Platform-independent OS functionality: file I/O (`ReadFile`, `WriteFile`, `Open`), environment (`Getenv`, `LookupEnv`), args, and process control.',
+    exports: [
+      { name: 'ReadFile', target: 'os.ReadFile', kind: 'function' },
+      { name: 'WriteFile', target: 'os.WriteFile', kind: 'function' },
+      { name: 'Open', kind: 'function' },
+      { name: 'Getenv', kind: 'function' }
+    ],
+    docsUrl: 'https://pkg.go.dev/os'
+  },
+  'os.ReadFile': { chip: 'fn', kind: 'function', origin: 'Go stdlib · os', moduleName: 'os', sig: 'func os.ReadFile(name string) ([]byte, error)', doc: 'Reads the named file and returns its entire contents as a byte slice.' },
+  'os.WriteFile': { chip: 'fn', kind: 'function', origin: 'Go stdlib · os', moduleName: 'os', sig: 'func os.WriteFile(name string, data []byte, perm fs.FileMode) error', doc: 'Writes `data` to the named file, creating it with permissions `perm` (e.g. `0o644`) if needed.' },
+  io: {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'io',
+    sig: 'package io',
+    doc: 'Basic I/O interfaces (`Reader`, `Writer`, `Closer`, `ReadCloser`) and streaming helpers (`Copy`, `ReadAll`, `LimitReader`, `EOF`).',
+    exports: [
+      { name: 'Reader', kind: 'interface' },
+      { name: 'Writer', kind: 'interface' },
+      { name: 'Copy', kind: 'function' },
+      { name: 'ReadAll', kind: 'function' }
+    ],
+    docsUrl: 'https://pkg.go.dev/io'
+  },
+  'net/http': {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'net/http',
+    sig: 'import "net/http"',
+    doc: 'Production-ready HTTP/1.1 & HTTP/2 client and server implementation (`ListenAndServe`, `NewServeMux`, `Handler`, `Client`, `Request`, `ResponseWriter`).',
+    exports: [
+      { name: 'ListenAndServe', target: 'http.ListenAndServe', kind: 'function' },
+      { name: 'HandleFunc', target: 'http.HandleFunc', kind: 'function' },
+      { name: 'NewServeMux', kind: 'function' },
+      { name: 'Client', kind: 'struct' },
+      { name: 'Server', kind: 'struct' }
+    ],
+    notes: ['In production, always configure `http.Server` / `http.Client` with explicit timeouts instead of using `http.DefaultClient`.'],
+    example: 'mux := http.NewServeMux()\nmux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {\n    w.Write([]byte("ok"))\n})\nhttp.ListenAndServe(":8080", mux)',
+    docsUrl: 'https://pkg.go.dev/net/http'
+  },
+  'http.ListenAndServe': { chip: 'fn', kind: 'function', origin: 'Go stdlib · net/http', moduleName: 'net/http', sig: 'func http.ListenAndServe(addr string, handler http.Handler) error', doc: 'Listens on TCP address `addr` and serves incoming HTTP requests with `handler` (`nil` uses `DefaultServeMux`).' },
+  'http.HandleFunc': { chip: 'fn', kind: 'function', origin: 'Go stdlib · net/http', moduleName: 'net/http', sig: 'func http.HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))', doc: 'Registers a handler function for the given URL pattern on `DefaultServeMux`.' },
+  context: {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'context',
+    sig: 'package context',
+    doc: 'Carries deadlines, cancellation signals, and request-scoped values across API boundaries and goroutines.',
+    exports: [
+      { name: 'Background', target: 'context.Background', kind: 'function' },
+      { name: 'WithCancel', target: 'context.WithCancel', kind: 'function' },
+      { name: 'WithTimeout', target: 'context.WithTimeout', kind: 'function' },
+      { name: 'WithValue', kind: 'function' }
+    ],
+    notes: ['Always `defer cancel()` immediately after calling `WithCancel` / `WithTimeout` to avoid leaking context resources.'],
+    example: 'ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)\ndefer cancel()',
+    docsUrl: 'https://pkg.go.dev/context'
+  },
+  'context.Background': { chip: 'fn', kind: 'function', origin: 'Go stdlib · context', moduleName: 'context', sig: 'func context.Background() context.Context', doc: 'Returns a non-nil, empty root `Context` (never canceled, no deadline) for `main`, init, and tests.' },
+  'context.WithCancel': { chip: 'fn', kind: 'function', origin: 'Go stdlib · context', moduleName: 'context', sig: 'func context.WithCancel(parent Context) (ctx Context, cancel CancelFunc)', doc: 'Returns a derived context with a new `Done` channel closed when `cancel()` is called or `parent` is canceled.' },
+  'context.WithTimeout': { chip: 'fn', kind: 'function', origin: 'Go stdlib · context', moduleName: 'context', sig: 'func context.WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc)', doc: 'Returns a derived context automatically canceled after `timeout` elapses (always `defer cancel()`).' },
+  sync: {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'sync',
+    sig: 'package sync',
+    doc: 'Low-level synchronization primitives (`Mutex`, `RWMutex`, `WaitGroup`, `Once`, `OnceFunc`, `Pool`, `Map`).',
+    exports: [
+      { name: 'Mutex', kind: 'struct' },
+      { name: 'RWMutex', kind: 'struct' },
+      { name: 'WaitGroup', kind: 'struct' },
+      { name: 'Once', kind: 'struct' }
+    ],
+    docsUrl: 'https://pkg.go.dev/sync'
+  },
+  'encoding/json': {
+    chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'encoding/json',
+    sig: 'import "encoding/json"',
+    doc: 'JSON encoding and decoding using struct field tags (`json:"name,omitempty"`): `Marshal`, `MarshalIndent`, `Unmarshal`, `NewDecoder`, `NewEncoder`.',
+    exports: [
+      { name: 'Marshal', target: 'json.Marshal', kind: 'function' },
+      { name: 'Unmarshal', target: 'json.Unmarshal', kind: 'function' },
+      { name: 'NewDecoder', kind: 'function' },
+      { name: 'NewEncoder', kind: 'function' }
+    ],
+    docsUrl: 'https://pkg.go.dev/encoding/json'
+  },
+  'json.Marshal': { chip: 'fn', kind: 'function', origin: 'Go stdlib · encoding/json', moduleName: 'encoding/json', sig: 'func json.Marshal(v any) ([]byte, error)', doc: 'Returns the UTF-8 JSON encoding of `v` (only exported struct fields are serialized).' },
+  'json.Unmarshal': { chip: 'fn', kind: 'function', origin: 'Go stdlib · encoding/json', moduleName: 'encoding/json', sig: 'func json.Unmarshal(data []byte, v any) error', doc: 'Parses JSON-encoded `data` and stores the result in the pointer value `v`.' },
+  strings: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'strings', sig: 'package strings', doc: 'UTF-8 string utilities (`Contains`, `HasPrefix`, `Split`, `Join`, `TrimSpace`, `ReplaceAll`, `Builder`, `Cut`).', docsUrl: 'https://pkg.go.dev/strings' },
+  bytes: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'bytes', sig: 'package bytes', doc: 'Byte-slice manipulation functions and `bytes.Buffer` / `bytes.Reader`.', docsUrl: 'https://pkg.go.dev/bytes' },
+  strconv: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'strconv', sig: 'package strconv', doc: 'Conversions to and from string representations of basic types (`Atoi`, `Itoa`, `ParseInt`, `ParseFloat`, `FormatBool`).', docsUrl: 'https://pkg.go.dev/strconv' },
+  time: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'time', sig: 'package time', doc: 'Measuring and displaying time (`Now`, `Since`, `Sleep`, `Duration`, `Ticker`, `Timer`, `RFC3339`).', docsUrl: 'https://pkg.go.dev/time' },
+  errors: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'errors', sig: 'package errors', doc: 'Error creation and inspection (`New`, `Is`, `As`, `Join`, `Unwrap`).', docsUrl: 'https://pkg.go.dev/errors' },
+  'path/filepath': { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'path/filepath', sig: 'import "path/filepath"', doc: 'OS-aware file path manipulation (`Join`, `Clean`, `Abs`, `Dir`, `Base`, `Ext`, `WalkDir`).', docsUrl: 'https://pkg.go.dev/path/filepath' },
+  'log/slog': { chip: 'package', kind: 'namespace', origin: 'Go stdlib (1.21+)', moduleName: 'log/slog', sig: 'import "log/slog"', doc: 'Structured, leveled logging with text and JSON handlers (`slog.Info`, `slog.Error`, `slog.With`).', docsUrl: 'https://pkg.go.dev/log/slog' },
+  slices: { chip: 'package', kind: 'namespace', origin: 'Go stdlib (1.21+)', moduleName: 'slices', sig: 'package slices', doc: 'Generic slice algorithms (`Sort`, `Contains`, `Index`, `Clone`, `Compact`, `Equal`, `BinarySearch`).', docsUrl: 'https://pkg.go.dev/slices' },
+  testing: { chip: 'package', kind: 'namespace', origin: 'Go stdlib', moduleName: 'testing', sig: 'package testing', doc: 'Automated testing and benchmarking support (`*testing.T`, `*testing.B`, `*testing.F`).', docsUrl: 'https://pkg.go.dev/testing' }
 }
 
 const CSS_STDLIB: Record<string, StdlibEntry> = {
-  var: { chip: 'fn', kind: 'function', origin: 'CSS Values', sig: 'var(--custom-property[, fallback])', doc: 'Substitutes the value of a CSS custom property, optionally falling back to a default if unset.' },
-  calc: { chip: 'fn', kind: 'function', origin: 'CSS Math', sig: 'calc(expression)', doc: 'Performs mathematical calculations (`+`, `-`, `*`, `/`) mixing CSS units like `100% - 24px`.' },
-  clamp: { chip: 'fn', kind: 'function', origin: 'CSS Math', sig: 'clamp(min, preferred, max)', doc: 'Clamps a fluid value between a minimum and maximum bound.' },
-  'color-mix': { chip: 'fn', kind: 'function', origin: 'CSS Color 5', sig: 'color-mix(in <colorspace>, <color1> [<p1>], <color2> [<p2>])', doc: 'Blends two colors in the specified color space (e.g. `in srgb`, `in oklch`).' },
+  // CSS Functions
+  var: { chip: 'fn', kind: 'function', origin: 'CSS Values', sig: 'var(--custom-property[, fallback])', doc: 'Substitutes the value of a CSS custom property, optionally falling back to a default if unset.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/var' },
+  calc: { chip: 'fn', kind: 'function', origin: 'CSS Math', sig: 'calc(expression)', doc: 'Performs mathematical calculations (`+`, `-`, `*`, `/`) mixing CSS units like `100% - 24px`.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/calc' },
+  clamp: { chip: 'fn', kind: 'function', origin: 'CSS Math', sig: 'clamp(min, preferred, max)', doc: 'Clamps a fluid value between a minimum and maximum bound.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/clamp' },
+  'color-mix': { chip: 'fn', kind: 'function', origin: 'CSS Color 5', sig: 'color-mix(in <colorspace>, <color1> [<p1>], <color2> [<p2>])', doc: 'Blends two colors in the specified color space (e.g. `in srgb`, `in oklch`).', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/color-mix' },
   minmax: { chip: 'fn', kind: 'function', origin: 'CSS Grid', sig: 'minmax(min, max)', doc: 'Defines a Grid track size range greater than or equal to `min` and less than or equal to `max`.' },
-  repeat: { chip: 'fn', kind: 'function', origin: 'CSS Grid', sig: 'repeat(count | auto-fill | auto-fit, track-list)', doc: 'Repeats a CSS Grid track pattern.' }
+  repeat: { chip: 'fn', kind: 'function', origin: 'CSS Grid', sig: 'repeat(count | auto-fill | auto-fit, track-list)', doc: 'Repeats a CSS Grid track pattern.' },
+  oklch: { chip: 'fn', kind: 'function', origin: 'CSS Color 4', sig: 'oklch(L C H [/ alpha])', doc: 'Perceptually uniform color space using Lightness (`0%–100%`), Chroma, and Hue angle.' },
+  // Core CSS Properties
+  display: { chip: 'prop', kind: 'property', origin: 'CSS Layout', sig: 'display: block | inline | flex | grid | inline-flex | contents | none', doc: 'Sets whether an element is treated as a block or inline box and defines the layout algorithm (`flex`, `grid`) used for its children.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/display' },
+  position: { chip: 'prop', kind: 'property', origin: 'CSS Layout', sig: 'position: static | relative | absolute | fixed | sticky', doc: 'Controls how an element is positioned in a document and whether `top`/`right`/`bottom`/`left` offsets apply.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/position' },
+  'backdrop-filter': { chip: 'prop', kind: 'property', origin: 'CSS Filter Effects 2', sig: 'backdrop-filter: blur(22px) saturate(1.42)', doc: 'Applies graphical effects such as frosted blur or color shifting to the area behind a translucent element.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/backdrop-filter' },
+  'grid-template-columns': { chip: 'prop', kind: 'property', origin: 'CSS Grid', sig: 'grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))', doc: 'Defines the line names and track sizing functions of CSS Grid columns.', docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-columns' },
+  'justify-content': { chip: 'prop', kind: 'property', origin: 'CSS Box Alignment', sig: 'justify-content: flex-start | center | space-between | space-evenly', doc: 'Distributes space between and around content items along the main axis of a flex or grid container.' },
+  'align-items': { chip: 'prop', kind: 'property', origin: 'CSS Box Alignment', sig: 'align-items: stretch | center | flex-start | flex-end | baseline', doc: 'Aligns flex or grid items along the cross axis.' },
+  gap: { chip: 'prop', kind: 'property', origin: 'CSS Box Alignment', sig: 'gap: <row-gap> [<column-gap>]', doc: 'Shorthand setting the gutters between rows and columns in Flex, Grid, and multi-column layouts.' },
+  transition: { chip: 'prop', kind: 'property', origin: 'CSS Transitions', sig: 'transition: <property> <duration> <timing-function> [<delay>]', doc: 'Animates smooth state changes between CSS property values.' },
+  contain: { chip: 'prop', kind: 'property', origin: 'CSS Containment', sig: 'contain: none | strict | content | size | inline-size | layout | style | paint', doc: 'Indicates that an element and its subtree are independent from the rest of the document for layout/paint optimization.' },
+  'overflow-wrap': { chip: 'prop', kind: 'property', origin: 'CSS Text', sig: 'overflow-wrap: normal | break-word | anywhere', doc: 'Specifies whether the browser may break lines inside an otherwise unbreakable string to prevent overflow.' }
+}
+
+const SQL_STDLIB: Record<string, StdlibEntry> = {
+  count: { chip: 'fn', kind: 'function', origin: 'SQL Aggregate', sig: 'COUNT(* | [DISTINCT] expr) -> BIGINT', doc: 'Returns the number of input rows (`COUNT(*)` counts all rows including NULLs; `COUNT(col)` ignores NULLs).' },
+  sum: { chip: 'fn', kind: 'function', origin: 'SQL Aggregate', sig: 'SUM([DISTINCT] expr) -> NUMERIC', doc: 'Computes the sum of non-NULL numeric values across the group.' },
+  avg: { chip: 'fn', kind: 'function', origin: 'SQL Aggregate', sig: 'AVG([DISTINCT] expr) -> NUMERIC', doc: 'Computes the arithmetic mean of non-NULL numeric values across the group.' },
+  coalesce: { chip: 'fn', kind: 'function', origin: 'SQL Conditional', sig: 'COALESCE(val1, val2, ..., fallback)', doc: 'Returns the first non-NULL argument from left to right.', example: "SELECT COALESCE(nickname, full_name, 'Guest') FROM users;" },
+  nullif: { chip: 'fn', kind: 'function', origin: 'SQL Conditional', sig: 'NULLIF(a, b)', doc: 'Returns `NULL` if `a = b`, otherwise returns `a` (commonly used to prevent division by zero: `x / NULLIF(y, 0)`).' },
+  cast: { chip: 'fn', kind: 'function', origin: 'SQL Conversion', sig: 'CAST(expr AS target_type)', doc: 'Converts an expression from one SQL data type to another.' },
+  row_number: { chip: 'fn', kind: 'function', origin: 'SQL Window Function', sig: 'ROW_NUMBER() OVER ([PARTITION BY ...] ORDER BY ...)', doc: 'Assigns a unique sequential 1-based integer to each row within its window partition.', example: 'SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC) AS rn FROM events' },
+  rank: { chip: 'fn', kind: 'function', origin: 'SQL Window Function', sig: 'RANK() OVER ([PARTITION BY ...] ORDER BY ...)', doc: 'Assigns a rank to each row with gaps for ties (`1, 2, 2, 4`). Use `DENSE_RANK()` for no gaps.' },
+  lag: { chip: 'fn', kind: 'function', origin: 'SQL Window Function', sig: 'LAG(expr [, offset [, default]]) OVER (...)', doc: 'Accesses a column value from a preceding row in the same window partition without a self-join.' },
+  lead: { chip: 'fn', kind: 'function', origin: 'SQL Window Function', sig: 'LEAD(expr [, offset [, default]]) OVER (...)', doc: 'Accesses a column value from a subsequent row in the same window partition.' },
+  explain: { chip: 'clause', kind: 'keyword', origin: 'SQL Diagnostics', sig: 'EXPLAIN [ANALYZE] query', doc: 'Displays the query planner execution plan (add `ANALYZE` in Postgres to measure actual runtime and row counts).' },
+  pragma: { chip: 'clause', kind: 'keyword', origin: 'SQLite', sig: 'PRAGMA name [= value]', doc: 'Queries or modifies SQLite database runtime settings (`PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`).' },
+  returning: { chip: 'clause', kind: 'keyword', origin: 'SQL DML (PG / SQLite)', sig: 'INSERT/UPDATE/DELETE ... RETURNING * | cols', doc: 'Returns modified or generated columns (such as autoincrement IDs) directly from a write statement.' }
+}
+
+const CFAMILY_STDLIB: Record<string, StdlibEntry> = {
+  '<stdio.h>': { chip: 'header', kind: 'namespace', origin: 'C Standard Library', sig: '#include <stdio.h>', doc: 'Standard C buffered I/O (`printf`, `snprintf`, `fprintf`, `fopen`, `fread`, `fwrite`, `fclose`).' },
+  '<stdlib.h>': { chip: 'header', kind: 'namespace', origin: 'C Standard Library', sig: '#include <stdlib.h>', doc: 'General utilities: heap allocation (`malloc`, `calloc`, `realloc`, `free`), conversions (`strtol`), sorting (`qsort`), and `exit`.' },
+  '<string.h>': { chip: 'header', kind: 'namespace', origin: 'C Standard Library', sig: '#include <string.h>', doc: 'Null-terminated string and raw memory operations (`memcpy`, `memmove`, `memset`, `strlen`, `strcmp`, `strncmp`).' },
+  '<stdint.h>': { chip: 'header', kind: 'namespace', origin: 'C99 Standard Library', sig: '#include <stdint.h>', doc: 'Fixed-width integer types (`int8_t`, `uint8_t`, `int32_t`, `uint64_t`, `uintptr_t`, `size_t`).' },
+  '<vector>': { chip: 'header', kind: 'namespace', origin: 'C++ STL', sig: '#include <vector>', doc: 'Contiguous dynamic array container `std::vector<T>` with amortized O(1) `push_back`/`emplace_back`.' },
+  '<string>': { chip: 'header', kind: 'namespace', origin: 'C++ STL', sig: '#include <string>', doc: 'Owned mutable string class `std::string` and numeric conversion helpers (`std::to_string`, `std::stoi`).' },
+  '<memory>': { chip: 'header', kind: 'namespace', origin: 'C++ STL', sig: '#include <memory>', doc: 'RAII smart pointers (`std::unique_ptr`, `std::shared_ptr`, `std::weak_ptr`, `std::make_unique`, `std::make_shared`).' },
+  '<unordered_map>': { chip: 'header', kind: 'namespace', origin: 'C++ STL', sig: '#include <unordered_map>', doc: 'Hash-table associative container `std::unordered_map<K, V>` with O(1) average lookup.' },
+  '<algorithm>': { chip: 'header', kind: 'namespace', origin: 'C++ STL', sig: '#include <algorithm>', doc: 'Generic range/iterator algorithms (`std::sort`, `std::find_if`, `std::transform`, `std::lower_bound`, `std::clamp`).' },
+  '<optional>': { chip: 'header', kind: 'namespace', origin: 'C++17 STL', sig: '#include <optional>', doc: 'Nullable value wrapper `std::optional<T>` representing an optional present value or `std::nullopt`.' },
+  '<filesystem>': { chip: 'header', kind: 'namespace', origin: 'C++17 STL', sig: '#include <filesystem>', doc: 'Portable filesystem paths and operations (`std::filesystem::path`, `exists`, `directory_iterator`).' },
+  '<chrono>': { chip: 'header', kind: 'namespace', origin: 'C++11 STL', sig: '#include <chrono>', doc: 'Type-safe clocks (`steady_clock`, `system_clock`), durations (`milliseconds`), and time points.' },
+  'std::vector': { chip: 'class', kind: 'class', origin: 'C++ STL · <vector>', sig: 'template<class T, class Allocator = std::allocator<T>> class std::vector', doc: 'Sequence container encapsulating contiguous dynamic arrays. Prefer `.reserve(n)` when final size is known.' },
+  'std::unique_ptr': { chip: 'class', kind: 'class', origin: 'C++ STL · <memory>', sig: 'template<class T, class Deleter = std::default_delete<T>> class std::unique_ptr', doc: 'Exclusive-ownership zero-overhead RAII smart pointer (create with `std::make_unique<T>(...)`).' },
+  'std::shared_ptr': { chip: 'class', kind: 'class', origin: 'C++ STL · <memory>', sig: 'template<class T> class std::shared_ptr', doc: 'Reference-counted shared-ownership smart pointer (prefer `std::make_shared<T>(...)` for single allocation).' },
+  'std::string_view': { chip: 'class', kind: 'class', origin: 'C++17 STL · <string_view>', sig: 'class std::string_view', doc: 'Non-owning lightweight `(ptr, len)` view over contiguous character data without heap allocation.' },
+  'std::optional': { chip: 'class', kind: 'class', origin: 'C++17 STL · <optional>', sig: 'template<class T> class std::optional', doc: 'Manages an optional contained value (`has_value()`, `value_or(default)`).' },
+  snprintf: { chip: 'fn', kind: 'function', origin: 'C99 · <stdio.h>', sig: 'int snprintf(char *buf, size_t size, const char *fmt, ...)', doc: 'Bounds-checked formatted string write into `buf` (always null-terminates when `size > 0`). Safer than `sprintf`.' },
+  malloc: { chip: 'fn', kind: 'function', origin: 'C · <stdlib.h>', sig: 'void *malloc(size_t size)', doc: 'Allocates `size` bytes of uninitialized heap memory (returns `NULL` on failure; release with `free()`).' }
+}
+
+const DOCKERFILE_STDLIB: Record<string, StdlibEntry> = {
+  FROM: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'FROM [--platform=<platform>] <image>[:<tag>] [AS <name>]', doc: 'Initializes a new build stage and sets the base image for subsequent instructions. Use `AS builder` for multi-stage builds.', example: 'FROM node:22-alpine AS builder', docsUrl: 'https://docs.docker.com/reference/dockerfile/#from' },
+  RUN: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'RUN [--mount=type=cache,...] <command> | ["exec", "arg1"]', doc: 'Executes commands in a new layer on top of the current image and commits the results.', notes: ['Combine `apt-get update && apt-get install -y ... && rm -rf /var/lib/apt/lists/*` in one `RUN` layer to keep images small.'], docsUrl: 'https://docs.docker.com/reference/dockerfile/#run' },
+  COPY: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'COPY [--from=<stage>] [--chown=<user>:<group>] <src>... <dest>', doc: 'Copies files or directories from the build context (or an earlier `--from=` stage) into the image filesystem.', docsUrl: 'https://docs.docker.com/reference/dockerfile/#copy' },
+  ADD: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'ADD [--checksum=...] <src>... <dest>', doc: 'Copies files, remote URLs, or auto-extracts local tar archives. Prefer `COPY` unless auto-extraction is explicitly needed.' },
+  WORKDIR: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'WORKDIR /path/to/workdir', doc: 'Sets the working directory (creating it if absent) for subsequent `RUN`, `CMD`, `ENTRYPOINT`, `COPY`, and `ADD` instructions.' },
+  ENV: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'ENV <key>=<value> ...', doc: 'Sets persistent environment variables available both during image build and in running containers.' },
+  ARG: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'ARG <name>[=<default value>]', doc: 'Defines a build-time variable (`docker build --build-arg`). Not persisted into final container environment.' },
+  CMD: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'CMD ["executable", "param1", "param2"]', doc: 'Provides default command/arguments for an executing container (exec JSON form avoids spawning `/bin/sh` so SIGTERM reaches PID 1).' },
+  ENTRYPOINT: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'ENTRYPOINT ["executable", "param1"]', doc: 'Configures the container executable; `CMD` arguments are appended to it.' },
+  EXPOSE: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'EXPOSE <port>[/tcp|/udp]', doc: 'Documents the network port(s) the container listens on at runtime (publish with `-p`).' },
+  USER: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'USER <user>[:<group>]', doc: 'Sets the non-root username or UID used for subsequent `RUN`, `CMD`, and `ENTRYPOINT` instructions.' },
+  HEALTHCHECK: { chip: 'instruction', kind: 'keyword', origin: 'Dockerfile', sig: 'HEALTHCHECK [--interval=30s] [--timeout=5s] CMD <command>', doc: 'Tells the container runtime how to test whether the container process is still healthy.' }
+}
+
+const YAML_STDLIB: Record<string, StdlibEntry> = {
+  on: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'on: push | pull_request | workflow_dispatch | schedule', doc: 'Defines the event trigger(s) that start a GitHub Actions workflow.', docsUrl: 'https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#on' },
+  jobs: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'jobs:\n  <job_id>:\n    runs-on: ubuntu-latest', doc: 'Groups one or more jobs that run in parallel by default unless linked with `needs:`.' },
+  'runs-on': { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'runs-on: ubuntu-latest | windows-latest | macos-latest', doc: 'Specifies the runner machine image or self-hosted runner labels for the job.' },
+  steps: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'steps:\n  - uses: actions/checkout@v4\n  - run: npm test', doc: 'Ordered sequence of shell commands (`run:`) and reusable actions (`uses:`) executed in the job.' },
+  uses: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'uses: owner/repo@v4 | ./.github/actions/local', doc: 'Selects an action or reusable workflow to run as part of a step (pin to a full commit SHA for supply-chain security).' },
+  with: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'with:\n  node-version: 22', doc: 'Map of input parameters passed to the action referenced by `uses:`.' },
+  permissions: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'permissions:\n  contents: read', doc: 'Restricts the `GITHUB_TOKEN` scopes granted to the workflow or job (principle of least privilege).' },
+  concurrency: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true', doc: 'Ensures only a single workflow run or job in the same concurrency group executes at a time.' },
+  strategy: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'strategy:\n  fail-fast: false\n  matrix: ...', doc: 'Configures a build matrix across OSes, language versions, or target architectures.' },
+  needs: { chip: 'key', kind: 'config-key', origin: 'GitHub Actions', sig: 'needs: [lint, test]', doc: 'Identifies jobs that must complete successfully before this job starts.' }
+}
+
+const TOML_INI_STDLIB: Record<string, StdlibEntry> = {
+  package: { chip: 'section', kind: 'namespace', origin: 'Cargo.toml', sig: '[package]', doc: 'Defines Rust crate metadata (`name`, `version`, `edition`, `license`, `description`, `rust-version`).', docsUrl: 'https://doc.rust-lang.org/cargo/reference/manifest.html' },
+  dependencies: { chip: 'section', kind: 'namespace', origin: 'Cargo.toml / pyproject.toml', sig: '[dependencies]', doc: 'Declares runtime package dependencies and version requirements.' },
+  'dev-dependencies': { chip: 'section', kind: 'namespace', origin: 'Cargo.toml', sig: '[dev-dependencies]', doc: 'Declares dependencies used only for tests, examples, and benchmarks.' },
+  workspace: { chip: 'section', kind: 'namespace', origin: 'Cargo.toml', sig: '[workspace]\nmembers = ["crates/*"]', doc: 'Defines a multi-crate Cargo workspace sharing one `Cargo.lock` and target directory.' },
+  'profile.release': { chip: 'section', kind: 'namespace', origin: 'Cargo.toml', sig: '[profile.release]\nlto = true\npanic = "unwind"', doc: 'Configures compiler optimization level (`opt-level`), LTO, `codegen-units`, debug symbols, and `panic` strategy for release builds.' },
+  project: { chip: 'section', kind: 'namespace', origin: 'pyproject.toml (PEP 621)', sig: '[project]', doc: 'Standard Python project metadata (`name`, `version`, `requires-python`, `dependencies`, `scripts`).', docsUrl: 'https://packaging.python.org/en/latest/guides/writing-pyproject-toml/' },
+  'build-system': { chip: 'section', kind: 'namespace', origin: 'pyproject.toml (PEP 518)', sig: '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"', doc: 'Specifies the isolated PEP 517 build backend and build-time dependencies.' },
+  '.ShellClassInfo': { chip: 'section', kind: 'namespace', origin: 'Windows desktop.ini', sig: '[.ShellClassInfo]', doc: 'Windows Explorer folder customization section (`IconResource`, `LocalizedResourceName`, `InfoTip`, `ConfirmFileOp`).' },
+  LocalizedResourceName: { chip: 'key', kind: 'config-key', origin: 'Windows desktop.ini', sig: 'LocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21770', doc: 'Points Windows Explorer to a localized folder display name stored in a system DLL resource.' },
+  IconResource: { chip: 'key', kind: 'config-key', origin: 'Windows desktop.ini', sig: 'IconResource=%SystemRoot%\\system32\\imageres.dll,-183', doc: 'Specifies the icon file and resource index displayed for the folder in Windows Explorer.' },
+  edition: { chip: 'key', kind: 'config-key', origin: 'Cargo.toml', sig: 'edition = "2021" | "2024"', doc: 'Selects the Rust language edition governing syntax and prelude defaults for the crate.' },
+  panic: { chip: 'key', kind: 'config-key', origin: 'Cargo.toml', sig: 'panic = "unwind" | "abort"', doc: 'Controls whether panics unwind stack frames (allowing `catch_unwind` and worker-thread recovery) or abort the process immediately.' }
 }
 
 // ── 7. Decorators, Attributes & Rust Macros ──────────────────────────────────
 
 const DECORATORS_AND_MACROS: Record<string, StdlibEntry> = {
   // Python decorators
-  '@dataclass': { chip: 'decorator', kind: 'decorator', origin: 'dataclasses', sig: '@dataclass(*, init=True, repr=True, eq=True, frozen=False, slots=False)', doc: 'Automatically generates `__init__`, `__repr__`, `__eq__`, and optional ordering/immutability methods from class type annotations.' },
+  '@dataclass': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · dataclasses', moduleName: 'dataclasses', sig: '@dataclass(*, init=True, repr=True, eq=True, frozen=False, slots=False)', doc: 'Automatically generates `__init__`, `__repr__`, `__eq__`, and optional ordering/immutability methods from class type annotations.', docsUrl: 'https://docs.python.org/3/library/dataclasses.html#dataclasses.dataclass' },
   '@property': { chip: 'decorator', kind: 'decorator', origin: 'Python Built-in', sig: '@property', doc: 'Turns a method into a read-only managed attribute (pair with `@name.setter` for writes).' },
   '@staticmethod': { chip: 'decorator', kind: 'decorator', origin: 'Python Built-in', sig: '@staticmethod', doc: 'Defines a method inside a class that receives neither `self` nor `cls`.' },
   '@classmethod': { chip: 'decorator', kind: 'decorator', origin: 'Python Built-in', sig: '@classmethod', doc: 'Defines a method that receives the class `cls` as its first argument (commonly used for alternate constructors).' },
-  '@abstractmethod': { chip: 'decorator', kind: 'decorator', origin: 'abc', sig: '@abc.abstractmethod', doc: 'Marks a method on an `ABC` base class as abstract; concrete subclasses must implement it.' },
-  '@lru_cache': { chip: 'decorator', kind: 'decorator', origin: 'functools', sig: '@functools.lru_cache(maxsize=128, typed=False)', doc: 'Memoizes function return values in a Least-Recently-Used cache keyed by arguments.' },
-  '@cache': { chip: 'decorator', kind: 'decorator', origin: 'functools', sig: '@functools.cache', doc: 'Lightweight unbounded memoization cache (equivalent to `@lru_cache(maxsize=None)`, Python 3.9+).' },
-  '@wraps': { chip: 'decorator', kind: 'decorator', origin: 'functools', sig: '@functools.wraps(wrapped)', doc: 'Copies `__name__`, `__doc__`, and metadata from the wrapped function onto a decorator wrapper.' },
-  '@contextmanager': { chip: 'decorator', kind: 'decorator', origin: 'contextlib', sig: '@contextlib.contextmanager', doc: 'Converts a single-`yield` generator function into a `with`-statement context manager.' },
-  '@override': { chip: 'decorator', kind: 'decorator', origin: 'typing (PEP 698)', sig: '@typing.override', doc: 'Signals to static type checkers that a method is intended to override a base-class method.' },
-  '@final': { chip: 'decorator', kind: 'decorator', origin: 'typing', sig: '@typing.final', doc: 'Indicates a class should not be subclassed or a method should not be overridden.' },
-  '@overload': { chip: 'decorator', kind: 'decorator', origin: 'typing', sig: '@typing.overload', doc: 'Declares an additional type-checking signature overload for a function implemented once below.' },
+  '@abstractmethod': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · abc', moduleName: 'abc', sig: '@abc.abstractmethod', doc: 'Marks a method on an `ABC` base class as abstract; concrete subclasses must implement it.' },
+  '@lru_cache': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · functools', moduleName: 'functools', sig: '@functools.lru_cache(maxsize=128, typed=False)', doc: 'Memoizes function return values in a Least-Recently-Used cache keyed by arguments.' },
+  '@cache': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · functools', moduleName: 'functools', sig: '@functools.cache', doc: 'Lightweight unbounded memoization cache (equivalent to `@lru_cache(maxsize=None)`, Python 3.9+).' },
+  '@wraps': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · functools', moduleName: 'functools', sig: '@functools.wraps(wrapped)', doc: 'Copies `__name__`, `__doc__`, and metadata from the wrapped function onto a decorator wrapper.' },
+  '@contextmanager': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · contextlib', moduleName: 'contextlib', sig: '@contextlib.contextmanager', doc: 'Converts a single-`yield` generator function into a `with`-statement context manager.' },
+  '@asynccontextmanager': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · contextlib', moduleName: 'contextlib', sig: '@contextlib.asynccontextmanager', doc: 'Converts an async generator function into an `async with` context manager.' },
+  '@override': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · typing (PEP 698)', moduleName: 'typing', sig: '@typing.override', doc: 'Signals to static type checkers that a method is intended to override a base-class method.' },
+  '@final': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · typing', moduleName: 'typing', sig: '@typing.final', doc: 'Indicates a class should not be subclassed or a method should not be overridden.' },
+  '@overload': { chip: 'decorator', kind: 'decorator', origin: 'Python stdlib · typing', moduleName: 'typing', sig: '@typing.overload', doc: 'Declares an additional type-checking signature overload for a function implemented once below.' },
 
   // Rust attributes
   '#[derive]': { chip: 'attr', kind: 'decorator', origin: 'Rust Attribute', sig: '#[derive(Debug, Clone, PartialEq, Eq, ...)]', doc: 'Automatically generates standard or proc-macro trait implementations for a struct or enum.' },
@@ -1512,15 +3027,78 @@ const DECORATORS_AND_MACROS: Record<string, StdlibEntry> = {
   'assert_ne!': { chip: 'macro', kind: 'macro', origin: 'core::assert_ne', sig: 'assert_ne!(left, right[, "msg", ...])', doc: 'Asserts that two expressions are NOT equal (`!=`).' },
   'dbg!': { chip: 'macro', kind: 'macro', origin: 'std::dbg', sig: 'dbg!(expr) -> T', doc: 'Prints file, line, source expression, and `Debug` value to stderr, then returns ownership of `expr`.' },
   'matches!': { chip: 'macro', kind: 'macro', origin: 'core::matches', sig: 'matches!(expr, Pattern [if guard]) -> bool', doc: 'Returns `true` if `expr` matches the given pattern (and optional guard).' },
-  'include_str!': { chip: 'macro', kind: 'macro', origin: 'core::include_str', sig: 'include_str!("path") -> &\'static str', doc: 'Embeds a UTF-8 file into the compiled binary at compile time as a `&\'static str`.' },
-  'include_bytes!': { chip: 'macro', kind: 'macro', origin: 'core::include_bytes', sig: 'include_bytes!("path") -> &\'static [u8; N]', doc: 'Embeds a file into the compiled binary at compile time as a static byte array.' },
-  'env!': { chip: 'macro', kind: 'macro', origin: 'core::env', sig: 'env!("VAR_NAME") -> &\'static str', doc: 'Inspects an environment variable at compile time (fails compilation if unset).' },
+  'include_str!': { chip: 'macro', kind: 'macro', origin: 'core::include_str', sig: "include_str!(\"path\") -> &'static str", doc: "Embeds a UTF-8 file into the compiled binary at compile time as a `&'static str`." },
+  'include_bytes!': { chip: 'macro', kind: 'macro', origin: 'core::include_bytes', sig: "include_bytes!(\"path\") -> &'static [u8; N]", doc: 'Embeds a file into the compiled binary at compile time as a static byte array.' },
+  'env!': { chip: 'macro', kind: 'macro', origin: 'core::env', sig: "env!(\"VAR_NAME\") -> &'static str", doc: 'Inspects an environment variable at compile time (fails compilation if unset).' },
   'cfg!': { chip: 'macro', kind: 'macro', origin: 'core::cfg', sig: 'cfg!(predicate) -> bool', doc: 'Evaluates a compile-time configuration predicate to a boolean literal.' },
   'write!': { chip: 'macro', kind: 'macro', origin: 'core::write', sig: 'write!(dst, "format {}", args...) -> Result<(), Error>', doc: 'Writes formatted data into a buffer (`fmt::Write` or `io::Write`).' },
   'writeln!': { chip: 'macro', kind: 'macro', origin: 'core::writeln', sig: 'writeln!(dst, "format {}", args...) -> Result<(), Error>', doc: 'Writes formatted data with a trailing newline into a writer.' }
 }
 
-// ── Public Lookup Function ───────────────────────────────────────────────────
+// ── Public Lookup Functions ──────────────────────────────────────────────────
+
+function lookupStdlibMap(
+  fam: LangFamily,
+  candidates: readonly string[]
+): { key: string; entry: StdlibEntry } | null {
+  const stdMap =
+    fam === 'jsts'
+      ? JSTS_STDLIB
+      : fam === 'rust'
+        ? RUST_STDLIB
+        : fam === 'python'
+          ? PYTHON_STDLIB
+          : fam === 'go'
+            ? GO_STDLIB
+            : fam === 'css'
+              ? CSS_STDLIB
+              : fam === 'sql'
+                ? SQL_STDLIB
+                : fam === 'cfamily'
+                  ? CFAMILY_STDLIB
+                  : fam === 'dockerfile'
+                    ? DOCKERFILE_STDLIB
+                    : fam === 'yaml'
+                      ? YAML_STDLIB
+                      : fam === 'toml' || fam === 'ini'
+                        ? TOML_INI_STDLIB
+                        : null
+  if (!stdMap) return null
+
+  const caseInsensitive = fam === 'sql' || fam === 'css' || fam === 'dockerfile'
+  for (const cand of candidates) {
+    if (!cand) continue
+    if (stdMap[cand]) return { key: cand, entry: stdMap[cand] }
+    if (fam === 'jsts' && cand.startsWith('node:')) {
+      const stripped = cand.slice(5)
+      if (stdMap[stripped]) return { key: cand, entry: stdMap[stripped] }
+    }
+    if (fam === 'cfamily') {
+      const angled = cand.startsWith('<') ? cand : `<${cand}>`
+      if (stdMap[angled]) return { key: angled, entry: stdMap[angled] }
+    }
+    if (caseInsensitive) {
+      const key = fam === 'dockerfile' ? cand.toUpperCase() : cand.toLowerCase()
+      if (stdMap[key]) return { key, entry: stdMap[key] }
+    }
+  }
+  return null
+}
+
+export function lookupBuiltinMember(
+  langId: string,
+  moduleName: string,
+  memberName: string
+): BuiltinHoverInfo | null {
+  const fam = toLangFamily(langId)
+  const sep = fam === 'rust' || fam === 'cfamily' ? '::' : '.'
+  const cleanMod = moduleName.replace(/^node:/, '')
+  const shortMod = cleanMod.includes('/') ? cleanMod.split('/').pop()! : cleanMod
+  return lookupBuiltinHover(langId, memberName, {
+    moduleName: cleanMod,
+    qualifiedName: `${shortMod}${sep}${memberName}`
+  })
+}
 
 export function lookupBuiltinHover(
   langId: string,
@@ -1529,6 +3107,8 @@ export function lookupBuiltinHover(
     tokenCategory?: string
     lineText?: string
     inCondition?: boolean
+    moduleName?: string
+    qualifiedName?: string
   }
 ): BuiltinHoverInfo | null {
   const raw = (word || '').trim()
@@ -1538,6 +3118,20 @@ export function lookupBuiltinHover(
 
   // 1. PowerShell
   if (fam === 'powershell') {
+    const provHit = PS_PROVIDERS[lower]
+    if (provHit) {
+      return makeDef({
+        name: raw,
+        kindChip: 'provider',
+        symbolKind: 'namespace',
+        originLabel: `PowerShell ${provHit[0]}`,
+        signature: `${raw}\\...`,
+        docSummary: provHit[1],
+        exampleCode: provHit[2],
+        docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_providers'
+      })
+    }
+
     // Dynamic `$env:NAME`
     const envM = /^\$env:([A-Za-z0-9_().-]+)$/i.exec(raw)
     if (envM) {
@@ -1637,7 +3231,8 @@ export function lookupBuiltinHover(
         signature: batCmd[0],
         docSummary: batCmd[1],
         exampleCode: batCmd[2],
-        deprecated: batCmd[3] ? 'Removed in Windows 11 24H2+; use PowerShell Get-CimInstance' : undefined
+        deprecated: batCmd[3] ? 'Removed in Windows 11 24H2+; use PowerShell Get-CimInstance' : undefined,
+        docsUrl: `https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/${lower}`
       })
     }
   }
@@ -1674,15 +3269,13 @@ export function lookupBuiltinHover(
     }
   }
 
-  // 4. Bash / Shell
+  // 4. Bash / Shell (special params, expansions, test flags, builtins, AND POSIX CLI tools!)
   if (fam === 'shell') {
-    // Dynamic `${var:-default}` / `${#var}` expansion decoder
     if (raw.startsWith('${') && raw.endsWith('}')) {
       const decoded = decodeShellExpansion(raw)
       if (decoded) return decoded
     }
 
-    // Special params `$?`, `$@`, `$#`, `$$`, `$!`, `$IFS`, `$PIPESTATUS`, `$1`..`$9`
     const shVarKey = lower.startsWith('$') ? lower : `$${lower}`
     if (raw.startsWith('$')) {
       if (/^\$[1-9]$/.test(raw)) {
@@ -1704,7 +3297,6 @@ export function lookupBuiltinHover(
       }
     }
 
-    // `[ ... ]` test flags (`-f`, `-d`, `-z`, `-n`, `-eq`, ...)
     const inTestCtx =
       opts?.tokenCategory === 'cmdlet-flag' ||
       opts?.inCondition ||
@@ -1720,7 +3312,6 @@ export function lookupBuiltinHover(
       })
     }
 
-    // Shell builtins
     const shBuiltin = SHELL_BUILTINS[raw]
     if (shBuiltin) {
       return makeDef({
@@ -1733,47 +3324,48 @@ export function lookupBuiltinHover(
         exampleCode: shBuiltin[2]
       })
     }
+
+    const cliHit = POSIX_CLI_TOOLS[raw]
+    if (cliHit) {
+      return stdlibToInfo(raw, cliHit)
+    }
   }
 
   // 5. Decorators / Rust Attributes / Rust Macros
-  const decDirect = DECORATORS_AND_MACROS[raw] ?? DECORATORS_AND_MACROS[raw.replace(/^#!/, '#')]
+  const decDirect =
+    DECORATORS_AND_MACROS[raw] ??
+    DECORATORS_AND_MACROS[raw.replace(/^#!/, '#')] ??
+    (opts?.qualifiedName ? DECORATORS_AND_MACROS[opts.qualifiedName] : undefined)
   if (decDirect) {
-    return makeDef({
-      name: raw,
-      kindChip: decDirect.chip,
-      symbolKind: decDirect.kind,
-      originLabel: decDirect.origin,
-      signature: decDirect.sig,
-      docSummary: decDirect.doc,
-      exampleCode: decDirect.example
-    })
+    return stdlibToInfo(raw, decDirect)
   }
 
-  // 6. Per-language Built-in Types, Utility Types & Core Stdlib
-  const stdMap =
-    fam === 'jsts'
-      ? JSTS_STDLIB
-      : fam === 'rust'
-        ? RUST_STDLIB
-        : fam === 'python'
-          ? PYTHON_STDLIB
-          : fam === 'go'
-            ? GO_STDLIB
-            : fam === 'css'
-              ? CSS_STDLIB
-              : null
+  // 6. Qualified & Unqualified Per-Language Built-in Types, Utility Types & Core Stdlib
+  const stdCandidates: string[] = []
+  if (opts?.qualifiedName) {
+    stdCandidates.push(opts.qualifiedName)
+    if (opts.qualifiedName.startsWith('node:')) {
+      stdCandidates.push(opts.qualifiedName.slice(5))
+    }
+  }
+  if (opts?.moduleName) {
+    const cleanMod = opts.moduleName.replace(/^node:/, '')
+    const sep = fam === 'rust' || fam === 'cfamily' ? '::' : '.'
+    const slashParts = cleanMod.includes('/') ? cleanMod.split('/').filter(Boolean) : []
+    const lastSeg = slashParts.length > 0 ? slashParts[slashParts.length - 1] : cleanMod
+    const firstSeg = slashParts.length > 0 ? slashParts[0] : cleanMod
+    if (raw !== cleanMod && raw !== lastSeg) {
+      stdCandidates.push(`${cleanMod}${sep}${raw}`)
+      if (firstSeg !== cleanMod) stdCandidates.push(`${firstSeg}${sep}${raw}`)
+      if (lastSeg !== cleanMod && lastSeg !== firstSeg) stdCandidates.push(`${lastSeg}${sep}${raw}`)
+    }
+  }
+  stdCandidates.push(raw)
+  if (raw.startsWith('node:')) stdCandidates.push(raw.slice(5))
 
-  if (stdMap && stdMap[raw]) {
-    const s = stdMap[raw]
-    return makeDef({
-      name: raw,
-      kindChip: s.chip,
-      symbolKind: s.kind,
-      originLabel: s.origin,
-      signature: s.sig,
-      docSummary: s.doc,
-      exampleCode: s.example
-    })
+  const stdHit = lookupStdlibMap(fam, stdCandidates)
+  if (stdHit) {
+    return stdlibToInfo(stdHit.key, stdHit.entry)
   }
 
   // 7. Language Keywords (per-language tailored overrides first, then universal fallback)
@@ -1795,7 +3387,9 @@ export function lookupBuiltinHover(
     })
   }
 
-  const commonKw = COMMON_KEYWORDS[raw] ?? (fam === 'vbscript' || fam === 'powershell' || fam === 'sql' ? COMMON_KEYWORDS[lower] : undefined)
+  const commonKw =
+    COMMON_KEYWORDS[raw] ??
+    (fam === 'vbscript' || fam === 'powershell' || fam === 'sql' ? COMMON_KEYWORDS[lower] : undefined)
   if (commonKw) {
     return makeDef({
       name: raw,

@@ -6,8 +6,7 @@
 
 import type { Completion, CompletionContext, CompletionResult, CompletionSource } from '@codemirror/autocomplete'
 import type { Diagnostic } from '@codemirror/lint'
-import type { EditorState, Extension } from '@codemirror/state'
-import { EditorView, hoverTooltip, type Tooltip } from '@codemirror/view'
+import type { EditorState } from '@codemirror/state'
 import type {
   LspCompletionItem,
   LspDiagnostic,
@@ -76,6 +75,8 @@ function languageFamilyCandidates(langId: string): string[] {
       return [langId, 'css']
     case 'jsonc':
       return ['jsonc', 'json']
+    case 'shellscript':
+      return ['shellscript', 'bash', 'sh']
     default:
       return [langId]
   }
@@ -312,19 +313,26 @@ export function changeLspDocument(path: string, text: string): void {
   }
   rec.changeTimer = globalThis.setTimeout(() => {
     rec.changeTimer = null
-    flushPendingChange(key)
+    void flushPendingChangeSync(rec.path)
   }, CHANGE_DEBOUNCE_MS)
 }
 
-function flushPendingChange(key: string): void {
+function flushPendingChangeSync(path: string): Promise<void> {
+  if (!path) return Promise.resolve()
+  const key = pathKey(path)
   const rec = activeDocs.get(key)
-  if (!rec || rec.pendingText === null) return
+  if (!rec || rec.pendingText === null) return Promise.resolve()
+  if (rec.changeTimer !== null) {
+    globalThis.clearTimeout(rec.changeTimer)
+    rec.changeTimer = null
+  }
   const nextText = rec.pendingText
   rec.pendingText = null
   rec.version += 1
   if (typeof api?.lsp?.changeDocument === 'function') {
-    void api.lsp.changeDocument(rec.path, rec.version, nextText).catch(() => {})
+    return api.lsp.changeDocument(rec.path, rec.version, nextText).catch(() => {})
   }
+  return Promise.resolve()
 }
 
 /** Flushes pending edits and sends `didSave` for an active LSP document. */
@@ -499,70 +507,6 @@ function renderHoverDom(contents: string): HTMLElement {
   return root
 }
 
-// ── Hover Tooltip Extension ──────────────────────────────────────────────────
-
-/**
- * CodeMirror 6 `hoverTooltip` extension backed by `api.lsp.hover`.
- * Renders crisp formatted markdown/code hover cards when an LSP server is active.
- */
-export function lspHoverExtension(
-  pathOrGetter: string | (() => string),
-  isEnabled: () => boolean = () => true
-): Extension {
-  const resolvePath = typeof pathOrGetter === 'function' ? pathOrGetter : () => pathOrGetter
-
-  return hoverTooltip(
-    async (view: EditorView, pos: number): Promise<Tooltip | null> => {
-      if (!isEnabled()) return null
-      const path = resolvePath()
-      if (!path || !isLspActiveForPath(path)) return null
-      if (typeof api?.lsp?.hover !== 'function') return null
-
-      const { line, col } = posToLspLineCol(view.state, pos)
-      let res
-      try {
-        res = await api.lsp.hover(normalize(path), line, col)
-      } catch {
-        return null
-      }
-      if (!res || !res.contents || !res.contents.trim()) return null
-
-      let from = pos
-      let end = pos
-      if (typeof res.startLine === 'number' && typeof res.startCol === 'number') {
-        from = posFromLspLineCol(view.state, res.startLine, res.startCol)
-        if (typeof res.endLine === 'number' && typeof res.endCol === 'number') {
-          end = Math.max(from, posFromLspLineCol(view.state, res.endLine, res.endCol))
-        }
-      } else {
-        const lineObj = view.state.doc.lineAt(pos)
-        const rel = pos - lineObj.from
-        const txt = lineObj.text
-        let s = rel
-        let e = rel
-        while (s > 0 && /[\w$]/.test(txt[s - 1])) s--
-        while (e < txt.length && /[\w$]/.test(txt[e])) e++
-        from = lineObj.from + s
-        end = lineObj.from + e
-      }
-
-      const content = res.contents.trim()
-      return {
-        pos: from,
-        end: end > from ? end : undefined,
-        above: true,
-        create() {
-          return { dom: renderHoverDom(content) }
-        }
-      }
-    },
-    {
-      hoverTime: 320,
-      hideOnChange: true
-    }
-  )
-}
-
 // ── Autocomplete Source ──────────────────────────────────────────────────────
 
 function mapCompletionKind(kind?: string): string | undefined {
@@ -668,6 +612,7 @@ export async function requestLspDefinition(
   if (!path || !isLspActiveForPath(path)) return []
   if (typeof api?.lsp?.definition !== 'function') return []
   try {
+    await flushPendingChangeSync(path)
     const line0 = Math.max(0, Math.floor(line || 1) - 1)
     const col0 = Math.max(0, Math.floor(col || 1) - 1)
     const res = await api.lsp.definition(normalize(path), line0, col0)
@@ -692,6 +637,7 @@ export async function requestLspDocumentSymbols(path: string): Promise<LspDocume
   if (!path || !isLspActiveForPath(path)) return []
   if (typeof api?.lsp?.documentSymbols !== 'function') return []
   try {
+    await flushPendingChangeSync(path)
     const res = await api.lsp.documentSymbols(normalize(path))
     if (!Array.isArray(res)) return []
     return res
@@ -717,6 +663,7 @@ export async function requestLspHover(
   if (!path || !isLspActiveForPath(path)) return null
   if (typeof api?.lsp?.hover !== 'function') return null
   try {
+    await flushPendingChangeSync(path)
     const line0 = Math.max(0, Math.floor(line || 1) - 1)
     const col0 = Math.max(0, Math.floor(col || 1) - 1)
     return await api.lsp.hover(normalize(path), line0, col0)
@@ -737,6 +684,7 @@ export async function requestLspReferences(
   if (!path || !isLspActiveForPath(path)) return []
   if (typeof api?.lsp?.references !== 'function') return []
   try {
+    await flushPendingChangeSync(path)
     const line0 = Math.max(0, Math.floor(line || 1) - 1)
     const col0 = Math.max(0, Math.floor(col || 1) - 1)
     const res = await api.lsp.references(normalize(path), line0, col0)
@@ -765,6 +713,7 @@ export async function requestLspSignatureHelp(
   if (!path || !isLspActiveForPath(path)) return null
   if (typeof api?.lsp?.signatureHelp !== 'function') return null
   try {
+    await flushPendingChangeSync(path)
     const line0 = Math.max(0, Math.floor(line || 1) - 1)
     const col0 = Math.max(0, Math.floor(col || 1) - 1)
     return await api.lsp.signatureHelp(normalize(path), line0, col0)
@@ -786,6 +735,7 @@ export async function requestLspRename(
   if (!path || !newName.trim() || !isLspActiveForPath(path)) return null
   if (typeof api?.lsp?.rename !== 'function') return null
   try {
+    await flushPendingChangeSync(path)
     const line0 = Math.max(0, Math.floor(line || 1) - 1)
     const col0 = Math.max(0, Math.floor(col || 1) - 1)
     return await api.lsp.rename(normalize(path), line0, col0, newName.trim())

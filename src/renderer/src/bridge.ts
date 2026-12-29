@@ -335,6 +335,14 @@ function createTauriBridge(): Bridge {
         invoke('symbols_find_references', { root, symbol, limit: limit ?? 200 }),
       resolveImport: (root, fromPath, specifier) =>
         invoke('symbols_resolve_import', { root, fromPath, specifier }),
+      lookupExternal: (root, languageId, module, symbol, fromPath) =>
+        invoke('symbols_lookup_external', {
+          root,
+          languageId,
+          module,
+          symbol: symbol ?? null,
+          fromPath: fromPath ?? null
+        }),
       searchText: (root, query, opts) =>
         invoke('workspace_search_text', {
           root,

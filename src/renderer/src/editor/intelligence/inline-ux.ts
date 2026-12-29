@@ -64,113 +64,83 @@ function ui<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
-function makeSvgEl(size: number, cls: string, paths: string[], strokeWidth = '1.5'): SVGSVGElement {
+function makeMsSvg(size: number, cls: string, pathData: string): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg'
   const svg = document.createElementNS(ns, 'svg')
-  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('viewBox', '0 0 24 24')
   svg.setAttribute('width', String(size))
   svg.setAttribute('height', String(size))
-  svg.setAttribute('fill', 'none')
-  svg.setAttribute('stroke', 'currentColor')
-  svg.setAttribute('stroke-width', strokeWidth)
-  svg.setAttribute('stroke-linecap', 'round')
-  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('fill', 'currentColor')
+  svg.setAttribute('stroke', 'none')
   svg.setAttribute('aria-hidden', 'true')
-  if (cls) svg.setAttribute('class', cls)
-  for (const d of paths) {
-    const p = document.createElementNS(ns, 'path')
-    p.setAttribute('d', d)
-    svg.append(p)
-  }
+  svg.setAttribute('class', cls ? `ms-ic ${cls}` : 'ms-ic')
+  const p = document.createElementNS(ns, 'path')
+  p.setAttribute('d', pathData)
+  svg.append(p)
   return svg
 }
 
 function makeLightbulbSvg(): SVGSVGElement {
-  return makeSvgEl(
-    13,
+  return makeMsSvg(
+    15,
     'cm-lightbulb-ic',
-    [
-      'M8 2a4.2 4.2 0 0 0-2.6 7.5c.5.4.85 1 .95 1.65h3.3c.1-.65.45-1.25.95-1.65A4.2 4.2 0 0 0 8 2z',
-      'M6.4 13.2h3.2',
-      'M7 14.7h2'
-    ],
-    '1.35'
+    'M12 22q-.825 0-1.412-.587T10 20h4q0 .825-.587 1.413T12 22zm-3-3q-.425 0-.712-.288T8 18t.288-.712T9 17h6q.425 0 .713.288T16 18t-.288.713T15 19H9zm-.75-3q-1.725-1.025-2.738-2.75T4.5 9.5q0-3.125 2.188-5.312T12 2t5.313 2.188T19.5 9.5q0 2.025-1.012 3.75T15.75 16h-7.5zm.6-2h6.3q1.125-.8 1.738-1.975T17.5 9.5q0-2.3-1.6-3.9T12 4T8.1 5.6T6.5 9.5q0 1.35.613 2.525T8.85 14z'
   )
 }
 
 function makeSeveritySvg11(severity: 'error' | 'warning' | 'info'): SVGSVGElement {
   if (severity === 'error') {
-    return makeSvgEl(11, 'cm-error-lens-ic', [
-      'M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z',
-      'M5.75 5.75l4.5 4.5',
-      'M10.25 5.75l-4.5 4.5'
-    ])
+    return makeMsSvg(
+      13,
+      'cm-error-lens-ic',
+      'M12 22q-2.075 0-3.9-.788t-3.175-2.137T2.788 15.9T2 12t.788-3.9t2.137-3.175T8.1 2.788T12 2t3.9.788t3.175 2.137T21.213 8.1T22 12t-.788 3.9t-2.137 3.175t-3.175 2.138T12 22zm0-5q.425 0 .713-.288T13 16t-.288-.712T12 15t-.712.288T11 16t.288.713T12 17zm0-4q.425 0 .713-.288T13 12V8q0-.425-.288-.712T12 7t-.712.288T11 8v4q0 .425.288.713T12 13z'
+    )
   }
   if (severity === 'warning') {
-    return makeSvgEl(11, 'cm-error-lens-ic', [
-      'M8 2.2 14 13.2H2L8 2.2z',
-      'M8 6.4v3.1',
-      'M8 11.4h.01'
-    ])
+    return makeMsSvg(
+      13,
+      'cm-error-lens-ic',
+      'M2.725 21q-.275 0-.5-.137t-.35-.363t-.137-.488t.137-.512l9.25-16q.15-.25.388-.375T12 3t.488.125t.387.375l9.25 16q.15.25.138.513t-.138.487t-.35.363t-.5.137H2.725zM12 18q.425 0 .713-.288T13 17t-.288-.712T12 16t-.712.288T11 17t.288.713T12 18zm0-3q.425 0 .713-.288T13 14v-3q0-.425-.288-.712T12 10t-.712.288T11 11v3q0 .425.288.713T12 15z'
+    )
   }
-  return makeSvgEl(11, 'cm-error-lens-ic', [
-    'M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z',
-    'M8 7.2v3.6',
-    'M8 5h.01'
-  ])
+  return makeMsSvg(
+    13,
+    'cm-error-lens-ic',
+    'M12 22q-2.075 0-3.9-.788t-3.175-2.137T2.788 15.9T2 12t.788-3.9t2.137-3.175T8.1 2.788T12 2t3.9.788t3.175 2.137T21.213 8.1T22 12t-.788 3.9t-2.137 3.175t-3.175 2.138T12 22zm0-5q.425 0 .713-.288T13 16v-4q0-.425-.288-.712T12 11t-.712.288T11 12v4q0 .425.288.713T12 17zm0-8q.425 0 .713-.288T13 8t-.288-.712T12 7t-.712.288T11 8t.288.713T12 9z'
+  )
 }
 
 function makeQuickFixItemSvg(isClipboard: boolean): SVGSVGElement {
   if (isClipboard) {
-    return makeSvgEl(
-      12,
+    return makeMsSvg(
+      14,
       'ci-qf-icon',
-      [
-        'M5.5 3.5h6.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z',
-        'M3.5 11H3a1 1 0 0 1-1-1V2.5a1 1 0 0 1 1-1h5.5a1 1 0 0 1 1 1V3'
-      ],
-      '1.35'
+      'M9 18q-.825 0-1.412-.587T7 16V4q0-.825.588-1.412T9 2h9q.825 0 1.413.588T20 4v12q0 .825-.587 1.413T18 18H9zm0-2h9V4H9v12zm-4 6q-.825 0-1.412-.587T3 20V7q0-.425.288-.712T4 6t.713.288T5 7v13h10q.425 0 .713.288T16 21t-.288.713T15 22H5z'
     )
   }
-  return makeSvgEl(
-    12,
+  return makeMsSvg(
+    14,
     'ci-qf-icon',
-    ['M9 1.8 4 8.6h4l-1 5.6 5-6.8H8l1-5.6z'],
-    '1.35'
+    'M11 21h-1l1-7H7.5q-.875 0-1.212-.75t.187-1.45l6.6-9.225q.2-.275.538-.25t.512.3l-1 7H16.5q.875 0 1.213.75t-.188 1.45l-6.525 9.175z'
   )
 }
 
 function makeKindSvg(kind: SymbolKind | string): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg'
-  const svg = document.createElementNS(ns, 'svg')
-  svg.setAttribute('viewBox', '0 0 16 16')
-  svg.setAttribute('width', '12')
-  svg.setAttribute('height', '12')
-  svg.setAttribute('fill', 'none')
-  svg.setAttribute('stroke', 'currentColor')
-  svg.setAttribute('stroke-width', '1.5')
-  svg.setAttribute('stroke-linecap', 'round')
-  svg.setAttribute('stroke-linejoin', 'round')
-  svg.classList.add('ci-sym-ic', `is-${kind}`)
-
-  const path = document.createElementNS(ns, 'path')
+  let d = 'M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4t5.675 2.325T20 12t-2.325 5.675T12 20zm0-2q2.5 0 4.25-1.75T18 12t-1.75-4.25T12 6T7.75 7.75T6 12t1.75 4.25T12 18z'
   if (kind === 'class' || kind === 'struct' || kind === 'interface' || kind === 'trait') {
-    path.setAttribute('d', 'M3 4.5L8 2l5 2.5v7L8 14l-5-2.5v-7z')
+    d = 'M11 19.425v-6.85L5 9.1v6.85l6 3.475zm2 0l6-3.475V9.1l-6 3.475v6.85zm-1-8.575L17.925 7.4L12 4L6.075 7.4L12 10.85zm-8 6.275V8.875q0-.575.288-1.062t.787-.763l6-3.45q.45-.25.925-.25t.925.25l6 3.45q.5.275.788.763T20 8.875v8.25q0 .575-.288 1.063t-.787.762l-6 3.45q-.45.25-.925.25t-.925-.25l-6-3.45q-.5-.275-.787-.762T4 17.125z'
   } else if (kind === 'function' || kind === 'method' || kind === 'arrow') {
-    path.setAttribute('d', 'M5 3.5L2.5 8 5 12.5M11 3.5L13.5 8 11 12.5M9.5 3l-3 10')
+    d = 'M7 19q-.425 0-.712-.288T6 18t.288-.712T7 17h5.6l-4.25-4.35q-.3-.3-.3-.7t.3-.7L12.6 7H7q-.425 0-.712-.288T6 6t.288-.712T7 5h10q.425 0 .713.288T18 6t-.288.713T17 7h-2.1l-4.5 4.95L15 17h2q.425 0 .713.288T18 18t-.288.713T17 19H7z'
   } else if (kind === 'heading' || kind === 'section') {
-    path.setAttribute('d', 'M3.5 3v10M12.5 3v10M3.5 8h9')
+    d = 'M6 19q-.425 0-.712-.288T5 18V6q0-.425.288-.712T6 5t.713.288T7 6v5h10V6q0-.425.288-.712T18 5t.713.288T19 6v12q0 .425-.288.713T18 19t-.712-.288T17 18v-5H7v5q0 .425-.288.713T6 19z'
   } else if (kind === 'namespace') {
-    path.setAttribute('d', 'M3 4h4l1.2 1.5H13v7H3V4z')
+    d = 'M4 20q-.825 0-1.412-.587T2 18V6q0-.825.588-1.412T4 4h5.175q.4 0 .763.15t.637.425L12 6h8q.825 0 1.413.588T22 8v10q0 .825-.587 1.413T20 20H4z'
   } else if (kind === 'macro' || kind === 'decorator') {
-    path.setAttribute('d', 'M8 2.2v11.6M2.8 5.2l10.4 5.6M13.2 5.2 2.8 10.8')
+    d = 'M12 21q-.425 0-.712-.288T11 20v-6.25l-5.4 3.125q-.375.2-.75.088t-.575-.488t-.087-.75t.487-.575L10.05 12L4.675 8.85q-.375-.2-.487-.575t.087-.75t.575-.488t.75.088L11 10.25V4q0-.425.288-.712T12 3t.713.288T13 4v6.25l5.4-3.125q.375-.2.75-.088t.575.488t.088.75t-.488.575L13.95 12l5.375 3.15q.375.2.488.575t-.088.75t-.575.488t-.75-.088L13 13.75V20q0 .425-.288.713T12 21z'
   } else if (kind === 'enum' || kind === 'enum-member') {
-    path.setAttribute('d', 'M3.5 4h9M3.5 8h9M3.5 12h6')
-  } else {
-    path.setAttribute('d', 'M4 8a4 4 0 1 0 8 0 4 4 0 0 0-8 0z')
+    d = 'M4 18q-.425 0-.712-.288T3 17t.288-.712T4 16h16q.425 0 .713.288T21 17t-.288.713T20 18H4zm0-5q-.425 0-.712-.288T3 12t.288-.712T4 11h16q.425 0 .713.288T21 12t-.288.713T20 13H4zm0-5q-.425 0-.712-.288T3 7t.288-.712T4 6h16q.425 0 .713.288T21 7t-.288.713T20 8H4z'
   }
-  svg.append(path)
-  return svg
+  return makeMsSvg(14, `ci-sym-ic is-${kind}`, d)
 }
 
 // ── 1. `Mod+.` Quick Fix Menu & Lightbulb ────────────────────────────────────
