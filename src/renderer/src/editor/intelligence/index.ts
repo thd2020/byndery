@@ -13,6 +13,7 @@ import { api } from '../../bridge'
 import '../code-lint.css'
 import { runStandardLint } from '../lint'
 import {
+  getLspServerForPath,
   isLspActiveForPath,
   requestLspDefinition,
   requestLspHover,
@@ -40,9 +41,9 @@ import {
   navigationAndPeekExtension,
   openInlineRenameAt,
   openPeekAt,
+  type ExtendedIntelligenceBridge,
   type NavigationContextOptions
 } from './navigation-peek'
-import type { IntelligenceBridge } from './scope-analyzer'
 import {
   lintMarkdownBrokenFileLinksAsync,
   semanticDecorationsExtension
@@ -94,7 +95,7 @@ export interface LanguageIntelligenceController {
   nextProblem(view: EditorView): boolean
 }
 
-function createRuntimeBridge(): IntelligenceBridge {
+function createRuntimeBridge(): ExtendedIntelligenceBridge {
   return {
     platform: api?.platform,
     clipboard: {
@@ -112,6 +113,10 @@ function createRuntimeBridge(): IntelligenceBridge {
     },
     lsp: {
       isActive: (path: string) => isLspActiveForPath(path),
+      getServerInfo: (path: string) => {
+        const info = getLspServerForPath(path)
+        return info ? { label: info.label, command: info.command } : null
+      },
       hover: (path: string, line1: number, col1: number) => requestLspHover(path, line1, col1),
       definition: (path: string, line1: number, col1: number) => requestLspDefinition(path, line1, col1),
       references: (path: string, line1: number, col1: number) => requestLspReferences(path, line1, col1),
@@ -132,6 +137,10 @@ function createRuntimeBridge(): IntelligenceBridge {
       resolveImport: (root, fromPath, specifier) =>
         typeof api?.symbols?.resolveImport === 'function'
           ? api.symbols.resolveImport(root, fromPath, specifier)
+          : Promise.resolve(null),
+      lookupExternal: (root, languageId, module, symbol, fromPath) =>
+        typeof api?.symbols?.lookupExternal === 'function'
+          ? api.symbols.lookupExternal(root, languageId, module, symbol, fromPath)
           : Promise.resolve(null)
     }
   }

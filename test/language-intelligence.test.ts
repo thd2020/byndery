@@ -6,7 +6,11 @@ import { rust } from '@codemirror/lang-rust'
 import type { Diagnostic } from '@codemirror/lint'
 import { EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import { buildHoverCardData } from '../src/renderer/src/editor/intelligence/hover-cards.ts'
+import {
+  buildHoverCardData,
+  extractDocumentImportMap,
+  probeImportContextAt
+} from '../src/renderer/src/editor/intelligence/hover-cards.ts'
 import {
   computeInlayHintsForRanges,
   resolveSignatureHelpData
@@ -18,10 +22,12 @@ import {
   collectReferenceLocations,
   isPeekOpen,
   navigationAndPeekExtension,
-  setPeekWidgetEffect
+  setPeekWidgetEffect,
+  type ExtendedIntelligenceBridge
 } from '../src/renderer/src/editor/intelligence/navigation-peek.ts'
 import {
-  lookupBuiltinHover
+  lookupBuiltinHover,
+  lookupBuiltinMember
 } from '../src/renderer/src/editor/intelligence/builtin-hover-catalog.ts'
 import {
   analyzeDocumentScope,
@@ -1129,4 +1135,273 @@ test('scope-analyzer precision: masked script hovers suppressed, @echo & @params
     'kwarg `b=2` after `# comment` must not be counted as a write to outer variable `b`'
   )
   assert.equal(bBinding.references.filter((r) => r.kind === 'read').length, 1)
+})
+
+test('external library hover pipeline resolves Python import asyncio, multi-line from-imports, qualified calls, avoids prefix hijacks, and merges backend + catalog + LSP', async () => {
+  const pyCode = [
+    'import asyncio',
+    'import asyncio as aio',
+    'import os',
+    'from claude_agent_sdk import (',
+    '    ClaudeSDKClient,',
+    '    ClaudeAgentOptions as AgentOpts,',
+    ')',
+    '',
+    'async def main():',
+    '    opts = AgentOpts(max_turns=8)',
+    '    async with ClaudeSDKClient(options=opts) as client:',
+    '        await aio.gather(asyncio.sleep(0.1))',
+    '        p = os.path.join("a", "b")',
+    '        return client, p',
+    '',
+    'asyncio.run(main())'
+  ].join('\n')
+
+  const state = EditorState.create({ doc: pyCode, extensions: [python()] })
+
+  // Verify document import map handles multi-line from-imports + aliases
+  const impMap = extractDocumentImportMap(state, 'python')
+  assert.equal(impMap.get('asyncio')?.moduleName, 'asyncio')
+  assert.equal(impMap.get('aio')?.moduleName, 'asyncio')
+  assert.equal(impMap.get('ClaudeSDKClient')?.moduleName, 'claude_agent_sdk')
+  assert.equal(impMap.get('ClaudeSDKClient')?.importedName, 'ClaudeSDKClient')
+  assert.equal(impMap.get('AgentOpts')?.moduleName, 'claude_agent_sdk')
+  assert.equal(impMap.get('AgentOpts')?.importedName, 'ClaudeAgentOptions')
+
+  // Verify direct import prober catches multi-line symbol & module spans
+  const sdkModProbe = probeImportContextAt(state, pyCode.indexOf('claude_agent_sdk') + 3, 'python')
+  assert.ok(sdkModProbe && sdkModProbe.role === 'module' && sdkModProbe.moduleName === 'claude_agent_sdk')
+  const sdkSymProbe = probeImportContextAt(state, pyCode.indexOf('ClaudeSDKClient') + 3, 'python')
+  assert.ok(sdkSymProbe && sdkSymProbe.role === 'symbol' && sdkSymProbe.moduleName === 'claude_agent_sdk' && sdkSymProbe.symbolName === 'ClaudeSDKClient')
+
+  const mockBridge: ExtendedIntelligenceBridge = {
+    platform: 'win32',
+    symbols: {
+      // Simulate prefix-matching workspace symbol that MUST NOT hijack `asyncio`!
+      lookupDefinitions: async (_root, sym) =>
+        sym === 'asyncio'
+          ? [
+              {
+                name: 'asyncio_helper_unrelated',
+                kind: 'function',
+                path: '/repo/helpers.py',
+                relPath: 'helpers.py',
+                line: 9,
+                col: 5,
+                endCol: 29,
+                signature: 'def asyncio_helper_unrelated():',
+                exported: true
+              }
+            ]
+          : [],
+      lookupExternal: async (_root, lang, mod, sym) => {
+        if (lang === 'python' && mod === 'claude_agent_sdk' && !sym) {
+          return {
+            name: 'claude_agent_sdk',
+            qualifiedName: 'claude_agent_sdk',
+            kind: 'module',
+            language: 'python',
+            sourceLabel: 'site-packages',
+            packageName: 'claude-agent-sdk',
+            version: '0.1.24',
+            signature: 'module claude_agent_sdk',
+            summary: 'Python SDK for Claude Agent sessions and streaming tool calls.',
+            doc: 'Python SDK for Claude Agent sessions and streaming tool calls.',
+            members: [
+              { name: 'ClaudeSDKClient', kind: 'class', signature: 'class ClaudeSDKClient(options: ClaudeAgentOptions)', line: 42 },
+              { name: 'ClaudeAgentOptions', kind: 'class', signature: 'class ClaudeAgentOptions(max_turns: int = 10)', line: 18 },
+              { name: 'query', kind: 'function', signature: 'async def query(prompt: str)', line: 95 }
+            ],
+            sourcePath: 'C:/venv/Lib/site-packages/claude_agent_sdk/__init__.py',
+            line: 1,
+            docsUrl: 'https://docs.anthropic.com/'
+          }
+        }
+        if (lang === 'python' && mod === 'claude_agent_sdk' && sym === 'ClaudeSDKClient') {
+          return {
+            name: 'ClaudeSDKClient',
+            qualifiedName: 'claude_agent_sdk.ClaudeSDKClient',
+            kind: 'class',
+            language: 'python',
+            sourceLabel: 'site-packages',
+            packageName: 'claude-agent-sdk',
+            version: '0.1.24',
+            signature: 'class ClaudeSDKClient(options: ClaudeAgentOptions | None = None)',
+            summary: 'Bidirectional async client for interactive Claude Agent conversations.',
+            doc: 'Bidirectional async client for interactive Claude Agent conversations.\n\nArgs:\n    options: Configuration for model, tools, and turn limits.\nReturns:\n    Async context manager client.',
+            members: [{ name: 'query', kind: 'method', line: 88 }],
+            sourcePath: 'C:/venv/Lib/site-packages/claude_agent_sdk/client.py',
+            line: 42,
+            docsUrl: null
+          }
+        }
+        return null
+      }
+    }
+  }
+
+  const navOpts = {
+    getPath: () => '/repo/agent.py',
+    getLanguageId: () => 'python',
+    getRoot: () => '/repo',
+    bridge: mockBridge
+  }
+
+  // 1. Hovering `asyncio` in `import asyncio` returns rich stdlib card (never shadowed or hijacked!)
+  const asyncioHover = await buildHoverCardData(state, pyCode.indexOf('asyncio') + 2, navOpts)
+  assert.ok(asyncioHover?.card && asyncioHover.card.cardType === 'definition')
+  assert.equal(asyncioHover.card.name, 'asyncio')
+  assert.ok(asyncioHover.card.docSummary?.includes('asynchronous I/O'))
+  assert.ok((asyncioHover.card.exports?.length ?? 0) >= 8, 'asyncio must expose clickable exports for drill-down')
+  assert.ok(asyncioHover.card.docsUrl?.includes('docs.python.org'))
+
+  // 2. Hovering `asyncio.run` and aliased `aio.gather` and `os.path.join` preserve qualifier chain!
+  const runHover = await buildHoverCardData(state, pyCode.indexOf('asyncio.run') + 'asyncio.'.length + 1, navOpts)
+  assert.ok(runHover?.card && runHover.card.cardType === 'definition')
+  assert.ok(runHover.card.signature.includes('asyncio.run'))
+  assert.ok(runHover.card.parameters.some((p) => p.name === 'main'))
+  assert.ok(runHover.card.throwsDoc?.includes('RuntimeError'))
+
+  const gatherHover = await buildHoverCardData(state, pyCode.indexOf('aio.gather') + 'aio.'.length + 2, navOpts)
+  assert.ok(gatherHover?.card && gatherHover.card.cardType === 'definition')
+  assert.ok(gatherHover.card.signature.includes('asyncio.gather'))
+
+  const joinHover = await buildHoverCardData(state, pyCode.indexOf('os.path.join') + 'os.path.'.length + 1, navOpts)
+  assert.ok(joinHover?.card && joinHover.card.cardType === 'definition')
+  assert.ok(joinHover.card.signature.includes('os.path.join'))
+
+  // 3. Hovering `claude_agent_sdk` and `ClaudeSDKClient` in multi-line import AND usage site resolves live site-packages metadata!
+  const sdkHover = await buildHoverCardData(state, pyCode.indexOf('claude_agent_sdk') + 4, navOpts)
+  assert.ok(sdkHover?.card && sdkHover.card.cardType === 'definition')
+  assert.equal(sdkHover.card.provenancePill, 'site-packages · v0.1.24')
+  assert.equal(sdkHover.card.originLocation?.path, 'C:/venv/Lib/site-packages/claude_agent_sdk/__init__.py')
+  assert.ok(sdkHover.card.exports?.some((e) => e.name === 'ClaudeSDKClient'))
+
+  const clientImportHover = await buildHoverCardData(state, pyCode.indexOf('ClaudeSDKClient') + 3, navOpts)
+  assert.ok(clientImportHover?.card && clientImportHover.card.cardType === 'definition')
+  assert.equal(clientImportHover.card.name, 'ClaudeSDKClient')
+  assert.equal(clientImportHover.card.originLocation?.line, 42)
+  assert.ok(clientImportHover.card.parameters.some((p) => p.name === 'options'))
+
+  const clientCallHover = await buildHoverCardData(state, pyCode.lastIndexOf('ClaudeSDKClient') + 3, navOpts)
+  assert.ok(clientCallHover?.card && clientCallHover.card.cardType === 'definition')
+  assert.equal(clientCallHover.card.name, 'ClaudeSDKClient')
+  assert.equal(clientCallHover.card.originLocation?.path, 'C:/venv/Lib/site-packages/claude_agent_sdk/client.py')
+
+  // 4. F12 Go-to-Source resolves multi-line external import to real site-packages file!
+  const clientDef = await collectDefinitionLocations(state, pyCode.lastIndexOf('ClaudeSDKClient') + 3, navOpts)
+  assert.equal(clientDef.items[0]?.path, 'C:/venv/Lib/site-packages/claude_agent_sdk/client.py')
+  assert.equal(clientDef.items[0]?.line, 42)
+})
+
+test('structured LSP hover parsing & cross-language stdlib catalog cover Node, Rust, Go, C++, Shell CLI, SQL, CSS, Dockerfile, YAML, TOML/INI', async () => {
+  // 1. Structured LSP hover parsing (kind, params, returns, provenance pill)
+  const lspSrc = 'const res = runPipeline(inputPath, 4)\n'
+  const lspState = EditorState.create({ doc: lspSrc })
+  const lspHover = await buildHoverCardData(lspState, lspSrc.indexOf('runPipeline') + 2, {
+    getPath: () => '/repo/app.ts',
+    getLanguageId: () => 'typescript',
+    getRoot: () => '/repo',
+    bridge: {
+      lsp: {
+        isActive: () => true,
+        getServerInfo: () => ({ label: 'pyright', command: 'pyright-langserver' }),
+        hover: async () => ({
+          contents: [
+            '```python',
+            '(function) def runPipeline(inputPath: str, workers: int = 4) -> list[str]',
+            '```',
+            '---',
+            'Executes the build pipeline.',
+            '',
+            '@param inputPath Source directory path',
+            '@returns List of generated artifacts'
+          ].join('\n')
+        })
+      }
+    }
+  })
+  assert.ok(lspHover?.card && lspHover.card.cardType === 'definition')
+  assert.equal(lspHover.card.kindChip, 'fn')
+  assert.equal(lspHover.card.provenancePill, 'LSP · pyright')
+  assert.equal(lspHover.card.parameters.length, 2)
+  assert.equal(lspHover.card.parameters[0].name, 'inputPath')
+  assert.equal(lspHover.card.parameters[0].type, 'str')
+  assert.equal(lspHover.card.parameters[0].doc, 'Source directory path')
+  assert.equal(lspHover.card.parameters[1].defaultValue, '4')
+  assert.equal(lspHover.card.returnsDoc, 'List of generated artifacts')
+
+  // 2. JS/TS `node:fs/promises`, Rust `use std::fs::read_to_string`, Go `import "net/http"` + `http.ListenAndServe`, C++ `#include <vector>`
+  const tsImp = "import { readFile } from 'node:fs/promises'\nreadFile('a.txt', 'utf8')\n"
+  const tsState = EditorState.create({ doc: tsImp, extensions: [javascript({ typescript: true })] })
+  const tsModHover = await buildHoverCardData(tsState, tsImp.indexOf('node:fs/promises') + 6, {
+    getPath: () => '/repo/io.ts',
+    getLanguageId: () => 'typescript',
+    getRoot: () => '/repo'
+  })
+  assert.ok(tsModHover?.card && tsModHover.card.cardType === 'definition')
+  assert.ok(tsModHover.card.docSummary?.includes('Promise-based'))
+
+  const tsSymHover = await buildHoverCardData(tsState, tsImp.indexOf('readFile') + 2, {
+    getPath: () => '/repo/io.ts',
+    getLanguageId: () => 'typescript',
+    getRoot: () => '/repo'
+  })
+  assert.ok(tsSymHover?.card && tsSymHover.card.cardType === 'definition')
+  assert.ok(tsSymHover.card.signature.includes('readFile'))
+
+  const goSrc = 'package main\nimport "net/http"\nfunc main() { http.ListenAndServe(":8080", nil) }\n'
+  const goState = EditorState.create({ doc: goSrc })
+  const goModHover = await buildHoverCardData(goState, goSrc.indexOf('net/http') + 2, {
+    getPath: () => '/repo/main.go',
+    getLanguageId: () => 'go',
+    getRoot: () => '/repo'
+  })
+  assert.ok(goModHover?.card && goModHover.card.cardType === 'definition')
+  assert.ok(goModHover.card.docSummary?.includes('HTTP'))
+
+  const goCallHover = await buildHoverCardData(goState, goSrc.indexOf('ListenAndServe') + 3, {
+    getPath: () => '/repo/main.go',
+    getLanguageId: () => 'go',
+    getRoot: () => '/repo'
+  })
+  assert.ok(goCallHover?.card && goCallHover.card.cardType === 'definition')
+  assert.ok(goCallHover.card.signature.includes('http.ListenAndServe'))
+
+  const rsSrc = 'use std::fs::read_to_string;\nfn main() { let _ = read_to_string("a.txt"); }\n'
+  const rsState = EditorState.create({ doc: rsSrc, extensions: [rust()] })
+  const rsImpHover = await buildHoverCardData(rsState, rsSrc.indexOf('read_to_string') + 3, {
+    getPath: () => '/repo/main.rs',
+    getLanguageId: () => 'rust',
+    getRoot: () => '/repo'
+  })
+  assert.ok(rsImpHover?.card && rsImpHover.card.cardType === 'definition')
+  assert.ok(rsImpHover.card.signature.includes('read_to_string'))
+
+  const cppSrc = '#include <vector>\nint main() { return 0; }\n'
+  const cppState = EditorState.create({ doc: cppSrc })
+  const cppImpHover = await buildHoverCardData(cppState, cppSrc.indexOf('vector') + 2, {
+    getPath: () => '/repo/main.cpp',
+    getLanguageId: () => 'cpp',
+    getRoot: () => '/repo'
+  })
+  assert.ok(cppImpHover?.card && cppImpHover.card.cardType === 'definition')
+  assert.ok(cppImpHover.card.docSummary?.includes('std::vector'))
+
+  // 3. Interactive member drill-down helper & expanded language reference catalogs
+  assert.ok(lookupBuiltinMember('python', 'asyncio', 'TaskGroup')?.docSummary.includes('3.11'))
+  assert.ok(lookupBuiltinMember('typescript', 'node:fs/promises', 'readFile')?.signature.includes('readFile'))
+  assert.ok(lookupBuiltinMember('rust', 'std::fs', 'read_to_string')?.signature.includes('read_to_string'))
+  assert.ok(lookupBuiltinMember('go', 'net/http', 'ListenAndServe')?.signature.includes('ListenAndServe'))
+
+  assert.ok(lookupBuiltinHover('shellscript', 'jq')?.docSummary.includes('JSON'))
+  assert.ok(lookupBuiltinHover('shellscript', 'awk')?.parameters?.length)
+  assert.ok(lookupBuiltinHover('sql', 'ROW_NUMBER')?.signature.includes('OVER'))
+  assert.ok(lookupBuiltinHover('cpp', '<vector>')?.docSummary.includes('std::vector'))
+  assert.ok(lookupBuiltinHover('css', 'backdrop-filter')?.docSummary.includes('blur'))
+  assert.ok(lookupBuiltinHover('dockerfile', 'FROM')?.docSummary.includes('base image'))
+  assert.ok(lookupBuiltinHover('yaml', 'runs-on')?.originLabel.includes('GitHub Actions'))
+  assert.ok(lookupBuiltinHover('toml', 'profile.release')?.docSummary.includes('optimization'))
+  assert.ok(lookupBuiltinHover('ini', '.ShellClassInfo')?.originLabel.includes('desktop.ini'))
+  assert.ok(lookupBuiltinHover('powershell', 'HKLM:')?.kindChip === 'provider')
 })
