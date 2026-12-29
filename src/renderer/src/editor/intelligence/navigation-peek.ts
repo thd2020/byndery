@@ -108,11 +108,11 @@ function makeMsIcon(d: string, size = 16, cls = 'ms-ic'): SVGSVGElement {
 }
 
 const MS_CLOSE_PATH =
-  'M12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275-.275-.7.275-.7l4.9-4.9-4.9-4.9q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.9 4.9 4.9-4.9q.275-.275.7-.275t.7.275.275.7-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7-.7.275-.7-.275L12 13.4z'
+  'M6.4 19L5 17.6l5.6-5.6L5 6.4L6.4 5l5.6 5.6L17.6 5L19 6.4L13.4 12l5.6 5.6l-1.4 1.4l-5.6-5.6L6.4 19z'
 const MS_OPEN_IN_NEW_PATH =
-  'M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h6q.425 0 .713.288T12 4t-.288.713T11 5H5v14h14v-6q0-.425.288-.712T20 12t.713.288T21 13v6q0 .825-.587 1.413T19 21H5zm4.7-5.3q-.275-.275-.275-.7t.275-.7L17.6 6H15q-.425 0-.712-.288T14 5t.288-.712T15 4h5q.425 0 .713.288T21 5v5q0 .425-.288.713T20 11t-.712-.288T19 10V7.4l-7.9 7.9q-.275.275-.7.275t-.7-.275z'
+  'M3 21V3h9v2H5v14h14v-7h2v9H3zm6.7-5.3l-1.4-1.4L17.6 5H14V3h7v7h-2V6.4l-9.3 9.3z'
 const MS_CODE_PATH =
-  'M8.7 17.3q-.275.275-.7.275t-.7-.275l-4.6-4.6q-.15-.15-.212-.325T2.425 12t.063-.375.212-.325l4.6-4.6q.275-.275.7-.275t.7.275.275.7-.275.7L4.825 12l3.875 3.9q.275.275.275.7t-.275.7zm6.6 0q-.275-.275-.275-.7t.275-.7L19.175 12 15.3 8.1q-.275-.275-.275-.7t.275-.7.7-.275.7.275l4.6 4.6q.15.15.213.325t.062.375-.062.375-.213.325l-4.6 4.6q-.275.275-.7.275t-.7-.275z'
+  'M8 18l-6-6l6-6l1.425 1.425l-4.6 4.6L9.4 16.6L8 18zm8 0l-1.425-1.425l4.6-4.6L14.6 7.4L16 6l6 6l-6 6z'
 
 function normPathKey(p: string, platform?: string): string {
   const n = normalize(p || '')
@@ -517,6 +517,59 @@ export async function collectDefinitionLocations(
       }
     } catch {
       // Ignore workspace index errors
+    }
+  }
+
+  // Stage 4.5: Multi-hop external chain lookup (`os.environ.pop`, `os.path.join`, `std::fs::read_to_string`, `fs.promises.readFile`)
+  if (bridge?.symbols?.lookupExternal && resolved.word) {
+    const lineObj = state.doc.lineAt(Math.max(0, Math.min(resolved.from, state.doc.length)))
+    const relFrom = resolved.from - lineObj.from
+    const useColon = langId === 'rust' || langId === 'cpp'
+    const sep = useColon ? '::' : '.'
+    const prefixSlice = lineObj.text.slice(0, relFrom)
+    const chainRe = useColon
+      ? /([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::\s*$/
+      : /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.\s*$/
+    const cm = chainRe.exec(prefixSlice)
+    if (cm) {
+      const prefixSegs = cm[1].split(sep).filter(Boolean)
+      const rootIdent = prefixSegs[0]
+      let targetMod = rootIdent
+      let targetSym = [...prefixSegs.slice(1), resolved.word].join(sep)
+      const importBinding = analysis.bindings.find(
+        (b) => b.kind === 'import' && b.name === rootIdent && b.importSource && !b.importSource.startsWith('.')
+      )
+      if (importBinding?.importSource) {
+        targetMod = importBinding.importSource
+        if (
+          importBinding.importedName &&
+          importBinding.importedName !== 'default' &&
+          importBinding.importedName !== '*'
+        ) {
+          targetSym = [importBinding.importedName, ...prefixSegs.slice(1), resolved.word].join(sep)
+        }
+      }
+      try {
+        const ext = await bridge.symbols.lookupExternal(root, langId, targetMod, targetSym, docPath)
+        if (ext?.sourcePath) {
+          return {
+            symbolName: ext.qualifiedName || ext.name || resolved.word,
+            items: [
+              {
+                path: ext.sourcePath,
+                relPath: displayRelPath(root, ext.sourcePath),
+                line: Math.max(1, ext.line ?? 1),
+                col: 1,
+                lineText: ext.signature || ext.qualifiedName || resolved.word,
+                isDefinition: true,
+                isCurrentBuffer: false
+              }
+            ]
+          }
+        }
+      } catch {
+        // Fall through to Stage 5
+      }
     }
   }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { javascript } from '@codemirror/lang-javascript'
 import { python } from '@codemirror/lang-python'
@@ -8,7 +9,10 @@ import { EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   buildHoverCardData,
+  distillExternalDocstring,
   extractDocumentImportMap,
+  extractMemberChainAt,
+  parseCommandLineContextAt,
   probeImportContextAt
 } from '../src/renderer/src/editor/intelligence/hover-cards.ts'
 import {
@@ -27,7 +31,8 @@ import {
 } from '../src/renderer/src/editor/intelligence/navigation-peek.ts'
 import {
   lookupBuiltinHover,
-  lookupBuiltinMember
+  lookupBuiltinMember,
+  resolveBuiltinMemberChain
 } from '../src/renderer/src/editor/intelligence/builtin-hover-catalog.ts'
 import {
   analyzeDocumentScope,
@@ -1404,4 +1409,562 @@ test('structured LSP hover parsing & cross-language stdlib catalog cover Node, R
   assert.ok(lookupBuiltinHover('toml', 'profile.release')?.docSummary.includes('optimization'))
   assert.ok(lookupBuiltinHover('ini', '.ShellClassInfo')?.originLabel.includes('desktop.ini'))
   assert.ok(lookupBuiltinHover('powershell', 'HKLM:')?.kindChip === 'provider')
+})
+
+test('Wave 2 #9: formal IDE Quick Doc cards banish toy styles, uppercase subtitles, pastel pills, and raw CPython os.py header dumps', async () => {
+  // 1. Raw CPython `os.py` boilerplate MUST NOT overwrite our formal authoritative specification!
+  const osRawBoilerplate = [
+    "OS routines for NT or Posix depending on what system we're on.",
+    '',
+    'This exports:',
+    '  - all functions from posix or nt, e.g. unlink, stat, etc.',
+    '  - os.path is either posixpath or ntpath',
+    '  - os.name is either "posix" or "nt"'
+  ].join('\n')
+
+  const distilledOs = distillExternalDocstring(osRawBoilerplate)
+  assert.equal(distilledOs.isLowSignal, true, 'CPython os.py header comment must be detected as low-signal')
+
+  const thirdPartyRaw = [
+    '# Copyright 2025 Example Corp',
+    'Executes a streaming :class:`AgentSession` query against ``claude-sonnet``.',
+    '',
+    'Args:',
+    '    prompt: User instruction sent to the model.',
+    'Returns:',
+    '    Async iterator of response events.',
+    'Raises:',
+    '    TimeoutError: If the transport stream stalls.'
+  ].join('\n')
+  const distilled3p = distillExternalDocstring(thirdPartyRaw)
+  assert.equal(distilled3p.isLowSignal, false)
+  assert.ok(!distilled3p.summary.includes('Copyright'), 'License headers must be stripped')
+  assert.ok(!distilled3p.summary.includes(':class:'), 'Sphinx :class: directives must be cleaned')
+  assert.ok(distilled3p.summary.includes('`AgentSession`') && distilled3p.summary.includes('`claude-sonnet`'))
+  assert.equal(distilled3p.params.prompt, 'User instruction sent to the model.')
+  assert.ok(distilled3p.returns?.includes('Async iterator'))
+  assert.ok(distilled3p.throws?.includes('TimeoutError'))
+
+  const pyState = EditorState.create({ doc: 'import os\n', extensions: [python()] })
+  const osHover = await buildHoverCardData(pyState, 8, {
+    getPath: () => '/repo/app.py',
+    getLanguageId: () => 'python',
+    getRoot: () => '/repo',
+    bridge: {
+      symbols: {
+        lookupExternal: async (_root, lang, mod, sym) => {
+          if (lang === 'python' && mod === 'os' && !sym) {
+            return {
+              name: 'os',
+              qualifiedName: 'os',
+              kind: 'module',
+              language: 'python',
+              sourceLabel: 'Python 3.13 stdlib',
+              packageName: 'os',
+              version: '3.13.1',
+              signature: 'module os',
+              summary: "OS routines for NT or Posix depending on what system we're on.",
+              doc: osRawBoilerplate,
+              members: [
+                { name: 'environ', kind: 'variable', signature: 'environ: _Environ[str]', line: 670 },
+                { name: 'path', kind: 'module', line: 54 },
+                { name: 'getenv', kind: 'function', signature: 'def getenv(key, default=None)', line: 790 }
+              ],
+              sourcePath: 'C:/Python313/Lib/os.py',
+              line: 1,
+              docsUrl: 'https://docs.python.org/3/library/os.html'
+            }
+          }
+          return null
+        }
+      }
+    }
+  })
+
+  assert.ok(osHover?.card && osHover.card.cardType === 'definition')
+  assert.equal(osHover.card.name, 'os')
+  assert.ok(
+    osHover.card.docSummary && !osHover.card.docSummary.includes('OS routines for NT or Posix'),
+    `os card must use authoritative formal spec instead of raw os.py header, got: ${osHover.card.docSummary}`
+  )
+  assert.ok(osHover.card.docSummary.includes('Portable operating system interface'))
+  assert.ok(osHover.card.provenancePill?.includes('3.13.1'), 'Live Python version must be preserved')
+  assert.equal(osHover.card.provenancePath, 'Lib/os.py')
+  assert.ok(osHover.card.exports?.some((e) => e.name === 'environ'))
+
+  // 2. Structural CSS & DOM hygiene: ZERO toy styles, ALL-CAPS subtitles, 999px pills, or tip boxes
+  const cssText = readFileSync(
+    new URL('../src/renderer/src/editor/intelligence/intelligence.css', import.meta.url),
+    'utf8'
+  )
+  assert.ok(!/text-transform\s*:\s*uppercase/i.test(cssText), 'intelligence.css must have ZERO uppercase subtitles')
+  assert.ok(!/999px|--radius-pill/i.test(cssText), 'intelligence.css must have ZERO 999px/pill radii')
+  assert.ok(!/\.ci-notes-box\b/.test(cssText), 'intelligence.css must have ZERO informal tip/notes boxes')
+  assert.ok(!/\.ci-kind-badge\b/.test(cssText), 'intelligence.css must have ZERO shrunk icon squircle badges')
+  assert.ok(!/\.ci-export-dot\b|\.ci-export-chip\b/.test(cssText), 'intelligence.css must have ZERO pastel export pill chips')
+  assert.ok(/\.ci-kind-glyph\b/.test(cssText), 'intelligence.css must define prominent .ci-kind-glyph')
+  assert.ok(/\.ci-member-index\b/.test(cssText) && /\.ci-member-row\b/.test(cssText), 'intelligence.css must define formal monospace Member Index')
+
+  const hoverCardsSrc = readFileSync(
+    new URL('../src/renderer/src/editor/intelligence/hover-cards.ts', import.meta.url),
+    'utf8'
+  )
+  assert.ok(!hoverCardsSrc.includes("'KEY EXPORTS'"), 'hover-cards.ts must use sentence-case Members, not KEY EXPORTS')
+  assert.ok(!hoverCardsSrc.includes("'EXAMPLE'"), 'hover-cards.ts must use sentence-case Usage, not EXAMPLE')
+  assert.ok(!hoverCardsSrc.includes('ci-notes-box'), 'hover-cards.ts must not render informal .ci-notes-box callouts')
+})
+
+test('Wave 2 #10: deep multi-hop chained member resolution handles os.environ.pop, local type inference, and cross-language chains', async () => {
+  const pySrc = [
+    'import os',
+    'import re',
+    'import urllib.parse',
+    'from pathlib import Path',
+    'from claude_agent_sdk import ClaudeSDKClient',
+    '',
+    'def pop():',
+    '    return "unrelated local function"',
+    '',
+    'class Runner:',
+    '    def __init__(self):',
+    '        self.client = ClaudeSDKClient()',
+    '',
+    '    async def run(self):',
+    '        val = os.environ.pop("CLAUDECODE", None)',
+    '        parent_dir = os.path.dirname("/tmp/a.py")',
+    '        joined = os.path.join("a", "b")',
+    '        full_url = urllib.parse.urljoin("https://example.com/", "docs")',
+    '        cfg_text = Path("cfg.toml").parent.read_text()',
+    '        env = os.environ',
+    '        env.pop("DEBUG", "")',
+    '        d = {}',
+    '        d.pop("k", 0)',
+    '        items = []',
+    '        items.append(val)',
+    '        f = open("out.txt", "w")',
+    '        f.read()',
+    '        rx = re.compile(r"\\d+")',
+    '        rx.findall(cfg_text)',
+    '        await self.client.query("hello")',
+    '        return parent_dir, joined, full_url, items, f, rx'
+  ].join('\n')
+
+  const pyState = EditorState.create({ doc: pySrc, extensions: [python()] })
+  const impMap = extractDocumentImportMap(pyState, 'python')
+
+  // Verify exact segment slicing for `os.environ.pop`
+  const osEnvLineOffset = pySrc.indexOf('os.environ.pop')
+  const envStart = osEnvLineOffset + 'os.'.length
+  const popStart = osEnvLineOffset + 'os.environ.'.length
+  const chainAtEnv = extractMemberChainAt(pyState, envStart, envStart + 'environ'.length, 'python', impMap)
+  assert.deepEqual(chainAtEnv?.resolvedSegments, ['os', 'environ'])
+  const chainAtPop = extractMemberChainAt(pyState, popStart, popStart + 'pop'.length, 'python', impMap)
+  assert.deepEqual(chainAtPop?.resolvedSegments, ['os', 'environ', 'pop'])
+  assert.equal(chainAtPop?.resolvedModule, 'os')
+  assert.equal(chainAtPop?.resolvedSymbolChain, 'environ.pop')
+
+  // Verify call-skipping multi-hop chain `Path("cfg.toml").parent.read_text()`
+  const readTextPos = pySrc.indexOf('read_text')
+  const pathChain = extractMemberChainAt(pyState, readTextPos, readTextPos + 'read_text'.length, 'python', impMap)
+  assert.deepEqual(pathChain?.resolvedSegments, ['pathlib', 'Path', 'parent', 'read_text'])
+
+  // 1. Offline resolution (zero backend) of ALL 3 segments of `os.environ.pop` (even with unrelated local `def pop()`!)
+  const offlineOpts = {
+    getPath: () => '/repo/runner.py',
+    getLanguageId: () => 'python',
+    getRoot: () => '/repo'
+  }
+
+  const segOs = await buildHoverCardData(pyState, osEnvLineOffset + 1, offlineOpts)
+  assert.ok(segOs?.card && segOs.card.cardType === 'definition')
+  assert.equal(segOs.card.name, 'os')
+
+  const segEnviron = await buildHoverCardData(pyState, envStart + 3, offlineOpts)
+  assert.ok(segEnviron?.card && segEnviron.card.cardType === 'definition')
+  assert.ok(segEnviron.card.signature.includes('os.environ'))
+  assert.ok(segEnviron.card.exports?.some((m) => m.name === 'pop'))
+
+  const segPop = await buildHoverCardData(pyState, popStart + 1, offlineOpts)
+  assert.ok(segPop?.card && segPop.card.cardType === 'definition')
+  assert.ok(segPop.card.signature.includes('def pop('), `Expected formal pop method signature, got: ${segPop.card.signature}`)
+  assert.ok(segPop.card.parameters.some((p) => p.name === 'key'))
+  assert.ok(segPop.card.parameters.some((p) => p.name === 'default'))
+  assert.ok(segPop.card.throwsDoc?.includes('KeyError'))
+  assert.ok(segPop.card.docSummary?.includes('environment variable') || segPop.card.docSummary?.includes('mapping'))
+
+  // 2. Multi-hop backend merge + F12 Go-to-Definition on `os.environ.pop` and `self.client.query`
+  const multiHopBridge: ExtendedIntelligenceBridge = {
+    platform: 'win32',
+    symbols: {
+      lookupExternal: async (_root, lang, mod, sym) => {
+        if (lang === 'python' && mod === 'os' && sym === 'environ.pop') {
+          return {
+            name: 'pop',
+            qualifiedName: 'os.environ.pop',
+            kind: 'method',
+            language: 'python',
+            sourceLabel: 'Python 3.13 stdlib',
+            packageName: 'os',
+            version: '3.13.1',
+            signature: 'def pop(self, key, default=<object object>)',
+            returnType: 'str | _T',
+            parameters: [
+              { name: 'key', typeName: 'str', description: 'Environment key to remove' },
+              { name: 'default', typeName: '_T', defaultValue: '...', description: 'Fallback value' }
+            ],
+            summary: 'Remove key and return its value.',
+            doc: 'Remove specified key and return the corresponding value.',
+            members: [],
+            sourcePath: 'C:/Python313/Lib/_collections_abc.py',
+            line: 960,
+            docsUrl: 'https://docs.python.org/3/library/stdtypes.html#dict.pop'
+          }
+        }
+        if (lang === 'python' && mod === 'claude_agent_sdk' && sym === 'ClaudeSDKClient.query') {
+          return {
+            name: 'query',
+            qualifiedName: 'claude_agent_sdk.ClaudeSDKClient.query',
+            kind: 'method',
+            language: 'python',
+            sourceLabel: 'site-packages',
+            packageName: 'claude-agent-sdk',
+            version: '0.1.24',
+            signature: 'async def query(prompt: str, session_id: str = "default") -> None',
+            returnType: 'None',
+            parameters: [
+              { name: 'prompt', typeName: 'str', description: 'Prompt message to dispatch' },
+              { name: 'session_id', typeName: 'str', defaultValue: '"default"' }
+            ],
+            summary: 'Dispatches a new user prompt to the active Claude SDK session.',
+            doc: 'Dispatches a new user prompt to the active Claude SDK session.',
+            members: [],
+            sourcePath: 'C:/venv/Lib/site-packages/claude_agent_sdk/client.py',
+            line: 112,
+            docsUrl: null
+          }
+        }
+        return null
+      }
+    }
+  }
+  const backendOpts = { ...offlineOpts, bridge: multiHopBridge }
+
+  const segPopBackend = await buildHoverCardData(pyState, popStart + 1, backendOpts)
+  assert.ok(segPopBackend?.card && segPopBackend.card.cardType === 'definition')
+  assert.equal(segPopBackend.card.originLocation?.path, 'C:/Python313/Lib/_collections_abc.py')
+  assert.equal(segPopBackend.card.originLocation?.line, 960)
+  assert.ok(segPopBackend.card.parameters.some((p) => p.name === 'key'))
+
+  const popDef = await collectDefinitionLocations(pyState, popStart + 1, backendOpts)
+  assert.equal(popDef.items[0]?.path, 'C:/Python313/Lib/_collections_abc.py')
+  assert.equal(popDef.items[0]?.line, 960)
+
+  // 3. Local variable & `self.<attr>` type inference chains
+  const selfClientQuery = await buildHoverCardData(pyState, pySrc.indexOf('self.client.query') + 'self.client.'.length + 2, backendOpts)
+  assert.ok(selfClientQuery?.card && selfClientQuery.card.cardType === 'definition')
+  assert.equal(selfClientQuery.card.name, 'query')
+  assert.equal(selfClientQuery.card.originLocation?.line, 112)
+
+  for (const [snippet, expectedSigPart] of [
+    ['os.path.dirname', 'dirname'],
+    ['urllib.parse.urljoin', 'urljoin'],
+    ['parent.read_text', 'read_text'],
+    ['env.pop', 'pop'],
+    ['d.pop', 'pop'],
+    ['items.append', 'append'],
+    ['f.read', 'read'],
+    ['rx.findall', 'findall']
+  ] as const) {
+    const idx = pySrc.indexOf(snippet)
+    const dotLast = snippet.lastIndexOf('.')
+    const res = await buildHoverCardData(pyState, idx + dotLast + 2, offlineOpts)
+    assert.ok(res?.card && res.card.cardType === 'definition', `Expected hover card for ${snippet}`)
+    assert.ok(
+      res.card.signature.includes(expectedSigPart),
+      `Expected ${snippet} signature to include ${expectedSigPart}, got: ${res.card.signature}`
+    )
+  }
+
+  // 4. Cross-language multi-hop chains (TS `fs.promises.readFile`, `Object.entries`, Rust `std::collections::HashMap::insert`, Go `http.NewRequest`)
+  const tsSrc = 'import fs from "node:fs"\nconst data = await fs.promises.readFile("a.txt", "utf8")\nconst pairs = Object.entries({ a: 1 })\n'
+  const tsState = EditorState.create({ doc: tsSrc, extensions: [javascript({ typescript: true })] })
+  const tsReadFile = await buildHoverCardData(tsState, tsSrc.indexOf('readFile') + 2, {
+    getPath: () => '/repo/io.ts',
+    getLanguageId: () => 'typescript',
+    getRoot: () => '/repo'
+  })
+  assert.ok(tsReadFile?.card && tsReadFile.card.cardType === 'definition' && tsReadFile.card.signature.includes('readFile'))
+  const tsEntries = await buildHoverCardData(tsState, tsSrc.indexOf('entries') + 2, {
+    getPath: () => '/repo/io.ts',
+    getLanguageId: () => 'typescript',
+    getRoot: () => '/repo'
+  })
+  assert.ok(tsEntries?.card && tsEntries.card.cardType === 'definition' && tsEntries.card.signature.includes('entries'))
+
+  const rsSrc = 'fn main() { let _ = std::collections::HashMap::insert; }\n'
+  const rsState = EditorState.create({ doc: rsSrc, extensions: [rust()] })
+  const rsInsert = await buildHoverCardData(rsState, rsSrc.indexOf('insert') + 2, {
+    getPath: () => '/repo/main.rs',
+    getLanguageId: () => 'rust',
+    getRoot: () => '/repo'
+  })
+  assert.ok(rsInsert?.card && rsInsert.card.cardType === 'definition' && rsInsert.card.signature.includes('insert'))
+
+  const goSrc = 'package main\nimport "net/http"\nfunc main() { _, _ = http.NewRequest("GET", "https://example.com", nil) }\n'
+  const goState = EditorState.create({ doc: goSrc })
+  const goNewReq = await buildHoverCardData(goState, goSrc.indexOf('NewRequest') + 3, {
+    getPath: () => '/repo/main.go',
+    getLanguageId: () => 'go',
+    getRoot: () => '/repo'
+  })
+  assert.ok(goNewReq?.card && goNewReq.card.cardType === 'definition' && goNewReq.card.signature.includes('NewRequest'))
+
+  assert.ok(resolveBuiltinMemberChain('python', ['os', 'environ', 'pop'])?.signature.includes('pop'))
+})
+
+test('Wave 2 #11: contextual PowerShell, Batch, and Shell parser resolves ALL 4 tokens of Start-Process "wt.exe" -Verb RunAs plus flags and arguments', async () => {
+  // 1. Standalone PowerShell line: ALL FOUR TOKENS (`Start-Process`, `"wt.exe"`, `-Verb`, `RunAs`)!
+  const psSrc = [
+    '# Start-Process "wt.exe" -Verb RunAs',
+    "$lit = '$env:PATH'",
+    '[CmdletBinding()]',
+    'param([Parameter(Mandatory=$true)][string]$Target)',
+    'Start-Process "wt.exe" -Verb RunAs -WindowStyle Hidden -ErrorAction Stop',
+    '$p = [System.IO.Path]::Combine($PSScriptRoot, "app.exe")',
+    'if ($env:PATH -match "WindowsApps") { Write-Output $p }'
+  ].join('\n')
+
+  const psState = EditorState.create({ doc: psSrc })
+  const mockPsBridge: ExtendedIntelligenceBridge = {
+    platform: 'win32',
+    symbols: {
+      lookupExternal: async (_root, lang, mod, sym) => {
+        if (lang === 'powershell' && mod === 'Start-Process' && !sym) {
+          return {
+            name: 'Start-Process',
+            qualifiedName: 'Microsoft.PowerShell.Management\\Start-Process',
+            kind: 'cmdlet',
+            language: 'powershell',
+            sourceLabel: 'PowerShell · Microsoft.PowerShell.Management',
+            packageName: 'Microsoft.PowerShell.Management',
+            version: '7.4.6',
+            signature: 'Start-Process [-FilePath] <String> [[-ArgumentList] <String[]>] [-Verb <String>] [-WindowStyle <ProcessWindowStyle>]',
+            summary: '', // Intentionally empty MAML summary to verify formal catalog enrichment!
+            doc: '',
+            parameters: [
+              { name: '-FilePath', typeName: 'String', mandatory: true, position: '0' },
+              { name: '-Verb', typeName: 'String', mandatory: false, position: 'named' }
+            ],
+            members: [],
+            sourcePath: null,
+            line: null,
+            docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process'
+          }
+        }
+        if (lang === 'powershell' && mod === 'Start-Process' && sym === '-Verb') {
+          return {
+            name: '-Verb',
+            qualifiedName: 'Start-Process -Verb',
+            kind: 'parameter',
+            language: 'powershell',
+            sourceLabel: 'PowerShell · Microsoft.PowerShell.Management',
+            packageName: 'Microsoft.PowerShell.Management',
+            version: '7.4.6',
+            signature: '-Verb <String>',
+            summary: '',
+            doc: '',
+            parameters: [
+              {
+                name: '-Verb',
+                typeName: 'String',
+                mandatory: false,
+                position: 'named',
+                pipeline: 'false',
+                validValues: ['Open', 'RunAs', 'RunAsUser', 'Print', 'Edit']
+              }
+            ],
+            members: [],
+            sourcePath: null,
+            line: null,
+            docsUrl: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process'
+          }
+        }
+        if (lang === 'powershell' && mod === '__exec__' && sym === 'wt.exe') {
+          return {
+            name: 'wt.exe',
+            qualifiedName: 'wt.exe',
+            kind: 'executable',
+            language: 'powershell',
+            sourceLabel: 'WindowsApps',
+            packageName: null,
+            version: null,
+            signature: 'C:/Users/dev/AppData/Local/Microsoft/WindowsApps/wt.exe',
+            summary: 'Windows Terminal executable',
+            doc: '',
+            members: [],
+            sourcePath: 'C:/Users/dev/AppData/Local/Microsoft/WindowsApps/wt.exe',
+            line: null,
+            docsUrl: null
+          }
+        }
+        return null
+      }
+    }
+  }
+  const psOpts = {
+    getPath: () => '/repo/elevate.ps1',
+    getLanguageId: () => 'powershell',
+    getRoot: () => '/repo',
+    bridge: mockPsBridge
+  }
+
+  // Commented line MUST NOT parse as command tokens
+  const commentLineStart = psSrc.indexOf('# Start-Process')
+  const psAnalysis = analyzeDocumentScope(psState, 'powershell', '/repo/elevate.ps1')
+  assert.equal(parseCommandLineContextAt(psState, commentLineStart + 5, 'powershell', psAnalysis.trivia.comments), null)
+  // Single-quoted RHS `$lit = '$env:PATH'` MUST NOT resolve as a command
+  assert.equal(parseCommandLineContextAt(psState, psSrc.indexOf("'$env:PATH'") + 3, 'powershell', psAnalysis.trivia.comments), null)
+
+  // Live command line `Start-Process "wt.exe" -Verb RunAs -WindowStyle Hidden -ErrorAction Stop`
+  const spLine = psSrc.lastIndexOf('Start-Process')
+
+  // Token 1: `Start-Process` (test cursor across the `-` hyphen!)
+  const t1 = await buildHoverCardData(psState, spLine + 7, psOpts)
+  assert.ok(t1?.card && t1.card.cardType === 'definition', 'Token 1 (Start-Process) must resolve')
+  assert.equal(t1.card.name, 'Start-Process')
+  assert.ok(t1.card.originLabel.includes('Microsoft.PowerShell.Management'))
+  assert.ok(t1.card.docSummary && t1.card.docSummary.length > 20, 'Empty MAML summary must be enriched from formal catalog')
+  assert.ok(t1.card.parameters.some((p) => p.name === '-Verb'))
+
+  // Token 2: `"wt.exe"` -> positional arg 0 (`-FilePath`) + Windows Terminal + live `__exec__` path
+  const wtPos = psSrc.indexOf('"wt.exe"', spLine) + 3
+  const t2 = await buildHoverCardData(psState, wtPos, psOpts)
+  assert.ok(t2?.card && t2.card.cardType === 'definition', 'Token 2 ("wt.exe") must resolve')
+  assert.ok(t2.card.signature.includes('-FilePath'), `Expected -FilePath binding, got: ${t2.card.signature}`)
+  assert.ok(t2.card.docSummary?.includes('Windows Terminal'))
+  assert.ok(t2.card.provenancePath?.includes('wt.exe'))
+
+  // Token 3: `-Verb` -> parameter of `Start-Process`
+  const verbPos = psSrc.indexOf('-Verb', spLine) + 2
+  const t3 = await buildHoverCardData(psState, verbPos, psOpts)
+  assert.ok(t3?.card && t3.card.cardType === 'definition', 'Token 3 (-Verb) must resolve')
+  assert.equal(t3.card.name, '-Verb')
+  assert.ok(t3.card.docSummary?.toLowerCase().includes('verb') || t3.card.docSummary?.includes('RunAs'))
+  assert.ok(t3.card.metadataLine?.includes('Required:'))
+
+  // Token 4: `RunAs` -> UAC elevation ShellExecute verb argument value
+  const runAsPos = psSrc.indexOf('RunAs', spLine) + 2
+  const t4 = await buildHoverCardData(psState, runAsPos, psOpts)
+  assert.ok(t4?.card && t4.card.cardType === 'definition', 'Token 4 (RunAs) must resolve')
+  assert.equal(t4.card.name, 'RunAs')
+  assert.ok(t4.card.docSummary?.includes('UAC') || t4.card.docSummary?.includes('Administrator'))
+  assert.ok(t4.card.metadataLine?.includes('Open'))
+
+  // PowerShell extras: `-WindowStyle Hidden`, `-ErrorAction Stop`, `[CmdletBinding()]`, `[Parameter(...)]`, `[System.IO.Path]::Combine`, `-match`, `$env:PATH`, `$PSScriptRoot`
+  const hiddenCard = await buildHoverCardData(psState, psSrc.indexOf('Hidden', spLine) + 2, psOpts)
+  assert.ok(hiddenCard?.card && hiddenCard.card.cardType === 'definition' && hiddenCard.card.docSummary?.toLowerCase().includes('no visible window'))
+
+  const stopCard = await buildHoverCardData(psState, psSrc.indexOf('Stop', spLine) + 2, psOpts)
+  assert.ok(stopCard?.card && stopCard.card.cardType === 'definition' && stopCard.card.docSummary?.toLowerCase().includes('terminating'))
+
+  const attrCard = await buildHoverCardData(psState, psSrc.indexOf('CmdletBinding') + 3, psOpts)
+  assert.ok(attrCard?.card && attrCard.card.cardType === 'definition' && attrCard.card.signature.includes('CmdletBinding'))
+
+  const paramAttrCard = await buildHoverCardData(psState, psSrc.indexOf('[Parameter(') + 3, psOpts)
+  assert.ok(paramAttrCard?.card && paramAttrCard.card.cardType === 'definition' && paramAttrCard.card.signature.includes('Parameter'))
+
+  const combineCard = await buildHoverCardData(psState, psSrc.indexOf('Combine') + 2, psOpts)
+  assert.ok(combineCard?.card && combineCard.card.cardType === 'definition' && combineCard.card.signature.includes('Combine'))
+
+  const matchOpCard = await buildHoverCardData(psState, psSrc.indexOf('-match') + 2, psOpts)
+  assert.ok(matchOpCard?.card && matchOpCard.card.cardType === 'definition' && matchOpCard.card.kindChip === 'operator')
+
+  const envPathCard = await buildHoverCardData(psState, psSrc.lastIndexOf('$env:PATH') + 3, psOpts)
+  assert.ok(envPathCard?.card && (envPathCard.card.cardType === 'variable' || envPathCard.card.cardType === 'definition') && envPathCard.card.name.includes('PATH'))
+
+  const scriptRootCard = await buildHoverCardData(psState, psSrc.indexOf('$PSScriptRoot') + 4, psOpts)
+  assert.ok(scriptRootCard?.card && (scriptRootCard.card.cardType === 'variable' || scriptRootCard.card.cardType === 'definition') && scriptRootCard.card.name === '$PSScriptRoot')
+
+  // 2. Embedded PowerShell inside Batch (`powershell -Command "Start-Process \"wt.exe\" -Verb RunAs"`) + native Batch flags
+  const batSrc = [
+    '@echo off',
+    'setlocal EnableDelayedExpansion',
+    'cd /d "%~dp0"',
+    'for /f "usebackq tokens=*" %%i in (`dir /b`) do echo %%i',
+    'del /f /s /q *.tmp',
+    'robocopy src dst /mir',
+    'powershell -Command "Start-Process \\"wt.exe\\" -Verb RunAs"'
+  ].join('\n')
+  const batState = EditorState.create({ doc: batSrc })
+  const batOpts = {
+    getPath: () => '/repo/run.bat',
+    getLanguageId: () => 'bat',
+    getRoot: () => '/repo'
+  }
+
+  const embLine = batSrc.indexOf('powershell -Command')
+  for (const tok of ['Start-Process', 'wt.exe', '-Verb', 'RunAs']) {
+    const pos = batSrc.indexOf(tok, embLine) + 2
+    const h = await buildHoverCardData(batState, pos, batOpts)
+    assert.ok(h?.card && h.card.cardType === 'definition', `Embedded PowerShell token "${tok}" in .bat must resolve`)
+  }
+
+  for (const [needle, expectedDocPart] of [
+    ['EnableDelayedExpansion', '!var!'],
+    ['cd /d', 'drive'],
+    ['for /f', 'lines'],
+    ['del /f', 'read-only'],
+    ['/mir', 'Mirror']
+  ] as const) {
+    const start = batSrc.indexOf(needle)
+    const offset = needle.includes(' ') ? needle.lastIndexOf(' ') + 2 : 3
+    const h = await buildHoverCardData(batState, start + offset, batOpts)
+    assert.ok(
+      h?.card && h.card.cardType === 'definition' && h.card.docSummary?.toLowerCase().includes(expectedDocPart.toLowerCase()),
+      `Batch token "${needle}" must explain "${expectedDocPart}", got: ${h?.card?.cardType === 'definition' ? h.card.docSummary : 'none'}`
+    )
+  }
+
+  // 3. Bash / Shell flags, combined short flags (`-euo`, `-fsSL`, `-rnE`, `-czf`), option values (`pipefail`), and subcommands
+  const shSrc = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'git rebase main',
+    'docker compose up',
+    'curl -fsSL https://example.com/install.sh',
+    'find . -type f',
+    'grep -rnE "TODO" src',
+    'tar -czf archive.tar.gz dist'
+  ].join('\n')
+  const shState = EditorState.create({ doc: shSrc })
+  const shOpts = {
+    getPath: () => '/repo/build.sh',
+    getLanguageId: () => 'shellscript',
+    getRoot: () => '/repo'
+  }
+
+  const euoCard = await buildHoverCardData(shState, shSrc.indexOf('-euo') + 2, shOpts)
+  assert.ok(euoCard?.card && euoCard.card.cardType === 'definition')
+  assert.ok(euoCard.card.parameters.some((p) => p.name === '-e') && euoCard.card.parameters.some((p) => p.name === '-u'))
+
+  const pipefailCard = await buildHoverCardData(shState, shSrc.indexOf('pipefail') + 3, shOpts)
+  assert.ok(pipefailCard?.card && pipefailCard.card.cardType === 'definition' && pipefailCard.card.docSummary?.includes('pipeline'))
+
+  const rebaseCard = await buildHoverCardData(shState, shSrc.indexOf('rebase') + 2, shOpts)
+  assert.ok(rebaseCard?.card && rebaseCard.card.cardType === 'definition' && rebaseCard.card.signature.includes('git rebase'))
+
+  const composeCard = await buildHoverCardData(shState, shSrc.indexOf('compose') + 2, shOpts)
+  assert.ok(composeCard?.card && composeCard.card.cardType === 'definition' && composeCard.card.signature.includes('docker compose'))
+
+  const curlFlagsCard = await buildHoverCardData(shState, shSrc.indexOf('-fsSL') + 2, shOpts)
+  assert.ok(curlFlagsCard?.card && curlFlagsCard.card.cardType === 'definition' && curlFlagsCard.card.parameters.length >= 3)
+
+  const findTypeCard = await buildHoverCardData(shState, shSrc.indexOf('-type') + 2, shOpts)
+  assert.ok(findTypeCard?.card && findTypeCard.card.cardType === 'definition' && findTypeCard.card.docSummary?.includes('file type'))
+
+  const grepFlagsCard = await buildHoverCardData(shState, shSrc.indexOf('-rnE') + 2, shOpts)
+  assert.ok(grepFlagsCard?.card && grepFlagsCard.card.cardType === 'definition' && grepFlagsCard.card.parameters.length >= 2)
+
+  const tarFlagsCard = await buildHoverCardData(shState, shSrc.indexOf('-czf') + 2, shOpts)
+  assert.ok(tarFlagsCard?.card && tarFlagsCard.card.cardType === 'definition' && tarFlagsCard.card.parameters.length >= 2)
 })
