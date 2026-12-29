@@ -823,6 +823,38 @@ fn compute_win32_max_minmax(
     Some((work.0 - monitor.0, work.1 - monitor.1, work_w, work_h))
 }
 
+/// Computes window-relative `(x1, y1, x2, y2)` clip bounds when a maximized Win32 `WS_THICKFRAME`
+/// window's `WindowRect` overflows `rcWork` (e.g. Windows 10's `(-8, 20, 1928, 1028)` around
+/// `rcWork (0, 28, 1920, 1020)`). Clipping the window region strictly to `rcWork` prevents Win10
+/// SWCA Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) from painting blur into top bars or docks.
+/// Returns `None` if `window_rect` already fits strictly inside `work_rect`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compute_win32_workarea_clip_region(
+    window_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let win_w = window_rect.2 - window_rect.0;
+    let win_h = window_rect.3 - window_rect.1;
+    if win_w <= 0 || win_h <= 0 {
+        return None;
+    }
+    let overflows = window_rect.0 < work_rect.0
+        || window_rect.1 < work_rect.1
+        || window_rect.2 > work_rect.2
+        || window_rect.3 > work_rect.3;
+    if !overflows {
+        return None;
+    }
+    let x1 = (work_rect.0 - window_rect.0).clamp(0, win_w);
+    let y1 = (work_rect.1 - window_rect.1).clamp(0, win_h);
+    let x2 = (work_rect.2 - window_rect.0).clamp(0, win_w);
+    let y2 = (work_rect.3 - window_rect.1).clamp(0, win_h);
+    if x2 <= x1 || y2 <= y1 {
+        return None;
+    }
+    Some((x1, y1, x2, y2))
+}
+
 #[cfg(windows)]
 const WORKAREA_SUBCLASS_ID: usize = 0x4259_4E44;
 
@@ -876,6 +908,72 @@ fn monitor_work_and_full_rect(
 }
 
 #[cfg(windows)]
+fn sync_maximized_workarea_region(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
+
+    let clear_region = || unsafe {
+        let mut cur = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRgnBox(hwnd, &mut cur) != 0 {
+            let _ = SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+        }
+    };
+
+    if unsafe { IsZoomed(hwnd) } == 0 {
+        clear_region();
+        return;
+    }
+    let Some((work, _)) = monitor_work_and_full_rect(hwnd) else {
+        return;
+    };
+    let mut wr = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
+        return;
+    }
+    let Some((x1, y1, x2, y2)) = compute_win32_workarea_clip_region(
+        (wr.left, wr.top, wr.right, wr.bottom),
+        (work.left, work.top, work.right, work.bottom),
+    ) else {
+        clear_region();
+        return;
+    };
+
+    let mut cur = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        if GetWindowRgnBox(hwnd, &mut cur) != 0
+            && cur.left == x1
+            && cur.top == y1
+            && cur.right == x2
+            && cur.bottom == y2
+        {
+            return;
+        }
+        let rgn = CreateRectRgn(x1, y1, x2, y2);
+        if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+            let _ = DeleteObject(rgn);
+        }
+    }
+}
+
+#[cfg(windows)]
 fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -883,6 +981,7 @@ fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWN
     };
 
     if unsafe { IsZoomed(hwnd) } == 0 {
+        sync_maximized_workarea_region(hwnd);
         return;
     }
     let Some((work, _)) = monitor_work_and_full_rect(hwnd) else {
@@ -917,6 +1016,9 @@ fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWN
             );
         }
     }
+    // Windows 10 WS_THICKFRAME maximized windows keep an 8px non-client overhang in WindowRect;
+    // clip the HWND region strictly to rcWork so SWCA Acrylic never bleeds into top bars or docks.
+    sync_maximized_workarea_region(hwnd);
 }
 
 #[cfg(windows)]
@@ -931,8 +1033,8 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsZoomed, MINMAXINFO, SPI_SETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
-        WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE,
-        WM_WINDOWPOSCHANGING,
+        WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
     };
 
     match msg {
@@ -961,6 +1063,8 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             res
         }
         WM_WINDOWPOSCHANGING => {
+            // Run DefSubclassProc first so Win32 DefWindowProc doesn't undo our clamp afterwards.
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             if lparam != 0 && IsZoomed(hwnd) != 0 {
                 let wp = &mut *(lparam as *mut WINDOWPOS);
                 let changing_pos = (wp.flags & SWP_NOMOVE) == 0;
@@ -969,8 +1073,6 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
                     if let Some((work, _)) = monitor_work_and_full_rect(hwnd) {
                         let work_w = work.right - work.left;
                         let work_h = work.bottom - work.top;
-                        // Only clamp oversized maximized rects (e.g. full rcMonitor or +8px WS_THICKFRAME
-                        // overflow); never interfere with SW_RESTORE / unmaximize drag to smaller bounds.
                         let overflows = wp.x < work.left
                             || wp.y < work.top
                             || wp.x + wp.cx > work.right
@@ -984,7 +1086,12 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
                     }
                 }
             }
-            DefSubclassProc(hwnd, msg, wparam, lparam)
+            res
+        }
+        WM_WINDOWPOSCHANGED | WM_SIZE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            sync_maximized_workarea_region(hwnd);
+            res
         }
         WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -5887,5 +5994,24 @@ mod tests {
         );
         // Degenerate empty rect rejected safely
         assert_eq!(compute_win32_max_minmax((0, 0, 0, 100), (0, 0, 1920, 1080)), None);
+    }
+
+    #[test]
+    fn win32_workarea_clip_region_eliminates_maximized_8px_overhang() {
+        // Windows 10 maximized WS_THICKFRAME window overflows rcWork (0, 28, 1920, 1020) by ±8px
+        assert_eq!(
+            compute_win32_workarea_clip_region((-8, 20, 1928, 1028), (0, 28, 1920, 1020)),
+            Some((8, 8, 1928, 1000))
+        );
+        // Exact-fit window requires no region clip
+        assert_eq!(
+            compute_win32_workarea_clip_region((0, 28, 1920, 1020), (0, 28, 1920, 1020)),
+            None
+        );
+        // Normal unmaximized window inside rcWork requires no region clip
+        assert_eq!(
+            compute_win32_workarea_clip_region((120, 60, 1560, 940), (0, 28, 1920, 1020)),
+            None
+        );
     }
 }

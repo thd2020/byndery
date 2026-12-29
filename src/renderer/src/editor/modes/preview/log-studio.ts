@@ -432,28 +432,6 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    // Compact icon-first Studio | Raw Source toggle
-    const seg = h('div', 'pv-seg')
-    const studioBtn = h('button', 'pv-seg-btn')
-    studioBtn.type = 'button'
-    studioBtn.title = 'Log Studio view (Ctrl+E)'
-    studioBtn.setAttribute('aria-label', 'Log Studio')
-    studioBtn.setAttribute('aria-pressed', String(viewMode === 'studio'))
-    studioBtn.append(svgIcon('filter', 'pv-ic-xs'), h('span', '', 'Studio'))
-    studioBtn.addEventListener('click', () => setViewMode('studio'))
-
-    const srcBtn = h('button', 'pv-seg-btn')
-    srcBtn.type = 'button'
-    srcBtn.disabled = doc.kind === 'binary' && doc.text == null
-    srcBtn.title = srcBtn.disabled ? 'File exceeds text editor size cap' : 'Raw Source editor (Ctrl+E)'
-    srcBtn.setAttribute('aria-label', 'Raw Source')
-    srcBtn.setAttribute('aria-pressed', String(viewMode === 'source'))
-    srcBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
-    srcBtn.addEventListener('click', () => setViewMode('source'))
-
-    seg.append(studioBtn, srcBtn)
-    toolbar.append(seg)
-
     if (viewMode === 'studio') {
       // Only show Next Error icon button when errors actually exist in the file
       if (hasErrors()) {
@@ -474,34 +452,15 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       tailBtn.addEventListener('click', () => {
         if (listEl) listEl.scrollTop = listEl.scrollHeight
       })
-
-      const wrapBtn = h('button', 'ed-tb-btn ed-tb-icon')
-      wrapBtn.type = 'button'
-      wrapBtn.title = wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap'
-      wrapBtn.setAttribute('aria-label', 'Toggle Word Wrap')
-      wrapBtn.setAttribute('aria-pressed', String(wrapLines))
-      wrapBtn.append(svgIcon('alignLeft', 'ed-tb-ic'))
-      wrapBtn.addEventListener('click', () => {
-        wrapLines = !wrapLines
-        wrapBtn.setAttribute('aria-pressed', String(wrapLines))
-        wrapBtn.title = wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap'
-        listEl?.classList.toggle('is-nowrap', !wrapLines)
-      })
-
-      const copyBtn = h('button', 'ed-tb-btn ed-tb-icon')
-      copyBtn.type = 'button'
-      copyBtn.title = 'Copy Filtered Log Entries'
-      copyBtn.setAttribute('aria-label', 'Copy Filtered Log Entries')
-      copyBtn.append(svgIcon('copy', 'ed-tb-ic'))
-      copyBtn.addEventListener('click', () => {
-        const text = filtered
-          .map((e) => (e.stackLines.length ? `${e.raw}\n${e.stackLines.join('\n')}` : e.raw))
-          .join('\n')
-        api.clipboard.write(text)
-        ctx.notify(`Copied ${filtered.length} filtered log entries`, 'success')
-      })
-
-      toolbar.append(tailBtn, wrapBtn, copyBtn)
+      toolbar.append(tailBtn)
+    } else {
+      const backBtn = h('button', 'ed-tb-btn ed-tb-icon')
+      backBtn.type = 'button'
+      backBtn.title = 'Return to Log Studio (Ctrl+E)'
+      backBtn.setAttribute('aria-label', 'Return to Log Studio')
+      backBtn.append(svgIcon('filter', 'ed-tb-ic'))
+      backBtn.addEventListener('click', () => setViewMode('studio'))
+      toolbar.append(backBtn)
     }
   }
 
@@ -815,10 +774,32 @@ export function createLogStudioMode(ctx: ModeHostContext): EditorModeInstance {
       const cmds: ModeCommand[] = [
         {
           id: 'log.toggleView',
-          label: viewMode === 'studio' ? 'Log: Switch to Raw Source' : 'Log: Switch to Log Studio',
+          label: viewMode === 'studio' ? 'Switch to Raw Source' : 'Switch to Log Studio',
           category: 'Log Studio',
           shortcut: 'Mod+E',
           run: () => setViewMode(viewMode === 'studio' ? 'source' : 'studio')
+        },
+        {
+          id: 'log.toggleWrap',
+          label: wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap',
+          category: 'Log Studio',
+          run: () => {
+            wrapLines = !wrapLines
+            listEl?.classList.toggle('is-nowrap', !wrapLines)
+            ctx.onCommandsChange()
+          }
+        },
+        {
+          id: 'log.copyFiltered',
+          label: 'Copy Filtered Log Entries',
+          category: 'Log Studio',
+          run: () => {
+            const text = filtered
+              .map((e) => (e.stackLines.length ? `${e.raw}\n${e.stackLines.join('\n')}` : e.raw))
+              .join('\n')
+            api.clipboard.write(text)
+            ctx.notify(`Copied ${filtered.length} filtered log entries`, 'success')
+          }
         },
         {
           id: 'log.nextError',

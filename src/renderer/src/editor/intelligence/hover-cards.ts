@@ -1348,7 +1348,7 @@ function parseParamsFromSignature(sig: string, paramDocs?: Record<string, string
   const cleaned = sig
     .trim()
     .replace(
-      /^\(\s*(?:(?:local|imported)\s+)?(?:function|method|class|interface|struct|trait|enum|type|variable|constant|parameter|property|field|module|namespace|macro|alias|constructor|event|operator|getter|setter|loading)\s*\)\s*/i,
+      /^\(\s*(?:(?:local|imported)\s+)?(?:function|method|class|interface|struct|trait|enum|type|variable|constant|parameter|param|property|field|module|namespace|macro|alias|constructor|event|operator|getter|setter|loading|argument|positional\s+arg(?:\s+\d+)?|cmdlet|command|switch|flag|option|subcommand|executable|attribute|directive)\s*\)\s*/i,
       ''
     )
     .replace(/^pub\s*\([^)]*\)\s*/, '')
@@ -4665,7 +4665,18 @@ function renderCardHeader(
   const titleCol = dom('div', 'ci-head-title-col')
   const titleLine = dom('div', 'ci-head-title-row')
   if (cfg.containerName) {
-    titleLine.append(dom('span', 'ci-container-crumb', `${cfg.containerName}.`))
+    const isCliContext =
+      cfg.kindChip === 'param' ||
+      cfg.kindChip === 'parameter' ||
+      cfg.kindChip === 'argument' ||
+      cfg.kindChip === 'flag' ||
+      cfg.kindChip === 'option' ||
+      cfg.kindChip === 'switch' ||
+      cfg.title.startsWith('-') ||
+      cfg.title.startsWith('/') ||
+      cfg.containerName.includes(' ')
+    const sep = isCliContext ? (cfg.title.startsWith('-') || cfg.title.startsWith('/') ? ' ' : ' · ') : '.'
+    titleLine.append(dom('span', 'ci-container-crumb', `${cfg.containerName}${sep}`))
   }
   titleLine.append(dom('span', 'ci-card-title', cfg.title))
   if (cfg.kindChip) {
@@ -5378,8 +5389,9 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
   // Formal Returns & Raises Specification Rows (zero pastel pills!)
   if (c.returnsDoc) {
+    const isParamLike = c.kindChip === 'param' || c.kindChip === 'parameter' || c.symbolKind === 'parameter'
     const retRow = dom('div', 'ci-spec-row')
-    retRow.append(dom('span', 'ci-spec-label', 'Returns'))
+    retRow.append(dom('span', 'ci-spec-label', isParamLike ? 'Type' : 'Returns'))
     const retTxt = dom('span', 'ci-spec-txt')
     appendInlineMarkdown(retTxt, c.returnsDoc, rctx.opts)
     retRow.append(retTxt)

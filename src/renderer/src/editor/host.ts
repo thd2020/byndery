@@ -3676,7 +3676,10 @@ export class EditorArea {
       'code.toggleWrap',
       'code.find',
       'code.foldAll',
-      'code.unfoldAll'
+      'code.unfoldAll',
+      'log.toggleWrap',
+      'log.copyFiltered',
+      'log.toggleView'
     ])
     const cmdItems = modeCmds.filter((c) => secondaryIds.has(c.id))
     const fmtInfo = this.getActiveFormatInfo()
@@ -3693,11 +3696,15 @@ export class EditorArea {
         icon:
           c.id === 'code.formatDocument'
             ? 'sparkle'
-            : c.id === 'code.toggleWrap'
+            : c.id === 'code.toggleWrap' || c.id === 'log.toggleWrap'
               ? 'wordWrap'
               : c.id === 'code.find'
                 ? 'search'
-                : undefined
+                : c.id === 'log.copyFiltered'
+                  ? 'copy'
+                  : c.id === 'log.toggleView'
+                    ? 'code'
+                    : undefined
       })
     }
 
