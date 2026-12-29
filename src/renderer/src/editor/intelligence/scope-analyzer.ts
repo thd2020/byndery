@@ -317,12 +317,39 @@ export function normalizeLangId(langId: string, path = ''): string {
   if (base.endsWith('.vbs') || base.endsWith('.vbe')) return 'vbscript'
   if (base.endsWith('.wsf')) return 'wsf'
   if (
+    base.endsWith('.log') ||
+    base.endsWith('.out') ||
+    base.endsWith('.err') ||
+    base.endsWith('.trace') ||
+    base.endsWith('.syslog') ||
+    /\.log\.\d+$/.test(base)
+  ) {
+    return 'log'
+  }
+  if (base.endsWith('.jsonl') || base.endsWith('.ndjson')) return 'jsonl'
+  if (
+    base.endsWith('.ini') ||
+    base.endsWith('.cfg') ||
+    base.endsWith('.conf') ||
+    base.endsWith('.inf') ||
+    base.endsWith('.reg') ||
+    base.endsWith('.properties') ||
+    base === '.editorconfig' ||
+    base === '.gitconfig' ||
+    base === '.npmrc'
+  ) {
+    return lower === 'nginx' || lower === 'apache' || lower === 'haproxy' ? lower : 'ini'
+  }
+  if (base === 'dockerfile' || base.startsWith('dockerfile.') || base === 'containerfile') return 'dockerfile'
+  if (
     base.endsWith('.sh') ||
     base.endsWith('.bash') ||
     base.endsWith('.zsh') ||
     base.endsWith('.ksh') ||
     base.endsWith('.fish') ||
-    /^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc)$/.test(base)
+    base.endsWith('.ash') ||
+    base.endsWith('.dash') ||
+    /^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc|envrc)$/.test(base)
   ) {
     return 'shellscript'
   }
@@ -331,7 +358,7 @@ export function normalizeLangId(langId: string, path = ''): string {
   if (lower === 'py') return 'python'
   if (lower === 'rs') return 'rust'
   if (lower === 'md') return 'markdown'
-  if (lower === 'sh' || lower === 'bash' || lower === 'zsh' || lower === 'ksh' || lower === 'fish' || lower === 'shell') {
+  if (lower === 'sh' || lower === 'bash' || lower === 'zsh' || lower === 'ksh' || lower === 'fish' || lower === 'ash' || lower === 'shell') {
     return 'shellscript'
   }
   if (lower === 'ps1' || lower === 'psm1' || lower === 'psd1' || lower === 'pwsh' || lower === 'powershell') {
@@ -344,6 +371,8 @@ export function normalizeLangId(langId: string, path = ''): string {
     return 'vbscript'
   }
   if (lower === 'wsf') return 'wsf'
+  if (lower === 'cfg' || lower === 'conf' || lower === 'inf' || lower === 'reg' || lower === 'properties') return 'ini'
+  if (lower === 'out' || lower === 'err' || lower === 'syslog') return 'log'
   return lower || 'plaintext'
 }
 
@@ -2134,9 +2163,27 @@ function buildScopeAnalysis(state: EditorState, langId: string, path: string): S
     }
   }
 
+  if (langId === 'log') {
+    analyzeLogDocument(state, addScope, addBinding)
+    return {
+      langId,
+      path,
+      scopes,
+      bindings,
+      links,
+      colors,
+      trivia,
+      headingsBySlug,
+      footnotesByName,
+      htmlIdsByName,
+      cssVarsByName
+    }
+  }
+
   if (
     langId === 'json' ||
     langId === 'jsonc' ||
+    langId === 'jsonl' ||
     langId === 'yaml' ||
     langId === 'toml' ||
     langId === 'ini' ||
@@ -2731,6 +2778,73 @@ function analyzeMarkup(
   }
 }
 
+// ── Log Document Analyzer ────────────────────────────────────────────────────
+
+function analyzeLogDocument(
+  state: EditorState,
+  addScope: (
+    parentId: number,
+    name: string,
+    kind: ScopeKind,
+    from: number,
+    to: number,
+    headerLine: number,
+    headerText: string
+  ) => ScopeNode,
+  addBinding: (spec: Omit<SymbolBinding, 'id' | 'line' | 'col' | 'references'>) => SymbolBinding
+): void {
+  const doc = state.doc
+  const maxLines = Math.min(doc.lines, 15_000)
+  let currentErrorScope: ScopeNode | null = null
+
+  for (let ln = 1; ln <= maxLines; ln++) {
+    const lineObj = doc.line(ln)
+    if (lineObj.from >= MAX_DEEP_ANALYZE_CHARS) break
+    const text = lineObj.text
+    const trimmed = text.trim()
+    if (!trimmed) continue
+
+    const isFatalOrErr =
+      /(?:^|[\s\[(|])(?:FATAL|CRITICAL|CRIT|EMERG|PANIC|ERROR|ERR|SEVERE|Traceback \(most recent call last\):|Unhandled exception)/i.test(
+        trimmed
+      )
+    const isStackFrame =
+      /^\s+(?:at\s+|File\s+"|in\s+|\.\.\.\s+\d+\s+more)/i.test(text) || /^Caused by:/i.test(trimmed)
+
+    if (isFatalOrErr) {
+      if (currentErrorScope) {
+        currentErrorScope.to = Math.max(currentErrorScope.from, lineObj.from - 1)
+      }
+      const label = trimmed.slice(0, 72)
+      currentErrorScope = addScope(0, label, 'section', lineObj.from, lineObj.to, ln, label)
+      addBinding({
+        name: label,
+        kind: 'heading',
+        declFrom: lineObj.from,
+        declTo: lineObj.to,
+        statementFrom: lineObj.from,
+        statementTo: lineObj.to,
+        scopeId: 0,
+        bodyScopeId: currentErrorScope.id,
+        mutable: false,
+        typeAnnotation: /\b(?:FATAL|CRITICAL|PANIC)\b/i.test(trimmed) ? 'FATAL' : 'ERROR',
+        inferredType: false,
+        valuePreview: null,
+        signature: label,
+        parameters: [],
+        docComment: null,
+        parsedDoc: null,
+        deprecated: false,
+        exported: false
+      })
+    } else if (isStackFrame && currentErrorScope) {
+      currentErrorScope.to = lineObj.to
+    } else if (currentErrorScope) {
+      currentErrorScope = null
+    }
+  }
+}
+
 // ── JSON / YAML / TOML / INI / Dotenv Config Analyzer ────────────────────────
 
 function analyzeConfig(
@@ -3227,47 +3341,92 @@ function analyzePython(
     }
     const currentScope = indentStack.length > 0 ? indentStack[indentStack.length - 1].scope : scopes[0]
 
-    // `from pkg.mod import a, b as c`
-    const fromImp = /^from\s+([A-Za-z0-9_.]+)\s+import\s+\(?([^)#]+)\)?/.exec(trimmed)
+    // `from pkg.mod import a, b as c` (single-line AND multi-line `from pkg import (\n  A,\n  B,\n)`)
+    const fromImp = /^from\s+([A-Za-z0-9_.]+)\s+import\s+(.*)$/.exec(trimmed)
     if (fromImp) {
       const modName = fromImp[1]
-      const modIdx = text.indexOf(modName)
-      links.push({
-        from: lineObj.from + modIdx,
-        to: lineObj.from + modIdx + modName.length,
-        target: modName,
-        kind: 'import'
-      })
-      for (const item of fromImp[2].split(',')) {
-        const clean = item.trim()
-        if (!clean || clean === '*') continue
-        const parts = clean.split(/\s+as\s+/)
-        const orig = parts[0].trim()
-        const local = (parts[1] || parts[0]).trim()
-        if (!/^[A-Za-z_]\w*$/.test(local)) continue
-        const posInLine = text.lastIndexOf(local)
-        addBinding({
-          name: local,
-          kind: 'import',
-          declFrom: lineObj.from + Math.max(0, posInLine),
-          declTo: lineObj.from + Math.max(0, posInLine) + local.length,
-          statementFrom: lineObj.from,
-          statementTo: lineObj.to,
-          scopeId: currentScope.id,
-          mutable: false,
-          typeAnnotation: null,
-          inferredType: false,
-          valuePreview: null,
-          signature: trimmed,
-          parameters: [],
-          docComment: null,
-          parsedDoc: null,
-          deprecated: false,
-          exported: false,
-          importSource: modName,
-          importedName: orig
+      const fromKwPos = text.search(/\bfrom\b/)
+      const modIdx = text.indexOf(modName, Math.max(0, fromKwPos + 4))
+      if (modIdx >= 0) {
+        links.push({
+          from: lineObj.from + modIdx,
+          to: lineObj.from + modIdx + modName.length,
+          target: modName,
+          kind: 'import'
         })
-        declaredByScope.get(currentScope.id)?.add(local)
+      }
+
+      const rhsStartInLine = text.indexOf('import', Math.max(0, modIdx + modName.length)) + 6
+      const rhsRaw = fromImp[2].trim()
+      let stmtEndPos = lineObj.to
+      const importLines: Array<{ lineObj: typeof lineObj; segment: string; segOffset: number }> = []
+
+      if (rhsRaw.startsWith('(') && !rhsRaw.includes(')')) {
+        const openIdx = text.indexOf('(', Math.max(0, rhsStartInLine))
+        importLines.push({
+          lineObj,
+          segment: text.slice(openIdx + 1),
+          segOffset: openIdx + 1
+        })
+        for (let k = ln + 1; k <= Math.min(doc.lines, ln + 80); k++) {
+          const kl = doc.line(k)
+          const closeIdx = kl.text.indexOf(')')
+          if (closeIdx >= 0) {
+            importLines.push({ lineObj: kl, segment: kl.text.slice(0, closeIdx), segOffset: 0 })
+            stmtEndPos = kl.to
+            skipUntilLine = k
+            break
+          }
+          importLines.push({ lineObj: kl, segment: kl.text, segOffset: 0 })
+          stmtEndPos = kl.to
+        }
+      } else {
+        const cleanRhs = rhsRaw.replace(/#.*$/, '')
+        const stripped = cleanRhs.startsWith('(') ? cleanRhs.slice(1).replace(/\)\s*$/, '') : cleanRhs
+        const segOff = text.indexOf(stripped, Math.max(0, rhsStartInLine))
+        importLines.push({
+          lineObj,
+          segment: stripped,
+          segOffset: Math.max(0, segOff)
+        })
+      }
+
+      for (const entry of importLines) {
+        const noComment = entry.segment.replace(/#.*$/, '')
+        let searchCursor = 0
+        for (const item of noComment.split(',')) {
+          const clean = item.trim()
+          if (!clean || clean === '*') continue
+          const parts = clean.split(/\s+as\s+/)
+          const orig = parts[0].trim()
+          const local = (parts[1] || parts[0]).trim()
+          if (!/^[A-Za-z_]\w*$/.test(local)) continue
+          const relIdx = noComment.indexOf(local, searchCursor)
+          if (relIdx >= 0) searchCursor = relIdx + local.length
+          const declFrom = entry.lineObj.from + entry.segOffset + Math.max(0, relIdx)
+          addBinding({
+            name: local,
+            kind: 'import',
+            declFrom,
+            declTo: declFrom + local.length,
+            statementFrom: lineObj.from,
+            statementTo: stmtEndPos,
+            scopeId: currentScope.id,
+            mutable: false,
+            typeAnnotation: null,
+            inferredType: false,
+            valuePreview: null,
+            signature: `from ${modName} import ${clean}`,
+            parameters: [],
+            docComment: null,
+            parsedDoc: null,
+            deprecated: false,
+            exported: false,
+            importSource: modName,
+            importedName: orig
+          })
+          declaredByScope.get(currentScope.id)?.add(local)
+        }
       }
       continue
     }
@@ -3275,13 +3434,15 @@ function analyzePython(
     // `import os, sys as s`
     const impMatch = /^import\s+([^#]+)/.exec(trimmed)
     if (impMatch) {
+      const impKwEnd = Math.max(0, text.search(/\bimport\b/) + 6)
+      let cursor = impKwEnd
       for (const item of impMatch[1].split(',')) {
         const clean = item.trim()
         if (!clean) continue
         const parts = clean.split(/\s+as\s+/)
         const modName = parts[0].trim()
         const local = (parts[1] || modName.split('.')[0]).trim()
-        const modIdx = text.indexOf(modName)
+        const modIdx = text.indexOf(modName, cursor)
         if (modIdx >= 0) {
           links.push({
             from: lineObj.from + modIdx,
@@ -3289,9 +3450,11 @@ function analyzePython(
             target: modName,
             kind: 'import'
           })
+          cursor = modIdx + modName.length
         }
         if (!/^[A-Za-z_]\w*$/.test(local)) continue
-        const posInLine = text.indexOf(local, Math.max(0, modIdx))
+        const posInLine = text.indexOf(local, Math.max(impKwEnd, modIdx))
+        if (posInLine >= 0) cursor = Math.max(cursor, posInLine + local.length)
         addBinding({
           name: local,
           kind: 'import',
@@ -3831,7 +3994,7 @@ function analyzePowerShell(
     } else if ((m = /\benum\s+([A-Za-z_]\w*)/i.exec(headerRaw))) {
       kind = 'class'
       name = m[1]
-    } else if ((m = /\b(?:function|filter)\s+(?:(?:global|script|local|private):)?([A-Za-z_][\w-]*)/i.exec(headerRaw))) {
+    } else if ((m = /\b(?:function|filter|workflow)\s+(?:(?:global|script|local|private):)?([A-Za-z_][\w-]*)/i.exec(headerRaw))) {
       kind = 'function'
       name = m[1]
     } else if (
@@ -3891,15 +4054,16 @@ function analyzePowerShell(
     return true
   }
 
-  // 2. Classes & Enums
-  const psTypeRe = /(?:^|[;\n}])\s*(class|enum)\s+([A-Za-z_]\w*)[^{\n]*\{/gi
+  // 2. Classes & Enums (supports BOTH K&R `class Foo {` and Allman `class Foo\n{`)
+  const psTypeRe = /(?:^|[;\n}])\s*(class|enum)\s+([A-Za-z_]\w*)[^{\n]*(?:\r?\n\s*)?\{/gi
   let ptm: RegExpExecArray | null
   while ((ptm = psTypeRe.exec(slice)) !== null) {
     const kwIdx = ptm.index + ptm[0].search(/\b(?:class|enum)\b/i)
     if (isMaskedOffset(trivia.maskedIntervals, kwIdx)) continue
     const kw = ptm[1].toLowerCase()
     const name = ptm[2]
-    const nameFrom = ptm.index + ptm[0].indexOf(name)
+    const kwEnd = ptm[0].search(/\b(?:class|enum)\b/i) + kw.length
+    const nameFrom = ptm.index + ptm[0].indexOf(name, kwEnd)
     const bracePos = ptm.index + ptm[0].length - 1
     const closeBrace = trivia.bracePairs.get(bracePos) ?? doc.lineAt(nameFrom).to
     const bodyScope = braceToScope.get(bracePos)
@@ -3956,7 +4120,7 @@ function analyzePowerShell(
         })
       }
     } else if (kw === 'class' && bodyScope) {
-      // Class properties `[type]$Prop` & methods `[type] Method($a) {`
+      // Class properties `[type]$Prop` & methods `[type] Method($a) {` (supports Allman braces)
       const bodySlice = fullText.slice(bracePos + 1, closeBrace)
       const propRe = /(?:^|\n)\s*((?:(?:hidden|static)\s+)*)(?:\[([^\]]+)\]\s*)?\$([A-Za-z_]\w*)(?:\s*=\s*([^\r\n#]+))?/gi
       let pm: RegExpExecArray | null
@@ -3991,20 +4155,63 @@ function analyzePowerShell(
           visibility: mods.includes('hidden') ? 'private' : 'public'
         })
       }
+
+      const methodRe = /(?:^|\n)\s*((?:(?:hidden|static)\s+)*)(?:\[([^\]]+)\]\s*)?([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:\r?\n\s*)?\{/gi
+      let mth: RegExpExecArray | null
+      while ((mth = methodRe.exec(bodySlice)) !== null) {
+        const mName = mth[3]
+        if (/^(?:if|elseif|while|for|foreach|switch|catch|trap|param)$/i.test(mName)) continue
+        const absStart = bracePos + 1 + mth.index
+        const nameRel = mth[0].indexOf(mName, (mth[1]?.length ?? 0) + (mth[2] ? mth[2].length + 2 : 0))
+        const mFrom = absStart + Math.max(0, nameRel)
+        if (isMaskedOffset(trivia.maskedIntervals, mFrom)) continue
+        if (findScopeAt(mFrom).id !== bodyScope.id) continue
+        const mBrace = absStart + mth[0].length - 1
+        const mClose = trivia.bracePairs.get(mBrace) ?? doc.lineAt(mFrom).to
+        const mScope = braceToScope.get(mBrace)
+        const mods = (mth[1] || '').toLowerCase()
+        const openParen = absStart + mth[0].indexOf('(')
+        const params = parsePowerShellParamBlock(mth[4] || '', openParen, null)
+        const lineM = doc.lineAt(mFrom)
+        addBinding({
+          name: mName,
+          kind: 'method',
+          declFrom: mFrom,
+          declTo: mFrom + mName.length,
+          statementFrom: lineM.from,
+          statementTo: mClose + 1,
+          scopeId: bodyScope.id,
+          bodyScopeId: mScope?.id,
+          mutable: false,
+          typeAnnotation: mth[2]?.trim() || 'void',
+          inferredType: !mth[2],
+          valuePreview: null,
+          signature: `${name}.${mName}(${params.map((p) => `$${p.name}`).join(', ')})`,
+          parameters: params,
+          returnType: mth[2]?.trim() || null,
+          docComment: null,
+          parsedDoc: null,
+          deprecated: false,
+          exported: !mods.includes('hidden'),
+          containerName: name,
+          isStatic: mods.includes('static'),
+          visibility: mods.includes('hidden') ? 'private' : 'public'
+        })
+      }
     }
   }
 
-  // 3. Functions & Filters (`function Verb-Noun`, `filter Verb-Noun`)
+  // 3. Functions, Filters & Workflows (`function Verb-Noun {` AND Allman `function Verb-Noun\n{`)
   const psFnRe =
-    /(?:^|[;\n}])\s*(function|filter)\s+(?:(global|script|local|private):)?([A-Za-z_][\w-]*)(?:\s*\(([^)]*)\))?\s*\{/gi
+    /(?:^|[;\n}])\s*(function|filter|workflow)\s+(?:(global|script|local|private):)?([A-Za-z_][\w-]*)(?:\s*\(([^)]*)\))?\s*(?:\r?\n\s*)*\{/gi
   let fnm: RegExpExecArray | null
   while ((fnm = psFnRe.exec(slice)) !== null) {
-    const kwIdx = fnm.index + fnm[0].search(/\b(?:function|filter)\b/i)
+    const kwIdx = fnm.index + fnm[0].search(/\b(?:function|filter|workflow)\b/i)
     if (isMaskedOffset(trivia.maskedIntervals, kwIdx)) continue
     const kw = fnm[1].toLowerCase()
     const scopePrefix = fnm[2]?.toLowerCase() ?? ''
     const fnName = fnm[3]
-    const nameRel = fnm[0].indexOf(fnName, fnm[0].search(/\b(?:function|filter)\b/i) + kw.length)
+    const nameRel = fnm[0].indexOf(fnName, fnm[0].search(/\b(?:function|filter|workflow)\b/i) + kw.length)
     const nameFrom = fnm.index + nameRel
     const nameTo = nameFrom + fnName.length
     const bracePos = fnm.index + fnm[0].length - 1

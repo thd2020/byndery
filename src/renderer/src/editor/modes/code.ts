@@ -6,7 +6,10 @@ import {
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
-  completionKeymap
+  completionKeymap,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult
 } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import {
@@ -15,6 +18,7 @@ import {
   foldAll,
   foldGutter,
   foldKeymap,
+  foldService,
   indentOnInput,
   unfoldAll,
   type LanguageSupport
@@ -70,12 +74,16 @@ import {
 import '../code-lint.css'
 import { detectLanguageId, onExtensionGrammarsChanged } from '../languages'
 import {
+  computeSmartFoldRange,
   extractCodeSymbols,
   formatDocumentText,
+  minifyDocumentText,
   runStandardLint,
   type OutlineSymbol,
   type OutlineSymbolKind
 } from '../lint'
+import { analyzeDocumentScope } from '../intelligence/scope-analyzer'
+import { detectConfigFormat } from './preview/format-parsers'
 import {
   changeLspDocument,
   closeLspDocument,
@@ -247,6 +255,163 @@ function fromLspSymbols(list: readonly LspDocumentSymbol[]): OutlineSymbol[] {
   }))
 }
 
+// ── Local Scope & Builtin Autocompletion (zero external LSP required) ────────
+
+const LANG_COMPLETION_BUILTINS: Record<string, readonly { label: string; type: string; detail?: string }[]> = {
+  powershell: [
+    { label: 'Get-ChildItem', type: 'function', detail: 'cmdlet' },
+    { label: 'Get-Content', type: 'function', detail: 'cmdlet' },
+    { label: 'Set-Content', type: 'function', detail: 'cmdlet' },
+    { label: 'Where-Object', type: 'function', detail: 'cmdlet' },
+    { label: 'Select-Object', type: 'function', detail: 'cmdlet' },
+    { label: 'ForEach-Object', type: 'function', detail: 'cmdlet' },
+    { label: 'Invoke-RestMethod', type: 'function', detail: 'cmdlet' },
+    { label: 'Invoke-WebRequest', type: 'function', detail: 'cmdlet' },
+    { label: 'Test-Path', type: 'function', detail: 'cmdlet' },
+    { label: 'Join-Path', type: 'function', detail: 'cmdlet' },
+    { label: 'Resolve-Path', type: 'function', detail: 'cmdlet' },
+    { label: 'New-Item', type: 'function', detail: 'cmdlet' },
+    { label: 'Remove-Item', type: 'function', detail: 'cmdlet' },
+    { label: 'Copy-Item', type: 'function', detail: 'cmdlet' },
+    { label: 'Move-Item', type: 'function', detail: 'cmdlet' },
+    { label: 'Start-Process', type: 'function', detail: 'cmdlet' },
+    { label: 'Get-Process', type: 'function', detail: 'cmdlet' },
+    { label: 'Stop-Process', type: 'function', detail: 'cmdlet' },
+    { label: 'Write-Output', type: 'function', detail: 'cmdlet' },
+    { label: 'Write-Warning', type: 'function', detail: 'cmdlet' },
+    { label: 'Write-Error', type: 'function', detail: 'cmdlet' },
+    { label: 'Write-Verbose', type: 'function', detail: 'cmdlet' },
+    { label: 'ConvertFrom-Json', type: 'function', detail: 'cmdlet' },
+    { label: 'ConvertTo-Json', type: 'function', detail: 'cmdlet' },
+    { label: 'Set-StrictMode', type: 'function', detail: 'cmdlet' },
+    { label: '$ErrorActionPreference', type: 'variable', detail: 'preference' },
+    { label: '$PSScriptRoot', type: 'variable', detail: 'automatic' },
+    { label: '$PSVersionTable', type: 'variable', detail: 'automatic' },
+    { label: '$LASTEXITCODE', type: 'variable', detail: 'automatic' },
+    { label: '$PSItem', type: 'variable', detail: 'pipeline' },
+    { label: '-ErrorAction', type: 'property', detail: 'parameter' },
+    { label: '-Encoding', type: 'property', detail: 'parameter' },
+    { label: '-Recurse', type: 'property', detail: 'switch' },
+    { label: '-Force', type: 'property', detail: 'switch' },
+    { label: '-Path', type: 'property', detail: 'parameter' }
+  ],
+  bat: [
+    { label: '@echo off', type: 'keyword', detail: 'quiet' },
+    { label: 'setlocal EnableDelayedExpansion', type: 'keyword', detail: 'scope' },
+    { label: 'endlocal', type: 'keyword', detail: 'scope' },
+    { label: 'errorlevel', type: 'keyword', detail: 'exit code' },
+    { label: '%ERRORLEVEL%', type: 'variable', detail: 'exit code' },
+    { label: '%~dp0', type: 'variable', detail: 'script dir' },
+    { label: 'robocopy', type: 'function', detail: 'command' },
+    { label: 'findstr', type: 'function', detail: 'command' },
+    { label: 'where', type: 'function', detail: 'command' },
+    { label: 'goto :eof', type: 'keyword', detail: 'return' }
+  ],
+  dockerfile: [
+    { label: 'FROM', type: 'keyword', detail: 'base image' },
+    { label: 'WORKDIR', type: 'keyword', detail: 'working dir' },
+    { label: 'COPY', type: 'keyword', detail: 'copy files' },
+    { label: 'RUN', type: 'keyword', detail: 'execute' },
+    { label: 'ENV', type: 'keyword', detail: 'env var' },
+    { label: 'ARG', type: 'keyword', detail: 'build arg' },
+    { label: 'EXPOSE', type: 'keyword', detail: 'port' },
+    { label: 'ENTRYPOINT', type: 'keyword', detail: 'entrypoint' },
+    { label: 'CMD', type: 'keyword', detail: 'default cmd' },
+    { label: 'HEALTHCHECK', type: 'keyword', detail: 'probe' },
+    { label: 'USER', type: 'keyword', detail: 'runtime user' }
+  ],
+  sql: [
+    { label: 'SELECT', type: 'keyword' },
+    { label: 'FROM', type: 'keyword' },
+    { label: 'WHERE', type: 'keyword' },
+    { label: 'LEFT JOIN', type: 'keyword' },
+    { label: 'INNER JOIN', type: 'keyword' },
+    { label: 'GROUP BY', type: 'keyword' },
+    { label: 'ORDER BY', type: 'keyword' },
+    { label: 'HAVING', type: 'keyword' },
+    { label: 'IS NULL', type: 'keyword' },
+    { label: 'IS NOT NULL', type: 'keyword' },
+    { label: 'COALESCE', type: 'function' },
+    { label: 'CREATE TABLE', type: 'keyword' }
+  ]
+}
+
+function localScopeCompletionSource(
+  getPath: () => string,
+  getLangId: () => string
+): (ctx: CompletionContext) => CompletionResult | null {
+  return (context: CompletionContext): CompletionResult | null => {
+    const langId = getLangId()
+    const tokenRe =
+      langId === 'powershell'
+        ? /[$@-]?[A-Za-z_][A-Za-z0-9_:-]*/
+        : langId === 'bat'
+          ? /[%!:@]?[A-Za-z_~][A-Za-z0-9_.-]*/
+          : /[A-Za-z_$][A-Za-z0-9_$-]*/
+    const word = context.matchBefore(tokenRe)
+    if (!word) return null
+    if (!context.explicit && word.text.length < 2) return null
+
+    const analysis = analyzeDocumentScope(context.state, langId, getPath())
+    const seen = new Set<string>()
+    const options: Completion[] = []
+
+    const pushOpt = (label: string, type: string, detail?: string, boost = 0): void => {
+      const k = label.toLowerCase()
+      if (seen.has(k) || label === word.text) return
+      seen.add(k)
+      options.push({ label, type, detail, boost })
+    }
+
+    for (const b of analysis.bindings) {
+      const prefix =
+        langId === 'powershell' && (b.kind === 'variable' || b.kind === 'parameter')
+          ? '$'
+          : langId === 'bat' && b.kind === 'label'
+            ? ':'
+            : ''
+      const label = `${prefix}${b.name}`
+      const cmType =
+        b.kind === 'function' || b.kind === 'method'
+          ? 'function'
+          : b.kind === 'class' || b.kind === 'struct'
+            ? 'class'
+            : b.kind === 'interface' || b.kind === 'type' || b.kind === 'enum'
+              ? 'type'
+              : b.kind === 'constant'
+                ? 'constant'
+                : b.kind === 'config-key' || b.kind === 'property'
+                  ? 'property'
+                  : 'variable'
+      pushOpt(label, cmType, b.typeAnnotation ?? b.kind, 2)
+    }
+
+    for (const bi of LANG_COMPLETION_BUILTINS[langId] ?? []) {
+      pushOpt(bi.label, bi.type, bi.detail, 1)
+    }
+
+    if (options.length === 0) return null
+    return {
+      from: word.from,
+      options,
+      validFor: tokenRe
+    }
+  }
+}
+
+function formatEncodingLabel(doc: { encoding?: string; bom: boolean; probe?: { metadata?: Record<string, string | number | boolean> } | null }): string {
+  const raw = (doc.encoding || (typeof doc.probe?.metadata?.encoding === 'string' ? doc.probe.metadata.encoding : '') || 'utf-8').toLowerCase()
+  const base =
+    raw === 'utf-16le'
+      ? 'UTF-16 LE'
+      : raw === 'utf-16be'
+        ? 'UTF-16 BE'
+        : raw === 'utf-8'
+          ? 'UTF-8'
+          : raw.toUpperCase()
+  return doc.bom ? `${base} BOM` : base
+}
+
 interface StashedCodeState {
   editorState: EditorState
   scrollTop: number
@@ -283,9 +448,15 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let outlineOverridden = false
 
   let languageName = 'Plain Text'
-  let languageId = detectLanguageId(ctx.doc.path)
+  let languageId = detectLanguageId(ctx.doc.path, (ctx.doc.text ?? '').split('\n', 1)[0])
   let loadedLangPath = ''
   let loadedSupport: LanguageSupport | null = null
+
+  // Optional in-place Structured Config Inspector overlay (defaults to crisp Code editor!)
+  let inspectorOpen = false
+  let inspectorHostEl: HTMLDivElement | null = null
+  let inspectorPanel: { update: (text: string) => void; destroy: () => void } | null = null
+  let inspectorBtn: HTMLButtonElement | null = null
 
   let currentText = ctx.doc.text ?? ''
   let savedText = ctx.doc.savedText ?? currentText
@@ -722,6 +893,67 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     return true
   }
 
+  function minifyDocument(): boolean {
+    if (!view) return false
+    const text = view.state.doc.toString()
+    const res = minifyDocumentText(text, languageId)
+    if ('error' in res) {
+      ctx.notify(res.error, 'warn')
+      return false
+    }
+    if (!res.changed) {
+      ctx.notify('Document is already minified', 'info')
+      return true
+    }
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: res.minified },
+      selection: { anchor: 0 }
+    })
+    triggerLintNow(true)
+    if (outlineOpen) scheduleOutlineRefresh(true)
+    ctx.notify('Document minified', 'success')
+    return true
+  }
+
+  function closeInspectorOverlay(): void {
+    inspectorPanel?.destroy()
+    inspectorPanel = null
+    if (inspectorHostEl) {
+      inspectorHostEl.remove()
+      inspectorHostEl = null
+    }
+    if (view) view.dom.style.display = ''
+    inspectorOpen = false
+    if (inspectorBtn) inspectorBtn.setAttribute('aria-pressed', 'false')
+  }
+
+  async function toggleConfigInspector(force?: boolean): Promise<void> {
+    const fmt = detectConfigFormat(ctx.doc.path, languageId)
+    if (!fmt) return
+    const next = force !== undefined ? force : !inspectorOpen
+    if (!next) {
+      closeInspectorOverlay()
+      view?.focus()
+      return
+    }
+    if (!wrapperEl) return
+    inspectorOpen = true
+    if (inspectorBtn) inspectorBtn.setAttribute('aria-pressed', 'true')
+    const mod = await import('./preview/config-inspector')
+    if (disposed || !inspectorOpen || !wrapperEl) return
+    if (view) view.dom.style.display = 'none'
+    const panelHost = h('div', 'ed-code-inspector-host')
+    inspectorHostEl = panelHost
+    wrapperEl.append(panelHost)
+    inspectorPanel = mod.mountConfigInspectorPanel(panelHost, instance.getText(), fmt, {
+      notify: (msg, kind) => ctx.notify(msg, kind),
+      onRevealLine: (line) => {
+        closeInspectorOverlay()
+        if (view) applyGoto(view, line, 1)
+      }
+    })
+  }
+
   function nextProblem(): boolean {
     if (!view) return false
     const moved = nextDiagnostic(view)
@@ -780,8 +1012,12 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       closeBrackets(),
       autocompletion(),
       EditorState.languageData.of(() => [
-        { autocomplete: lspCompletionSource(() => ctx.doc.path, () => currentSettings.lspEnabled) }
+        { autocomplete: lspCompletionSource(() => ctx.doc.path, () => currentSettings.lspEnabled) },
+        { autocomplete: localScopeCompletionSource(() => ctx.doc.path, () => languageId) }
       ]),
+      foldService.of((state, lineStart, lineEnd) =>
+        computeSmartFoldRange(state, lineStart, lineEnd, languageId)
+      ),
       intelligence.extension,
       rectangularSelection(),
       crosshairCursor(),
@@ -863,11 +1099,13 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     const targetPath = ctx.doc.path
     if (!targetPath || (!force && targetPath === loadedLangPath)) return
     loadedLangPath = targetPath
-    languageId = detectLanguageId(targetPath)
+    const firstLine = (view?.state.doc.line(1).text ?? currentText.split('\n', 1)[0]) || ''
+    languageId = detectLanguageId(targetPath, firstLine)
 
-    void resolveLanguageForPath(targetPath).then((res) => {
+    void resolveLanguageForPath(targetPath, firstLine).then((res) => {
       if (disposed || ctx.doc.path !== targetPath) return
-      languageId = detectLanguageId(targetPath)
+      const curFirst = (view?.state.doc.line(1).text ?? currentText.split('\n', 1)[0]) || ''
+      languageId = detectLanguageId(targetPath, curFirst)
       if (!res) {
         languageName = 'Plain Text'
         loadedSupport = null
@@ -881,6 +1119,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         if (view) view.dispatch({ effects })
         else if (stashedState) stashedState = stashedState.update({ effects }).state
       }
+      if (slots) renderToolbar(slots.toolbar)
       updateStatusBar(view?.state ?? stashedState ?? undefined)
       intelligence.reconfigure(view)
       triggerLintNow(true)
@@ -934,6 +1173,20 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
+    inspectorBtn = null
+
+    if (detectConfigFormat(ctx.doc.path, languageId) !== null) {
+      const insp = h('button', 'ed-tb-btn')
+      insp.type = 'button'
+      insp.setAttribute('aria-pressed', String(inspectorOpen))
+      insp.title = 'Toggle Structured Config Inspector (Ctrl+E)'
+      insp.append(svgIcon('table', 'ed-tb-ic'), h('span', '', 'Inspector'))
+      insp.addEventListener('click', () => {
+        void toggleConfigInspector()
+      })
+      inspectorBtn = insp
+      toolbar.append(insp)
+    }
 
     const outline = h('button', 'ed-tb-btn')
     outline.type = 'button'
@@ -1082,7 +1335,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     const tabSize = Math.max(1, Math.min(16, Math.round(currentSettings.tabSize || 4)))
     statusIndentEl.textContent = `Spaces: ${tabSize}`
     statusEolBtn.textContent = formatEol(ctx.doc.eol)
-    statusEncEl.textContent = ctx.doc.bom ? 'UTF-8 BOM' : 'UTF-8'
+    statusEncEl.textContent = formatEncodingLabel(ctx.doc)
     statusLangEl.textContent = languageName
   }
 
@@ -1160,6 +1413,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     unmount(): void {
+      closeInspectorOverlay()
       if (outlineTimer !== null) {
         globalThis.clearTimeout(outlineTimer)
         outlineTimer = null
@@ -1260,6 +1514,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
       if (view) {
         const res = applyMinimalDiff(view, text, opts?.flash ?? true)
+        if (inspectorOpen) inspectorPanel?.update(text)
         if (currentSettings.autoReloadFollow && (res.added > 0 || res.removed > 0)) {
           const line = view.state.doc.line(Math.max(1, Math.min(res.firstLine, view.state.doc.lines)))
           view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
@@ -1339,6 +1594,14 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           shortcut: 'Alt+Shift+F',
           run: () => {
             formatDocument()
+          }
+        },
+        {
+          id: 'code.minifyDocument',
+          label: 'Minify Document',
+          category: 'Editor',
+          run: () => {
+            minifyDocument()
           }
         },
         {
@@ -1534,6 +1797,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       }
       if (actionId === 'editor.formatSilent') {
         return formatDocument(true)
+      }
+      if (actionId === 'editor.toggleView' && detectConfigFormat(ctx.doc.path, languageId) !== null) {
+        void toggleConfigInspector()
+        return true
       }
       if (actionId === 'editor.nextProblem') {
         return nextProblem()

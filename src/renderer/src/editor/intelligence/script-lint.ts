@@ -466,17 +466,17 @@ function lintPowerShell(
   // 1. Structural unclosed quotes/comments/braces
   lintPowerShellSyntaxUnclosed(state, slice, out)
 
-  // 2. `ps-invalid-eq-op`: `==` or `!=` outside strings/comments
-  const eqOpRe = /(==|!=)/g
+  // 2. `ps-invalid-eq-op`: `==`, `!=`, `-equals` outside strings/comments
+  const eqOpRe = /(==|!=|(?<!\w)-equals\b)/gi
   let eqm: RegExpExecArray | null
   while ((eqm = eqOpRe.exec(slice)) !== null) {
     if (isMasked(analysis, eqm.index) || isInString(analysis, eqm.index)) continue
     const bad = eqm[1]
-    const replacement = bad === '==' ? '-eq' : '-ne'
+    const replacement = bad === '!=' ? '-ne' : '-eq'
     out.push(
       makeDiag(state, {
         from: eqm.index,
-        to: eqm.index + 2,
+        to: eqm.index + bad.length,
         severity: 'error',
         source: 'powershell',
         ruleId: 'ps-invalid-eq-op',
@@ -491,6 +491,48 @@ function lintPowerShell(
         ]
       })
     )
+  }
+
+  // 2b. `ps-angle-bracket-cmp`: `>` / `<` / `>=` / `<=` inside `if (...)` / `elseif (...)` / `while (...)`
+  //     (in PowerShell, `>` is file redirection, NOT greater-than!)
+  const angleCondRe = /\b(if|elseif|while)\s*\(/gi
+  let acm: RegExpExecArray | null
+  while ((acm = angleCondRe.exec(slice)) !== null) {
+    if (isMasked(analysis, acm.index)) continue
+    const openP = acm.index + acm[0].length - 1
+    const closeP = analysis.trivia.bracePairs.get(openP)
+    if (closeP === undefined || closeP - openP > 240) continue
+    const condInner = slice.slice(openP + 1, closeP)
+    const angleRe = /(?:^|[\s)\w$])(>=|<=|>|<)(?=\s*[\w$('"-[])/g
+    let am: RegExpExecArray | null
+    while ((am = angleRe.exec(condInner)) !== null) {
+      const op = am[1]
+      const relPos = am.index + am[0].length - op.length
+      const absPos = openP + 1 + relPos
+      if (isMasked(analysis, absPos) || isInString(analysis, absPos)) continue
+      // Skip explicit redirections like `2>&1` or `>$null`
+      if (op === '>' && slice[absPos + 1] === '&') continue
+      if (op === '>' && /^\s*\$null\b/i.test(slice.slice(absPos + 1, absPos + 12))) continue
+      const psOp = op === '>' ? '-gt' : op === '<' ? '-lt' : op === '>=' ? '-ge' : '-le'
+      out.push(
+        makeDiag(state, {
+          from: absPos,
+          to: absPos + op.length,
+          severity: 'error',
+          source: 'powershell',
+          ruleId: 'ps-angle-bracket-cmp',
+          message: `PowerShell uses '${psOp}' instead of '${op}' for comparisons ('>' redirects output to a file!)`,
+          actions: [
+            {
+              name: `Replace '${op}' with '${psOp}'`,
+              apply(view, from, to) {
+                view.dispatch({ changes: { from, to, insert: psOp } })
+              }
+            }
+          ]
+        })
+      )
+    }
   }
 
   // 3. `ps-cond-assign`: assignment inside `if ($x = ...)` / `elseif ($x = ...)` / `while ($x = ...)`
@@ -991,6 +1033,153 @@ function lintPowerShell(
     )
   }
 
+  // 18. `ps-param-missing-comma`: adjacent `$Param` declarations inside `param(...)` without separating comma
+  const paramHdrRe = /\bparam\s*\(/gi
+  let pmh: RegExpExecArray | null
+  while ((pmh = paramHdrRe.exec(slice)) !== null) {
+    if (isMasked(analysis, pmh.index)) continue
+    const openP = pmh.index + pmh[0].length - 1
+    const closeP = analysis.trivia.bracePairs.get(openP)
+    if (closeP === undefined || closeP - openP > 4000) continue
+    const startLn = doc.lineAt(openP).number
+    const endLn = doc.lineAt(closeP).number
+    let prevParamLineEnd = -1
+    let parenNest = 0
+    for (let ln = startLn; ln <= endLn; ln++) {
+      const lObj = doc.line(ln)
+      const segStart = ln === startLn ? openP + 1 - lObj.from : 0
+      const segEnd = ln === endLn ? closeP - lObj.from : lObj.text.length
+      const seg = lObj.text.slice(segStart, segEnd).replace(/#.*$/, '').trim()
+      if (!seg) continue
+      const startsNewParam = /^(?:\[[^\]]+\]\s*)*\$[A-Za-z_]\w*/.test(seg)
+      if (parenNest === 0 && startsNewParam && prevParamLineEnd >= 0) {
+        const commaPos = prevParamLineEnd
+        out.push(
+          makeDiag(state, {
+            from: lObj.from + segStart,
+            to: lObj.from + segEnd,
+            severity: 'error',
+            source: 'powershell',
+            ruleId: 'ps-param-missing-comma',
+            message: 'Missing comma (,) between parameters in param(...) block',
+            actions: [
+              {
+                name: 'Insert missing comma',
+                apply(view) {
+                  view.dispatch({ changes: { from: commaPos, to: commaPos, insert: ',' } })
+                }
+              }
+            ]
+          })
+        )
+      }
+      for (const c of seg) {
+        if (c === '(' || c === '{') parenNest++
+        else if (c === ')' || c === '}') parenNest = Math.max(0, parenNest - 1)
+      }
+      if (parenNest === 0 && /\$[A-Za-z_]\w*/.test(seg)) {
+        prevParamLineEnd = seg.endsWith(',') ? -1 : lObj.from + segStart + lObj.text.slice(segStart, segEnd).replace(/#.*$/, '').trimEnd().length
+      } else if (seg.endsWith(',')) {
+        prevParamLineEnd = -1
+      }
+    }
+  }
+
+  // 19. `ps-encoding-trap`: `Out-File` / `Set-Content` / `Export-Csv` without `-Encoding`
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const lineObj = doc.line(ln)
+    if (lineObj.from >= len) break
+    const t = lineObj.text
+    const encM = /\b(Out-File|Set-Content|Add-Content|Export-Csv)\b([^\r\n|#;]*)/i.exec(t)
+    if (!encM) continue
+    const cmdAbs = lineObj.from + encM.index
+    if (isMasked(analysis, cmdAbs) || isInString(analysis, cmdAbs)) continue
+    if (/-Encoding\b/i.test(encM[2]) || /-AsByteStream\b/i.test(encM[2])) continue
+    const insertAt = lineObj.from + encM.index + encM[0].trimEnd().length
+    out.push(
+      makeDiag(state, {
+        from: cmdAbs,
+        to: cmdAbs + encM[1].length,
+        severity: 'info',
+        source: 'powershell',
+        ruleId: 'ps-encoding-trap',
+        message: `'${encM[1]}' without '-Encoding' defaults to UTF-16LE/ANSI in PowerShell 5.1 vs UTF-8 in PowerShell 7; specify '-Encoding utf8'`,
+        actions: [
+          {
+            name: "Append '-Encoding utf8'",
+            apply(view) {
+              view.dispatch({ changes: { from: insertAt, to: insertAt, insert: ' -Encoding utf8' } })
+            }
+          }
+        ]
+      })
+    )
+  }
+
+  // 20. `ps-pipeline-foreach-break`: `break` inside `ForEach-Object { ... }` terminates enclosing script/loop!
+  const feoRe = /\b(?:ForEach-Object)\s*(?:-Process\s*)?\{/gi
+  let feom: RegExpExecArray | null
+  while ((feom = feoRe.exec(slice)) !== null) {
+    if (isMasked(analysis, feom.index)) continue
+    const openB = feom.index + feom[0].length - 1
+    const closeB = analysis.trivia.bracePairs.get(openB)
+    if (closeB === undefined) continue
+    const body = slice.slice(openB + 1, closeB)
+    const brkRe = /\bbreak\b/gi
+    let bm: RegExpExecArray | null
+    while ((bm = brkRe.exec(body)) !== null) {
+      const absPos = openB + 1 + bm.index
+      if (isMasked(analysis, absPos) || isInString(analysis, absPos)) continue
+      // Skip if inside an inner `for`/`while`/`switch` loop inside the scriptblock
+      const beforeInBody = body.slice(0, bm.index)
+      if (/\b(?:for|foreach|while|do|switch)\s*\([^)]*\)\s*\{[^}]*$/i.test(beforeInBody)) continue
+      out.push(
+        makeDiag(state, {
+          from: absPos,
+          to: absPos + 5,
+          severity: 'warning',
+          source: 'powershell',
+          ruleId: 'ps-pipeline-foreach-break',
+          message: "'break' inside 'ForEach-Object' exits the entire pipeline/script; use 'return' to skip the current item",
+          actions: [
+            {
+              name: "Replace with 'return'",
+              apply(view, from, to) {
+                view.dispatch({ changes: { from, to, insert: 'return' } })
+              }
+            }
+          ]
+        })
+      )
+    }
+  }
+
+  // 21. `ps-ps7-syntax-note`: PS 7+ operators (`??`, `??=`, `?.`, `&&`, `||`) without `#Requires -Version 7`
+  if (!/#Requires\s+-Version\s+[7-9]/i.test(slice)) {
+    const ps7Re = /(\?\?=|\?\?|\?\.|&&|\|\|)/g
+    const ps7m = ps7Re.exec(slice)
+    if (ps7m && !isMasked(analysis, ps7m.index) && !isInString(analysis, ps7m.index)) {
+      out.push(
+        makeDiag(state, {
+          from: ps7m.index,
+          to: ps7m.index + ps7m[1].length,
+          severity: 'hint',
+          source: 'powershell',
+          ruleId: 'ps-ps7-syntax-note',
+          message: `Operator '${ps7m[1]}' requires PowerShell 7+ (not supported in Windows PowerShell 5.1); consider '#Requires -Version 7.0'`,
+          actions: [
+            {
+              name: "Insert '#Requires -Version 7.0'",
+              apply(view) {
+                view.dispatch({ changes: { from: 0, to: 0, insert: '#Requires -Version 7.0\n' } })
+              }
+            }
+          ]
+        })
+      )
+    }
+  }
+
   // 17. `ps-strict-or-erroraction`: hint for non-trivial scripts without Set-StrictMode or $ErrorActionPreference
   let codeLines = 0
   for (let ln = 1; ln <= doc.lines; ln++) {
@@ -1047,9 +1236,21 @@ function findSetlocalInsertPos(doc: Text): number {
   return insertPos
 }
 
+const BAT_KNOWN_ENV_VARS = new Set([
+  'path', 'pathext', 'comspec', 'windir', 'systemroot', 'systemdrive', 'programfiles',
+  'programfiles(x86)', 'programdata', 'commonprogramfiles', 'appdata', 'localappdata',
+  'userprofile', 'username', 'userdomain', 'homedrive', 'homepath', 'temp', 'tmp',
+  'computername', 'os', 'processor_architecture', 'number_of_processors', 'prompt',
+  'errorlevel', 'cd', 'date', 'time', 'random', 'cmdcmdline', 'cmdextversion',
+  'highestnumanodenumber', 'public', 'allusersprofile', 'onedrive', 'node_env',
+  'rust_log', 'cargo_home', 'rustup_home', 'gopath', 'goroot', 'java_home', 'pythonpath',
+  'virtual_env', 'conda_prefix', 'ci', 'github_actions', 'github_workspace', 'debug'
+])
+
 function lintBatch(
   state: EditorState,
   text: string,
+  analysis: ScopeAnalysis,
   out: SemanticDiagnostic[]
 ): void {
   const doc = state.doc
@@ -1058,6 +1259,11 @@ function lintBatch(
 
   const hasDelayedExpansion = /\bEnableDelayedExpansion\b/i.test(slice)
   const hasChcpUtf8 = /\bchcp\s+65001\b/i.test(slice)
+  const hasEchoOff = /^\s*@?echo\s+off\b/im.test(slice)
+  let setlocalDepth = 0
+  let setlocalCount = 0
+  let nonEmptyCodeLines = 0
+  const setlocalPositions: number[] = []
 
   // First pass: collect all `:label` definitions (excluding `::` comments) & check duplicates
   const labels = new Map<string, { name: string; line: number }>()
@@ -1276,6 +1482,120 @@ function lintBatch(
     }
 
     if (/^@?rem(?=$|\s|[/.,;:=])/i.test(trimmed)) continue
+
+    nonEmptyCodeLines++
+
+    // Track `setlocal` / `endlocal` balance
+    if (/^@?setlocal(?=$|\s)/i.test(trimmed)) {
+      setlocalDepth++
+      setlocalCount++
+      setlocalPositions.push(lineObj.from + (t.length - t.trimStart().length))
+    } else if (/^@?endlocal(?=$|\s)/i.test(trimmed)) {
+      if (setlocalDepth === 0) {
+        const idx = t.search(/\bendlocal\b/i)
+        out.push(
+          makeDiag(state, {
+            from: lineObj.from + Math.max(0, idx),
+            to: lineObj.from + Math.max(0, idx) + 8,
+            severity: 'warning',
+            source: 'batch',
+            ruleId: 'bat-setlocal-imbalance',
+            message: "'endlocal' has no matching preceding 'setlocal'"
+          })
+        )
+      } else {
+        setlocalDepth--
+      }
+    }
+
+    // `bat-errorlevel-in-block`: `%ERRORLEVEL%` inside `( ... )` expands to stale value before block executes
+    if (parenStack.length > 0) {
+      const errLvlRe = /%errorlevel%/gi
+      let elm: RegExpExecArray | null
+      while ((elm = errLvlRe.exec(t)) !== null) {
+        const from = lineObj.from + elm.index
+        out.push(
+          makeDiag(state, {
+            from,
+            to: from + elm[0].length,
+            severity: 'warning',
+            source: 'batch',
+            ruleId: 'bat-errorlevel-in-block',
+            message: "'%ERRORLEVEL%' inside a '( ... )' block expands before the block runs; use '!ERRORLEVEL!' (with EnableDelayedExpansion) or 'if errorlevel 1'",
+            actions: [
+              {
+                name: "Use '!ERRORLEVEL!'",
+                apply(view, f, end) {
+                  view.dispatch({ changes: { from: f, to: end, insert: '!ERRORLEVEL!' } })
+                }
+              }
+            ]
+          })
+        )
+      }
+    }
+
+    // `bat-for-f-usebackq`: `for /f "..." %%i in ("path with spaces")` without `usebackq` treats `"..."` as literal string!
+    const forFM = /\bfor\s+\/f\s+"([^"]*)"\s+%%[A-Za-z]\s+in\s*\(\s*"([^"\r\n]+)"\s*\)/i.exec(t)
+    if (forFM && !/\busebackq\b/i.test(forFM[1])) {
+      const targetStr = forFM[2]
+      if (/[\\/]|%[A-Za-z0-9_~.-]+%|\.[A-Za-z0-9]{1,5}$/.test(targetStr)) {
+        const optIdx = t.indexOf(forFM[1], forFM.index)
+        out.push(
+          makeDiag(state, {
+            from: lineObj.from + forFM.index,
+            to: lineObj.from + forFM.index + forFM[0].length,
+            severity: 'warning',
+            source: 'batch',
+            ruleId: 'bat-for-f-usebackq',
+            message: `Without 'usebackq', 'for /f' treats "${targetStr}" as a literal string instead of a file path`,
+            actions: [
+              {
+                name: "Add 'usebackq' option",
+                apply(view) {
+                  const ins = lineObj.from + optIdx
+                  const prefix = forFM[1].trim() ? 'usebackq ' : 'usebackq'
+                  view.dispatch({ changes: { from: ins, to: ins, insert: prefix } })
+                }
+              }
+            ]
+          })
+        )
+      }
+    }
+
+    // `bat-unquoted-var-path`: unquoted `%VAR%\sub` in file commands (`cd`, `copy`, `xcopy`, `move`, `del`, `rd`, `mkdir`, `type`, `call`)
+    const fileCmdM = /^\s*@?(?:cd|chdir|pushd|copy|xcopy|move|del|erase|rd|rmdir|md|mkdir|type|call)\b(.*)$/i.exec(t)
+    if (fileCmdM) {
+      const restOff = t.length - fileCmdM[1].length
+      const varPathRe = /(%[A-Za-z_][A-Za-z0-9_.-]*%[\\/][^\s"&|<>()]*)/g
+      let vpm: RegExpExecArray | null
+      while ((vpm = varPathRe.exec(fileCmdM[1])) !== null) {
+        const absCol = restOff + vpm.index
+        let inQ = false
+        for (let k = 0; k < absCol; k++) if (t[k] === '"') inQ = !inQ
+        if (inQ) continue
+        const rawTok = vpm[1]
+        out.push(
+          makeDiag(state, {
+            from: lineObj.from + absCol,
+            to: lineObj.from + absCol + rawTok.length,
+            severity: 'warning',
+            source: 'batch',
+            ruleId: 'bat-unquoted-var-path',
+            message: `Unquoted path '${rawTok}' breaks if the expanded variable contains spaces`,
+            actions: [
+              {
+                name: `Quote as "${rawTok}"`,
+                apply(view, f, end) {
+                  view.dispatch({ changes: { from: f, to: end, insert: `"${rawTok}"` } })
+                }
+              }
+            ]
+          })
+        )
+      }
+    }
 
     // Skip paren counting on `echo` / `echo.` / `title` / `set /p` lines so text like
     // `echo 1) Build` or `echo (step 1` never breaks paren depth or triggers false block errors.
@@ -1653,6 +1973,125 @@ function lintBatch(
         ]
       })
     )
+  }
+
+  // `bat-missing-echo-off`: multi-line script without `@echo off`
+  if (!hasEchoOff && nonEmptyCodeLines >= 4 && doc.lines > 0) {
+    const line1 = doc.line(1)
+    out.push(
+      makeDiag(state, {
+        from: line1.from,
+        to: Math.min(line1.to, line1.from + 30),
+        severity: 'hint',
+        source: 'batch',
+        ruleId: 'bat-missing-echo-off',
+        message: "Consider adding '@echo off' at the top of the Batch script to suppress command echoing",
+        actions: [
+          {
+            name: "Insert '@echo off'",
+            apply(view) {
+              view.dispatch({ changes: { from: 0, to: 0, insert: '@echo off\n' } })
+            }
+          }
+        ]
+      })
+    )
+  }
+
+  // `bat-setlocal-imbalance` (unclosed `setlocal`)
+  if (setlocalDepth > 0 && setlocalPositions.length > 0 && setlocalCount > 1) {
+    const pos = setlocalPositions[setlocalPositions.length - 1]
+    out.push(
+      makeDiag(state, {
+        from: pos,
+        to: pos + 8,
+        severity: 'info',
+        source: 'batch',
+        ruleId: 'bat-setlocal-imbalance',
+        message: `${setlocalDepth} 'setlocal' block(s) without matching 'endlocal'`
+      })
+    )
+  }
+
+  // Scope-backed Batch rules: unused labels, unused `set` vars, and undefined `%VAR%` typos!
+  const declaredVarNames: string[] = []
+  const declaredVarSet = new Set<string>()
+  for (const b of analysis.bindings) {
+    if (b.kind === 'variable' && !b.name.startsWith('%%')) {
+      declaredVarNames.push(b.name)
+      declaredVarSet.add(b.name.toLowerCase())
+      if (
+        b.references.length === 0 &&
+        !b.name.startsWith('_') &&
+        !BAT_KNOWN_ENV_VARS.has(b.name.toLowerCase())
+      ) {
+        out.push(
+          makeDiag(state, {
+            from: b.declFrom,
+            to: b.declTo,
+            severity: 'hint',
+            source: 'batch',
+            ruleId: 'bat-unused-var',
+            unnecessary: true,
+            message: `Variable '${b.name}' is set but never referenced in this script`
+          })
+        )
+      }
+    } else if (b.kind === 'label') {
+      const lowerName = b.name.toLowerCase()
+      if (
+        b.references.length === 0 &&
+        lowerName !== 'main' &&
+        lowerName !== 'start' &&
+        lowerName !== 'eof'
+      ) {
+        out.push(
+          makeDiag(state, {
+            from: b.declFrom,
+            to: b.declTo,
+            severity: 'hint',
+            source: 'batch',
+            ruleId: 'bat-unused-label',
+            unnecessary: true,
+            message: `Label ':${b.name}' is never targeted by 'goto' or 'call'`
+          })
+        )
+      }
+    }
+  }
+
+  if (declaredVarNames.length > 0) {
+    const reportedUndef = new Set<string>()
+    const refRe = /([%!])([A-Za-z_][A-Za-z0-9_.-]*)(?::[^%!\r\n]+)?\1/g
+    let rm: RegExpExecArray | null
+    while ((rm = refRe.exec(slice)) !== null) {
+      const delim = rm[1]
+      const vName = rm[2]
+      const vKey = vName.toLowerCase()
+      if (declaredVarSet.has(vKey) || BAT_KNOWN_ENV_VARS.has(vKey) || reportedUndef.has(vKey)) continue
+      if (isInComment(analysis, rm.index)) continue
+      const closest = findClosestMatch(vName, declaredVarNames, 2)
+      if (!closest) continue
+      reportedUndef.add(vKey)
+      out.push(
+        makeDiag(state, {
+          from: rm.index,
+          to: rm.index + rm[0].length,
+          severity: 'warning',
+          source: 'batch',
+          ruleId: 'bat-undefined-var',
+          message: `Variable '${delim}${vName}${delim}' is not set in this script (did you mean '${delim}${closest}${delim}'?)`,
+          actions: [
+            {
+              name: `Change to '${delim}${closest}${delim}'`,
+              apply(view, f, end) {
+                view.dispatch({ changes: { from: f, to: end, insert: `${delim}${closest}${delim}` } })
+              }
+            }
+          ]
+        })
+      )
+    }
   }
 }
 
@@ -3103,7 +3542,7 @@ export function runScriptLint(
   if (langId === 'powershell') {
     lintPowerShell(state, text, analysis, out)
   } else if (langId === 'bat') {
-    lintBatch(state, text, out)
+    lintBatch(state, text, analysis, out)
   } else if (langId === 'vbscript') {
     lintVBScriptChunk(state, text, 0, out)
   } else if (langId === 'wsf') {

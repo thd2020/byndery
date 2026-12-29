@@ -2,8 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
 import {
+  analyzeDocumentStructure,
+  computeSmartFoldRange,
   extractCodeSymbols,
   formatDocumentText,
+  minifyDocumentText,
   runStandardLint
 } from '../src/renderer/src/editor/lint.ts'
 
@@ -114,5 +117,107 @@ test('TOML linter accepts quoted dotted table headers without false positives', 
     0,
     'quoted dotted keys and table headers in TOML must not trigger syntax errors'
   )
+})
+
+test('built-in standard lint validates Log, JSONL, Dockerfile, SQL, and Windows REG/INI/ENV files', () => {
+  const logDiags = runStandardLint(
+    stateOf('2026-12-29 10:00:00 INFO Server started\n2026-12-29 10:00:01 ERROR Database connection refused\n2026-12-29 10:00:02 WARN Request timed out\n2026-12-29 10:00:03 FATAL OutOfMemoryError\n'),
+    '/var/log/app.log',
+    'log'
+  )
+  assert.ok(logDiags.some((d) => d.severity === 'error' && /fatal|oom/i.test(d.message)))
+  assert.ok(logDiags.some((d) => d.severity === 'error' && /error/i.test(d.message)))
+  assert.ok(logDiags.some((d) => d.severity === 'warning'))
+
+  const jsonlDiags = runStandardLint(stateOf('{"ok":1}\n{broken}\n{"ok":2}\n'), '/repo/events.jsonl', 'jsonl')
+  assert.equal(jsonlDiags.filter((d) => d.severity === 'error').length, 1)
+
+  const dockerDiags = runStandardLint(
+    stateOf('FROM node:latest\nRUN cd /app\nFRMO alpine\nCMD ["a"]\nCMD ["b"]\n'),
+    '/repo/Dockerfile',
+    'dockerfile'
+  )
+  assert.ok(dockerDiags.some((d) => d.message.includes(':latest')))
+  assert.ok(dockerDiags.some((d) => d.message.includes('WORKDIR')))
+  assert.ok(dockerDiags.some((d) => d.severity === 'error' && d.message.includes('FRMO')))
+  assert.ok(dockerDiags.some((d) => d.message.includes("Multiple 'CMD'")))
+
+  const sqlDiags = runStandardLint(
+    stateOf('SELECT * FROM users WHERE deleted_at = NULL;\nDELETE FROM sessions;\n'),
+    '/repo/query.sql',
+    'sql'
+  )
+  assert.ok(sqlDiags.some((d) => d.message.includes('IS NULL')))
+  assert.ok(sqlDiags.some((d) => d.message.includes('DELETE statement without a WHERE')))
+
+  const regDiags = runStandardLint(
+    stateOf('Windows Registry Editor Version 5.00\n\n[HKEY_CURRENT_USER\\Software\\Byndery]\n@="default"\n"Enabled"=dword:00000001\n"Blob"=hex:01,02,\\\n  03,04\n'),
+    '/repo/test.reg',
+    'ini'
+  )
+  assert.equal(regDiags.filter((d) => d.severity === 'error' || d.severity === 'warning').length, 0)
+})
+
+test('formatDocumentText and minifyDocumentText support SQL, INI, YAML, TOML, JSONL, and Markdown tables', () => {
+  const sqlFmt = formatDocumentText('select id, name from users where active = 1 order by id;', 'sql', 2)
+  assert.ok('formatted' in sqlFmt && sqlFmt.formatted.includes('SELECT id, name\nFROM users\nWHERE active = 1\nORDER BY id;'))
+
+  const iniFmt = formatDocumentText('[core]\nkey=value\n[ui]\ntheme=dark\n', 'ini', 2)
+  assert.ok('formatted' in iniFmt && iniFmt.formatted.includes('key = value') && iniFmt.formatted.includes('\n\n[ui]\n'))
+
+  const yamlFmt = formatDocumentText('# keep comment\nroot:\n    child: 1\n', 'yaml', 2)
+  assert.ok('formatted' in yamlFmt && yamlFmt.formatted.includes('# keep comment') && yamlFmt.formatted.includes('  child: 1'))
+
+  const mdFmt = formatDocumentText('| Name | Value |\n| --- | --- |\n| LongColumn | 1 |\n', 'markdown', 2)
+  assert.ok('formatted' in mdFmt && mdFmt.formatted.includes('| Name       | Value |'))
+
+  const jsonMin = minifyDocumentText('{\n  // comment\n  "a": 1,\n  "b": [2, 3]\n}', 'jsonc')
+  assert.ok('minified' in jsonMin && jsonMin.minified === '{"a":1,"b":[2,3]}')
+})
+
+test('extractCodeSymbols, computeSmartFoldRange, and analyzeDocumentStructure cover scripts, configs, logs, Docker, SQL, and HCL', () => {
+  const psDoc = stateOf('#region Setup\nclass Runner\n{\n  [void] Start() {}\n}\nfunction Get-Items\n{\n  param($Path)\n}\n#endregion\n')
+  const psSyms = extractCodeSymbols(psDoc, 'powershell')
+  assert.ok(psSyms.some((s) => s.name === 'Setup' && s.kind === 'section'))
+  assert.ok(psSyms.some((s) => s.name === 'Runner' && s.kind === 'class'))
+  assert.ok(psSyms.some((s) => s.name === 'Start' && s.kind === 'function'))
+  assert.ok(psSyms.some((s) => s.name === 'Get-Items' && s.kind === 'function'))
+  const psFold = computeSmartFoldRange(psDoc, 0, psDoc.doc.line(1).to, 'powershell')
+  assert.ok(psFold && psFold.to === psDoc.doc.line(10).to)
+
+  const batDoc = stateOf('@echo off\nset APP=byndery\ncall helper.bat\n:deploy\necho %APP%\n')
+  const batSyms = extractCodeSymbols(batDoc, 'bat')
+  assert.ok(batSyms.some((s) => s.name === '%APP%'))
+  assert.ok(batSyms.some((s) => s.name === 'call helper.bat'))
+  assert.ok(batSyms.some((s) => s.name === ':deploy'))
+
+  const iniDoc = stateOf('[ShellClassInfo]\nIconResource=C:\\Windows\\System32\\shell32.dll,4\n[ViewState]\nMode=1\n')
+  const iniSyms = extractCodeSymbols(iniDoc, 'ini')
+  assert.ok(iniSyms.some((s) => s.name === 'ShellClassInfo' && s.kind === 'section'))
+  assert.ok(iniSyms.some((s) => s.name === 'IconResource' && s.kind === 'key' && s.depth === 1))
+  const iniFold = computeSmartFoldRange(iniDoc, 0, iniDoc.doc.line(1).to, 'ini')
+  assert.ok(iniFold && iniFold.to === iniDoc.doc.line(2).to)
+
+  const dockerDoc = stateOf('FROM node:22-alpine AS builder\nARG NODE_ENV=production\nWORKDIR /app\nFROM nginx:1.27\nEXPOSE 80\n')
+  const dockerSyms = extractCodeSymbols(dockerDoc, 'dockerfile')
+  assert.ok(dockerSyms.some((s) => s.name.includes('stage builder')))
+  assert.ok(dockerSyms.some((s) => s.name === 'NODE_ENV'))
+  const dockerStruct = analyzeDocumentStructure(dockerDoc, '/repo/Dockerfile', 'dockerfile')
+  assert.equal(dockerStruct.imports.length, 2)
+
+  const sqlDoc = stateOf('WITH active_users AS (\n  SELECT * FROM users\n)\nCREATE TABLE orders (id INT);\n')
+  const sqlSyms = extractCodeSymbols(sqlDoc, 'sql')
+  assert.ok(sqlSyms.some((s) => s.name === 'active_users' && s.detail === 'CTE'))
+  assert.ok(sqlSyms.some((s) => s.name === 'orders' && s.detail === 'TABLE'))
+
+  const logStruct = analyzeDocumentStructure(
+    stateOf('2026-12-29 INFO ok\n2026-12-29 ERROR boom\n  at main (app.ts:10:2)\n2026-12-29 WARN slow\n'),
+    '/var/log/app.log',
+    'log'
+  )
+  assert.equal(logStruct.logStats?.error, 1)
+  assert.equal(logStruct.logStats?.warn, 1)
+  assert.equal(logStruct.logStats?.info, 1)
+  assert.equal(logStruct.logStats?.stackTraces, 1)
 })
 

@@ -20,6 +20,7 @@ import { tags as t } from '@lezer/highlight'
 import { basename } from '../../../shared/paths'
 import type { EditorSettings } from '../../../shared/settings'
 import {
+  detectLanguageFromShebang,
   ensureExtensionGrammarsLoaded,
   findBuiltinLanguageByName,
   findBuiltinLanguageForPath,
@@ -127,12 +128,53 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   jsx: 'jsx',
   py: 'python',
   pyi: 'python',
+  pyw: 'python',
+  pyx: 'cython',
   rs: 'rust',
+  go: 'go',
   rb: 'ruby',
+  rake: 'ruby',
+  gemspec: 'ruby',
+  php: 'php',
+  phtml: 'php',
+  pl: 'perl',
+  pm: 'perl',
+  lua: 'lua',
+  luau: 'lua',
+  r: 'r',
+  jl: 'julia',
+  erl: 'erlang',
+  hrl: 'erlang',
+  hs: 'haskell',
+  lhs: 'haskell',
+  ml: 'ocaml',
+  mli: 'ocaml',
+  fs: 'f#',
+  fsi: 'f#',
+  fsx: 'f#',
+  vb: 'vb.net',
+  clj: 'clojure',
+  cljs: 'clojurescript',
+  cljc: 'clojure',
+  edn: 'edn',
+  scm: 'scheme',
+  ss: 'scheme',
+  rkt: 'scheme',
+  lisp: 'common lisp',
+  lsp: 'common lisp',
+  el: 'common lisp',
+  elm: 'elm',
+  d: 'd',
+  cr: 'crystal',
   sh: 'shell',
   bash: 'shell',
   zsh: 'shell',
   fish: 'shell',
+  ash: 'shell',
+  dash: 'shell',
+  ksh: 'shell',
+  bats: 'shell',
+  shellscript: 'shell',
   ps1: 'powershell',
   psm1: 'powershell',
   psd1: 'powershell',
@@ -154,37 +196,112 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   mdx: 'markdown',
   jsonc: 'json',
   json5: 'json',
-  cs: 'csharp',
-  'c#': 'csharp',
-  'c++': 'cpp',
-  cc: 'cpp',
-  cxx: 'cpp',
-  hpp: 'cpp',
+  jsonl: 'json',
+  ndjson: 'json',
+  geojson: 'json',
+  avsc: 'json',
+  cs: 'c#',
+  csx: 'c#',
+  csharp: 'c#',
+  'c#': 'c#',
+  'c++': 'c++',
+  cpp: 'c++',
+  cc: 'c++',
+  cxx: 'c++',
+  hpp: 'c++',
+  hh: 'c++',
+  hxx: 'c++',
+  inl: 'c++',
   h: 'c',
+  m: 'objective-c',
+  mm: 'objective-c++',
+  'objective-c': 'objective-c',
+  'objective-cpp': 'objective-c++',
+  java: 'java',
   kt: 'kotlin',
   kts: 'kotlin',
-  tf: 'hcl',
-  tfvars: 'hcl',
+  scala: 'scala',
+  sc: 'scala',
+  groovy: 'groovy',
+  gradle: 'groovy',
+  swift: 'swift',
+  dart: 'dart',
+  sql: 'sql',
+  ddl: 'sql',
+  dml: 'sql',
+  pgsql: 'postgresql',
+  psql: 'postgresql',
+  mysql: 'mysql',
+  sqlite: 'sqlite',
+  mssql: 'ms sql',
+  plsql: 'plsql',
   dockerfile: 'dockerfile',
   docker: 'dockerfile',
+  cmake: 'cmake',
+  nginx: 'nginx',
+  diff: 'diff',
+  patch: 'diff',
+  tex: 'latex',
+  latex: 'latex',
+  sty: 'latex',
+  cls: 'latex',
+  ltx: 'latex',
+  scss: 'scss',
+  sass: 'sass',
+  less: 'less',
+  styl: 'stylus',
+  stylus: 'stylus',
+  vue: 'vue',
+  jinja: 'jinja',
+  jinja2: 'jinja',
+  j2: 'jinja',
+  liquid: 'liquid',
+  pug: 'pug',
+  jade: 'pug',
   toml: 'toml',
-  ini: 'properties',
-  conf: 'properties',
-  cfg: 'properties',
-  editorconfig: 'properties',
   plist: 'xml',
   csproj: 'xml',
   fsproj: 'xml',
   vbproj: 'xml',
-  xaml: 'xml'
+  vcxproj: 'xml',
+  props: 'xml',
+  targets: 'xml',
+  xaml: 'xml',
+  kml: 'xml',
+  gpx: 'xml',
+  wat: 'webassembly',
+  wast: 'webassembly',
+  v: 'verilog',
+  sv: 'systemverilog',
+  svh: 'systemverilog',
+  vhd: 'vhdl',
+  vhdl: 'vhdl',
+  f: 'fortran',
+  f77: 'fortran',
+  f90: 'fortran',
+  f95: 'fortran',
+  f03: 'fortran',
+  f08: 'fortran',
+  cob: 'cobol',
+  cbl: 'cobol',
+  pas: 'pascal',
+  pp: 'pascal',
+  dpr: 'pascal',
+  octave: 'octave',
+  matlab: 'octave',
+  tcl: 'tcl'
 }
 
 const SPECIAL_FILENAMES: Array<[RegExp, string]> = [
-  [/^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc)$/i, 'shell'],
-  [/^\.(editorconfig|gitconfig|npmrc)$/i, 'properties'],
-  [/^(cargo\.lock|pipfile|poetry\.lock)$/i, 'toml'],
-  [/^(dockerfile(\..+)?|containerfile)$/i, 'dockerfile'],
-  [/^(tsconfig|jsconfig)(\..+)?\.json$/i, 'json']
+  [/^\.(bashrc|bash_profile|bash_aliases|bash_logout|zshrc|zshenv|zprofile|zlogin|zlogout|profile|shrc|kshrc|envrc)$/i, 'shell'],
+  [/^(pkgbuild|apkbuild)$/i, 'shell'],
+  [/^(cargo\.lock|pipfile|poetry\.lock|pdm\.lock)$/i, 'toml'],
+  [/^(dockerfile(\..+)?|containerfile(\..+)?)$/i, 'dockerfile'],
+  [/^(tsconfig|jsconfig)(\..+)?\.json$/i, 'json'],
+  [/^(gemfile|rakefile|vagrantfile|podfile|fastfile)$/i, 'ruby'],
+  [/^(jenkinsfile|build\.gradle)$/i, 'groovy'],
+  [/^cmakelists\.txt$/i, 'cmake'],
+  [/^nginx\.conf$/i, 'nginx']
 ]
 
 /** Lazy language lookup by fenced-code info string or language name/alias. */
@@ -194,7 +311,7 @@ export async function loadLanguageByName(info: string): Promise<LanguageSupport 
     return null
   }
 
-  // 1. Built-in custom formats (Makefile, CSV, TSV, Dotenv)
+  // 1. Built-in custom formats & curated declarative grammars
   const builtin = findBuiltinLanguageByName(token)
   if (builtin) return builtin.support
 
@@ -219,36 +336,37 @@ export async function loadLanguageByName(info: string): Promise<LanguageSupport 
   return extMatch ? extMatch.support : null
 }
 
-/** Resolves both the display name and LanguageSupport for a file path. */
+/** Resolves both the display name and LanguageSupport for a file path (and optional shebang line). */
 export async function resolveLanguageForPath(
-  path: string
+  path: string,
+  firstLine?: string
 ): Promise<{ name: string; support: LanguageSupport } | null> {
   const base = basename(path)
   if (!base) return null
+  const lower = base.toLowerCase()
 
-  // 1. Built-in custom formats (Makefile, CSV, TSV, Dotenv)
+  // 1. Built-in curated StreamLanguage & declarative grammars (PowerShell, Batch, Log, INI/CFG/REG/INF, Makefile, Dotenv, Zig, HCL, Nix, Protobuf, GraphQL, etc.)
   const builtin = findBuiltinLanguageForPath(path)
   if (builtin) {
     return { name: builtin.name, support: builtin.support }
   }
 
-  // 2. Built-in @codemirror/language-data
+  // 2. Built-in @codemirror/language-data — check SPECIAL_FILENAMES and explicit LANGUAGE_ALIASES BEFORE
+  //    `LanguageDescription.matchFilename` so legacy modes (e.g. TTCN_CFG, Mathematica) cannot hijack common extensions!
   const languages = await getLanguageDescriptions()
-  let desc = LanguageDescription.matchFilename(languages, base)
+  let desc: LanguageDescription | null = null
 
-  if (!desc) {
-    for (const [pattern, langName] of SPECIAL_FILENAMES) {
-      if (pattern.test(base)) {
-        desc = LanguageDescription.matchLanguageName(languages, langName, true)
-        break
-      }
+  for (const [pattern, langName] of SPECIAL_FILENAMES) {
+    if (pattern.test(base)) {
+      desc = LanguageDescription.matchLanguageName(languages, langName, true)
+      break
     }
   }
 
   if (!desc) {
-    const dot = base.lastIndexOf('.')
+    const dot = lower.lastIndexOf('.')
     if (dot > 0) {
-      const ext = base.slice(dot + 1).toLowerCase()
+      const ext = lower.slice(dot + 1)
       const alias = LANGUAGE_ALIASES[ext]
       if (alias) {
         desc = LanguageDescription.matchLanguageName(languages, alias, false)
@@ -256,26 +374,52 @@ export async function resolveLanguageForPath(
     }
   }
 
+  if (!desc) {
+    desc = LanguageDescription.matchFilename(languages, base)
+  }
+
   if (desc) {
     try {
       const support = await desc.load()
       const displayName =
-        desc.name === 'JSON' && base.toLowerCase().endsWith('.jsonc')
+        desc.name === 'JSON' && lower.endsWith('.jsonc')
           ? 'JSONC'
-          : desc.name === 'XML' && base.toLowerCase().endsWith('.wsf')
-            ? 'WSF'
-            : desc.name
+          : desc.name === 'JSON' && lower.endsWith('.json5')
+            ? 'JSON5'
+            : desc.name === 'JSON' && (lower.endsWith('.jsonl') || lower.endsWith('.ndjson'))
+              ? 'JSONL'
+              : desc.name === 'XML' && lower.endsWith('.wsf')
+                ? 'WSF'
+                : desc.name
       return { name: displayName, support }
     } catch {
       // Fall through to extension grammars if built-in loader fails
     }
   }
 
-  // 3. Installed extension declarative grammars (Zig, Nix, HCL, Justfile, Typst, Prisma, etc.)
+  // 3. Installed extension declarative grammars
   await ensureExtensionGrammarsLoaded()
   const extMatch = findExtensionGrammarForPath(path)
   if (extMatch) {
     return { name: extMatch.grammar.name, support: extMatch.support }
+  }
+
+  // 4. Shebang fallback for extensionless scripts (`#!/usr/bin/env python3`, `#!/bin/bash`, etc.)
+  const shebangId = detectLanguageFromShebang(firstLine)
+  if (shebangId) {
+    const shebangBuiltin = findBuiltinLanguageByName(shebangId)
+    if (shebangBuiltin) {
+      return { name: shebangBuiltin.name, support: shebangBuiltin.support }
+    }
+    const alias = LANGUAGE_ALIASES[shebangId] ?? shebangId
+    const sbDesc = LanguageDescription.matchLanguageName(languages, alias, true)
+    if (sbDesc) {
+      try {
+        return { name: sbDesc.name, support: await sbDesc.load() }
+      } catch {
+        // ignore
+      }
+    }
   }
 
   return null

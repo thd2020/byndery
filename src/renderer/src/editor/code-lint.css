@@ -646,3 +646,48 @@
   font-size: 12px;
   color: var(--text-3);
 }
+
+/* ── Code Editor In-Place Config Inspector Host & M3 Polish ─────────────── */
+
+.ed-code-inspector-host {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.code-outline {
+  background: var(--md-surface-container-low, var(--bg-chrome));
+}
+
+:root[data-translucent='1'] .code-outline {
+  background: color-mix(in srgb, var(--md-surface-container-low, var(--bg-chrome)) 76%, transparent);
+}
+
+.code-outline-search {
+  border-radius: var(--radius-sm, 10px);
+  border-color: var(--md-outline-variant, var(--line));
+  background: var(--md-surface-container, var(--bg-pane));
+}
+
+.code-outline-item {
+  border-radius: var(--radius-xs, 6px);
+  border-left: 0;
+  padding: 5px 9px 5px calc(9px + var(--indent, 0) * 12px);
+}
+
+.code-outline-item.is-active {
+  background: var(--md-primary-container, var(--accent-soft, rgba(43, 182, 139, 0.14)));
+  color: var(--md-on-primary-container, var(--accent-text, var(--accent)));
+}
+
+.cm-tooltip-lint,
+.cm-tooltip.cm-tooltip-autocomplete,
+.cm-tooltip.cm-completionInfo {
+  background: var(--glass-surface-strong, var(--bg-raised));
+  backdrop-filter: var(--glass-blur, blur(20px) saturate(1.4));
+  border: 1px solid var(--md-outline-variant, var(--line-strong));
+  border-radius: var(--radius-md, 14px);
+  box-shadow: var(--shadow-elevated, var(--shadow));
+}

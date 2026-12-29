@@ -21,7 +21,7 @@ const PAGE_SIZE = 4096
 const BYTES_PER_ROW = 16
 const MAX_VISIBLE_STRINGS = 1000
 
-type HexTab = 'hex' | 'structure' | 'strings'
+type HexTab = 'hex' | 'structure' | 'strings' | 'text'
 
 interface StashedHexState {
   activeTab: HexTab
@@ -115,6 +115,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
   let loadSeq = 0
 
   let activeTab: HexTab = 'hex'
+  let textEncoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'windows-1252' = 'utf-8'
   let offset = 0
   let selectedRel = 0
   let railOpen = true
@@ -288,7 +289,57 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (activeTab === 'hex') renderHexView(bodyHostEl)
     else if (activeTab === 'structure') renderStructureView(bodyHostEl)
+    else if (activeTab === 'text') renderDecodedTextView(bodyHostEl)
     else renderStringsView(bodyHostEl)
+  }
+
+  function renderDecodedTextView(host: HTMLElement): void {
+    const frag = document.createDocumentFragment()
+    const bar = h('div', 'pv-bar')
+    const encSel = h('select', 'pv-select') as HTMLSelectElement
+    encSel.setAttribute('data-own-keys', '1')
+    for (const enc of ['utf-8', 'utf-16le', 'utf-16be', 'windows-1252'] as const) {
+      const opt = document.createElement('option')
+      opt.value = enc
+      opt.textContent = enc.toUpperCase()
+      opt.selected = enc === textEncoding
+      encSel.append(opt)
+    }
+    encSel.addEventListener('change', () => {
+      textEncoding = encSel.value as typeof textEncoding
+      renderActiveTab()
+    })
+
+    const rawBytes = new Uint8Array(slice?.bytes ?? [])
+    let decoded = ''
+    try {
+      let start = 0
+      if (textEncoding === 'utf-16le' && rawBytes[0] === 0xff && rawBytes[1] === 0xfe) start = 2
+      else if (textEncoding === 'utf-16be' && rawBytes[0] === 0xfe && rawBytes[1] === 0xff) start = 2
+      else if (textEncoding === 'utf-8' && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) start = 3
+      decoded = new TextDecoder(textEncoding, { fatal: false }).decode(rawBytes.subarray(start))
+    } catch {
+      decoded = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes)
+    }
+
+    const copyBtn = h('button', 'pv-btn', 'Copy Decoded')
+    copyBtn.type = 'button'
+    copyBtn.addEventListener('click', () => {
+      api.clipboard.write(decoded)
+      ctx.notify('Copied decoded page text', 'success')
+    })
+
+    bar.append(
+      h('span', 'pv-badge', `Encoding`),
+      encSel,
+      h('span', 'pv-badge', `Page ${currentPage() + 1} / ${totalPages()} (${rawBytes.length} B)`),
+      h('span', 'pv-bar-spacer'),
+      copyBtn
+    )
+
+    const pre = h('pre', 'pv-raw-source', decoded || '(No bytes on current page)')
+    frag.append(bar, pre)
+    host.replaceChildren(frag)
   }
 
   function renderHexView(host: HTMLElement): void {
@@ -776,7 +827,8 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const defs: { id: HexTab; label: string }[] = [
       { id: 'hex', label: 'Hex' },
       { id: 'structure', label: 'Structure' },
-      { id: 'strings', label: 'Strings' }
+      { id: 'strings', label: 'Strings' },
+      { id: 'text', label: 'Decoded Text' }
     ]
     for (const d of defs) {
       const b = h('button', 'pv-seg-btn', d.label)
