@@ -1,6 +1,7 @@
-// Acrylic × Material Design 3 Notification System & Notification Center.
+// Fluent 2 × Acrylic Philosophy Notification System & Notification Center.
 // - Top-right floating stack (tucked below titlebar, clear of editor/statusbar)
-// - Quiet transient pill confirmations vs frosted M3 semantic cards
+// - Crisp 6px transient confirmations & translucent layered 8px semantic cards
+// - Direct prominent semantic icons (zero shrunk icons in pastel squircles)
 // - Smart deduplication, repeat badges, hover/focus timer pause, visual progress hairline
 // - Gentle suppression of noisy Windows protected-junction permission errors
 // - Top-right titlebar Notification Center trigger & frosted popover drawer

@@ -16,11 +16,11 @@ import {
 } from '../../shared/settings'
 import { api } from './bridge'
 
-const DEFAULT_DARK_ACCENT = '#0e7c86'
-const DEFAULT_LIGHT_ACCENT = '#0e7c86'
+const DEFAULT_DARK_ACCENT = '#0f6cbd'
+const DEFAULT_LIGHT_ACCENT = '#0f6cbd'
 const LEGACY_VSCODE_ACCENT = '#0078d4'
-const LIGHT_SURFACE_REF = '#eff1f5'
-const DARK_SURFACE_REF = '#21252c'
+const LIGHT_SURFACE_REF = '#f3f5f8'
+const DARK_SURFACE_REF = '#1d2129'
 const TARGET_TEXT_CONTRAST = 4.6
 const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\([^;{}]+\)|hsla?\([^;{}]+\))$/i
 
@@ -53,17 +53,17 @@ function relativeLuminance(rgb: [number, number, number]): number {
 
 /**
  * Computes a WCAG-AA (>= 4.6:1) contrast-safe text variant of `accentHex`
- * against MD3 tonal surface containers in both light and dark modes.
+ * against Fluent tonal surfaces in both light and dark modes.
  */
 function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
   const rgb = parseHexColor(accentHex)
-  if (!rgb) return dark ? '#64d2dc' : '#0b6871'
+  if (!rgb) return dark ? '#62b0fc' : '#0d5ea8'
 
   if (dark && accentHex.toLowerCase() === DEFAULT_DARK_ACCENT) {
-    return '#64d2dc'
+    return '#62b0fc'
   }
   if (!dark && accentHex.toLowerCase() === DEFAULT_LIGHT_ACCENT) {
-    return '#0b6871'
+    return '#0d5ea8'
   }
 
   const surface = dark ? DARK_SURFACE_REF : LIGHT_SURFACE_REF
@@ -122,8 +122,8 @@ function applyAccentTokens(): void {
     root.style.setProperty('--accent-rgb', `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`)
     root.style.setProperty('--accent-text', computeAccessibleAccentText(accent, dark))
     root.style.setProperty('--accent-fg', computeAccessibleAccentFg(accent))
-    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.2 : 0.13})`)
-    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.19})`)
+    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.18 : 0.10})`)
+    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.26 : 0.16})`)
   } else {
     root.style.removeProperty('--accent-rgb')
     root.style.removeProperty('--accent-text')
@@ -201,10 +201,10 @@ export function resolveEffectiveMaterial(
 }
 
 /**
- * Calibrated, strictly monotonic Acrylic × MD3 surface alpha curve.
- * Shell canvas (titlebar, activity rail, sidebar, tab well) lets native desktop
- * Acrylic frost breathe softly (~64–70% at default opacity 0.84), while floating
- * MD3 content cards (editor, terminal) stay luminous and high-contrast (~80–86%).
+ * Calibrated, strictly monotonic Fluent 2 Acrylic surface alpha curve.
+ * Solid mode defaults to crisp opaque surfaces (1.0) while expressing Acrylic
+ * as a design philosophy on floating overlays; optional OS Acrylic/Mica modes
+ * let native desktop frost breathe smoothly behind layered work surfaces.
  */
 export function computeSurfaceAlpha(
   material: WindowMaterial,
@@ -213,8 +213,9 @@ export function computeSurfaceAlpha(
   platform?: string,
   winBuild?: number
 ): number {
-  const op = Math.max(0.4, Math.min(1, Number.isFinite(opacity) ? opacity : 0.84))
   const effMat = resolveEffectiveMaterial(material, platform, winBuild)
+  const fallbackOp = effMat === 'solid' ? 1 : 0.86
+  const op = Math.max(0.4, Math.min(1, Number.isFinite(opacity) ? opacity : fallbackOp))
 
   if (effMat === 'solid' && op >= 0.99) {
     return 1
@@ -337,7 +338,7 @@ export function applyAppAppearance(settings: Settings, opts?: { forceSolid?: boo
   const effectiveMaterial = resolveEffectiveMaterial(materialInput)
   const clampedOpacity = opts?.forceSolid
     ? 1
-    : Math.max(0.4, Math.min(1, Number.isFinite(settings.window.opacity) ? settings.window.opacity : 0.84))
+    : Math.max(0.4, Math.min(1, Number.isFinite(settings.window.opacity) ? settings.window.opacity : 1))
   const hasTransparency = effectiveMaterial !== 'solid' || clampedOpacity < 0.99
   const winBuild = api.sys.windowsBuild
   const isWin10Acrylic =

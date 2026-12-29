@@ -13,6 +13,15 @@ export interface StatusBarActions {
   onOpenPacksMenu?: (anchorEl: HTMLElement) => void
   onOpenExtensions?: () => void
   onOpenSettings: (page?: string) => void
+  onChangeEncoding?: (anchorEl: HTMLElement) => void
+  onChangeEol?: (anchorEl: HTMLElement) => void
+}
+
+export interface StatusBarFormatState {
+  eol: '\n' | '\r\n' | '\r'
+  encodingLabel: string
+  canChangeEol: boolean
+  canChangeEncoding: boolean
 }
 
 const OP_BADGE_LABELS: Record<GitOperationState, string> = {
@@ -37,9 +46,13 @@ export class StatusBar {
   private changesBtn: HTMLButtonElement
   private bridgeBtn: HTMLButtonElement
   private chordEl: HTMLSpanElement
+  private eolBtn: HTMLButtonElement
+  private encodingBtn: HTMLButtonElement
   private packsBtn: HTMLButtonElement
 
   private lastGit: GitState | null = null
+  private lastFormat: StatusBarFormatState | null = null
+  private editorVisible = false
   private syncing = false
 
   constructor(
@@ -88,6 +101,34 @@ export class StatusBar {
     this.editorSlot = h('div', 'sb-editor-slot')
     this.editorSlot.id = 'sb-editor-slot'
 
+    // Deduplicate any legacy mode-rendered EOL/Encoding items inside editorSlot
+    // so StatusBar's interactive VS Code-style EOL & Encoding buttons stay the single clean readout.
+    new MutationObserver(() => this.deduplicateEditorSlotFormat()).observe(this.editorSlot, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    })
+
+    this.eolBtn = h('button', 'sb-item sb-eol')
+    this.eolBtn.id = 'sb-eol-btn'
+    this.eolBtn.type = 'button'
+    this.eolBtn.hidden = true
+    this.eolBtn.title = 'Select End of Line Sequence'
+    this.eolBtn.setAttribute('aria-label', 'Select End of Line Sequence')
+    this.eolBtn.addEventListener('click', () => {
+      this.actions.onChangeEol?.(this.eolBtn)
+    })
+
+    this.encodingBtn = h('button', 'sb-item sb-encoding')
+    this.encodingBtn.id = 'sb-encoding-btn'
+    this.encodingBtn.type = 'button'
+    this.encodingBtn.hidden = true
+    this.encodingBtn.title = 'Select Encoding (Reopen / Save with Encoding)'
+    this.encodingBtn.setAttribute('aria-label', 'Select File Encoding')
+    this.encodingBtn.addEventListener('click', () => {
+      this.actions.onChangeEncoding?.(this.encodingBtn)
+    })
+
     this.packsBtn = h('button', 'sb-item sb-packs')
     this.packsBtn.type = 'button'
     this.packsBtn.addEventListener('click', () => {
@@ -96,10 +137,72 @@ export class StatusBar {
       else this.actions.onOpenSettings('packs')
     })
 
-    right.append(this.editorSlot, this.packsBtn)
+    right.append(this.editorSlot, this.eolBtn, this.encodingBtn, this.packsBtn)
     el.replaceChildren(left, right)
 
     this.setPacks([])
+  }
+
+  private deduplicateEditorSlotFormat(): void {
+    if (!this.lastFormat) return
+    const items = this.editorSlot.querySelectorAll<HTMLElement>('.ed-status-item')
+    for (let i = 0; i < items.length; i++) {
+      const node = items[i]
+      if (
+        node.classList.contains('ed-status-lang') ||
+        node.classList.contains('ed-status-pos') ||
+        node.classList.contains('ed-status-problems') ||
+        node.classList.contains('ed-status-lsp')
+      ) {
+        continue
+      }
+      if (node.classList.contains('ed-status-encoding') || node.classList.contains('ed-status-eol')) {
+        node.hidden = true
+        continue
+      }
+      const txt = (node.textContent ?? '').trim()
+      if (txt === 'LF' || txt === 'CRLF' || txt === 'CR') {
+        node.hidden = true
+        continue
+      }
+      if (/^(?:UTF-(?:8|16)|GB18030|GBK|BIG5|SHIFT-JIS|EUC-(?:JP|KR)|WINDOWS-125[12]|ISO-8859-[12]|ASCII)\b/i.test(txt)) {
+        node.hidden = true
+      }
+    }
+  }
+
+  setEditorFormat(info: StatusBarFormatState | null): void {
+    this.lastFormat = info
+    this.syncFormatButtons()
+    if (info) this.deduplicateEditorSlotFormat()
+  }
+
+  private syncFormatButtons(): void {
+    const info = this.lastFormat
+    if (!this.editorVisible || !info) {
+      this.eolBtn.hidden = true
+      this.encodingBtn.hidden = true
+      return
+    }
+
+    if (info.canChangeEol) {
+      const eolLabel = info.eol === '\r\n' ? 'CRLF' : info.eol === '\r' ? 'CR' : 'LF'
+      this.eolBtn.textContent = eolLabel
+      this.eolBtn.title = `End of Line Sequence: ${eolLabel} — Click to change`
+      this.eolBtn.setAttribute('aria-label', `End of Line Sequence: ${eolLabel}`)
+      this.eolBtn.hidden = false
+    } else {
+      this.eolBtn.hidden = true
+    }
+
+    if (info.canChangeEncoding) {
+      this.encodingBtn.textContent = info.encodingLabel
+      this.encodingBtn.title = `Encoding: ${info.encodingLabel} — Click to Reopen or Save with Encoding`
+      this.encodingBtn.setAttribute('aria-label', `File Encoding: ${info.encodingLabel}`)
+      this.encodingBtn.hidden = false
+    } else {
+      this.encodingBtn.hidden = true
+    }
   }
 
   setChordHint(text: string | null): void {
@@ -351,6 +454,8 @@ export class StatusBar {
   }
 
   setEditorVisible(visible: boolean): void {
+    this.editorVisible = visible
     this.editorSlot.hidden = !visible
+    this.syncFormatButtons()
   }
 }

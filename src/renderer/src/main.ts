@@ -10,7 +10,7 @@ import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, 
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
 import { api, isMac, setCustomConfirmRenderer, setCustomMenuRenderer } from './bridge'
 import { anchorFromElement, popupMenu, showContextMenu, type RichMenuItem } from './context-menu'
-import { EditorArea, isVirtualUri, type OpenDiffRequest, type OpenOptions } from './editor/host'
+import { EditorArea, isVirtualUri, TEXT_ENCODINGS, type OpenDiffRequest, type OpenOptions } from './editor/host'
 import { refreshExtensionGrammars } from './editor/languages'
 import { HistoryPanel } from './history-panel'
 import { profileIconFor, svgIcon, type IconName } from './icons'
@@ -296,6 +296,10 @@ const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
   { id: 'editor.reveal', label: 'Reveal Active File in Explorer View', category: 'Editor', keys: [], scope: 'window' },
   { id: 'editor.revealOs', label: `Active File: ${revealInOsLabel()}`, category: 'Editor', keys: [], scope: 'window' },
   { id: 'editor.copyPath', label: 'Copy Active File Path', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.changeEncoding', label: 'Change File Encoding', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.reopenWithEncoding', label: 'Reopen with Encoding', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.saveWithEncoding', label: 'Save with Encoding', category: 'Editor', keys: [], scope: 'window' },
+  { id: 'editor.changeEol', label: 'Change End of Line Sequence', category: 'Editor', keys: [], scope: 'window' },
 
   // View & Developer
   { id: 'zoom.in', label: 'Increase Font Size', category: 'View', keys: ['Mod+='], scope: 'window' },
@@ -552,7 +556,9 @@ function bootWorkspaceWindow(): void {
     onOpenBridgeMenu: (anchorEl) => void openBridgeMenu(anchorEl),
     onOpenPacksMenu: (anchorEl) => void openPacksMenu(anchorEl),
     onOpenExtensions: () => openSidebarView('extensions', true),
-    onOpenSettings: (page) => void openSettings(page)
+    onOpenSettings: (page) => void openSettings(page),
+    onChangeEncoding: () => void openEncodingPicker('choose'),
+    onChangeEol: () => void openEolPicker()
   })
 
   const sidebar = new Sidebar($('#sidebar'), {
@@ -1973,6 +1979,30 @@ function bootWorkspaceWindow(): void {
     }
   })
 
+  editor.onFormatChange.on((info) => {
+    statusBar.setEditorFormat(
+      info
+        ? {
+            eol: info.eol,
+            encodingLabel: info.encodingLabel,
+            canChangeEol: info.canChangeEol,
+            canChangeEncoding: info.canReopenWithEncoding || info.canSaveWithEncoding
+          }
+        : null
+    )
+  })
+
+  // Listen for mode-dispatched Encoding & EOL events (e.g. from Code mode or More menu)
+  window.addEventListener('byndery:change-encoding', (e) => {
+    e.preventDefault()
+    void openEncodingPicker('choose')
+  })
+
+  window.addEventListener('byndery:change-eol', (e) => {
+    e.preventDefault()
+    void openEolPicker()
+  })
+
   api.win.onFocusChange((focused) => {
     windowFocused = focused
     document.body.classList.toggle('unfocused', !focused)
@@ -2380,6 +2410,116 @@ function bootWorkspaceWindow(): void {
     palette.show(prefix)
   }
 
+  async function openEncodingPicker(step: 'choose' | 'reopen' | 'save' = 'choose'): Promise<void> {
+    const info = editor.getActiveFormatInfo()
+    if (!info) {
+      showToast('Open a text file first to change its encoding', 'info', { durationMs: 2000 })
+      return
+    }
+    historyPanel.close(false)
+
+    let action: 'reopen' | 'save' | null = step === 'choose' ? null : step
+    if (step === 'choose') {
+      action = await palette.pick<'reopen' | 'save'>({
+        title: `Change File Encoding — ${info.title}`,
+        subtitle: `Current: ${info.encodingLabel}`,
+        placeholder: 'Select action (Reopen with Encoding or Save with Encoding)…',
+        items: [
+          {
+            id: 'reopen',
+            label: 'Reopen with Encoding',
+            description: info.canReopenWithEncoding
+              ? 'Reload file from disk using a different text encoding'
+              : 'Save this untitled file first to reopen from disk',
+            icon: 'refresh',
+            disabled: !info.canReopenWithEncoding,
+            active: info.canReopenWithEncoding
+          },
+          {
+            id: 'save',
+            label: 'Save with Encoding',
+            description: info.canSaveWithEncoding
+              ? 'Convert and write file to disk with a different encoding'
+              : 'Current view is read-only',
+            icon: 'encoding',
+            disabled: !info.canSaveWithEncoding,
+            active: !info.canReopenWithEncoding && info.canSaveWithEncoding
+          }
+        ]
+      })
+    }
+    if (!action) return
+    if (action === 'reopen' && !info.canReopenWithEncoding) {
+      showToast('Save this untitled file first to reopen with encoding', 'info', { durationMs: 2000 })
+      return
+    }
+    if (action === 'save' && !info.canSaveWithEncoding) {
+      showToast('Current editor is read-only', 'info', { durationMs: 2000 })
+      return
+    }
+
+    const picked = await palette.pick<string>({
+      title: action === 'reopen' ? `Reopen with Encoding — ${info.title}` : `Save with Encoding — ${info.title}`,
+      subtitle: `Current: ${info.encodingLabel}`,
+      placeholder:
+        action === 'reopen'
+          ? 'Select file encoding to reopen the file with…'
+          : 'Select file encoding to save the file with…',
+      items: TEXT_ENCODINGS.map((enc) => ({
+        id: enc.id,
+        label: enc.label,
+        description: enc.description,
+        keywords: [enc.id, enc.shortLabel, ...(enc.aliases ?? [])],
+        icon: 'encoding',
+        badge: enc.id === info.encodingId ? 'Current' : undefined,
+        active: enc.id === info.encodingId
+      }))
+    })
+    if (!picked) return
+
+    if (action === 'reopen') {
+      await editor.reopenWithEncoding(picked)
+    } else {
+      await editor.saveWithEncoding(picked)
+    }
+  }
+
+  async function openEolPicker(): Promise<void> {
+    const info = editor.getActiveFormatInfo()
+    if (!info || !info.canChangeEol) {
+      showToast('Open an editable text file first to change line endings', 'info', { durationMs: 2000 })
+      return
+    }
+    historyPanel.close(false)
+
+    const currentLabel = info.eol === '\r\n' ? 'CRLF' : 'LF'
+    const picked = await palette.pick<'\n' | '\r\n'>({
+      title: `End of Line Sequence — ${info.title}`,
+      subtitle: `Current: ${currentLabel}`,
+      placeholder: 'Select End of Line Sequence…',
+      items: [
+        {
+          id: '\n',
+          label: 'LF',
+          description: 'Line Feed (\\n — Unix / macOS)',
+          keywords: ['unix', 'linux', 'mac', 'lf', '\\n'],
+          badge: info.eol === '\n' ? 'Current' : undefined,
+          active: info.eol === '\n'
+        },
+        {
+          id: '\r\n',
+          label: 'CRLF',
+          description: 'Carriage Return + Line Feed (\\r\\n — Windows)',
+          keywords: ['windows', 'dos', 'crlf', '\\r\\n'],
+          badge: info.eol === '\r\n' ? 'Current' : undefined,
+          active: info.eol === '\r\n'
+        }
+      ]
+    })
+    if (!picked) return
+    editor.setActiveEol(picked)
+  }
+
   function openHistoryModal(): void {
     palette.close(false)
     ensureTerminalVisible()
@@ -2549,6 +2689,10 @@ function bootWorkspaceWindow(): void {
       api.clipboard.write(osPath)
       showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
     },
+    'editor.changeEncoding': () => void openEncodingPicker('choose'),
+    'editor.reopenWithEncoding': () => void openEncodingPicker('reopen'),
+    'editor.saveWithEncoding': () => void openEncodingPicker('save'),
+    'editor.changeEol': () => void openEolPicker(),
     'zoom.in': () => {
       if (focusScope() === 'editor' && editor.handleAction('zoom.in')) return
       zoom(1)

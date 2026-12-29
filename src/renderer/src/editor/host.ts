@@ -49,6 +49,144 @@ import {
 } from './modes'
 import { PREVIEW_MODES } from './modes/preview/index'
 
+export interface TextEncodingSpec {
+  id: string
+  label: string
+  shortLabel: string
+  description: string
+  bom: boolean
+  aliases?: string[]
+}
+
+export const TEXT_ENCODINGS: readonly TextEncodingSpec[] = [
+  { id: 'utf-8', label: 'UTF-8', shortLabel: 'UTF-8', description: 'Unicode (Universal Default)', bom: false, aliases: ['utf8'] },
+  { id: 'utf-8-bom', label: 'UTF-8 with BOM', shortLabel: 'UTF-8 BOM', description: 'Unicode with Byte Order Mark', bom: true, aliases: ['utf8bom'] },
+  { id: 'utf-16le', label: 'UTF-16 LE', shortLabel: 'UTF-16 LE', description: 'Unicode Little-Endian (with BOM)', bom: true, aliases: ['utf16le', 'ucs2'] },
+  { id: 'utf-16le-nobom', label: 'UTF-16 LE (No BOM)', shortLabel: 'UTF-16 LE (No BOM)', description: 'Unicode Little-Endian without BOM', bom: false, aliases: ['utf16le'] },
+  { id: 'utf-16be', label: 'UTF-16 BE', shortLabel: 'UTF-16 BE', description: 'Unicode Big-Endian (with BOM)', bom: true, aliases: ['utf16be'] },
+  { id: 'utf-16be-nobom', label: 'UTF-16 BE (No BOM)', shortLabel: 'UTF-16 BE (No BOM)', description: 'Unicode Big-Endian without BOM', bom: false, aliases: ['utf16be'] },
+  { id: 'gb18030', label: 'GB18030', shortLabel: 'GB18030', description: 'Simplified Chinese (GB18030)', bom: false, aliases: ['chinese', 'zh', 'cn'] },
+  { id: 'gbk', label: 'GBK', shortLabel: 'GBK', description: 'Simplified Chinese (CP936 / GB2312)', bom: false, aliases: ['cp936', 'gb2312', 'chinese', 'zh'] },
+  { id: 'big5', label: 'Big5', shortLabel: 'Big5', description: 'Traditional Chinese (CP950)', bom: false, aliases: ['cp950', 'chinese', 'zh-tw'] },
+  { id: 'shift-jis', label: 'Shift-JIS', shortLabel: 'Shift-JIS', description: 'Japanese (CP932 / SJIS)', bom: false, aliases: ['sjis', 'cp932', 'japanese', 'ja'] },
+  { id: 'euc-jp', label: 'EUC-JP', shortLabel: 'EUC-JP', description: 'Japanese (EUC-JP)', bom: false, aliases: ['japanese', 'ja'] },
+  { id: 'euc-kr', label: 'EUC-KR', shortLabel: 'EUC-KR', description: 'Korean (CP949)', bom: false, aliases: ['cp949', 'korean', 'ko'] },
+  { id: 'windows-1252', label: 'Windows-1252', shortLabel: 'Windows-1252', description: 'Western European (CP1252 / ANSI)', bom: false, aliases: ['cp1252', 'ansi', 'western'] },
+  { id: 'windows-1251', label: 'Windows-1251', shortLabel: 'Windows-1251', description: 'Cyrillic (CP1251)', bom: false, aliases: ['cp1251', 'cyrillic'] },
+  { id: 'iso-8859-1', label: 'ISO-8859-1', shortLabel: 'ISO-8859-1', description: 'Western European (Latin-1)', bom: false, aliases: ['latin1'] },
+  { id: 'iso-8859-2', label: 'ISO-8859-2', shortLabel: 'ISO-8859-2', description: 'Central European (Latin-2)', bom: false, aliases: ['latin2'] }
+]
+
+const ENCODING_ALIAS_MAP: Record<string, string> = {
+  utf8: 'utf-8',
+  'utf-8': 'utf-8',
+  utf8bom: 'utf-8-bom',
+  'utf-8-bom': 'utf-8-bom',
+  utf16le: 'utf-16le',
+  'utf-16le': 'utf-16le',
+  'utf-16le-nobom': 'utf-16le-nobom',
+  utf16be: 'utf-16be',
+  'utf-16be': 'utf-16be',
+  'utf-16be-nobom': 'utf-16be-nobom',
+  gb18030: 'gb18030',
+  gbk: 'gbk',
+  cp936: 'gbk',
+  gb2312: 'gbk',
+  big5: 'big5',
+  cp950: 'big5',
+  'shift-jis': 'shift-jis',
+  shift_jis: 'shift-jis',
+  sjis: 'shift-jis',
+  cp932: 'shift-jis',
+  'euc-jp': 'euc-jp',
+  euc_jp: 'euc-jp',
+  'euc-kr': 'euc-kr',
+  euc_kr: 'euc-kr',
+  cp949: 'euc-kr',
+  'windows-1252': 'windows-1252',
+  cp1252: 'windows-1252',
+  'windows-1251': 'windows-1251',
+  cp1251: 'windows-1251',
+  'iso-8859-1': 'iso-8859-1',
+  latin1: 'iso-8859-1',
+  'iso-8859-2': 'iso-8859-2',
+  latin2: 'iso-8859-2'
+}
+
+export function canonicalEncodingId(encoding?: string, bom?: boolean): string {
+  const raw = (encoding ?? '').trim().toLowerCase()
+  const mapped = ENCODING_ALIAS_MAP[raw] ?? (raw || 'utf-8')
+  if (mapped === 'utf-8' && bom) return 'utf-8-bom'
+  if (mapped === 'utf-16le' && bom === false) return 'utf-16le-nobom'
+  if (mapped === 'utf-16be' && bom === false) return 'utf-16be-nobom'
+  return mapped
+}
+
+export function encodingSpecById(id: string): TextEncodingSpec | undefined {
+  const norm = ENCODING_ALIAS_MAP[id.trim().toLowerCase()] ?? id.trim().toLowerCase()
+  return TEXT_ENCODINGS.find((e) => e.id === norm)
+}
+
+export function formatEncodingDisplay(encoding?: string, bom?: boolean): string {
+  const id = canonicalEncodingId(encoding, bom)
+  const spec = TEXT_ENCODINGS.find((e) => e.id === id)
+  if (spec) return spec.shortLabel
+  const base = (encoding || 'UTF-8').toUpperCase()
+  return bom ? `${base} BOM` : base
+}
+
+export interface EditorFormatInfo {
+  path: string
+  title: string
+  untitled: boolean
+  encodingId: string
+  encodingLabel: string
+  bom: boolean
+  eol: '\n' | '\r\n' | '\r'
+  canReopenWithEncoding: boolean
+  canSaveWithEncoding: boolean
+  canChangeEol: boolean
+}
+
+function modeIconFor(modeId: string): IconName {
+  switch (modeId) {
+    case 'code':
+      return 'code'
+    case 'markdown':
+      return 'eye'
+    case 'log-studio':
+      return 'fileLog'
+    case 'config-inspector':
+      return 'inspector'
+    case 'cert-inspector':
+      return 'fileCert'
+    case 'delimited':
+    case 'csv-preview':
+    case 'workbook':
+      return 'table'
+    case 'vector-diagram':
+      return 'diagram'
+    case 'notebook':
+      return 'fileNotebook'
+    case 'hex-preview':
+      return 'fileBinary'
+    case 'document':
+    case 'pdf':
+    case 'epub':
+      return 'book'
+    case 'presentation':
+      return 'fileSlide'
+    case 'geo':
+      return 'map'
+    case 'pim':
+      return 'calendar'
+    case 'patch':
+      return 'diff'
+    default:
+      return 'layers'
+  }
+}
+
 export interface OpenOptions {
   line?: number
   col?: number
@@ -105,6 +243,7 @@ interface EditorTab {
   prevDiskText: string | null
   lastSavedSig?: string
   reloadSeq: number
+  explicitEncoding?: string
   deletedOnDisk: boolean
   unreadableOnDisk?: 'binary' | 'too-large' | 'permission' | 'directory' | 'error'
   conflictMeta?: { mtime: number; bom: boolean; eol: '\n' | '\r\n' | '\r'; encoding?: string }
@@ -289,6 +428,7 @@ export class EditorArea {
   readonly onSend = new Emitter<string>()
   readonly onSelectionChange = new Emitter<SelectionSnapshot | null>()
   readonly onTabsChange = new Emitter<OpenEditorInfo[]>()
+  readonly onFormatChange = new Emitter<EditorFormatInfo | null>()
   readonly onOpenInIde = new Emitter<{ path: string; line?: number; col?: number }>()
   readonly onRevealInTree = new Emitter<string>()
 
@@ -313,8 +453,8 @@ export class EditorArea {
   private readonly emptyEl: HTMLDivElement
   private readonly modeToolbarSlot: HTMLDivElement
   private readonly modeSwitcherEl: HTMLDivElement
+  private readonly moreBtn: HTMLButtonElement
   private readonly overflowBtn: HTMLButtonElement
-  private readonly layoutToggleBtn: HTMLButtonElement
   private verticalTabs = false
 
   private readonly unsubTheme: () => void
@@ -363,7 +503,7 @@ export class EditorArea {
       void this.newUntitled()
     })
 
-    // Open-editors overflow menu button + Horizontal/Vertical tab layout toggle
+    // Open-editors overflow menu button (only shown when horizontal tabs overflow)
     this.overflowBtn = h('button', 'icon-btn ed-tabs-overflow-btn')
     this.overflowBtn.type = 'button'
     this.overflowBtn.title = 'Show Open Editors'
@@ -372,13 +512,8 @@ export class EditorArea {
     this.overflowBtn.append(svgIcon('chevronDown', 'ic'))
     this.overflowBtn.addEventListener('click', () => void this.openOverflowMenu())
 
-    this.layoutToggleBtn = h('button', 'icon-btn ed-tabs-layout-btn')
-    this.layoutToggleBtn.type = 'button'
-    this.layoutToggleBtn.addEventListener('click', () => this.setVerticalTabs(!this.verticalTabs))
-
     if (this.tabsEl.parentElement) {
       this.tabsEl.parentElement.insertBefore(this.overflowBtn, this.toolbarEl)
-      this.tabsEl.parentElement.insertBefore(this.layoutToggleBtn, this.toolbarEl)
     }
     new ResizeObserver(() => this.syncOverflowButton()).observe(this.tabsEl)
 
@@ -404,7 +539,21 @@ export class EditorArea {
     this.modeToolbarSlot = h('div', 'ed-mode-toolbar')
     this.modeSwitcherEl = h('div', 'ed-mode-switcher')
     this.modeSwitcherEl.hidden = true
-    this.toolbarEl.replaceChildren(this.modeToolbarSlot, this.modeSwitcherEl)
+    this.moreBtn = h('button', 'icon-btn ed-more-btn')
+    this.moreBtn.type = 'button'
+    this.moreBtn.title = 'More Editor Actions'
+    this.moreBtn.setAttribute('aria-label', 'More Editor Actions')
+    this.moreBtn.setAttribute('aria-haspopup', 'menu')
+    this.moreBtn.hidden = true
+    this.moreBtn.append(svgIcon('more', 'ic'))
+    this.moreBtn.addEventListener('click', () => void this.openEditorMoreMenu())
+    this.toolbarEl.replaceChildren(this.modeToolbarSlot, this.modeSwitcherEl, this.moreBtn)
+
+    // Keep editor header clutter-free if an active mode provides its own More menu trigger
+    new MutationObserver(() => this.syncMoreButtonVisibility()).observe(this.modeToolbarSlot, {
+      childList: true,
+      subtree: true
+    })
 
     this.railEl.hidden = true
 
@@ -746,6 +895,199 @@ export class EditorArea {
 
   get canReopenClosed(): boolean {
     return !this.closedEditorsStack.isEmpty
+  }
+
+  getActiveFormatInfo(): EditorFormatInfo | null {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.diff) return null
+    const isText = tab.doc.kind === 'text' && !tab.doc.unreadable
+    const canReopenBinaryAsText =
+      !tab.doc.untitled &&
+      (tab.modeId === 'hex-preview' || tab.doc.unreadable === 'binary')
+    if (!isText && !canReopenBinaryAsText) return null
+
+    const rawEnc =
+      tab.doc.encoding ||
+      (typeof tab.doc.probe?.metadata?.encoding === 'string' ? tab.doc.probe.metadata.encoding : '') ||
+      'utf-8'
+    const encodingId = canonicalEncodingId(rawEnc, tab.doc.bom)
+    const encodingLabel = formatEncodingDisplay(rawEnc, tab.doc.bom)
+    return {
+      path: tab.doc.path,
+      title: this.titleOf(tab),
+      untitled: !!tab.doc.untitled,
+      encodingId,
+      encodingLabel,
+      bom: !!tab.doc.bom,
+      eol: tab.doc.eol ?? '\n',
+      canReopenWithEncoding: !tab.doc.untitled,
+      canSaveWithEncoding: isText && !tab.instance?.readOnly,
+      canChangeEol: isText && !tab.instance?.readOnly
+    }
+  }
+
+  async reopenWithEncoding(encodingId: string): Promise<boolean> {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.diff || tab.doc.untitled) return false
+
+    const spec = encodingSpecById(encodingId)
+    const targetId = spec?.id ?? encodingId
+    const targetLabel = spec?.label ?? encodingId.toUpperCase()
+
+    if (this.isTabDirty(tab)) {
+      const choice = await api.confirm(
+        `Reopen ${this.titleOf(tab)} with ${targetLabel}?`,
+        'Your unsaved changes will be lost if you reload the file from disk with a different encoding.',
+        ['Reopen', 'Cancel']
+      )
+      if (choice !== 0) return false
+    }
+
+    tab.reloadSeq++
+    try {
+      const r = await api.fs.read(tab.doc.path, { encoding: targetId, allowLarge: true })
+      if (r.text == null) {
+        showToast(`Could not decode ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
+          detail: r.reason ? `Reason: ${r.reason}` : undefined
+        })
+        return false
+      }
+
+      tab.reloadSeq++
+      const wasBinaryOrUnreadable = tab.doc.kind === 'binary' || !!tab.doc.unreadable
+      tab.doc.kind = 'text'
+      tab.doc.unreadable = undefined
+      tab.doc.encoding = r.encoding ?? targetId
+      tab.explicitEncoding = targetId
+      tab.doc.bom = r.bom ?? (spec?.bom ?? false)
+      tab.doc.eol = r.eol ?? '\n'
+      tab.doc.mtime = r.mtime
+      tab.doc.text = r.text
+      tab.doc.savedText = r.text
+      tab.doc.conflict = undefined
+      tab.conflictMeta = undefined
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
+      tab.dirty = false
+      this.clearExternalNotice(tab)
+
+      if (wasBinaryOrUnreadable || tab.modeId === 'hex-preview') {
+        this.disposeTabInstance(tab)
+        tab.stashed = undefined
+        tab.modeId = 'code'
+        this.active = null
+        await this.activate(tab)
+      } else {
+        if (tab.instance?.readOnly && tab.instance.reloadExternal) {
+          tab.instance.reloadExternal(tab.doc)
+        } else {
+          tab.instance?.applyExternalChange(r.text, { flash: false })
+        }
+        tab.instance?.handleAction?.('editor.refreshStatus')
+      }
+
+      this.renderTab(tab)
+      this.renderChrome()
+      this.emitTabs()
+      this.emitFormat()
+      showToast(`Reopened ${this.titleOf(tab)} as ${targetLabel}`, 'success', { durationMs: 2400 })
+      return true
+    } catch (err) {
+      showToast(`Could not reopen ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
+        detail: String(err)
+      })
+      return false
+    }
+  }
+
+  async saveWithEncoding(encodingId: string): Promise<boolean> {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.diff || tab.doc.unreadable || tab.doc.kind !== 'text') {
+      return false
+    }
+
+    const spec = encodingSpecById(encodingId)
+    const targetId = spec?.id ?? encodingId
+    const targetLabel = spec?.label ?? encodingId.toUpperCase()
+    const nextBom = spec ? spec.bom : targetId === 'utf-8-bom' || targetId === 'utf-16le' || targetId === 'utf-16be'
+
+    tab.doc.encoding = targetId
+    tab.doc.bom = nextBom
+    tab.explicitEncoding = targetId
+
+    if (tab.doc.untitled) {
+      this.emitFormat()
+      await this.saveAs()
+      return !tab.doc.untitled
+    }
+
+    tab.reloadSeq++
+    try {
+      const text =
+        tab.instance && !tab.instance.readOnly ? tab.instance.getText() : (tab.doc.text ?? '')
+      const mtime = await api.fs.write(tab.doc.path, text, {
+        bom: nextBom,
+        eol: tab.doc.eol,
+        encoding: targetId
+      })
+      tab.reloadSeq++
+      tab.doc.mtime = mtime
+      tab.doc.text = text
+      tab.doc.savedText = text
+      tab.doc.conflict = undefined
+      tab.conflictMeta = undefined
+      tab.deletedOnDisk = false
+      tab.unreadableOnDisk = undefined
+      tab.dirty = false
+      this.clearExternalNotice(tab)
+      if (!tab.instance?.readOnly) {
+        tab.instance?.markSaved(text)
+      }
+      tab.instance?.handleAction?.('editor.refreshStatus')
+      this.keepOpen(tab)
+      this.renderTab(tab)
+      this.renderChrome()
+      this.emitTabs()
+      this.emitFormat()
+      showToast(`Saved ${this.titleOf(tab)} as ${targetLabel}`, 'success', { durationMs: 2400 })
+      return true
+    } catch (err) {
+      showToast(`Could not save ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
+        detail: String(err)
+      })
+      return false
+    }
+  }
+
+  setActiveEol(nextEol: '\n' | '\r\n'): boolean {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.diff || tab.doc.unreadable || tab.doc.kind !== 'text') {
+      return false
+    }
+    const label = nextEol === '\r\n' ? 'CRLF' : 'LF'
+    if (tab.doc.eol === nextEol) {
+      this.emitFormat()
+      showToast(`Line endings already ${label}`, 'info', { durationMs: 1600 })
+      return true
+    }
+
+    const handled = tab.instance?.handleAction?.(
+      nextEol === '\r\n' ? 'editor.setEol:crlf' : 'editor.setEol:lf'
+    )
+    if (!handled || tab.doc.eol !== nextEol) {
+      tab.doc.eol = nextEol
+      if (!tab.instance?.readOnly) {
+        tab.dirty = true
+        this.keepOpen(tab)
+      }
+      tab.instance?.handleAction?.('editor.refreshStatus')
+    }
+
+    this.renderTab(tab)
+    this.emitTabs()
+    this.emitFormat()
+    showToast(`Line endings set to ${label}`, 'info', { durationMs: 1800 })
+    return true
   }
 
   // ── Opening virtual workbench tabs, files & diffs ──────────────────────────
@@ -1665,6 +2007,7 @@ export class EditorArea {
         this.renderEmptyState()
         this.show(false)
         this.emitSelection()
+        this.emitFormat()
       }
     }
 
@@ -1993,7 +2336,10 @@ export class EditorArea {
       return
     }
 
-    const r = await api.fs.read(tab.doc.path)
+    const r = await api.fs.read(
+      tab.doc.path,
+      tab.explicitEncoding ? { encoding: tab.explicitEncoding } : undefined
+    )
     if (tab.closed || seq !== tab.reloadSeq) return
 
     if (r.text == null) {
@@ -2160,6 +2506,13 @@ export class EditorArea {
       if (tab.instance) cmds.push(...tab.instance.getCommands())
 
       if (!tab.doc.diff) {
+        cmds.push({
+          id: 'editor.toggleVerticalTabs',
+          label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
+          category: 'View',
+          run: () => this.setVerticalTabs(!this.verticalTabs)
+        })
+
         const modes = this.registry.compatibleModes(tab.doc.path, tab.doc).filter((m) => m.id !== 'workbench-view')
         for (const m of modes) {
           if (m.id === tab.modeId) continue
@@ -2812,6 +3165,7 @@ export class EditorArea {
     this.modeToolbarSlot.replaceChildren()
     this.modeSwitcherEl.replaceChildren()
     this.modeSwitcherEl.hidden = true
+    this.moreBtn.hidden = true
     this.railEl.replaceChildren()
     this.railEl.hidden = true
     this.statusEl.replaceChildren()
@@ -2991,7 +3345,10 @@ export class EditorArea {
     )
     if (!openTab) return
     const seq = ++openTab.reloadSeq
-    const r = await api.fs.read(filePath)
+    const r = await api.fs.read(
+      filePath,
+      openTab.explicitEncoding ? { encoding: openTab.explicitEncoding } : undefined
+    )
     if (openTab.closed || seq !== openTab.reloadSeq || r.text == null) return
     openTab.doc.mtime = r.mtime
     openTab.doc.bom = !!r.bom
@@ -3132,13 +3489,6 @@ export class EditorArea {
   private applyTabLayoutState(): void {
     this.el.classList.toggle('is-vertical-tabs', this.verticalTabs)
     this.tabsEl.setAttribute('aria-orientation', this.verticalTabs ? 'vertical' : 'horizontal')
-    const label = this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs'
-    this.layoutToggleBtn.title = label
-    this.layoutToggleBtn.setAttribute('aria-label', label)
-    this.layoutToggleBtn.setAttribute('aria-pressed', String(this.verticalTabs))
-    this.layoutToggleBtn.replaceChildren(
-      svgIcon(this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical', 'ic')
-    )
   }
 
   private syncPinnedStickyOffsets(): void {
@@ -3289,7 +3639,9 @@ export class EditorArea {
     }
 
     this.renderModeSwitcher(tab)
+    this.syncMoreButtonVisibility()
     this.renderNoticeBar()
+    this.emitFormat()
 
     if (tab.doc.unreadable) {
       this.modeMountEl.hidden = true
@@ -3298,6 +3650,126 @@ export class EditorArea {
     } else {
       this.modeMountEl.hidden = false
       this.emptyEl.hidden = true
+    }
+  }
+
+  private syncMoreButtonVisibility(): void {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.diff) {
+      this.moreBtn.hidden = true
+      return
+    }
+    const modeHasOwnMore = !!this.modeToolbarSlot.querySelector(
+      '[data-editor-more], button[aria-label*="More" i]'
+    )
+    this.moreBtn.hidden = modeHasOwnMore
+  }
+
+  private async openEditorMoreMenu(): Promise<void> {
+    const tab = this.active
+    if (!tab || tab.virtualUri || tab.doc.unreadable || tab.doc.diff) return
+
+    const modeCmds = tab.instance?.getCommands() ?? []
+    const secondaryIds = new Set([
+      'code.formatDocument',
+      'code.minifyDocument',
+      'code.toggleWrap',
+      'code.find',
+      'code.foldAll',
+      'code.unfoldAll'
+    ])
+    const cmdItems = modeCmds.filter((c) => secondaryIds.has(c.id))
+    const fmtInfo = this.getActiveFormatInfo()
+    const modes = this.registry
+      .compatibleModes(tab.doc.path, tab.doc)
+      .filter((m) => m.id !== 'workbench-view')
+
+    const items: MenuItem[] = []
+    for (const c of cmdItems) {
+      items.push({
+        id: `cmd:${c.id}`,
+        label: c.label,
+        accel: c.shortcut,
+        icon:
+          c.id === 'code.formatDocument'
+            ? 'sparkle'
+            : c.id === 'code.toggleWrap'
+              ? 'wordWrap'
+              : c.id === 'code.find'
+                ? 'search'
+                : undefined
+      })
+    }
+
+    if (fmtInfo) {
+      if (items.length > 0) items.push({ separator: true })
+      items.push({
+        id: 'change-encoding',
+        label: 'Change File Encoding…',
+        icon: 'encoding',
+        hint: fmtInfo.encodingLabel
+      })
+      if (fmtInfo.canChangeEol) {
+        items.push({
+          id: 'change-eol',
+          label: 'Change End of Line Sequence…',
+          hint: fmtInfo.eol === '\r\n' ? 'CRLF' : 'LF'
+        })
+      }
+    }
+
+    if (items.length > 0) items.push({ separator: true })
+    items.push({
+      id: 'toggle-vertical-tabs',
+      label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
+      icon: this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical'
+    })
+
+    if (modes.length > 1) {
+      items.push({
+        id: 'reopen-with',
+        label: 'Reopen Editor With',
+        icon: 'layers',
+        submenu: modes.map((m) => ({
+          id: `mode:${m.id}`,
+          label: m.label,
+          icon: modeIconFor(m.id),
+          checked: m.id === tab.modeId,
+          enabled: m.id !== tab.modeId
+        }))
+      })
+    }
+
+    if (!tab.doc.untitled) {
+      items.push({ separator: true })
+      if (tab.doc.kind === 'text') {
+        items.push({ id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' })
+      }
+      items.push({ id: 'open-ide', label: 'Open in External IDE', icon: 'externalLink' })
+    }
+
+    const picked = await api.menu(items, anchorFromElement(this.moreBtn, { preferAbove: false, align: 'right' }))
+    if (!picked) return
+    if (picked.startsWith('cmd:')) {
+      const targetId = picked.slice(4)
+      cmdItems.find((c) => c.id === targetId)?.run()
+    } else if (picked === 'change-encoding') {
+      window.dispatchEvent(new CustomEvent('byndery:change-encoding', { bubbles: true, cancelable: true }))
+    } else if (picked === 'change-eol') {
+      window.dispatchEvent(new CustomEvent('byndery:change-eol', { bubbles: true, cancelable: true }))
+    } else if (picked === 'toggle-vertical-tabs') {
+      this.setVerticalTabs(!this.verticalTabs)
+    } else if (picked.startsWith('mode:')) {
+      await this.switchTabMode(tab, picked.slice(5))
+    } else if (picked === 'diff-git') {
+      await this.openGitHeadDiff(tab)
+    } else if (picked === 'open-ide') {
+      const sel = tab.instance?.getSelectionRange() ?? null
+      this.onOpenInIde.emit({
+        path: tab.doc.path,
+        line: sel?.startLine ?? 1,
+        col: sel?.startCol ?? 1
+      })
     }
   }
 
@@ -3315,13 +3787,39 @@ export class EditorArea {
       return
     }
 
+    // Ultra-compact icon-only segmented pair when 2 views exist (e.g. [Log Studio | Source Code])
+    if (modes.length === 2) {
+      const seg = h('div', 'ed-mode-seg')
+      seg.setAttribute('role', 'group')
+      seg.setAttribute('aria-label', 'Editor view mode')
+      for (const m of modes) {
+        const isCurrent = m.id === tab.modeId
+        const b = h('button', 'ed-mode-seg-btn')
+        b.type = 'button'
+        b.setAttribute('aria-pressed', String(isCurrent))
+        b.title = isCurrent ? `${m.label} (active)` : `Switch to ${m.label}`
+        b.setAttribute('aria-label', m.label)
+        b.append(svgIcon(modeIconFor(m.id), 'ic'))
+        if (!isCurrent) {
+          b.addEventListener('click', () => void this.switchTabMode(tab, m.id))
+        }
+        seg.append(b)
+      }
+      this.modeSwitcherEl.replaceChildren(seg)
+      this.modeSwitcherEl.hidden = false
+      return
+    }
+
+    // Compact icon + caret trigger when 3+ views exist (zero wide text pill crowding tabs)
     const activeDesc = this.registry.get(tab.modeId)
+    const label = activeDesc?.label ?? tab.modeId
     const btn = h('button', 'ed-mode-btn')
     btn.type = 'button'
-    btn.title = 'Reopen with another editor mode'
+    btn.title = `View: ${label} — Switch editor mode`
+    btn.setAttribute('aria-label', `Switch editor view (${label})`)
     btn.setAttribute('aria-haspopup', 'menu')
     btn.append(
-      h('span', 'ed-mode-label', activeDesc?.label ?? tab.modeId),
+      svgIcon(modeIconFor(tab.modeId), 'ed-tb-ic'),
       svgIcon('chevronDown', 'ed-mode-caret')
     )
     btn.addEventListener('click', async () => {
@@ -3329,6 +3827,7 @@ export class EditorArea {
         modes.map((m) => ({
           id: m.id,
           label: m.label,
+          icon: modeIconFor(m.id),
           checked: m.id === tab.modeId,
           enabled: m.id !== tab.modeId
         })),
@@ -3575,6 +4074,8 @@ export class EditorArea {
     this.modeMountEl.hidden = true
     this.noticeEl.hidden = true
     this.modeSwitcherEl.hidden = true
+    this.moreBtn.hidden = true
+    this.emitFormat()
 
     const card = h('div', 'ed-empty-card')
     const title = h('div', 'ed-empty-title', 'No editor open')
@@ -3897,5 +4398,9 @@ export class EditorArea {
 
   private emitTabs(): void {
     this.onTabsChange.emit(this.getOpenTabs())
+  }
+
+  private emitFormat(): void {
+    this.onFormatChange.emit(this.getActiveFormatInfo())
   }
 }
