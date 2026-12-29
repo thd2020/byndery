@@ -26,8 +26,8 @@ const MAX_LSP_HEADER_LINE_BYTES: usize = 8 * 1024; // 8 KiB per header line
 const MAX_LSP_HEADERS: usize = 64;
 const MAX_COMPLETION_ITEMS: usize = 80;
 const MAX_SYMBOL_DEPTH: usize = 32;
-const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(8);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(800);
 
 // ---------------------------------------------------------------------------
@@ -471,10 +471,12 @@ fn extra_toolchain_bin_dirs(root: Option<&str>) -> Vec<PathBuf> {
         if cfg!(windows) {
             push_unique(home.join("anaconda3").join("Scripts"));
             push_unique(home.join("miniconda3").join("Scripts"));
+            push_unique(home.join("miniforge3").join("Scripts"));
             push_unique(home.join("scoop").join("shims"));
         } else {
             push_unique(home.join("anaconda3").join("bin"));
             push_unique(home.join("miniconda3").join("bin"));
+            push_unique(home.join("miniforge3").join("bin"));
             push_unique(home.join(".npm-global").join("bin"));
         }
     }
@@ -503,7 +505,17 @@ fn extra_toolchain_bin_dirs(root: Option<&str>) -> Vec<PathBuf> {
             let lp = PathBuf::from(local);
             push_unique(lp.join("anaconda3").join("Scripts"));
             push_unique(lp.join("miniconda3").join("Scripts"));
-            push_unique(lp.join("Programs").join("Python").join("Scripts"));
+            push_unique(lp.join("miniforge3").join("Scripts"));
+            let py_prog = lp.join("Programs").join("Python");
+            push_unique(py_prog.join("Scripts"));
+            if let Ok(rd) = std::fs::read_dir(&py_prog) {
+                for entry in rd.flatten() {
+                    let s = entry.path().join("Scripts");
+                    if s.is_dir() {
+                        push_unique(s);
+                    }
+                }
+            }
         }
         push_unique(PathBuf::from(r"C:\Program Files\LLVM\bin"));
     }
@@ -773,18 +785,28 @@ fn builtin_lsp_specs() -> Vec<(String, PackLspSpec)> {
     ]
 }
 
+fn is_auxiliary_linter_lsp(spec_id: &str) -> bool {
+    matches!(spec_id, "ruff")
+}
+
 fn merge_lsp_specs(
     primary: Vec<(String, PackLspSpec)>,
     fallback: Vec<(String, PackLspSpec)>,
 ) -> Vec<(String, PackLspSpec)> {
     let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
+    let mut main_specs = Vec::new();
+    let mut aux_specs = Vec::new();
     for (pid, spec) in primary.into_iter().chain(fallback) {
         if seen.insert(spec.id.clone()) {
-            out.push((pid, spec));
+            if is_auxiliary_linter_lsp(&spec.id) {
+                aux_specs.push((pid, spec));
+            } else {
+                main_specs.push((pid, spec));
+            }
         }
     }
-    out
+    main_specs.extend(aux_specs);
+    main_specs
 }
 
 fn is_python_primary_lsp(spec_id: &str) -> bool {
@@ -792,6 +814,80 @@ fn is_python_primary_lsp(spec_id: &str) -> bool {
         spec_id,
         "basedpyright" | "pyright" | "pylsp" | "jedi-language-server"
     )
+}
+
+fn pylsp_ruff_dedup_settings() -> Value {
+    json!({
+        "pylsp": {
+            "plugins": {
+                "pycodestyle": { "enabled": false },
+                "pyflakes": { "enabled": false },
+                "mccabe": { "enabled": false },
+                "flake8": { "enabled": false },
+                "pylint": { "enabled": false },
+                "pydocstyle": { "enabled": false },
+                "autopep8": { "enabled": false },
+                "yapf": { "enabled": false },
+                "jedi_hover": { "enabled": true },
+                "jedi_completion": { "enabled": true },
+                "jedi_definition": { "enabled": true },
+                "jedi_references": { "enabled": true },
+                "jedi_signature_help": { "enabled": true },
+                "jedi_symbols": { "enabled": true }
+            }
+        }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LspServerCapabilities {
+    hover: bool,
+    completion: bool,
+    definition: bool,
+    references: bool,
+    signature_help: bool,
+    rename: bool,
+    document_symbol: bool,
+}
+
+impl Default for LspServerCapabilities {
+    fn default() -> Self {
+        Self {
+            hover: true,
+            completion: true,
+            definition: true,
+            references: true,
+            signature_help: true,
+            rename: true,
+            document_symbol: true,
+        }
+    }
+}
+
+fn cap_enabled(caps: &serde_json::Map<String, Value>, key: &str) -> bool {
+    match caps.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+fn parse_server_capabilities(init_result: &Value) -> LspServerCapabilities {
+    let Some(caps) = init_result.get("capabilities").and_then(|v| v.as_object()) else {
+        return LspServerCapabilities::default();
+    };
+    if caps.is_empty() {
+        return LspServerCapabilities::default();
+    }
+    LspServerCapabilities {
+        hover: cap_enabled(caps, "hoverProvider"),
+        completion: cap_enabled(caps, "completionProvider"),
+        definition: cap_enabled(caps, "definitionProvider"),
+        references: cap_enabled(caps, "referencesProvider"),
+        signature_help: cap_enabled(caps, "signatureHelpProvider"),
+        rename: cap_enabled(caps, "renameProvider"),
+        document_symbol: cap_enabled(caps, "documentSymbolProvider"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,6 +1603,7 @@ struct LspClient {
     next_id: AtomicI64,
     alive: Arc<AtomicBool>,
     last_stderr: Arc<Mutex<Option<String>>>,
+    capabilities: Arc<std::sync::Mutex<LspServerCapabilities>>,
     child: Arc<Mutex<Option<tokio::process::Child>>>,
 }
 
@@ -1515,6 +1612,7 @@ impl LspClient {
         bin: &Path,
         args: &[String],
         root_norm: &str,
+        workspace_config: Option<Value>,
         on_raw_diagnostics: RawDiagnosticsCallback,
     ) -> Result<Arc<Self>, String> {
         let mut cmd = tokio::process::Command::new(bin);
@@ -1594,6 +1692,7 @@ impl LspClient {
             .filter(|s| !s.is_empty())
             .unwrap_or("workspace")
             .to_string();
+        let ws_cfg_reader = workspace_config.clone();
 
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
@@ -1606,13 +1705,27 @@ impl LspClient {
                     (Some(m), Some(req_id)) => {
                         let result = match m {
                             "workspace/configuration" => {
-                                let count = msg
+                                let items = msg
                                     .get("params")
                                     .and_then(|p| p.get("items"))
-                                    .and_then(|i| i.as_array())
-                                    .map(|a| a.len())
-                                    .unwrap_or(0);
-                                Value::Array(vec![json!({}); count])
+                                    .and_then(|i| i.as_array());
+                                let out: Vec<Value> = match items {
+                                    Some(arr) => arr
+                                        .iter()
+                                        .map(|item| {
+                                            let sec = item.get("section").and_then(|s| s.as_str());
+                                            match (&ws_cfg_reader, sec) {
+                                                (Some(cfg), Some(s)) if !s.is_empty() => {
+                                                    cfg.get(s).cloned().unwrap_or_else(|| json!({}))
+                                                }
+                                                (Some(cfg), _) => cfg.clone(),
+                                                _ => json!({}),
+                                            }
+                                        })
+                                        .collect(),
+                                    None => Vec::new(),
+                                };
+                                Value::Array(out)
                             }
                             "workspace/workspaceFolders" => {
                                 json!([{ "uri": root_uri, "name": root_name }])
@@ -1673,10 +1786,11 @@ impl LspClient {
             next_id: AtomicI64::new(1),
             alive,
             last_stderr,
+            capabilities: Arc::new(std::sync::Mutex::new(LspServerCapabilities::default())),
             child: child_slot,
         });
 
-        if let Err(err) = client.initialize(root_norm).await {
+        if let Err(err) = client.initialize(root_norm, workspace_config.as_ref()).await {
             let stderr_hint = client.last_stderr.lock().await.clone();
             client.shutdown().await;
             let full_err = match stderr_hint {
@@ -1687,6 +1801,13 @@ impl LspClient {
         }
 
         Ok(client)
+    }
+
+    fn caps(&self) -> LspServerCapabilities {
+        self.capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn is_alive(&self) -> bool {
@@ -1738,7 +1859,11 @@ impl LspClient {
         }
     }
 
-    async fn initialize(&self, root_norm: &str) -> Result<(), String> {
+    async fn initialize(
+        &self,
+        root_norm: &str,
+        workspace_config: Option<&Value>,
+    ) -> Result<(), String> {
         let root_uri = path_to_file_uri(root_norm);
         let root_name = Path::new(root_norm)
             .file_name()
@@ -1809,8 +1934,13 @@ impl LspClient {
             }
         });
 
-        self.request("initialize", params, INITIALIZE_TIMEOUT).await?;
+        let init_res = self.request("initialize", params, INITIALIZE_TIMEOUT).await?;
+        *self.capabilities.lock().unwrap_or_else(|e| e.into_inner()) =
+            parse_server_capabilities(&init_res);
         self.notify("initialized", json!({}))?;
+        if let Some(cfg) = workspace_config {
+            let _ = self.notify("workspace/didChangeConfiguration", json!({ "settings": cfg }));
+        }
         Ok(())
     }
 
@@ -1955,6 +2085,7 @@ impl LspManager {
         root_norm: &str,
         spec: &PackLspSpec,
         bin: &Path,
+        workspace_config: Option<Value>,
     ) -> Result<Arc<LspClient>, String> {
         let key: ServerKey = (root_key(root_norm), spec.id.clone());
 
@@ -2041,7 +2172,7 @@ impl LspManager {
             let _ = diag_tx.send(params);
         });
 
-        match LspClient::spawn(bin, &spec.args, root_norm, callback).await {
+        match LspClient::spawn(bin, &spec.args, root_norm, workspace_config, callback).await {
             Ok(client) => {
                 self.servers.lock().await.insert(key, client.clone());
                 self.last_errors.lock().await.remove(&spec.id);
@@ -2148,9 +2279,27 @@ impl LspManager {
         .await
         .unwrap_or_default();
 
+        let has_ruff_companion = resolved_candidates.iter().any(|(s, _)| s.id == "ruff");
+
+        // Initialize resolved language servers concurrently so slow servers (e.g. cold `pylsp`)
+        // never block fast companions (`ruff`), while preserving priority order in `attached_keys`.
+        let spawn_futs = resolved_candidates.into_iter().map(|(spec, bin)| {
+            let root_ref = norm_root.clone();
+            let ws_cfg = if spec.id == "pylsp" && has_ruff_companion {
+                Some(pylsp_ruff_dedup_settings())
+            } else {
+                None
+            };
+            async move {
+                let res = self.ensure_server(&root_ref, &spec, &bin, ws_cfg).await;
+                (spec.id, res)
+            }
+        });
+        let spawned = futures_util::future::join_all(spawn_futs).await;
+
         let mut attached_keys: Vec<ServerKey> = Vec::new();
-        for (spec, bin) in resolved_candidates {
-            let Ok(client) = self.ensure_server(&norm_root, &spec, &bin).await else {
+        for (spec_id, res) in spawned {
+            let Ok(client) = res else {
                 continue;
             };
             let did_open = client.notify(
@@ -2165,7 +2314,7 @@ impl LspManager {
                 }),
             );
             if did_open.is_ok() {
-                attached_keys.push((root_key(&norm_root), spec.id));
+                attached_keys.push((root_key(&norm_root), spec_id));
             }
         }
 
@@ -2271,7 +2420,7 @@ impl LspManager {
         Ok(())
     }
 
-    /// Requests hover documentation at 0-based `(line, col)` with a 3s timeout.
+    /// Requests hover documentation at 0-based `(line, col)` with a 5s timeout.
     pub async fn hover(
         &self,
         path: &str,
@@ -2282,6 +2431,9 @@ impl LspManager {
             return Ok(None);
         };
         for client in clients {
+            if !client.caps().hover {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/hover",
@@ -2301,7 +2453,7 @@ impl LspManager {
         Ok(None)
     }
 
-    /// Requests completion items at 0-based `(line, col)` with a 3s timeout (capped at 80 items).
+    /// Requests completion items at 0-based `(line, col)` with a 5s timeout (capped at 80 items).
     pub async fn completion(
         &self,
         path: &str,
@@ -2312,6 +2464,9 @@ impl LspManager {
             return Ok(Vec::new());
         };
         for client in clients {
+            if !client.caps().completion {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/completion",
@@ -2332,7 +2487,7 @@ impl LspManager {
         Ok(Vec::new())
     }
 
-    /// Requests go-to-definition locations at 0-based `(line, col)` with a 3s timeout.
+    /// Requests go-to-definition locations at 0-based `(line, col)` with a 5s timeout.
     pub async fn definition(
         &self,
         path: &str,
@@ -2343,6 +2498,9 @@ impl LspManager {
             return Ok(Vec::new());
         };
         for client in clients {
+            if !client.caps().definition {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/definition",
@@ -2363,7 +2521,7 @@ impl LspManager {
         Ok(Vec::new())
     }
 
-    /// Requests symbol references (`includeDeclaration: true`) at 0-based `(line, col)` with a 3s timeout.
+    /// Requests symbol references (`includeDeclaration: true`) at 0-based `(line, col)` with a 5s timeout.
     pub async fn references(
         &self,
         path: &str,
@@ -2374,6 +2532,9 @@ impl LspManager {
             return Ok(Vec::new());
         };
         for client in clients {
+            if !client.caps().references {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/references",
@@ -2395,7 +2556,7 @@ impl LspManager {
         Ok(Vec::new())
     }
 
-    /// Requests function call signature help at 0-based `(line, col)` with a 3s timeout.
+    /// Requests function call signature help at 0-based `(line, col)` with a 5s timeout.
     pub async fn signature_help(
         &self,
         path: &str,
@@ -2406,6 +2567,9 @@ impl LspManager {
             return Ok(None);
         };
         for client in clients {
+            if !client.caps().signature_help {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/signatureHelp",
@@ -2425,7 +2589,7 @@ impl LspManager {
         Ok(None)
     }
 
-    /// Requests a workspace-wide rename edit at 0-based `(line, col)` with a 3s timeout.
+    /// Requests a workspace-wide rename edit at 0-based `(line, col)` with a 5s timeout.
     pub async fn rename(
         &self,
         path: &str,
@@ -2442,6 +2606,9 @@ impl LspManager {
         };
         let mut last_err: Option<String> = None;
         for client in clients {
+            if !client.caps().rename {
+                continue;
+            }
             match client
                 .request(
                     "textDocument/rename",
@@ -2470,12 +2637,15 @@ impl LspManager {
         Ok(None)
     }
 
-    /// Requests flattened document symbols with a 3s timeout.
+    /// Requests flattened document symbols with a 5s timeout.
     pub async fn document_symbols(&self, path: &str) -> Result<Vec<LspDocumentSymbol>, String> {
         let Some((uri, clients)) = self.doc_clients(path).await else {
             return Ok(Vec::new());
         };
         for client in clients {
+            if !client.caps().document_symbol {
+                continue;
+            }
             if let Ok(val) = client
                 .request(
                     "textDocument/documentSymbol",
@@ -3037,5 +3207,84 @@ mod tests {
         assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "rust-analyzer"));
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn merge_lsp_specs_prioritizes_primary_python_lsps_ahead_of_ruff_and_parses_capabilities() {
+        let pack_specs = vec![
+            (
+                "lang-python".to_string(),
+                PackLspSpec {
+                    id: "pyright".into(),
+                    name: "Pyright".into(),
+                    command: "pyright-langserver".into(),
+                    args: vec!["--stdio".into()],
+                    language_ids: vec!["python".into()],
+                    extensions: vec![],
+                    root_markers: vec![],
+                    install_command: None,
+                    homepage: None,
+                },
+            ),
+            (
+                "lang-python".to_string(),
+                PackLspSpec {
+                    id: "ruff".into(),
+                    name: "Ruff".into(),
+                    command: "ruff".into(),
+                    args: vec!["server".into()],
+                    language_ids: vec!["python".into()],
+                    extensions: vec![],
+                    root_markers: vec![],
+                    install_command: None,
+                    homepage: None,
+                },
+            ),
+        ];
+
+        let merged = merge_lsp_specs(pack_specs, builtin_lsp_specs());
+        let pylsp_pos = merged.iter().position(|(_, s)| s.id == "pylsp").unwrap();
+        let ruff_pos = merged.iter().position(|(_, s)| s.id == "ruff").unwrap();
+        assert!(
+            pylsp_pos < ruff_pos,
+            "pylsp ({pylsp_pos}) must precede ruff ({ruff_pos}) so hover/def hit pylsp first"
+        );
+
+        // Ruff-like capabilities (no hover/definition/completion)
+        let ruff_caps = parse_server_capabilities(&json!({
+            "capabilities": {
+                "codeActionProvider": true,
+                "diagnosticProvider": { "identifier": "Ruff" }
+            }
+        }));
+        assert!(!ruff_caps.hover);
+        assert!(!ruff_caps.definition);
+        assert!(!ruff_caps.completion);
+
+        // pylsp-like capabilities
+        let pylsp_caps = parse_server_capabilities(&json!({
+            "capabilities": {
+                "hoverProvider": true,
+                "definitionProvider": true,
+                "completionProvider": { "triggerCharacters": ["."] },
+                "referencesProvider": true,
+                "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
+                "renameProvider": true,
+                "documentSymbolProvider": true
+            }
+        }));
+        assert!(pylsp_caps.hover);
+        assert!(pylsp_caps.definition);
+        assert!(pylsp_caps.completion);
+        assert!(pylsp_caps.references);
+        assert!(pylsp_caps.signature_help);
+        assert!(pylsp_caps.rename);
+        assert!(pylsp_caps.document_symbol);
+
+        // Dedup config disables noisy linters while keeping Jedi intelligence enabled
+        let cfg = pylsp_ruff_dedup_settings();
+        assert_eq!(cfg["pylsp"]["plugins"]["pycodestyle"]["enabled"], json!(false));
+        assert_eq!(cfg["pylsp"]["plugins"]["pyflakes"]["enabled"], json!(false));
+        assert_eq!(cfg["pylsp"]["plugins"]["jedi_hover"]["enabled"], json!(true));
     }
 }
