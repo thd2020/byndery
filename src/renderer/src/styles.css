@@ -768,29 +768,38 @@ body.mac #titlebar {
   background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
 }
 
-.tb-action {
+#titlebar .tb-action {
   width: 30px;
   height: 30px;
   border-radius: var(--radius-xs);
   color: var(--text-2);
 }
 
-.tb-action svg {
+#titlebar .tb-action:hover {
+  background: var(--md-state-hover);
+  color: var(--text);
+}
+
+#titlebar .tb-action:active {
+  background: var(--md-state-press);
+}
+
+#titlebar .tb-action svg {
   width: 19px;
   height: 19px;
 }
 
-.tb-action[aria-pressed='true'] {
+#titlebar .tb-action[aria-pressed='true'] {
   color: var(--md-on-primary-container);
   background: var(--md-secondary-container);
 }
 
-.tb-action[aria-pressed='true']:hover {
+#titlebar .tb-action[aria-pressed='true']:hover {
   background: color-mix(in srgb, var(--accent) 20%, var(--md-surface-container-high));
 }
 
 /* Top-Right Titlebar Notification Center Trigger Pill */
-.tb-notif-btn {
+#titlebar .tb-notif-btn {
   position: relative;
   width: auto;
   min-width: 32px;
@@ -808,32 +817,51 @@ body.mac #titlebar {
     color var(--dur-fast) var(--ease-standard);
 }
 
-.tb-notif-btn:hover {
+#titlebar .tb-notif-btn:hover {
   background: var(--md-state-hover);
   color: var(--text);
 }
 
-.tb-notif-btn[aria-expanded='true'] {
+#titlebar .tb-notif-btn:active {
+  background: var(--md-state-press);
+}
+
+#titlebar .tb-notif-btn[aria-expanded='true'] {
   background: var(--md-secondary-container);
   color: var(--md-on-primary-container);
 }
 
-.tb-notif-btn.has-unread {
+#titlebar .tb-notif-btn.has-unread {
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
 }
 
-.tb-notif-btn.has-unread.sev-warn {
+#titlebar .tb-notif-btn.has-unread:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--md-surface-container-high));
+  color: var(--md-on-primary-container);
+}
+
+#titlebar .tb-notif-btn.has-unread.sev-warn {
   background: var(--md-warn-container);
   color: var(--md-on-warn-container);
 }
 
-.tb-notif-btn.has-unread.sev-error {
+#titlebar .tb-notif-btn.has-unread.sev-warn:hover {
+  background: color-mix(in srgb, var(--md-warn) 24%, var(--md-surface-container-high));
+  color: var(--md-on-warn-container);
+}
+
+#titlebar .tb-notif-btn.has-unread.sev-error {
   background: var(--md-error-container);
   color: var(--md-on-error-container);
 }
 
-.notif-trigger-ic {
+#titlebar .tb-notif-btn.has-unread.sev-error:hover {
+  background: color-mix(in srgb, var(--md-error) 24%, var(--md-surface-container-high));
+  color: var(--md-on-error-container);
+}
+
+#titlebar .notif-trigger-ic {
   width: 19px;
   height: 19px;
 }
@@ -847,12 +875,12 @@ body.mac #titlebar {
   color: var(--accent-fg);
 }
 
-.tb-notif-btn.sev-warn .notif-badge {
+#titlebar .tb-notif-btn.sev-warn .notif-badge {
   background: var(--md-warn);
   color: var(--warn-fg);
 }
 
-.tb-notif-btn.sev-error .notif-badge {
+#titlebar .tb-notif-btn.sev-error .notif-badge {
   background: var(--md-error);
   color: var(--danger-fg);
 }
