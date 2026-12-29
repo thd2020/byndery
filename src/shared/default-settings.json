@@ -3,7 +3,7 @@
     "theme": "system",
     "uiFont": "sans",
     "uiFontFamily": "",
-    "accentColor": "#0078d4",
+    "accentColor": "#0e7c86",
     "defaultProfile": "",
     "handoffWindowing": "newWindow",
     "defaultLayout": "workspace",
@@ -12,8 +12,8 @@
     "singleTabBarHide": false
   },
   "window": {
-    "material": "solid",
-    "opacity": 1,
+    "material": "acrylic",
+    "opacity": 0.84,
     "glassSheen": true,
     "unfocusedDim": 0,
     "opaqueInAltScreen": true,

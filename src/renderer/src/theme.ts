@@ -16,10 +16,11 @@ import {
 } from '../../shared/settings'
 import { api } from './bridge'
 
-const DEFAULT_DARK_ACCENT = '#0078d4'
-const DEFAULT_LIGHT_ACCENT = '#0078d4'
-const LIGHT_SURFACE_REF = '#eaeaf0'
-const DARK_SURFACE_REF = '#222228'
+const DEFAULT_DARK_ACCENT = '#0e7c86'
+const DEFAULT_LIGHT_ACCENT = '#0e7c86'
+const LEGACY_VSCODE_ACCENT = '#0078d4'
+const LIGHT_SURFACE_REF = '#eff1f5'
+const DARK_SURFACE_REF = '#21252c'
 const TARGET_TEXT_CONTRAST = 4.6
 const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\([^;{}]+\)|hsla?\([^;{}]+\))$/i
 
@@ -52,14 +53,17 @@ function relativeLuminance(rgb: [number, number, number]): number {
 
 /**
  * Computes a WCAG-AA (>= 4.6:1) contrast-safe text variant of `accentHex`
- * against chrome/subtle surfaces in both light and dark modes.
+ * against MD3 tonal surface containers in both light and dark modes.
  */
 function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
   const rgb = parseHexColor(accentHex)
-  if (!rgb) return dark ? '#3794ff' : '#0066b8'
+  if (!rgb) return dark ? '#64d2dc' : '#0b6871'
 
   if (dark && accentHex.toLowerCase() === DEFAULT_DARK_ACCENT) {
-    return '#3794ff'
+    return '#64d2dc'
+  }
+  if (!dark && accentHex.toLowerCase() === DEFAULT_LIGHT_ACCENT) {
+    return '#0b6871'
   }
 
   const surface = dark ? DARK_SURFACE_REF : LIGHT_SURFACE_REF
@@ -91,22 +95,25 @@ function computeAccessibleAccentText(accentHex: string, dark: boolean): string {
 }
 
 /**
- * Computes foreground ink (`#ffffff` vs `#111114`) dynamically from relative
- * luminance of `accentHex` so `#0078d4` steel-blue and mid-dark accents use
- * crisp white text, switching to dark ink only on bright accents.
+ * Computes foreground ink (`#ffffff` vs `#111317`) dynamically from relative
+ * luminance of `accentHex` so saturated mid-dark accents use crisp white text,
+ * switching to dark ink on luminous accents.
  */
 function computeAccessibleAccentFg(accentHex: string): string {
   const rgb = parseHexColor(accentHex)
   if (!rgb) return '#ffffff'
   const lum = relativeLuminance(rgb)
-  return lum > 0.41 ? '#111114' : '#ffffff'
+  return lum > 0.41 ? '#111317' : '#ffffff'
 }
 
 function applyAccentTokens(): void {
   const dark = isDark()
   const root = document.documentElement
   const raw = lastAccentRaw.trim()
-  const isDefaultAccent = !raw || raw.toLowerCase() === DEFAULT_DARK_ACCENT
+  const isDefaultAccent =
+    !raw ||
+    raw.toLowerCase() === DEFAULT_DARK_ACCENT ||
+    raw.toLowerCase() === LEGACY_VSCODE_ACCENT
   const accent = isDefaultAccent ? (dark ? DEFAULT_DARK_ACCENT : DEFAULT_LIGHT_ACCENT) : raw
   const rgb = parseHexColor(accent)
 
@@ -115,8 +122,8 @@ function applyAccentTokens(): void {
     root.style.setProperty('--accent-rgb', `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`)
     root.style.setProperty('--accent-text', computeAccessibleAccentText(accent, dark))
     root.style.setProperty('--accent-fg', computeAccessibleAccentFg(accent))
-    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.18 : 0.12})`)
-    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.18})`)
+    root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.2 : 0.13})`)
+    root.style.setProperty('--selection', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.28 : 0.19})`)
   } else {
     root.style.removeProperty('--accent-rgb')
     root.style.removeProperty('--accent-text')
@@ -194,8 +201,10 @@ export function resolveEffectiveMaterial(
 }
 
 /**
- * Unified, strictly monotonic surface alpha curve shared by CSS chrome tokens
- * and terminal pane floor.
+ * Calibrated, strictly monotonic Acrylic × MD3 surface alpha curve.
+ * Shell canvas (titlebar, activity rail, sidebar, tab well) lets native desktop
+ * Acrylic frost breathe softly (~64–70% at default opacity 0.84), while floating
+ * MD3 content cards (editor, terminal) stay luminous and high-contrast (~80–86%).
  */
 export function computeSurfaceAlpha(
   material: WindowMaterial,
@@ -204,7 +213,7 @@ export function computeSurfaceAlpha(
   platform?: string,
   winBuild?: number
 ): number {
-  const op = Math.max(0.4, Math.min(1, Number.isFinite(opacity) ? opacity : 1))
+  const op = Math.max(0.4, Math.min(1, Number.isFinite(opacity) ? opacity : 0.84))
   const effMat = resolveEffectiveMaterial(material, platform, winBuild)
 
   if (effMat === 'solid' && op >= 0.99) {
@@ -215,17 +224,17 @@ export function computeSurfaceAlpha(
   let alpha: number
   if (effMat !== 'solid') {
     switch (surface) {
-      case 'terminal':
-        alpha = 0.36 + t * 0.56
-        break
-      case 'editor':
-        alpha = 0.38 + t * 0.56
+      case 'titlebar':
+        alpha = 0.34 + t * 0.44
         break
       case 'sidebar':
-        alpha = 0.4 + t * 0.55
+        alpha = 0.36 + t * 0.45
         break
-      case 'titlebar':
-        alpha = 0.42 + t * 0.54
+      case 'terminal':
+        alpha = 0.44 + t * 0.46
+        break
+      case 'editor':
+        alpha = 0.52 + t * 0.44
         break
     }
   } else {
@@ -328,7 +337,7 @@ export function applyAppAppearance(settings: Settings, opts?: { forceSolid?: boo
   const effectiveMaterial = resolveEffectiveMaterial(materialInput)
   const clampedOpacity = opts?.forceSolid
     ? 1
-    : Math.max(0.4, Math.min(1, Number.isFinite(settings.window.opacity) ? settings.window.opacity : 1))
+    : Math.max(0.4, Math.min(1, Number.isFinite(settings.window.opacity) ? settings.window.opacity : 0.84))
   const hasTransparency = effectiveMaterial !== 'solid' || clampedOpacity < 0.99
   const winBuild = api.sys.windowsBuild
   const isWin10Acrylic =
@@ -388,11 +397,11 @@ export function terminalThemeForProfile(
     cursor: p.cursor,
     cursorAccent: p.cursorAccent,
     selectionBackground: p.selectionBackground,
-    selectionInactiveBackground: lightSurface ? 'rgba(30, 30, 34, 0.14)' : 'rgba(255, 255, 255, 0.14)',
-    overviewRulerBorder: lightSurface ? 'rgba(30, 30, 34, 0.14)' : 'rgba(255, 255, 255, 0.14)',
-    scrollbarSliderBackground: lightSurface ? 'rgba(30, 30, 34, 0.22)' : 'rgba(255, 255, 255, 0.20)',
-    scrollbarSliderHoverBackground: lightSurface ? 'rgba(30, 30, 34, 0.38)' : 'rgba(255, 255, 255, 0.36)',
-    scrollbarSliderActiveBackground: lightSurface ? 'rgba(30, 30, 34, 0.52)' : 'rgba(255, 255, 255, 0.52)',
+    selectionInactiveBackground: lightSurface ? 'rgba(24, 27, 32, 0.14)' : 'rgba(255, 255, 255, 0.14)',
+    overviewRulerBorder: lightSurface ? 'rgba(24, 27, 32, 0.14)' : 'rgba(255, 255, 255, 0.14)',
+    scrollbarSliderBackground: lightSurface ? 'rgba(24, 27, 32, 0.22)' : 'rgba(255, 255, 255, 0.20)',
+    scrollbarSliderHoverBackground: lightSurface ? 'rgba(24, 27, 32, 0.38)' : 'rgba(255, 255, 255, 0.36)',
+    scrollbarSliderActiveBackground: lightSurface ? 'rgba(24, 27, 32, 0.52)' : 'rgba(255, 255, 255, 0.52)',
     black: p.black,
     red: p.red,
     green: p.green,

@@ -9,14 +9,14 @@ import { formatFontStackCss } from './preview'
 export type SettingPath = string[]
 
 export const VS_ACCENT_PRESETS = [
-  '#0078d4', // Byndery Blue
-  '#2bb68b', // Teal
-  '#4f8fe6', // Steel Sky
-  '#8b5cf6', // Violet
-  '#d97706', // Amber
-  '#e11d48', // Rose
-  '#10b981', // Emerald
-  '#64748b'  // Slate
+  '#0e7c86', // Fjord Teal (Default)
+  '#1b8a6b', // Mineral Jade
+  '#2c6fb8', // Nordic Cobalt
+  '#5e6ad2', // Linear Slate-Indigo
+  '#c47619', // Warm Ochre
+  '#c73b56', // Crimson Rose
+  '#2d7d5a', // Pine
+  '#56657a'  // Graphite Slate
 ]
 
 export interface SettingRowContext {
@@ -802,7 +802,7 @@ export function createColorSetting(
   const hexInput = h('input', 'vs-input vs-color-hex-input')
   hexInput.type = 'text'
   hexInput.id = inputId
-  hexInput.placeholder = spec.allowEmpty ? 'Default' : '#0078d4'
+  hexInput.placeholder = spec.allowEmpty ? 'Default' : '#0e7c86'
   hexInput.spellcheck = false
 
   nativeInput.addEventListener('input', () => {
@@ -824,7 +824,7 @@ export function createColorSetting(
       ctx.setValue(spec.path, v, 0)
     } else {
       hexInput.value = String(ctx.getValue(ctx.getState(), spec.path) ?? '')
-      showToast('Enter a valid hex color such as #0078d4.', 'warn')
+      showToast('Enter a valid hex color such as #0e7c86.', 'warn')
     }
   })
 
