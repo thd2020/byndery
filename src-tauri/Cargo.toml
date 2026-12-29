@@ -67,5 +67,5 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphic
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+panic = "unwind"
 strip = true

@@ -27,6 +27,7 @@ const MIN_STRING_LEN: usize = 4;
 const MAX_STRING_LEN: usize = 256;
 const MAX_ARCHIVE_ENTRIES: usize = 5_000;
 const MAX_ARCHIVE_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ARCHIVE_BINARY_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SQLITE_QUERY_LIMIT: usize = 500;
 const MAX_SECTIONS: usize = 256;
 
@@ -290,68 +291,6 @@ fn field(label: impl Into<String>, value: impl Into<String>) -> BinaryStructureF
     }
 }
 
-fn detect_eol(s: &str) -> &'static str {
-    let bytes = s.as_bytes();
-    let (mut crlf, mut lf, mut cr) = (0usize, 0usize, 0usize);
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\r' => {
-                if bytes.get(i + 1) == Some(&b'\n') {
-                    crlf += 1;
-                    i += 2;
-                } else {
-                    cr += 1;
-                    i += 1;
-                }
-            }
-            b'\n' => {
-                lf += 1;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    if crlf > lf && crlf > cr {
-        "\r\n"
-    } else if cr > lf && cr >= crlf {
-        "\r"
-    } else {
-        "\n"
-    }
-}
-
-/// Returns `Some((valid_str, has_bom))` if `buf` is valid UTF-8 text without NUL bytes
-/// and without an excessive control-character ratio. Tolerates a multi-byte UTF-8 sequence
-/// split right across the end of a truncated sniff window (`truncated == true`).
-fn sniff_utf8_text(buf: &[u8], truncated: bool) -> Option<(&str, bool)> {
-    if buf.contains(&0) {
-        return None;
-    }
-    let has_bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
-    let slice = if has_bom { &buf[3..] } else { buf };
-    let text = match std::str::from_utf8(slice) {
-        Ok(s) => s,
-        Err(e) => {
-            if truncated && e.error_len().is_none() && slice.len() - e.valid_up_to() < 4 {
-                std::str::from_utf8(&slice[..e.valid_up_to()]).ok()?
-            } else {
-                return None;
-            }
-        }
-    };
-    if !slice.is_empty() {
-        let non_printable = slice
-            .iter()
-            .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x08 | 0x1B))
-            .count();
-        if non_printable * 10 > slice.len() * 3 {
-            return None;
-        }
-    }
-    Some((text, has_bom))
-}
-
 fn text_mime_for_ext(ext: &str) -> &'static str {
     match ext {
         "json" | "jsonc" | "json5" | "jsonl" | "ndjson" => "application/json",
@@ -360,11 +299,16 @@ fn text_mime_for_ext(ext: &str) -> &'static str {
         "css" => "text/css",
         "js" | "mjs" | "cjs" | "jsx" => "text/javascript",
         "ts" | "mts" | "cts" | "tsx" => "text/typescript",
-        "xml" | "xsl" | "xsd" | "plist" => "application/xml",
+        "xml" | "xsl" | "xsd" | "plist" | "kml" | "gpx" | "opf" | "ncx" => "application/xml",
         "yaml" | "yml" => "application/yaml",
         "toml" => "application/toml",
         "csv" => "text/csv",
         "tsv" => "text/tab-separated-values",
+        "ics" => "text/calendar",
+        "eml" => "message/rfc822",
+        "vcf" => "text/vcard",
+        "geojson" => "application/geo+json",
+        "pem" | "crt" | "cer" | "csr" => "application/x-pem-file",
         _ => "text/plain",
     }
 }
@@ -378,6 +322,31 @@ struct SniffClassification {
     mime: &'static str,
     magic_label: String,
     is_text: bool,
+    encoding: Option<&'static str>,
+    bom: Option<bool>,
+    cert_format: Option<&'static str>,
+}
+
+fn is_asn1_der_sequence(head: &[u8], total_size: u64) -> bool {
+    if head.len() < 4 || head[0] != 0x30 {
+        return false;
+    }
+    let len_byte = head[1];
+    let (hdr_len, content_len) = if len_byte < 0x80 {
+        (2usize, len_byte as u64)
+    } else {
+        let num_bytes = (len_byte & 0x7F) as usize;
+        if num_bytes == 0 || num_bytes > 4 || head.len() < 2 + num_bytes {
+            return false;
+        }
+        let mut v = 0u64;
+        for &b in &head[2..2 + num_bytes] {
+            v = (v << 8) | (b as u64);
+        }
+        (2 + num_bytes, v)
+    };
+    let expected = (hdr_len as u64).saturating_add(content_len);
+    expected > 16 && expected <= total_size.saturating_add(4)
 }
 
 fn is_pe_magic(head: &[u8]) -> bool {
@@ -487,228 +456,130 @@ fn classify_head(head: &[u8], path: &str, size: u64) -> SniffClassification {
     let ext = ext_lower(path);
     let fname = filename_lower(path);
     let truncated = size > head.len() as u64;
+    let bin = |kind: &'static str, mime: &'static str, magic_label: String| SniffClassification {
+        kind,
+        mime,
+        magic_label,
+        is_text: false,
+        encoding: None,
+        bom: None,
+        cert_format: None,
+    };
 
     // 1. SQLite 3 database.
     if head.starts_with(b"SQLite format 3\0") {
-        return SniffClassification {
-            kind: "sqlite",
-            mime: "application/vnd.sqlite3",
-            magic_label: "SQLite 3 Database".into(),
-            is_text: false,
-        };
+        return bin("sqlite", "application/vnd.sqlite3", "SQLite 3 Database".into());
     }
 
     // 2. PDF (ASCII prefix without NUL bytes; must precede text classification!).
     if head.starts_with(b"%PDF-") {
-        return SniffClassification {
-            kind: "pdf",
-            mime: "application/pdf",
-            magic_label: "PDF Document".into(),
-            is_text: false,
-        };
+        return bin("pdf", "application/pdf", "PDF Document".into());
     }
 
     // 3. Raster images.
     if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/png",
-            magic_label: "PNG Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/png", "PNG Image".into());
     }
     if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/jpeg",
-            magic_label: "JPEG Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/jpeg", "JPEG Image".into());
     }
     if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/gif",
-            magic_label: "GIF Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/gif", "GIF Image".into());
     }
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/webp",
-            magic_label: "WebP Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/webp", "WebP Image".into());
     }
     if is_bmp_magic(head, &ext) {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/bmp",
-            magic_label: "BMP Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/bmp", "BMP Image".into());
     }
     if is_ico_magic(head, &ext) {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/x-icon",
-            magic_label: "Windows Icon (ICO)".into(),
-            is_text: false,
-        };
+        return bin("image", "image/x-icon", "Windows Icon (ICO)".into());
     }
     if ftyp_has_brand(head, b"avif") || ftyp_has_brand(head, b"avis") {
-        return SniffClassification {
-            kind: "image",
-            mime: "image/avif",
-            magic_label: "AVIF Image".into(),
-            is_text: false,
-        };
+        return bin("image", "image/avif", "AVIF Image".into());
     }
 
     // 4. Fonts.
     if head.starts_with(b"wOF2") {
-        return SniffClassification {
-            kind: "font",
-            mime: "font/woff2",
-            magic_label: "WOFF2 Web Font".into(),
-            is_text: false,
-        };
+        return bin("font", "font/woff2", "WOFF2 Web Font".into());
     }
     if head.starts_with(b"wOFF") {
-        return SniffClassification {
-            kind: "font",
-            mime: "font/woff",
-            magic_label: "WOFF Web Font".into(),
-            is_text: false,
-        };
+        return bin("font", "font/woff", "WOFF Web Font".into());
     }
     if is_valid_sfnt_otto(head) {
-        return SniffClassification {
-            kind: "font",
-            mime: "font/otf",
-            magic_label: "OpenType Font (OTF)".into(),
-            is_text: false,
-        };
+        return bin("font", "font/otf", "OpenType Font (OTF)".into());
     }
     if head.starts_with(b"ttcf") {
-        return SniffClassification {
-            kind: "font",
-            mime: "font/collection",
-            magic_label: if ext == "otc" {
+        return bin(
+            "font",
+            "font/collection",
+            if ext == "otc" {
                 "OpenType Collection (OTC)".into()
             } else {
                 "TrueType Collection (TTC)".into()
             },
-            is_text: false,
-        };
+        );
     }
     if is_ttf_magic(head, &ext) {
-        return SniffClassification {
-            kind: "font",
-            mime: "font/ttf",
-            magic_label: "TrueType Font (TTF)".into(),
-            is_text: false,
-        };
+        return bin("font", "font/ttf", "TrueType Font (TTF)".into());
     }
 
     // 5. Audio.
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
-        return SniffClassification {
-            kind: "audio",
-            mime: "audio/wav",
-            magic_label: "RIFF WAVE Audio".into(),
-            is_text: false,
-        };
+        return bin("audio", "audio/wav", "RIFF WAVE Audio".into());
     }
     if head.starts_with(b"fLaC") {
-        return SniffClassification {
-            kind: "audio",
-            mime: "audio/flac",
-            magic_label: "FLAC Audio".into(),
-            is_text: false,
-        };
+        return bin("audio", "audio/flac", "FLAC Audio".into());
     }
     if is_valid_id3v2(head)
         || (ext == "mp3" && head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0)
     {
-        return SniffClassification {
-            kind: "audio",
-            mime: "audio/mpeg",
-            magic_label: "MP3 Audio".into(),
-            is_text: false,
-        };
+        return bin("audio", "audio/mpeg", "MP3 Audio".into());
     }
     if head.starts_with(b"OggS") {
         let is_video = ext == "ogv" || head.windows(7).any(|w| w == b"\x80theora");
         if is_video {
-            return SniffClassification {
-                kind: "video",
-                mime: "video/ogg",
-                magic_label: "Ogg Video".into(),
-                is_text: false,
-            };
+            return bin("video", "video/ogg", "Ogg Video".into());
         }
-        return SniffClassification {
-            kind: "audio",
-            mime: if ext == "opus" {
-                "audio/opus"
-            } else {
-                "audio/ogg"
-            },
-            magic_label: if ext == "opus" {
+        return bin(
+            "audio",
+            if ext == "opus" { "audio/opus" } else { "audio/ogg" },
+            if ext == "opus" {
                 "Opus Audio".into()
             } else {
                 "Ogg Audio".into()
             },
-            is_text: false,
-        };
+        );
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" {
         if ext == "m4a"
             || ftyp_has_brand(head, b"M4A ")
             || ftyp_has_brand(head, b"M4B ")
         {
-            return SniffClassification {
-                kind: "audio",
-                mime: "audio/mp4",
-                magic_label: "MPEG-4 Audio (M4A)".into(),
-                is_text: false,
-            };
+            return bin("audio", "audio/mp4", "MPEG-4 Audio (M4A)".into());
         }
         if ext == "mov" || &head[8..12] == b"qt  " {
-            return SniffClassification {
-                kind: "video",
-                mime: "video/quicktime",
-                magic_label: "QuickTime Video (MOV)".into(),
-                is_text: false,
-            };
+            return bin("video", "video/quicktime", "QuickTime Video (MOV)".into());
         }
-        return SniffClassification {
-            kind: "video",
-            mime: "video/mp4",
-            magic_label: "MP4 Video".into(),
-            is_text: false,
-        };
+        return bin("video", "video/mp4", "MP4 Video".into());
     }
 
     // 6. Video (EBML: WebM / Matroska).
     if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
         let is_webm = ext == "webm" || head.windows(4).any(|w| w == b"webm");
-        return SniffClassification {
-            kind: "video",
-            mime: if is_webm {
+        return bin(
+            "video",
+            if is_webm {
                 "video/webm"
             } else {
                 "video/x-matroska"
             },
-            magic_label: if is_webm {
+            if is_webm {
                 "WebM Video".into()
             } else {
                 "Matroska Video (MKV)".into()
             },
-            is_text: false,
-        };
+        );
     }
 
     // 7. Archives.
@@ -720,6 +591,8 @@ fn classify_head(head: &[u8], path: &str, size: u64) -> SniffClassification {
             "jar" => ("application/java-archive", "Java Archive (JAR)"),
             "whl" => ("application/zip", "Python Wheel (WHL)"),
             "vsix" => ("application/zip", "VS Code Extension (VSIX)"),
+            "nupkg" => ("application/zip", "NuGet Package (NUPKG)"),
+            "xpi" => ("application/x-xpinstall", "Firefox Extension (XPI)"),
             "docx" => (
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "Word Document (DOCX)",
@@ -728,50 +601,45 @@ fn classify_head(head: &[u8], path: &str, size: u64) -> SniffClassification {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "Excel Workbook (XLSX)",
             ),
+            "pptx" => (
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "PowerPoint Presentation (PPTX)",
+            ),
+            "odt" => ("application/vnd.oasis.opendocument.text", "OpenDocument Text (ODT)"),
+            "ods" => ("application/vnd.oasis.opendocument.spreadsheet", "OpenDocument Spreadsheet (ODS)"),
+            "odp" => ("application/vnd.oasis.opendocument.presentation", "OpenDocument Presentation (ODP)"),
             "apk" => ("application/vnd.android.package-archive", "Android Package (APK)"),
             "epub" => ("application/epub+zip", "EPUB Archive"),
             _ => ("application/zip", "ZIP Archive"),
         };
-        return SniffClassification {
-            kind: "archive",
-            mime,
-            magic_label: label.into(),
-            is_text: false,
-        };
+        return bin("archive", mime, label.into());
     }
     if head.starts_with(&[0x1F, 0x8B]) {
         let is_tar = fname.ends_with(".tar.gz") || fname.ends_with(".tgz");
-        return SniffClassification {
-            kind: if is_tar { "archive" } else { "binary" },
-            mime: "application/gzip",
-            magic_label: if is_tar {
+        return bin(
+            if is_tar { "archive" } else { "binary" },
+            "application/gzip",
+            if is_tar {
                 "Gzipped TAR Archive".into()
             } else {
                 "GZIP Compressed Data".into()
             },
-            is_text: false,
-        };
+        );
     }
     if head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
         let is_tar = fname.ends_with(".tar.zst") || fname.ends_with(".tzst");
-        return SniffClassification {
-            kind: if is_tar { "archive" } else { "binary" },
-            mime: "application/zstd",
-            magic_label: if is_tar {
+        return bin(
+            if is_tar { "archive" } else { "binary" },
+            "application/zstd",
+            if is_tar {
                 "Zstandard TAR Archive".into()
             } else {
                 "Zstandard Compressed Data".into()
             },
-            is_text: false,
-        };
+        );
     }
     if head.get(257..262) == Some(b"ustar") || (ext == "tar" && size >= 512) {
-        return SniffClassification {
-            kind: "archive",
-            mime: "application/x-tar",
-            magic_label: "TAR Archive".into(),
-            is_text: false,
-        };
+        return bin("archive", "application/x-tar", "TAR Archive".into());
     }
 
     // 8. Executables & bytecode binaries.
@@ -781,78 +649,68 @@ fn classify_head(head: &[u8], path: &str, size: u64) -> SniffClassification {
             Some(2) => "ELF 64-bit Binary",
             _ => "ELF Binary",
         };
-        return SniffClassification {
-            kind: "binary",
-            mime: "application/x-elf",
-            magic_label: label.into(),
-            is_text: false,
-        };
+        return bin("binary", "application/x-elf", label.into());
     }
     if is_pe_magic(head)
         || (head.starts_with(b"MZ")
             && matches!(ext.as_str(), "exe" | "dll" | "sys" | "ocx" | "efi")
             && head.contains(&0))
     {
-        return SniffClassification {
-            kind: "binary",
-            mime: "application/vnd.microsoft.portable-executable",
-            magic_label: "Windows PE Executable".into(),
-            is_text: false,
-        };
+        return bin(
+            "binary",
+            "application/vnd.microsoft.portable-executable",
+            "Windows PE Executable".into(),
+        );
     }
     if head.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
         || head.starts_with(&[0xCE, 0xFA, 0xED, 0xFE])
         || head.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
         || head.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
     {
-        return SniffClassification {
-            kind: "binary",
-            mime: "application/x-mach-binary",
-            magic_label: "Mach-O Binary".into(),
-            is_text: false,
-        };
+        return bin("binary", "application/x-mach-binary", "Mach-O Binary".into());
     }
     if is_macho_fat(head, &ext) {
-        return SniffClassification {
-            kind: "binary",
-            mime: "application/x-mach-binary",
-            magic_label: "Mach-O Universal Binary".into(),
-            is_text: false,
-        };
+        return bin(
+            "binary",
+            "application/x-mach-binary",
+            "Mach-O Universal Binary".into(),
+        );
     }
     if head.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]) {
-        return SniffClassification {
-            kind: "binary",
-            mime: "application/java-vm",
-            magic_label: "Java Class File".into(),
-            is_text: false,
-        };
+        return bin("binary", "application/java-vm", "Java Class File".into());
     }
     if head.starts_with(b"\0asm") {
+        return bin("binary", "application/wasm", "WebAssembly Binary".into());
+    }
+
+    // 8b. Binary ASN.1 DER X.509 certificates (`.der`, `.crt`, `.cer`, `.p7b`).
+    if matches!(ext.as_str(), "der" | "crt" | "cer" | "p7b") && is_asn1_der_sequence(head, size) {
         return SniffClassification {
             kind: "binary",
-            mime: "application/wasm",
-            magic_label: "WebAssembly Binary".into(),
+            mime: "application/pkix-cert",
+            magic_label: "DER X.509 Certificate".into(),
             is_text: false,
+            encoding: None,
+            bom: None,
+            cert_format: Some("der"),
         };
     }
 
-    // 9. Extension fallbacks for raw containerless audio/video/font streams.
-    if matches!(ext.as_str(), "aac" | "m4a" | "opus") && (head.contains(&0) || sniff_utf8_text(head, truncated).is_none()) {
+    // 9. Extension fallbacks for raw containerless audio/video streams.
+    if matches!(ext.as_str(), "aac" | "m4a" | "opus")
+        && (head.contains(&0)
+            || crate::files::sniff_text_encoding(head, size, truncated).is_none())
+    {
         let (mime, label) = match ext.as_str() {
             "aac" => ("audio/aac", "AAC Audio"),
             "m4a" => ("audio/mp4", "MPEG-4 Audio (M4A)"),
             _ => ("audio/opus", "Opus Audio"),
         };
-        return SniffClassification {
-            kind: "audio",
-            mime,
-            magic_label: label.into(),
-            is_text: false,
-        };
+        return bin("audio", mime, label.into());
     }
     if matches!(ext.as_str(), "ogv" | "mp4" | "m4v" | "mov" | "webm" | "mkv")
-        && (head.contains(&0) || sniff_utf8_text(head, truncated).is_none())
+        && (head.contains(&0)
+            || crate::files::sniff_text_encoding(head, size, truncated).is_none())
     {
         let (mime, label) = match ext.as_str() {
             "ogv" => ("video/ogg", "Ogg Video"),
@@ -861,43 +719,49 @@ fn classify_head(head: &[u8], path: &str, size: u64) -> SniffClassification {
             "mkv" => ("video/x-matroska", "Matroska Video (MKV)"),
             _ => ("video/mp4", "MP4 Video"),
         };
-        return SniffClassification {
-            kind: "video",
-            mime,
-            magic_label: label.into(),
-            is_text: false,
-        };
+        return bin("video", mime, label.into());
     }
 
-    // 10. UTF-8 text (including SVG vector XML).
-    if let Some((text, has_bom)) = sniff_utf8_text(head, truncated) {
-        if ext == "svg" && text.to_ascii_lowercase().contains("<svg") {
+    // 10. Text detection across UTF-8, UTF-16 LE/BE (with/without BOM), and legacy encodings
+    // (GB18030, Shift-JIS, Big5, Windows-1252).
+    if let Some(sniff) = crate::files::sniff_text_encoding(head, size, truncated) {
+        if ext == "svg" && sniff.sample_text.to_ascii_lowercase().contains("<svg") {
             return SniffClassification {
                 kind: "svg",
                 mime: "image/svg+xml",
                 magic_label: "SVG Vector Image".into(),
                 is_text: true,
+                encoding: Some(sniff.encoding),
+                bom: Some(sniff.bom),
+                cert_format: None,
+            };
+        }
+        let is_pem_cert = matches!(ext.as_str(), "pem" | "crt" | "cer" | "csr")
+            && sniff.sample_text.contains("-----BEGIN ");
+        if is_pem_cert {
+            return SniffClassification {
+                kind: "text",
+                mime: "application/x-pem-file",
+                magic_label: "PEM Certificate / Key".into(),
+                is_text: true,
+                encoding: Some(sniff.encoding),
+                bom: Some(sniff.bom),
+                cert_format: Some("pem"),
             };
         }
         return SniffClassification {
             kind: "text",
             mime: text_mime_for_ext(&ext),
-            magic_label: if has_bom {
-                "UTF-8 Text (BOM)".into()
-            } else {
-                "UTF-8 Text".into()
-            },
+            magic_label: crate::files::format_encoding_label(sniff.encoding, sniff.bom),
             is_text: true,
+            encoding: Some(sniff.encoding),
+            bom: Some(sniff.bom),
+            cert_format: None,
         };
     }
 
     // 11. Generic binary fallback.
-    SniffClassification {
-        kind: "binary",
-        mime: "application/octet-stream",
-        magic_label: "Binary Data".into(),
-        is_text: false,
-    }
+    bin("binary", "application/octet-stream", "Binary Data".into())
 }
 
 fn png_color_type_name(ct: u8) -> &'static str {
@@ -1241,7 +1105,7 @@ fn extract_id3_meta(head: &[u8], out: &mut BTreeMap<String, Value>) {
         let ext_len = if ver_major == 4 {
             synchsafe_u32(&head[off..off + 4]).unwrap_or(0) as usize
         } else {
-            u32_be(head, off).unwrap_or(0) as usize + 4
+            (u32_be(head, off).unwrap_or(0) as usize).saturating_add(4)
         };
         off = off.saturating_add(ext_len).min(tag_end);
     }
@@ -1345,6 +1209,15 @@ pub fn probe(path: &str) -> Option<FileProbe> {
     let cls = classify_head(&head, path, size);
 
     let mut metadata = BTreeMap::new();
+    if let Some(enc) = cls.encoding {
+        metadata.insert("encoding".into(), json!(enc));
+    }
+    if let Some(bom) = cls.bom {
+        metadata.insert("bom".into(), json!(bom));
+    }
+    if let Some(cf) = cls.cert_format {
+        metadata.insert("certFormat".into(), json!(cf));
+    }
     match cls.mime {
         "image/png" => extract_png_meta(&head, &mut metadata),
         "image/jpeg" => extract_jpeg_meta(&head, &mut file, &mut metadata),
@@ -2388,10 +2261,129 @@ fn parse_zip_structure(head: &[u8], total_size: u64) -> Option<BinaryStructure> 
     })
 }
 
+fn read_der_tlv(buf: &[u8], off: usize) -> Option<(u8, usize, usize, usize)> {
+    let &tag = buf.get(off)?;
+    let &lb = buf.get(off + 1)?;
+    let (hdr_len, len) = if lb < 0x80 {
+        (2usize, lb as usize)
+    } else {
+        let n = (lb & 0x7F) as usize;
+        if n == 0 || n > 4 || off + 2 + n > buf.len() {
+            return None;
+        }
+        let mut v = 0usize;
+        for &b in &buf[off + 2..off + 2 + n] {
+            v = (v << 8) | (b as usize);
+        }
+        (2 + n, v)
+    };
+    let val_start = off.checked_add(hdr_len)?;
+    let val_end = val_start.checked_add(len)?;
+    if val_end > buf.len() {
+        return None;
+    }
+    Some((tag, val_start, val_end, val_end))
+}
+
+fn parse_der_cert_structure(head: &[u8], total_size: u64) -> Option<BinaryStructure> {
+    if !is_asn1_der_sequence(head, total_size) {
+        return None;
+    }
+    let (root_tag, root_s, root_e, _) = read_der_tlv(head, 0)?;
+    if root_tag != 0x30 {
+        return None;
+    }
+    // TBSCertificate is the first SEQUENCE inside outer Certificate SEQUENCE.
+    let (tbs_tag, tbs_s, tbs_e, _) = read_der_tlv(&head[..root_e], root_s)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    let tbs = &head[tbs_s..tbs_e];
+    let mut pos = 0usize;
+    let mut version = "v1".to_string();
+    if let Some((tag, vs, ve, next)) = read_der_tlv(tbs, pos) {
+        if tag == 0xA0 {
+            if let Some((0x02, is, ie, _)) = read_der_tlv(&tbs[..ve], vs) {
+                if let Some(&vbyte) = tbs.get(is..ie).and_then(|s| s.last()) {
+                    version = format!("v{}", vbyte.saturating_add(1));
+                }
+            }
+            pos = next;
+        }
+    }
+    let mut fields = vec![
+        field("Encoding", "ASN.1 DER"),
+        field("X.509 Version", version.clone()),
+        field("Size", format_size_short(total_size)),
+    ];
+    if let Some((0x02, ss, se, _)) = read_der_tlv(tbs, pos) {
+        let serial_hex = hex::encode(&tbs[ss..se.min(ss + 24)]);
+        fields.push(field("Serial Number", serial_hex));
+    }
+
+    // Scan printable/UTF-8 CommonName (OID 2.5.4.3 = 55 04 03) and UTCTime/GeneralizedTime tags.
+    let mut common_names: Vec<String> = Vec::new();
+    let mut times: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i + 5 < tbs.len() {
+        if tbs[i..].starts_with(&[0x06, 0x03, 0x55, 0x04, 0x03]) {
+            if let Some((t, vs, ve, _)) = read_der_tlv(tbs, i + 5) {
+                if matches!(t, 0x0C | 0x13 | 0x16 | 0x14) {
+                    if let Ok(cn) = std::str::from_utf8(&tbs[vs..ve]) {
+                        let clean = cn.trim();
+                        if !clean.is_empty() && common_names.len() < 4 {
+                            common_names.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+            i += 5;
+            continue;
+        }
+        if matches!(tbs[i], 0x17 | 0x18) && times.len() < 2 {
+            if let Some((_, vs, ve, next)) = read_der_tlv(tbs, i) {
+                if let Ok(ts) = std::str::from_utf8(&tbs[vs..ve]) {
+                    if ts.ends_with('Z') && ts.len() >= 13 && ts.len() <= 17 {
+                        times.push(ts.to_string());
+                        i = next;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if let Some(issuer) = common_names.first() {
+        fields.push(field("Issuer CN", issuer.clone()));
+    }
+    if let Some(subject) = common_names.get(1) {
+        fields.push(field("Subject CN", subject.clone()));
+    }
+    if let Some(nb) = times.first() {
+        fields.push(field("Not Before", nb.clone()));
+    }
+    if let Some(na) = times.get(1) {
+        fields.push(field("Not After", na.clone()));
+    }
+
+    let summary = match (common_names.get(1), common_names.first()) {
+        (Some(sub), Some(iss)) => format!("X.509 {version} · CN={sub} (issued by {iss})"),
+        (None, Some(cn)) => format!("X.509 {version} · CN={cn}"),
+        _ => format!("ASN.1 DER Certificate ({version}) · {}", format_size_short(total_size)),
+    };
+    Some(BinaryStructure {
+        format: "X.509 / ASN.1 DER Certificate".into(),
+        summary,
+        fields,
+        sections: None,
+    })
+}
+
 fn parse_binary_structure(
     head: &[u8],
     file: Option<&mut File>,
     total_size: u64,
+    ext: &str,
 ) -> Option<BinaryStructure> {
     if head.starts_with(b"\x7fELF") {
         parse_elf(head, file, total_size)
@@ -2416,13 +2408,15 @@ fn parse_binary_structure(
         || head.starts_with(&[0x50, 0x4B, 0x05, 0x06])
     {
         parse_zip_structure(head, total_size)
+    } else if matches!(ext, "der" | "crt" | "cer" | "p7b") {
+        parse_der_cert_structure(head, total_size)
     } else {
         None
     }
 }
 
 /// Reads a bounded slice of bytes for hex inspection, optionally computing SHA-256,
-/// structured binary headers (ELF, PE, Mach-O, WASM, PNG, PDF, SQLite, ZIP), and ASCII strings.
+/// structured binary headers (ELF, PE, Mach-O, WASM, PNG, PDF, SQLite, ZIP, DER), and ASCII strings.
 pub fn read_hex(
     path: &str,
     offset: u64,
@@ -2447,12 +2441,13 @@ pub fn read_hex(
         Vec::new()
     };
 
+    let ext = ext_lower(path);
     let (magic_label, sha256, structure, strings) = if include_meta {
         let head = read_at(&mut file, 0, HEADER_PARSE_BYTES.max(STRING_SCAN_BYTES))
             .unwrap_or_default();
         let sniff_len = head.len().min(SNIFF_BYTES);
         let cls = classify_head(&head[..sniff_len], path, total_size);
-        let structure = parse_binary_structure(&head, Some(&mut file), total_size);
+        let structure = parse_binary_structure(&head, Some(&mut file), total_size, &ext);
         let strings = extract_ascii_strings(&head[..head.len().min(STRING_SCAN_BYTES)]);
         let sha256 = if total_size <= MAX_SHA256_BYTES {
             compute_sha256(&mut file)
@@ -2528,7 +2523,20 @@ fn detect_archive_kind(path: &str, head: &[u8]) -> Result<ArchiveKind, String> {
         Ok(ArchiveKind::Tar)
     } else if matches!(
         ext.as_str(),
-        "zip" | "jar" | "whl" | "vsix" | "docx" | "xlsx" | "epub" | "apk"
+        "zip"
+            | "jar"
+            | "whl"
+            | "vsix"
+            | "nupkg"
+            | "xpi"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "epub"
+            | "apk"
     ) {
         Ok(ArchiveKind::Zip)
     } else {
@@ -2606,10 +2614,23 @@ fn is_previewable_text_name(path: &str) -> bool {
             | "yml"
             | "toml"
             | "ini"
+            | "inf"
+            | "reg"
             | "cfg"
             | "conf"
             | "env"
             | "properties"
+            | "pem"
+            | "crt"
+            | "csr"
+            | "ics"
+            | "eml"
+            | "vcf"
+            | "geojson"
+            | "kml"
+            | "gpx"
+            | "opf"
+            | "ncx"
             | "xml"
             | "xsl"
             | "xslt"
@@ -3017,9 +3038,10 @@ fn bytes_to_read_result(buf: Vec<u8>, mtime: f64) -> ReadResult {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         };
     }
-    if buf[..buf.len().min(SNIFF_BYTES)].contains(&0) {
+    let Some(decoded) = crate::files::decode_text_bytes(&buf, None) else {
         return ReadResult {
             text: None,
             reason: Some("binary".into()),
@@ -3027,24 +3049,17 @@ fn bytes_to_read_result(buf: Vec<u8>, mtime: f64) -> ReadResult {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         };
-    }
-    let has_bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
-    let content = if has_bom { &buf[3..] } else { &buf[..] };
-    let raw = String::from_utf8_lossy(content);
-    let eol = detect_eol(&raw);
-    let text = if raw.contains('\r') {
-        raw.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        raw.into_owned()
     };
     ReadResult {
-        text: Some(text),
+        text: Some(decoded.text),
         reason: None,
         size,
         mtime,
-        bom: Some(has_bom),
-        eol: Some(eol.to_string()),
+        bom: Some(decoded.bom),
+        eol: Some(decoded.eol.to_string()),
+        encoding: Some(decoded.encoding.to_string()),
     }
 }
 
@@ -3084,6 +3099,7 @@ fn read_zip_entry(file: File, target: &str) -> Result<ReadResult, String> {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         });
     }
     if encrypted {
@@ -3097,6 +3113,7 @@ fn read_zip_entry(file: File, target: &str) -> Result<ReadResult, String> {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         });
     }
 
@@ -3147,6 +3164,7 @@ fn read_tar_entry<R: Read>(reader: R, target: &str) -> Result<ReadResult, String
                 mtime,
                 bom: None,
                 eol: None,
+                encoding: None,
             });
         }
         if !etype.is_file() && !etype.is_contiguous() {
@@ -3161,6 +3179,7 @@ fn read_tar_entry<R: Read>(reader: R, target: &str) -> Result<ReadResult, String
                 mtime,
                 bom: None,
                 eol: None,
+                encoding: None,
             });
         }
         let mut buf = Vec::with_capacity((declared_size as usize).min(65_536));
@@ -3172,6 +3191,121 @@ fn read_tar_entry<R: Read>(reader: R, target: &str) -> Result<ReadResult, String
     }
 
     Err(format!("Archive entry not found: {target}"))
+}
+
+fn read_zip_entry_raw(file: File, target: &str) -> Result<Vec<u8>, String> {
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+    let mut matched = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index_data(i) else {
+            continue;
+        };
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        if clean_archive_entry_path(&raw_name) == target {
+            if entry.enclosed_name().is_none() {
+                return Err("Archive entry path is unsafe".into());
+            }
+            matched = Some((i, entry.is_dir(), entry.encrypted(), entry.size()));
+            break;
+        }
+    }
+    let Some((idx, is_dir, encrypted, declared_size)) = matched else {
+        return Err(format!("Archive entry not found: {target}"));
+    };
+    if is_dir {
+        return Err("Archive entry is a directory".into());
+    }
+    if encrypted {
+        return Err("Archive entry is encrypted".into());
+    }
+    if declared_size > MAX_ARCHIVE_BINARY_ENTRY_BYTES {
+        return Err("Archive entry exceeds 8 MiB limit".into());
+    }
+    let mut entry = archive
+        .by_index(idx)
+        .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
+    let mut buf = Vec::with_capacity((declared_size as usize).min(65_536));
+    (&mut entry)
+        .take(MAX_ARCHIVE_BINARY_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed decompressing ZIP entry: {e}"))?;
+    if buf.len() as u64 > MAX_ARCHIVE_BINARY_ENTRY_BYTES {
+        return Err("Archive entry exceeds 8 MiB limit".into());
+    }
+    Ok(buf)
+}
+
+fn read_tar_entry_raw<R: Read>(reader: R, target: &str) -> Result<Vec<u8>, String> {
+    let mut archive = tar::Archive::new(reader);
+    let iter = archive
+        .entries()
+        .map_err(|e| format!("Invalid TAR archive: {e}"))?;
+    for item in iter {
+        let mut entry = item.map_err(|e| format!("Failed reading TAR entry: {e}"))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| format!("Invalid TAR entry path: {e}"))?
+            .to_string_lossy()
+            .into_owned();
+        if clean_archive_entry_path(&raw_path) != target {
+            continue;
+        }
+        if !is_safe_archive_path(&raw_path) {
+            return Err("Archive entry path is unsafe".into());
+        }
+        let hdr = entry.header();
+        let etype = hdr.entry_type();
+        if !etype.is_file() && !etype.is_contiguous() {
+            return Err("Archive entry is not a regular file".into());
+        }
+        let declared_size = hdr.size().unwrap_or(0);
+        if declared_size > MAX_ARCHIVE_BINARY_ENTRY_BYTES {
+            return Err("Archive entry exceeds 8 MiB limit".into());
+        }
+        let mut buf = Vec::with_capacity((declared_size as usize).min(65_536));
+        (&mut entry)
+            .take(MAX_ARCHIVE_BINARY_ENTRY_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed extracting TAR entry: {e}"))?;
+        if buf.len() as u64 > MAX_ARCHIVE_BINARY_ENTRY_BYTES {
+            return Err("Archive entry exceeds 8 MiB limit".into());
+        }
+        return Ok(buf);
+    }
+    Err(format!("Archive entry not found: {target}"))
+}
+
+/// Reads a single archive entry as raw bytes (capped at 8 MiB), e.g. for EPUB/container viewers.
+pub fn read_archive_entry_bytes(path: &str, entry_path: &str) -> Result<Vec<u8>, String> {
+    let target = validate_entry_path(entry_path)?;
+    let native_path = native(path);
+    let meta = std::fs::metadata(&native_path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Archive path is not a regular file".into());
+    }
+    let mut file = File::open(&native_path).map_err(|e| e.to_string())?;
+    let head = read_exact_up_to(&mut file, 512).map_err(|e| e.to_string())?;
+    let kind = detect_archive_kind(path, &head)?;
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+
+    match kind {
+        ArchiveKind::Zip => read_zip_entry_raw(file, &target),
+        ArchiveKind::Tar => read_tar_entry_raw(BufReader::new(file), &target),
+        ArchiveKind::TarGz => {
+            let gz = BoundedRead::new(
+                flate2::read::GzDecoder::new(BufReader::new(file)),
+                MAX_TAR_DECOMPRESSED_BYTES,
+            );
+            read_tar_entry_raw(gz, &target)
+        }
+        ArchiveKind::TarZst => {
+            let zst = zstd::stream::read::Decoder::new(BufReader::new(file))
+                .map_err(|e| format!("Invalid Zstandard stream: {e}"))?;
+            read_tar_entry_raw(BoundedRead::new(zst, MAX_TAR_DECOMPRESSED_BYTES), &target)
+        }
+    }
 }
 
 /// Reads a single archive entry into memory (capped at 2 MiB) for read-only text preview.
@@ -3227,11 +3361,13 @@ impl SqliteInterruptWatchdog {
         let done_bg = std::sync::Arc::clone(&done);
         std::thread::spawn(move || {
             let (lock, cvar) = &*done_bg;
-            let guard = lock.lock().unwrap();
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if *guard {
                 return;
             }
-            let (guard, _) = cvar.wait_timeout(guard, timeout).unwrap();
+            let (guard, _) = cvar
+                .wait_timeout(guard, timeout)
+                .unwrap_or_else(|e| e.into_inner());
             if !*guard {
                 handle.interrupt();
             }
@@ -3494,8 +3630,11 @@ fn sqlite_value_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
             .unwrap_or_else(|| Value::String(f.to_string())),
         ValueRef::Text(b) => {
             if b.len() > MAX_SQLITE_TEXT_CELL_BYTES {
-                let mut end = MAX_SQLITE_TEXT_CELL_BYTES;
-                while end > 0 && std::str::from_utf8(&b[..end]).is_err() {
+                let mut end = MAX_SQLITE_TEXT_CELL_BYTES.min(b.len());
+                // Back up at most 3 bytes so we don't split a valid UTF-8 sequence at the cut point,
+                // staying strictly O(1) even if earlier bytes contain invalid UTF-8.
+                let floor = end.saturating_sub(3);
+                while end > floor && (b[end] & 0xC0) == 0x80 {
                     end -= 1;
                 }
                 let prefix = String::from_utf8_lossy(&b[..end]);
@@ -4061,7 +4200,7 @@ mod tests {
             b"PK\x03\x04short",
         ];
         for buf in cases {
-            let _ = parse_binary_structure(buf, None, buf.len() as u64);
+            let _ = parse_binary_structure(buf, None, buf.len() as u64, "bin");
             let _ = classify_head(buf, "malformed.bin", buf.len() as u64);
         }
     }
@@ -4421,5 +4560,100 @@ mod tests {
         assert!(lv["entries"][0].get("compressedSize").is_some());
         let preview = read_archive_entry(&tzst_str, "Cargo.toml").unwrap();
         assert_eq!(preview.text.as_deref(), Some("name = \"byndery\"\n"));
+    }
+
+    #[test]
+    fn probe_classifies_utf16_and_gb18030_ini_as_text_and_handles_certs_and_raw_archive_bytes() {
+        let tmp = TempDir::new("encoding-and-certs");
+
+        let make_u16 = |s: &str, little: bool, bom: bool| -> Vec<u8> {
+            let mut out = Vec::new();
+            if bom {
+                out.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+            }
+            for u in s.encode_utf16() {
+                out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
+            }
+            out
+        };
+
+        let ini = "[.ShellClassInfo]\r\nLocalizedResourceName=中文\r\n";
+
+        // UTF-16 LE BOM desktop.ini -> text, NOT binary!
+        let p_le_bom = probe(&tmp.write("desktop.ini", &make_u16(ini, true, true))).unwrap();
+        assert_eq!(p_le_bom.kind, "text");
+        assert!(p_le_bom.is_text);
+        assert_eq!(p_le_bom.metadata.as_ref().unwrap()["encoding"], json!("utf-16le"));
+        assert_eq!(p_le_bom.metadata.as_ref().unwrap()["bom"], json!(true));
+
+        // UTF-16 LE without BOM -> text!
+        let p_le = probe(&tmp.write("nobom.ini", &make_u16(ini, true, false))).unwrap();
+        assert_eq!(p_le.kind, "text");
+        assert!(p_le.is_text);
+        assert_eq!(p_le.metadata.as_ref().unwrap()["encoding"], json!("utf-16le"));
+        assert_eq!(p_le.metadata.as_ref().unwrap()["bom"], json!(false));
+
+        // UTF-16 BE BOM -> text!
+        let p_be = probe(&tmp.write("be.ini", &make_u16(ini, false, true))).unwrap();
+        assert_eq!(p_be.kind, "text");
+        assert!(p_be.is_text);
+        assert_eq!(p_be.metadata.as_ref().unwrap()["encoding"], json!("utf-16be"));
+
+        // GB18030 .ini -> text!
+        let (gb, _, _) = encoding_rs::GB18030.encode("[配置]\r\n名称=简体中文\r\n");
+        let p_gb = probe(&tmp.write("cn.ini", &gb)).unwrap();
+        assert_eq!(p_gb.kind, "text");
+        assert!(p_gb.is_text);
+        assert_eq!(p_gb.metadata.as_ref().unwrap()["encoding"], json!("gb18030"));
+
+        // PEM certificate -> text with certFormat = pem
+        let pem = tmp.write(
+            "server.pem",
+            b"-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n",
+        );
+        let p_pem = probe(&pem).unwrap();
+        assert_eq!(p_pem.kind, "text");
+        assert!(p_pem.is_text);
+        assert_eq!(p_pem.mime, "application/x-pem-file");
+        assert_eq!(p_pem.metadata.as_ref().unwrap()["certFormat"], json!("pem"));
+
+        // Minimal ASN.1 DER certificate -> binary DER cert + structured hex fields
+        let mut tbs = Vec::new();
+        tbs.extend_from_slice(&[0xA0, 0x03, 0x02, 0x01, 0x02]); // v3
+        tbs.extend_from_slice(&[0x02, 0x02, 0x12, 0x34]); // serial
+        tbs.extend_from_slice(&[0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x07]); // OID CN + UTF8String
+        tbs.extend_from_slice(b"Root CA");
+        tbs.extend_from_slice(&[0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x0B]); // OID CN + UTF8String
+        tbs.extend_from_slice(b"example.com");
+        let mut tbs_seq = vec![0x30, tbs.len() as u8];
+        tbs_seq.extend_from_slice(&tbs);
+        let mut der = vec![0x30, tbs_seq.len() as u8];
+        der.extend_from_slice(&tbs_seq);
+        let der_path = tmp.write("cert.der", &der);
+        let p_der = probe(&der_path).unwrap();
+        assert_eq!(p_der.kind, "binary");
+        assert_eq!(p_der.mime, "application/pkix-cert");
+        assert_eq!(p_der.metadata.as_ref().unwrap()["certFormat"], json!("der"));
+        let h_der = read_hex(&der_path, 0, 64, true).unwrap();
+        let st_der = h_der.structure.expect("DER structure");
+        assert!(st_der.summary.contains("example.com"));
+        assert!(st_der.fields.iter().any(|f| f.label == "X.509 Version" && f.value == "v3"));
+
+        // UTF-16 entry inside ZIP previews cleanly + raw bytes extraction works
+        let zip_path = tmp.0.join("book.epub");
+        let u16_entry = make_u16("[Meta]\r\nTitle=测试\r\n", true, true);
+        make_zip(&zip_path, &[("meta.ini", &u16_entry), ("cover.bin", &[1, 2, 3, 4])]);
+        let zip_str = normalize(&zip_path.to_string_lossy());
+        let entry_txt = read_archive_entry(&zip_str, "meta.ini").unwrap();
+        assert_eq!(entry_txt.encoding.as_deref(), Some("utf-16le"));
+        assert!(entry_txt.text.as_deref().unwrap().contains("Title=测试"));
+        let raw_bytes = read_archive_entry_bytes(&zip_str, "cover.bin").unwrap();
+        assert_eq!(raw_bytes, vec![1, 2, 3, 4]);
+
+        // Invalid UTF-8 large SQLite cell truncates in O(1) without hanging
+        let mut bad_utf8 = vec![0xFFu8; MAX_SQLITE_TEXT_CELL_BYTES + 128];
+        bad_utf8[0] = b'X';
+        let jv = sqlite_value_to_json(rusqlite::types::ValueRef::Text(&bad_utf8));
+        assert!(jv.as_str().unwrap().contains("truncated"));
     }
 }

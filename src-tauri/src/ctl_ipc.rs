@@ -1051,8 +1051,31 @@ impl CtlServer {
 
     #[cfg(windows)]
     async fn start_windows(hub: Arc<IntegrationHub>, pipe_name: String) -> Result<Self, String> {
-        let mut server = Self::create_windows_ctl_pipe(&pipe_name, true)
-            .map_err(|e| format!("Failed to create named pipe '{pipe_name}': {e}"))?;
+        let mut last_err = None;
+        let mut server_opt = None;
+        for attempt in 0..4 {
+            match Self::create_windows_ctl_pipe(&pipe_name, true) {
+                Ok(s) => {
+                    server_opt = Some(s);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 3 {
+                        tokio::time::sleep(Duration::from_millis(120 * (attempt + 1) as u64)).await;
+                    }
+                }
+            }
+        }
+        let mut server = match server_opt {
+            Some(s) => s,
+            None => Self::create_windows_ctl_pipe(&pipe_name, false).map_err(|e| {
+                let first_msg = last_err
+                    .map(|le| le.to_string())
+                    .unwrap_or_else(|| e.to_string());
+                format!("Failed to create named pipe '{pipe_name}': {first_msg}")
+            })?,
+        };
 
         let endpoint = pipe_name.clone();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();

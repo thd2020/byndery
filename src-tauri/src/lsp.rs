@@ -253,7 +253,11 @@ pub fn path_to_file_uri(path: &str) -> String {
 /// (forward slashes, uppercase Windows drive letter).
 pub fn file_uri_to_path(uri: &str) -> Option<String> {
     let trimmed = uri.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("file://") {
+    if !trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file://"))
+    {
         return None;
     }
     let after_scheme = &trimmed[7..];
@@ -265,7 +269,11 @@ pub fn file_uri_to_path(uri: &str) -> Option<String> {
 
     let raw_path = if without_qf.starts_with('/') {
         without_qf.to_string()
-    } else if without_qf.len() >= 10 && without_qf[..10].eq_ignore_ascii_case("localhost/") {
+    } else if without_qf
+        .as_bytes()
+        .get(..10)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"localhost/"))
+    {
         without_qf[9..].to_string()
     } else {
         let slash = without_qf.find('/')?;
@@ -407,16 +415,115 @@ fn find_on_path_safe(command: &str) -> Option<PathBuf> {
     None
 }
 
+fn find_in_dir(dir: &Path, names: &[String]) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    for name in names {
+        let cand = dir.join(name);
+        if is_executable_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn extra_toolchain_bin_dirs(root: Option<&str>) -> Vec<PathBuf> {
+    let mut dirs_list = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !dirs_list.contains(&p) {
+            dirs_list.push(p);
+        }
+    };
+
+    // 1. Workspace-local Python virtualenvs & Node binaries (highest priority for project tooling)
+    if let Some(r) = root.filter(|s| !s.trim().is_empty()) {
+        let rn = native(r);
+        for venv in [".venv", "venv", ".env", "env"] {
+            let base = rn.join(venv);
+            if cfg!(windows) {
+                push_unique(base.join("Scripts"));
+            } else {
+                push_unique(base.join("bin"));
+            }
+        }
+        push_unique(rn.join("node_modules").join(".bin"));
+    }
+
+    // 2. Active virtual / conda environments
+    for env_key in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
+        if let Some(val) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(val);
+            if cfg!(windows) {
+                push_unique(p.join("Scripts"));
+                push_unique(p.clone());
+            } else {
+                push_unique(p.join("bin"));
+            }
+        }
+    }
+
+    // 3. Common user / language-manager tool directories (covers GUI apps launched with minimal PATH)
+    if let Some(home) = dirs::home_dir() {
+        push_unique(home.join(".cargo").join("bin"));
+        push_unique(home.join(".local").join("bin"));
+        push_unique(home.join("go").join("bin"));
+        if cfg!(windows) {
+            push_unique(home.join("anaconda3").join("Scripts"));
+            push_unique(home.join("miniconda3").join("Scripts"));
+            push_unique(home.join("scoop").join("shims"));
+        } else {
+            push_unique(home.join("anaconda3").join("bin"));
+            push_unique(home.join("miniconda3").join("bin"));
+            push_unique(home.join(".npm-global").join("bin"));
+        }
+    }
+
+    if let Some(gopath) = std::env::var_os("GOPATH").filter(|v| !v.is_empty()) {
+        push_unique(PathBuf::from(gopath).join("bin"));
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            let ap = PathBuf::from(appdata);
+            push_unique(ap.join("npm"));
+            // User-site Python Scripts (`%APPDATA%\Python\Python3*\Scripts`)
+            let py_dir = ap.join("Python");
+            if let Ok(rd) = std::fs::read_dir(&py_dir) {
+                for entry in rd.flatten() {
+                    let s = entry.path().join("Scripts");
+                    if s.is_dir() {
+                        push_unique(s);
+                    }
+                }
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let lp = PathBuf::from(local);
+            push_unique(lp.join("anaconda3").join("Scripts"));
+            push_unique(lp.join("miniconda3").join("Scripts"));
+            push_unique(lp.join("Programs").join("Python").join("Scripts"));
+        }
+        push_unique(PathBuf::from(r"C:\Program Files\LLVM\bin"));
+    }
+
+    dirs_list
+}
+
 /// Resolves an LSP server binary in priority order:
 /// 1. User override (`overrides[command]`, from `packs.languageBinOverrides`)
 /// 2. `<packs_dir>/<pack_id>/bin/<cmd(.exe|.cmd|.bat)>`
 /// 3. `<packs_dir>/bin/<cmd(.exe|.cmd|.bat)>`
-/// 4. System `PATH` (skipping Windows UNC/SMB entries `\\` and `//`)
-pub fn resolve_lsp_binary(
+/// 4. Workspace local tool bins (`.venv/Scripts`, `node_modules/.bin`)
+/// 5. System `PATH` (skipping Windows UNC/SMB entries `\\` and `//`)
+/// 6. Standard language toolchain locations (conda, `%APPDATA%\npm`, `~/.cargo/bin`, `~/.local/bin`, `GOPATH/bin`, LLVM)
+pub fn resolve_lsp_binary_for_root(
     packs_dir: &Path,
     pack_id: &str,
     command: &str,
     overrides: &HashMap<String, String>,
+    root: Option<&str>,
 ) -> Option<PathBuf> {
     let cmd = command.trim();
     if cmd.is_empty() {
@@ -442,28 +549,249 @@ pub fn resolve_lsp_binary(
 
     // 2. `<packs_dir>/<pack_id>/bin/<cmd>`
     if is_safe_segment(pack_id) && is_safe_segment(cmd) {
-        let pack_bin = packs_dir.join(pack_id).join("bin");
-        for name in &names {
-            let candidate = pack_bin.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
+        if let Some(found) = find_in_dir(&packs_dir.join(pack_id).join("bin"), &names) {
+            return Some(found);
         }
     }
 
     // 3. `<packs_dir>/bin/<cmd>`
     if is_safe_segment(cmd) {
-        let shared_bin = packs_dir.join("bin");
-        for name in &names {
-            let candidate = shared_bin.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
+        if let Some(found) = find_in_dir(&packs_dir.join("bin"), &names) {
+            return Some(found);
+        }
+    }
+
+    // 4. Workspace-local bins FIRST (project venv / node_modules/.bin win over global)
+    if let Some(r) = root.filter(|s| !s.trim().is_empty()) {
+        let rn = native(r);
+        let local_dirs = if cfg!(windows) {
+            vec![
+                rn.join(".venv").join("Scripts"),
+                rn.join("venv").join("Scripts"),
+                rn.join("node_modules").join(".bin"),
+            ]
+        } else {
+            vec![
+                rn.join(".venv").join("bin"),
+                rn.join("venv").join("bin"),
+                rn.join("node_modules").join(".bin"),
+            ]
+        };
+        for d in local_dirs {
+            if let Some(found) = find_in_dir(&d, &names) {
+                return Some(found);
             }
         }
     }
 
-    // 4. System PATH (skipping UNC/SMB entries)
-    find_on_path_safe(cmd)
+    // 5. System PATH (skipping UNC/SMB entries)
+    if let Some(found) = find_on_path_safe(cmd) {
+        return Some(found);
+    }
+
+    // 6. Standard user / language-manager tool directories
+    for dir in extra_toolchain_bin_dirs(root) {
+        if let Some(found) = find_in_dir(&dir, &names) {
+            return Some(found);
+        }
+    }
+
+    None
+}
+
+/// Backwards-compatible wrapper resolving without a workspace root.
+#[allow(dead_code)]
+pub fn resolve_lsp_binary(
+    packs_dir: &Path,
+    pack_id: &str,
+    command: &str,
+    overrides: &HashMap<String, String>,
+) -> Option<PathBuf> {
+    resolve_lsp_binary_for_root(packs_dir, pack_id, command, overrides, None)
+}
+
+/// Built-in auto-discoverable language servers so Byndery immediately attaches
+/// system/venv/conda/npm/cargo LSP servers already installed on the user's machine
+/// without requiring a separate pack installation receipt.
+fn builtin_lsp_specs() -> Vec<(String, PackLspSpec)> {
+    let mk = |pack_id: &str,
+              id: &str,
+              name: &str,
+              command: &str,
+              args: &[&str],
+              langs: &[&str],
+              install: &str| {
+        (
+            pack_id.to_string(),
+            PackLspSpec {
+                id: id.to_string(),
+                name: name.to_string(),
+                command: command.to_string(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                language_ids: langs.iter().map(|s| s.to_string()).collect(),
+                extensions: Vec::new(),
+                root_markers: Vec::new(),
+                install_command: Some(install.to_string()),
+                homepage: None,
+            },
+        )
+    };
+    vec![
+        mk(
+            "lang-python",
+            "basedpyright",
+            "Basedpyright Language Server",
+            "basedpyright-langserver",
+            &["--stdio"],
+            &["python"],
+            "pip install basedpyright",
+        ),
+        mk(
+            "lang-python",
+            "pyright",
+            "Pyright Language Server",
+            "pyright-langserver",
+            &["--stdio"],
+            &["python"],
+            "npm install -g pyright",
+        ),
+        mk(
+            "lang-python",
+            "pylsp",
+            "Python LSP Server (pylsp)",
+            "pylsp",
+            &[],
+            &["python"],
+            "pip install python-lsp-server",
+        ),
+        mk(
+            "lang-python",
+            "jedi-language-server",
+            "Jedi Language Server",
+            "jedi-language-server",
+            &[],
+            &["python"],
+            "pip install jedi-language-server",
+        ),
+        mk(
+            "lang-python",
+            "ruff",
+            "Ruff LSP",
+            "ruff",
+            &["server"],
+            &["python"],
+            "uv tool install ruff",
+        ),
+        mk(
+            "lang-typescript",
+            "typescript-language-server",
+            "TypeScript Language Server",
+            "typescript-language-server",
+            &["--stdio"],
+            &[
+                "typescript",
+                "javascript",
+                "typescriptreact",
+                "javascriptreact",
+                "tsx",
+                "jsx",
+            ],
+            "npm install -g typescript-language-server typescript",
+        ),
+        mk(
+            "lang-rust",
+            "rust-analyzer",
+            "rust-analyzer",
+            "rust-analyzer",
+            &[],
+            &["rust"],
+            "rustup component add rust-analyzer",
+        ),
+        mk(
+            "lang-go",
+            "gopls",
+            "gopls",
+            "gopls",
+            &[],
+            &["go"],
+            "go install golang.org/x/tools/gopls@latest",
+        ),
+        mk(
+            "lang-cpp",
+            "clangd",
+            "clangd",
+            "clangd",
+            &[],
+            &["c", "cpp"],
+            "winget install LLVM.LLVM",
+        ),
+        mk(
+            "lang-shell",
+            "bash-language-server",
+            "Bash Language Server",
+            "bash-language-server",
+            &["start"],
+            &["shell", "bash", "sh"],
+            "npm install -g bash-language-server",
+        ),
+        mk(
+            "lang-powershell",
+            "powershell-editor-services",
+            "PowerShell Editor Services",
+            "powershell-editor-services",
+            &[],
+            &["powershell"],
+            "Install-Module PowerShellEditorServices -Scope CurrentUser",
+        ),
+        mk(
+            "lang-yaml",
+            "yaml-language-server",
+            "YAML Language Server",
+            "yaml-language-server",
+            &["--stdio"],
+            &["yaml"],
+            "npm install -g yaml-language-server",
+        ),
+        mk(
+            "lang-json",
+            "vscode-json-language-server",
+            "JSON Language Server",
+            "vscode-json-language-server",
+            &["--stdio"],
+            &["json", "jsonc"],
+            "npm install -g vscode-langservers-extracted",
+        ),
+        mk(
+            "lang-toml",
+            "taplo",
+            "Taplo TOML LSP",
+            "taplo",
+            &["lsp", "stdio"],
+            &["toml"],
+            "cargo install taplo-cli --features lsp",
+        ),
+    ]
+}
+
+fn merge_lsp_specs(
+    primary: Vec<(String, PackLspSpec)>,
+    fallback: Vec<(String, PackLspSpec)>,
+) -> Vec<(String, PackLspSpec)> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (pid, spec) in primary.into_iter().chain(fallback) {
+        if seen.insert(spec.id.clone()) {
+            out.push((pid, spec));
+        }
+    }
+    out
+}
+
+fn is_python_primary_lsp(spec_id: &str) -> bool {
+    matches!(
+        spec_id,
+        "basedpyright" | "pyright" | "pylsp" | "jedi-language-server"
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1556,9 +1884,15 @@ impl LspManager {
         overrides: &HashMap<String, String>,
         root: Option<&str>,
     ) -> Vec<LspServerStatus> {
-        let all_specs = packs.all_lsp_specs(&self.dirs);
+        let pack_specs: Vec<(String, PackLspSpec)> = packs
+            .all_lsp_specs(&self.dirs)
+            .into_iter()
+            .map(|(pack_id, _installed, spec)| (pack_id, spec))
+            .collect();
+        let all_specs = merge_lsp_specs(pack_specs, builtin_lsp_specs());
         let packs_dir = self.dirs.packs_dir();
         let overrides_owned = overrides.clone();
+        let root_owned = root.map(String::from);
         let root_filter = root.filter(|r| !r.trim().is_empty()).map(root_key);
 
         // Run filesystem / PATH binary probes on the blocking pool before touching async mutexes.
@@ -1566,12 +1900,13 @@ impl LspManager {
             tokio::task::spawn_blocking(move || {
                 all_specs
                     .into_iter()
-                    .map(|(pack_id, _installed, spec)| {
-                        let resolved = resolve_lsp_binary(
+                    .map(|(pack_id, spec)| {
+                        let resolved = resolve_lsp_binary_for_root(
                             &packs_dir,
                             &pack_id,
                             &spec.command,
                             &overrides_owned,
+                            root_owned.as_deref(),
                         );
                         (pack_id, spec, resolved)
                     })
@@ -1719,12 +2054,11 @@ impl LspManager {
         }
     }
 
-    /// Attaches a document to any installed & available LSP server(s) matching
-    /// `language_id`, lazily spawning and initializing them if needed.
+    /// Attaches a document to any installed OR auto-discovered available LSP server(s)
+    /// matching `language_id`, lazily spawning and initializing them if needed.
     ///
-    /// Returns `Ok(false)` cleanly when no installed language extension handles
-    /// `language_id` or when the server binary is not installed, so regular
-    /// editing never surfaces noisy errors.
+    /// Returns `Ok(false)` cleanly when no language server handles `language_id` or
+    /// when no server binary is installed, so regular editing never surfaces noisy errors.
     pub async fn open_document(
         &self,
         packs: &PackManager,
@@ -1739,8 +2073,12 @@ impl LspManager {
             return Ok(false);
         }
 
-        let matching: Vec<(String, PackLspSpec)> = packs
-            .installed_lsp_specs(&self.dirs)
+        // Merge installed pack LSP specs with built-in auto-discoverable system/venv/conda specs.
+        let merged_specs = merge_lsp_specs(
+            packs.installed_lsp_specs(&self.dirs),
+            builtin_lsp_specs(),
+        );
+        let matching: Vec<(String, PackLspSpec)> = merged_specs
             .into_iter()
             .filter(|(_, spec)| {
                 spec.language_ids
@@ -1782,11 +2120,36 @@ impl LspManager {
             }
         }
 
+        // Resolve binaries off the async executor so PATH/venv filesystem checks never stall.
+        let overrides_owned = overrides.clone();
+        let root_for_probe = norm_root.clone();
+        let resolved_candidates: Vec<(PackLspSpec, PathBuf)> = tokio::task::spawn_blocking(move || {
+            let mut found = Vec::new();
+            let mut has_primary_python = false;
+            for (pack_id, spec) in matching {
+                if is_python_primary_lsp(&spec.id) && has_primary_python {
+                    continue;
+                }
+                if let Some(bin) = resolve_lsp_binary_for_root(
+                    &packs_dir,
+                    &pack_id,
+                    &spec.command,
+                    &overrides_owned,
+                    Some(&root_for_probe),
+                ) {
+                    if is_python_primary_lsp(&spec.id) {
+                        has_primary_python = true;
+                    }
+                    found.push((spec, bin));
+                }
+            }
+            found
+        })
+        .await
+        .unwrap_or_default();
+
         let mut attached_keys: Vec<ServerKey> = Vec::new();
-        for (pack_id, spec) in matching {
-            let Some(bin) = resolve_lsp_binary(&packs_dir, &pack_id, &spec.command, overrides) else {
-                continue;
-            };
+        for (spec, bin) in resolved_candidates {
             let Ok(client) = self.ensure_server(&norm_root, &spec, &bin).await else {
                 continue;
             };
@@ -2614,5 +2977,65 @@ mod tests {
         assert_eq!(we2.changes.len(), 1);
         assert_eq!(we2.changes[0].path, "C:/repo/src/b.rs");
         assert_eq!(we2.changes[0].edits[0].new_text, "renamed");
+    }
+
+    #[test]
+    fn file_uri_to_path_never_panics_on_multibyte_utf8_boundaries() {
+        // Multi-byte CJK straddling byte indices 7 and 10 must never panic.
+        assert_eq!(file_uri_to_path("中文中文中文中文"), None);
+        assert!(file_uri_to_path("file://中文中文中文/a.py").is_some());
+        assert!(file_uri_to_path("file://loc中文/x.rs").is_some());
+    }
+
+    #[test]
+    fn workspace_local_venv_and_node_modules_lsp_discovery() {
+        let tmp = std::env::temp_dir().join(format!("byndery-lsp-ws-{}", uuid::Uuid::new_v4()));
+        let packs_dir = tmp.join("packs");
+        let ws_dir = tmp.join("ws");
+        let venv_bin = if cfg!(windows) {
+            ws_dir.join(".venv").join("Scripts")
+        } else {
+            ws_dir.join(".venv").join("bin")
+        };
+        let nm_bin = ws_dir.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&venv_bin).unwrap();
+        std::fs::create_dir_all(&nm_bin).unwrap();
+
+        let py_srv = if cfg!(windows) {
+            venv_bin.join("fake-pyright-ls.exe")
+        } else {
+            venv_bin.join("fake-pyright-ls")
+        };
+        let ts_srv = if cfg!(windows) {
+            nm_bin.join("fake-ts-ls.cmd")
+        } else {
+            nm_bin.join("fake-ts-ls")
+        };
+        std::fs::write(&py_srv, b"").unwrap();
+        std::fs::write(&ts_srv, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&py_srv, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(&ts_srv, std::fs::Permissions::from_mode(0o755));
+        }
+
+        let ws_str = normalize_path(&ws_dir);
+        let empty = HashMap::new();
+        assert_eq!(
+            resolve_lsp_binary_for_root(&packs_dir, "lang-python", "fake-pyright-ls", &empty, Some(&ws_str)),
+            Some(py_srv)
+        );
+        assert_eq!(
+            resolve_lsp_binary_for_root(&packs_dir, "lang-typescript", "fake-ts-ls", &empty, Some(&ws_str)),
+            Some(ts_srv)
+        );
+        assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "pylsp"));
+        assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "basedpyright"));
+        assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "ruff"));
+        assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "typescript-language-server"));
+        assert!(builtin_lsp_specs().iter().any(|(_, s)| s.id == "rust-analyzer"));
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }

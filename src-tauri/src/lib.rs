@@ -155,12 +155,12 @@ fn save_state_now(dirs: &Dirs, patch: Value) {
 fn schedule_state_save(app: &AppHandle, patch: Value) {
     let st: State<App> = app.state();
     {
-        if let (Some(cs), Some(p)) = (st.cached_state.lock().unwrap().as_object_mut(), patch.as_object()) {
+        if let (Some(cs), Some(p)) = (st.cached_state.lock().unwrap_or_else(|e| e.into_inner()).as_object_mut(), patch.as_object()) {
             for (k, v) in p {
                 cs.insert(k.clone(), v.clone());
             }
         }
-        let mut pending = st.state_saver.pending.lock().unwrap();
+        let mut pending = st.state_saver.pending.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(o), Some(p)) = (pending.as_object_mut(), patch.as_object()) {
             for (k, v) in p {
                 o.insert(k.clone(), v.clone());
@@ -169,7 +169,7 @@ fn schedule_state_save(app: &AppHandle, patch: Value) {
     }
     let dirs = st.dirs.clone();
     let app_clone = app.clone();
-    let mut slot = st.state_saver.timer.lock().unwrap();
+    let mut slot = st.state_saver.timer.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(h) = slot.take() {
         h.abort();
     }
@@ -177,7 +177,7 @@ fn schedule_state_save(app: &AppHandle, patch: Value) {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let to_save = {
             let st: State<App> = app_clone.state();
-            let mut p = st.state_saver.pending.lock().unwrap();
+            let mut p = st.state_saver.pending.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *p, json!({}))
         };
         if to_save.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
@@ -266,9 +266,9 @@ fn is_dark_theme(s: &Value) -> bool {
 
 fn theme_solid_bg_for_dark(dark: bool) -> tauri::window::Color {
     if dark {
-        tauri::window::Color(20, 19, 18, 255)
+        tauri::window::Color(18, 19, 22, 255)
     } else {
-        tauri::window::Color(250, 248, 245, 255)
+        tauri::window::Color(246, 247, 250, 255)
     }
 }
 
@@ -466,7 +466,7 @@ fn sync_hub_workspaces(st: &App, primary: Option<&str>) {
     let mut others: Vec<String> = st
         .window_workspaces
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .values()
         .cloned()
         .collect();
@@ -475,7 +475,7 @@ fn sync_hub_workspaces(st: &App, primary: Option<&str>) {
         push_unique(&dir);
     }
     st.hub.set_workspaces(folders.clone());
-    let srv = st.servers.lock().unwrap();
+    let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref c) = srv.claude {
         let _ = c.update_workspaces(folders.clone());
     }
@@ -486,7 +486,7 @@ fn sync_hub_workspaces(st: &App, primary: Option<&str>) {
 
 fn record_window_wait(st: &App, label: &str, wait_id: Option<&str>) {
     if let Some(wid) = wait_id.filter(|w| !w.is_empty()) {
-        let mut map = st.window_waits.lock().unwrap();
+        let mut map = st.window_waits.lock().unwrap_or_else(|e| e.into_inner());
         let list = map.entry(label.to_string()).or_default();
         if !list.iter().any(|x| x == wid) {
             list.push(wid.to_string());
@@ -495,7 +495,7 @@ fn record_window_wait(st: &App, label: &str, wait_id: Option<&str>) {
 }
 
 fn remove_window_wait(st: &App, wait_id: &str) {
-    let mut map = st.window_waits.lock().unwrap();
+    let mut map = st.window_waits.lock().unwrap_or_else(|e| e.into_inner());
     for list in map.values_mut() {
         list.retain(|x| x != wait_id);
     }
@@ -506,7 +506,7 @@ fn record_window_diff(st: &App, label: &str, tab_name: &str) {
     if tab_name.is_empty() {
         return;
     }
-    let mut map = st.window_diffs.lock().unwrap();
+    let mut map = st.window_diffs.lock().unwrap_or_else(|e| e.into_inner());
     for (win_label, list) in map.iter_mut() {
         if win_label != label {
             list.retain(|x| x != tab_name);
@@ -519,7 +519,7 @@ fn record_window_diff(st: &App, label: &str, tab_name: &str) {
 }
 
 fn remove_window_diff(st: &App, tab_name: &str) {
-    let mut map = st.window_diffs.lock().unwrap();
+    let mut map = st.window_diffs.lock().unwrap_or_else(|e| e.into_inner());
     for list in map.values_mut() {
         list.retain(|x| x != tab_name);
     }
@@ -529,7 +529,7 @@ fn remove_window_diff(st: &App, tab_name: &str) {
 fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     let st: State<App> = app.state();
     let label = {
-        let mut n = st.window_seq.lock().unwrap();
+        let mut n = st.window_seq.lock().unwrap_or_else(|e| e.into_inner());
         *n += 1;
         if *n == 1 {
             "main".to_string()
@@ -538,7 +538,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
         }
     };
 
-    let saved = st.cached_state.lock().unwrap().clone();
+    let saved = st.cached_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let settings_val = st.settings.get();
     // Never block window creation on synchronous shell probing (`wsl.exe` / PATH walks).
     // Use explicit spec profile, cached detected profile, or user's configured defaultProfile;
@@ -574,7 +574,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
             let norm = normalize(dir);
             st.window_workspaces
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(label.clone(), norm.clone());
             inserted_ws = Some(norm);
         }
@@ -582,15 +582,15 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     if !profile_id.is_empty() {
         st.window_profiles
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(label.clone(), profile_id.clone());
     }
 
     if let Some(hid) = spec.handoff_id {
-        let _ready_guard = st.handoff_windows.lock().unwrap();
+        let _ready_guard = st.handoff_windows.lock().unwrap_or_else(|e| e.into_inner());
         st.waiting_handoffs
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(label.clone())
             .or_default()
             .push(hid);
@@ -687,14 +687,14 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     let w = match b.build() {
         Ok(w) => w,
         Err(e) => {
-            st.window_profiles.lock().unwrap().remove(&label);
-            st.window_workspaces.lock().unwrap().remove(&label);
-            if let Some(ids) = st.waiting_handoffs.lock().unwrap().remove(&label) {
+            st.window_profiles.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            if let Some(ids) = st.waiting_handoffs.lock().unwrap_or_else(|e| e.into_inner()).remove(&label) {
                 for id in ids {
                     st.sessions.kill(id);
                 }
             }
-            if let Some(waits) = st.window_waits.lock().unwrap().remove(&label) {
+            if let Some(waits) = st.window_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&label) {
                 for wid in waits {
                     st.hub.complete_wait(&wid);
                 }
@@ -704,7 +704,7 @@ fn create_window(app: &AppHandle, spec: WindowLaunchSpec) -> R<WebviewWindow> {
     };
     #[cfg(windows)]
     if boot_disable_shadow {
-        st.window_shadow_disabled.lock().unwrap().insert(label.clone());
+        st.window_shadow_disabled.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone());
     }
     let dark = is_dark_theme(&settings_val);
     let material = settings_val["window"]["material"].as_str().unwrap_or("solid");
@@ -746,6 +746,33 @@ fn set_windows_immersive_dark(window: &WebviewWindow, dark: bool) {
     }
 }
 
+#[cfg(windows)]
+fn set_windows_corner_preference(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    maximized: bool,
+) {
+    let build = windows_build().unwrap_or(0);
+    if build < 22000 {
+        return;
+    }
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    };
+    let pref: i32 = if maximized {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &pref as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 fn apply_theme_to_window(w: &WebviewWindow, s: &Value) {
     let theme = match s["general"]["theme"].as_str() {
         Some("light") => Some(tauri::Theme::Light),
@@ -755,7 +782,7 @@ fn apply_theme_to_window(w: &WebviewWindow, s: &Value) {
     let _ = w.set_theme(theme);
     #[cfg(windows)]
     set_windows_immersive_dark(w, is_dark_theme(s));
-    if w.label() == "settings" {
+    if w.label() == "settings" && !is_window_translucent(s) {
         let _ = w.set_background_color(Some(theme_solid_bg(s)));
     }
 }
@@ -875,13 +902,17 @@ fn apply_windows_backdrop_inner(
         }
     };
 
+    let maximized = window.is_maximized().unwrap_or(false);
+
     if eff_mat != "solid" {
         if let Some(h) = hwnd {
             extend_margins(h, -1);
+            set_windows_corner_preference(h, maximized);
         }
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
         if build >= 22523 {
-            let _ = window.set_effects(None);
+            // Directly set DWMWA_SYSTEMBACKDROP_TYPE without first calling `set_effects(None)`
+            // so switching theme/material never flashes a 1-frame opaque solid background.
             let backdrop = match eff_mat {
                 "mica" => 2,    // DWMSBT_MAINWINDOW
                 "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
@@ -896,12 +927,12 @@ fn apply_windows_backdrop_inner(
                 "mica" | "tabbed" => Effect::Mica,
                 _ => Effect::Acrylic,
             };
-            // Minimal tint alpha (24/255) lets the renderer's unified --win-opacity
-            // drive the visible frost monotonically without double-alpha stacking.
+            // Minimal tint alpha (24/255) enables crisp SWCA blur on Win10 while letting the
+            // renderer's unified --win-opacity drive the visible frost monotonically.
             let tint = if dark {
-                tauri::window::Color(18, 18, 20, 24)
+                tauri::window::Color(18, 19, 22, 24)
             } else {
-                tauri::window::Color(248, 246, 242, 24)
+                tauri::window::Color(246, 247, 250, 24)
             };
             let mut builder = EffectsBuilder::new()
                 .effect(eff)
@@ -912,10 +943,13 @@ fn apply_windows_backdrop_inner(
             let _ = window.set_effects(builder.build());
         }
     } else {
-        let _ = window.set_effects(None);
+        if build < 22523 {
+            let _ = window.set_effects(None);
+        }
         if let Some(h) = hwnd {
             set_backdrop(h, 1); // DWMSBT_NONE
             extend_margins(h, 0);
+            set_windows_corner_preference(h, maximized);
         }
         let _ = window.set_background_color(Some(theme_solid_bg_for_dark(dark)));
     }
@@ -924,21 +958,21 @@ fn apply_windows_backdrop_inner(
 /// Applies platform window backdrop material and opacity cleanly without ever using
 /// `SetLayeredWindowAttributes` window-wide alpha (which would make text/menus transparent).
 fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
-    // Keep the native decorated Settings OS window solid & opaque so its OS frame never glitches.
     let is_settings = window.label() == "settings";
-    let eff_mat = if is_settings {
-        "solid"
-    } else {
-        effective_material_for_build(material, windows_build())
-    };
-    let eff_opacity = if is_settings { 1.0 } else { opacity };
+    let eff_mat = effective_material_for_build(material, windows_build());
+    let eff_opacity = opacity;
 
     #[cfg(windows)]
     {
+        // Only borderless workspace windows disable tao's undecorated shadow under Win10 SWCA;
+        // the native decorated Settings window keeps its standard OS frame intact.
         let want_shadow = is_settings || !uses_win10_swca_acrylic(eff_mat);
         let set_shadow_to = if !is_settings {
             let st: State<App> = window.state();
-            let mut disabled = st.window_shadow_disabled.lock().unwrap();
+            let mut disabled = st
+                .window_shadow_disabled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let currently_shadow = !disabled.contains(window.label());
             if currently_shadow != want_shadow {
                 if want_shadow {
@@ -998,7 +1032,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::Focused(focused) => {
             let _ = app.emit_to(label.as_str(), "win:focus", *focused);
             if *focused {
-                let ws = st.window_workspaces.lock().unwrap().get(&label).cloned();
+                let ws = st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner()).get(&label).cloned();
                 if let Some(ws) = ws {
                     sync_hub_workspaces(&st, Some(&ws));
                 }
@@ -1007,6 +1041,15 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
             let max = window.is_maximized().unwrap_or(false);
             let _ = app.emit_to(label.as_str(), "win:maximized", max);
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::Resized(_)) {
+                if let Ok(hwnd) = window.hwnd() {
+                    set_windows_corner_preference(
+                        hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                        max,
+                    );
+                }
+            }
             if label == "main" {
                 if max {
                     schedule_state_save(app, json!({ "maximized": true }));
@@ -1045,12 +1088,12 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             if label == "settings" {
                 return;
             }
-            let forced = st.force_close_windows.lock().unwrap().remove(&label);
+            let forced = st.force_close_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             if !forced {
                 let confirm = st.settings.get()["general"]["confirmClose"]
                     .as_bool()
                     .unwrap_or(true);
-                let is_ready = st.ready_windows.lock().unwrap().contains(&label);
+                let is_ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner()).contains(&label);
                 if confirm && is_ready {
                     api.prevent_close();
                     let _ = app.emit_to(label.as_str(), "win:close-requested", ());
@@ -1060,31 +1103,31 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::Destroyed => {
             st.sessions.kill_window(&label);
             st.watchers.unwatch_all(&label);
-            st.ready_windows.lock().unwrap().remove(&label);
-            st.force_close_windows.lock().unwrap().remove(&label);
+            st.ready_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            st.force_close_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             #[cfg(windows)]
-            st.window_shadow_disabled.lock().unwrap().remove(&label);
+            st.window_shadow_disabled.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             let orphaned_handoffs = {
-                let mut ready = st.handoff_windows.lock().unwrap();
-                let mut waiting = st.waiting_handoffs.lock().unwrap();
+                let mut ready = st.handoff_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut waiting = st.waiting_handoffs.lock().unwrap_or_else(|e| e.into_inner());
                 ready.remove(&label);
                 waiting.remove(&label).unwrap_or_default()
             };
             for id in orphaned_handoffs {
                 st.sessions.kill(id);
             }
-            if let Some(waits) = st.window_waits.lock().unwrap().remove(&label) {
+            if let Some(waits) = st.window_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&label) {
                 for wid in waits {
                     st.hub.complete_wait(&wid);
                 }
             }
-            if let Some(diffs) = st.window_diffs.lock().unwrap().remove(&label) {
+            if let Some(diffs) = st.window_diffs.lock().unwrap_or_else(|e| e.into_inner()).remove(&label) {
                 for tab_name in diffs {
                     st.hub.resolve_diff(&tab_name, "closed", None);
                 }
             }
-            st.window_profiles.lock().unwrap().remove(&label);
-            st.window_workspaces.lock().unwrap().remove(&label);
+            st.window_profiles.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             sync_hub_workspaces(&st, None);
         }
         _ => {}
@@ -1126,7 +1169,7 @@ fn focused_or_any_ready_window(app: &AppHandle, ready: &HashSet<String>) -> Opti
 }
 
 fn server_snapshot(st: &App) -> (Option<u16>, usize, Option<u16>, Option<String>, Option<String>) {
-    let srv = st.servers.lock().unwrap();
+    let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
     (
         srv.claude.as_ref().map(|c| c.port()),
         srv.claude.as_ref().map(|c| c.client_count()).unwrap_or(0),
@@ -1195,7 +1238,7 @@ fn sync_integration_servers(app: &AppHandle) {
             .set_claude_respect_focus(s["integrations"]["claudeRespectFocus"].as_bool().unwrap_or(false));
 
         let (need_start_claude, need_start_mcp, mut changed) = {
-            let mut srv = st.servers.lock().unwrap();
+            let mut srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
             let mut ch = false;
             if !want_claude {
                 if let Some(mut c) = srv.claude.take() {
@@ -1218,7 +1261,7 @@ fn sync_integration_servers(app: &AppHandle) {
                 c.set_on_client_change(Arc::new(move |_| {
                     emit_integration_status(&app_ev);
                 }));
-                let mut srv = st.servers.lock().unwrap();
+                let mut srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
                 if srv.claude.is_none() {
                     srv.claude = Some(c);
                     changed = true;
@@ -1230,7 +1273,7 @@ fn sync_integration_servers(app: &AppHandle) {
 
         if need_start_mcp {
             if let Ok(mut m) = mcp_server::McpServer::start(st.hub.clone(), st.dirs.mcp_discovery_file()).await {
-                let mut srv = st.servers.lock().unwrap();
+                let mut srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
                 if srv.mcp.is_none() {
                     srv.mcp = Some(m);
                     changed = true;
@@ -1251,8 +1294,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
     match action {
         UiAction::OpenFile(req) => {
             let (target, dropped_wait) = {
-                let ready = st.ready_windows.lock().unwrap();
-                let mut queued = st.queued_actions.lock().unwrap();
+                let ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     (Some(w), None)
                 } else if has_workspace_windows(app) {
@@ -1303,8 +1346,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
         }
         UiAction::OpenDiff(req) => {
             let (target, should_spawn, dropped) = {
-                let ready = st.ready_windows.lock().unwrap();
-                let mut queued = st.queued_actions.lock().unwrap();
+                let ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     (Some(w), false, false)
                 } else {
@@ -1340,8 +1383,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
         }
         UiAction::CloseDiff { tab_name } => {
             {
-                let _ready = st.ready_windows.lock().unwrap();
-                let mut queued = st.queued_actions.lock().unwrap();
+                let _ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                 queued.retain(|a| match (&tab_name, a) {
                     (None, UiAction::OpenDiff(_)) => false,
                     (Some(t), UiAction::OpenDiff(r)) if r.tab_name == *t => false,
@@ -1351,7 +1394,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
             if let Some(ref t) = tab_name {
                 remove_window_diff(&st, t);
             } else {
-                st.window_diffs.lock().unwrap().clear();
+                st.window_diffs.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
             for w in app.webview_windows().values() {
                 if w.label() != "settings" {
@@ -1361,8 +1404,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
         }
         UiAction::SetLayout { layout } => {
             let target = {
-                let ready = st.ready_windows.lock().unwrap();
-                let mut queued = st.queued_actions.lock().unwrap();
+                let ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     Some(w)
                 } else {
@@ -1378,8 +1421,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
         }
         UiAction::Notify(ev) => {
             let target = {
-                let ready = st.ready_windows.lock().unwrap();
-                let mut queued = st.queued_actions.lock().unwrap();
+                let ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(w) = focused_or_any_ready_window(app, &ready) {
                     Some(w)
                 } else {
@@ -1404,7 +1447,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
         UiAction::Focus { workspace } => {
             let matching_window = workspace.as_deref().and_then(|ws| {
                 let norm = normalize(ws);
-                let map = st.window_workspaces.lock().unwrap();
+                let map = st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner());
                 let label = map.iter().find_map(|(l, w)| {
                     let same = if cfg!(windows) {
                         w.eq_ignore_ascii_case(&norm)
@@ -1420,7 +1463,7 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                 let _ = w.show();
                 let _ = w.set_focus();
                 if let Some(ws) = workspace {
-                    let is_ready = st.ready_windows.lock().unwrap().contains(w.label());
+                    let is_ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner()).contains(w.label());
                     let ev = ctl_ipc::AgentNotifyEvent {
                         title: "Focused workspace".into(),
                         body: ws,
@@ -1429,8 +1472,8 @@ fn dispatch_ui_action(app: &AppHandle, action: UiAction) {
                     if is_ready {
                         let _ = app.emit_to(w.label(), "integration:notify", &ev);
                     } else {
-                        let _ready = st.ready_windows.lock().unwrap();
-                        let mut queued = st.queued_actions.lock().unwrap();
+                        let _ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
                         if queued.len() < 128 {
                             queued.push(UiAction::Notify(ev));
                         }
@@ -1509,7 +1552,7 @@ fn win_close(window: WebviewWindow) {
 fn win_force_close(window: WebviewWindow, st: State<App>) {
     st.force_close_windows
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(window.label().to_string());
     let _ = window.close();
 }
@@ -1579,8 +1622,11 @@ async fn win_open_settings(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let _ = w.set_background_color(Some(theme_solid_bg(&settings_val)));
+    let dark = is_dark_theme(&settings_val);
+    let material = settings_val["window"]["material"].as_str().unwrap_or("solid");
+    let opacity = settings_val["window"]["opacity"].as_f64().unwrap_or(1.0);
     apply_theme_to_window(&w, &settings_val);
+    apply_window_effects(&w, material, dark, opacity);
 
     let late = w.clone();
     tauri::async_runtime::spawn(async move {
@@ -1623,7 +1669,7 @@ async fn win_open_tab_in_main(
     let pid = profile_id.trim().to_string();
     let want_elevated = elevated.unwrap_or(false);
     let target = {
-        let ready = st.ready_windows.lock().unwrap();
+        let ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
         focused_or_any_ready_window(&app, &ready).or_else(|| focused_or_any_window(&app))
     };
     if let Some(w) = target {
@@ -1652,7 +1698,7 @@ async fn win_open_tab_in_main(
 async fn win_ready(window: WebviewWindow, app: AppHandle, st: State<'_, App>) -> R<()> {
     let label = window.label().to_string();
     if label == "main" {
-        let should_max = st.cached_state.lock().unwrap()["maximized"] == json!(true);
+        let should_max = st.cached_state.lock().unwrap_or_else(|e| e.into_inner())["maximized"] == json!(true);
         if should_max {
             let _ = window.maximize();
         }
@@ -1665,8 +1711,8 @@ async fn win_ready(window: WebviewWindow, app: AppHandle, st: State<'_, App>) ->
     }
 
     let pending: Vec<UiAction> = {
-        let mut ready = st.ready_windows.lock().unwrap();
-        let mut queued = st.queued_actions.lock().unwrap();
+        let mut ready = st.ready_windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queued = st.queued_actions.lock().unwrap_or_else(|e| e.into_inner());
         ready.insert(label);
         std::mem::take(&mut *queued)
     };
@@ -1685,7 +1731,7 @@ fn win_background(
     translucent: Option<bool>,
 ) {
     let settings_val = st.settings.get();
-    let allowed_translucent = window.label() != "settings" && is_window_translucent(&settings_val);
+    let allowed_translucent = is_window_translucent(&settings_val);
     let want_translucent = translucent.unwrap_or(allowed_translucent) && allowed_translucent;
     if want_translucent {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -1782,8 +1828,8 @@ fn win_devtools(window: WebviewWindow) {
 
 #[tauri::command]
 async fn ws_initial(window: WebviewWindow, st: State<'_, App>) -> R<String> {
-    let win_ws = st.window_workspaces.lock().unwrap().get(window.label()).cloned();
-    let cached_ws = st.cached_state.lock().unwrap()["workspace"].as_str().map(String::from);
+    let win_ws = st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner()).get(window.label()).cloned();
+    let cached_ws = st.cached_state.lock().unwrap_or_else(|e| e.into_inner())["workspace"].as_str().map(String::from);
     let initial_folder = st.initial_folder.clone();
     let restore_session = st.settings.get()["general"]["restoreSession"]
         .as_bool()
@@ -1817,7 +1863,7 @@ async fn ws_save(window: WebviewWindow, app: AppHandle, st: State<'_, App>, dir:
     let norm = normalize(&dir);
     st.window_workspaces
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(window.label().to_string(), norm.clone());
     sync_hub_workspaces(&st, Some(&norm));
     schedule_state_save(&app, json!({ "workspace": norm }));
@@ -1848,7 +1894,7 @@ async fn term_create(
     // Allow any valid requested shell profile inside any window; fall back to this
     // window's initial/tracked profile when no explicit profile is specified.
     let fallback_profile = {
-        let map = st.window_profiles.lock().unwrap();
+        let map = st.window_profiles.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&label).cloned()
     };
     let want = args
@@ -1867,7 +1913,7 @@ async fn term_create(
     let rows = args.rows.max(1);
 
     let extra_env = {
-        let srv = st.servers.lock().unwrap();
+        let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
         srv.claude.as_ref().map(|c| c.env_vars()).unwrap_or_default()
     };
 
@@ -1929,7 +1975,7 @@ async fn term_create(
 
     st.window_profiles
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .entry(window.label().to_string())
         .or_insert(resolved_id);
     Ok(info)
@@ -2004,8 +2050,8 @@ async fn term_attach(
 #[tauri::command]
 fn term_handoffs(window: WebviewWindow, st: State<'_, App>) -> Vec<u32> {
     let label = window.label().to_string();
-    let mut ready = st.handoff_windows.lock().unwrap();
-    let mut waiting = st.waiting_handoffs.lock().unwrap();
+    let mut ready = st.handoff_windows.lock().unwrap_or_else(|e| e.into_inner());
+    let mut waiting = st.waiting_handoffs.lock().unwrap_or_else(|e| e.into_inner());
     ready.insert(label.clone());
     waiting.remove(&label).unwrap_or_default()
 }
@@ -2030,7 +2076,7 @@ fn receive_console(app: &AppHandle, id: u32, header: handoff::Header) {
     // On cold-start `--handoff`, reuse `"main"` for the very first console handoff
     // rather than spawning a second empty window alongside `"main"`.
     let cold_main = if st.launched_for_handoff {
-        let mut claimed = st.main_handoff_claimed.lock().unwrap();
+        let mut claimed = st.main_handoff_claimed.lock().unwrap_or_else(|e| e.into_inner());
         if !*claimed {
             if let Some(w) = app.get_webview_window("main") {
                 *claimed = true;
@@ -2049,13 +2095,13 @@ fn receive_console(app: &AppHandle, id: u32, header: handoff::Header) {
         if let Some(ref pid) = classified {
             st.window_profiles
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert("main".to_string(), pid.clone());
             let _ = app.emit_to("main", "win:profile-changed", pid);
         }
         let main_ready = {
-            let ready = st.handoff_windows.lock().unwrap();
-            let mut waiting = st.waiting_handoffs.lock().unwrap();
+            let ready = st.handoff_windows.lock().unwrap_or_else(|e| e.into_inner());
+            let mut waiting = st.waiting_handoffs.lock().unwrap_or_else(|e| e.into_inner());
             if ready.contains("main") {
                 true
             } else {
@@ -2074,8 +2120,8 @@ fn receive_console(app: &AppHandle, id: u32, header: handoff::Header) {
 
     let target = if policy == "reuseSameShell" {
         if let Some(ref pid) = classified {
-            let ready_labels = st.handoff_windows.lock().unwrap().clone();
-            let win_profiles = st.window_profiles.lock().unwrap().clone();
+            let ready_labels = st.handoff_windows.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let win_profiles = st.window_profiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let matching: Vec<WebviewWindow> = app
                 .webview_windows()
                 .into_values()
@@ -2131,17 +2177,32 @@ async fn fs_list(dir: String) -> R<Vec<files::DirEntry>> {
 }
 
 #[tauri::command]
-async fn fs_read(path: String) -> R<files::ReadResult> {
-    tauri::async_runtime::spawn_blocking(move || files::read(&path))
-        .await
-        .map_err(|e| e.to_string())
+async fn fs_read(
+    path: String,
+    encoding: Option<String>,
+    allow_large: Option<bool>,
+) -> R<files::ReadResult> {
+    let large = allow_large.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        files::read_with_options(&path, encoding.as_deref(), large)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn fs_write(path: String, text: String, bom: Option<bool>, eol: Option<String>) -> R<f64> {
-    tauri::async_runtime::spawn_blocking(move || files::write(&path, &text, bom, eol))
-        .await
-        .map_err(|e| e.to_string())?
+async fn fs_write(
+    path: String,
+    text: String,
+    bom: Option<bool>,
+    eol: Option<String>,
+    encoding: Option<String>,
+) -> R<f64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        files::write_with_encoding(&path, &text, bom, eol, encoding)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2236,10 +2297,10 @@ async fn office_parse_legacy_ppt(path: String) -> R<office::LegacyPptPayload> {
 
 async fn ensure_office_server_started(st: &App) -> Result<(), String> {
     let _guard = st.office_server_lock.lock().await;
-    let needs_start = st.servers.lock().unwrap().office.is_none();
+    let needs_start = st.servers.lock().unwrap_or_else(|e| e.into_inner()).office.is_none();
     if needs_start {
         let srv = office_server::OfficeServer::start(st.dirs.clone(), st.packs.clone()).await?;
-        st.servers.lock().unwrap().office = Some(srv);
+        st.servers.lock().unwrap_or_else(|e| e.into_inner()).office = Some(srv);
     }
     Ok(())
 }
@@ -2260,7 +2321,7 @@ async fn office_pack_entry_url(
     .map_err(|e| e.to_string())??;
 
     ensure_office_server_started(&st).await?;
-    let srv = st.servers.lock().unwrap();
+    let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
     srv.office
         .as_ref()
         .ok_or_else(|| "Office extension server unavailable".to_string())?
@@ -2283,7 +2344,7 @@ async fn office_register_file_blob(
     .map_err(|e| e.to_string())??;
 
     ensure_office_server_started(&st).await?;
-    let srv = st.servers.lock().unwrap();
+    let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
     srv.office
         .as_ref()
         .ok_or_else(|| "Office extension server unavailable".to_string())?
@@ -2292,7 +2353,7 @@ async fn office_register_file_blob(
 
 #[tauri::command]
 async fn office_release_file_blob(st: State<'_, App>, blob_id: String) -> R<()> {
-    if let Some(srv) = st.servers.lock().unwrap().office.as_ref() {
+    if let Some(srv) = st.servers.lock().unwrap_or_else(|e| e.into_inner()).office.as_ref() {
         srv.release_file_blob(&blob_id);
     }
     Ok(())
@@ -2464,7 +2525,7 @@ async fn fs_probe(st: State<'_, App>, path: String) -> R<Option<inspect::FilePro
     let trimmed = path.trim();
     if !trimmed.is_empty() {
         let p = paths::native(trimmed);
-        let mut ring = st.probed_files.lock().unwrap();
+        let mut ring = st.probed_files.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = ring.iter().position(|existing| existing == &p) {
             ring.remove(pos);
         }
@@ -2503,6 +2564,16 @@ async fn fs_read_archive_entry(path: String, entry_path: String) -> R<files::Rea
     tauri::async_runtime::spawn_blocking(move || inspect::read_archive_entry(&path, &entry_path))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_read_archive_entry_bytes(path: String, entry_path: String) -> R<Response> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        inspect::read_archive_entry_bytes(&path, &entry_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -3081,6 +3152,27 @@ async fn symbols_resolve_import(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn symbols_lookup_external(
+    root: String,
+    language_id: String,
+    module: String,
+    symbol: Option<String>,
+    from_path: Option<String>,
+) -> R<Option<symbols::ExternalSymbolDoc>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        symbols::lookup_external(
+            &root,
+            &language_id,
+            &module,
+            symbol.as_deref(),
+            from_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn workspace_search_text(
@@ -3310,7 +3402,7 @@ async fn integrations_status(st: State<'_, App>) -> R<ctl_ipc::IntegrationStatus
 #[tauri::command]
 async fn integrations_snippets(st: State<'_, App>) -> R<Vec<ctl_ipc::McpSnippet>> {
     let (port, token) = {
-        let srv = st.servers.lock().unwrap();
+        let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
         (
             srv.mcp.as_ref().map(|m| m.port()).unwrap_or(0),
             srv.mcp
@@ -3343,7 +3435,7 @@ async fn integrations_update_workspace(
     let norm = normalize(&root);
     st.window_workspaces
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(window.label().to_string(), norm.clone());
     sync_hub_workspaces(&st, Some(&norm));
     Ok(())
@@ -3353,7 +3445,7 @@ async fn integrations_update_workspace(
 fn integrations_report_selection(st: State<'_, App>, selection: Option<SelectionSnapshot>) {
     st.hub.update_selection(selection.clone());
     if let Some(ref sel) = selection {
-        let srv = st.servers.lock().unwrap();
+        let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref c) = srv.claude {
             c.broadcast_selection(sel);
         }
@@ -3372,7 +3464,7 @@ fn integrations_send_at_mention(
     line_start: Option<u32>,
     line_end: Option<u32>,
 ) -> bool {
-    let srv = st.servers.lock().unwrap();
+    let srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
     srv.claude
         .as_ref()
         .map(|c| c.send_at_mention(&file_path, line_start, line_end))
@@ -3478,6 +3570,12 @@ async fn emit_settings_changed(app: &AppHandle) -> Value {
         .unwrap_or(Value::Null);
     let effective = st.settings.get();
     apply_theme(app, &effective);
+    let dark = is_dark_theme(&effective);
+    let material = effective["window"]["material"].as_str().unwrap_or("solid");
+    let opacity = effective["window"]["opacity"].as_f64().unwrap_or(1.0);
+    for w in app.webview_windows().values() {
+        apply_window_effects(w, material, dark, opacity);
+    }
     sync_integration_servers(app);
     let _ = app.emit("settings:changed", &snapshot);
     snapshot
@@ -3609,7 +3707,7 @@ struct MenuItemSpec {
 async fn menu_popup(app: AppHandle, window: WebviewWindow, items: Vec<MenuItemSpec>) -> R<Option<String>> {
     let st: State<App> = app.state();
     let seq = {
-        let mut n = st.menu_seq.lock().unwrap();
+        let mut n = st.menu_seq.lock().unwrap_or_else(|e| e.into_inner());
         *n += 1;
         *n
     };
@@ -3629,7 +3727,7 @@ async fn menu_popup(app: AppHandle, window: WebviewWindow, items: Vec<MenuItemSp
             .map_err(|e| e.to_string())?;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    if let Some((_, old)) = st.menu.lock().unwrap().replace((seq, tx)) {
+    if let Some((_, old)) = st.menu.lock().unwrap_or_else(|e| e.into_inner()).replace((seq, tx)) {
         let _ = old.send(None);
     }
     window.popup_menu(&menu).map_err(|e| e.to_string())?;
@@ -3647,7 +3745,7 @@ fn on_menu_event(app: &AppHandle, id: &str) {
     let seq: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let item = parts.next().unwrap_or("").to_string();
     let st: State<App> = app.state();
-    let mut g = st.menu.lock().unwrap();
+    let mut g = st.menu.lock().unwrap_or_else(|e| e.into_inner());
     if g.as_ref().map(|(s, _)| *s == seq).unwrap_or(false) {
         if let Some((_, tx)) = g.take() {
             let _ = tx.send(if item.is_empty() { None } else { Some(item) });
@@ -3747,7 +3845,7 @@ fn existing_dir_parent(file_path: &str) -> Option<String> {
 fn find_window_by_workspace(app: &AppHandle, st: &App, dir: &str) -> Option<WebviewWindow> {
     let norm = normalize(dir);
     let label = {
-        let map = st.window_workspaces.lock().unwrap();
+        let map = st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner());
         map.iter().find_map(|(l, w)| {
             let same = if cfg!(windows) {
                 w.eq_ignore_ascii_case(&norm)
@@ -4104,6 +4202,8 @@ fn handle_forwarded_args(app: &AppHandle, args: &[String], cwd: &str) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    } else {
+        let _ = create_window(app, WindowLaunchSpec::default());
     }
 }
 
@@ -4124,7 +4224,7 @@ fn expand_tilde_path(raw: &str) -> std::path::PathBuf {
 
 fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    for ws in st.window_workspaces.lock().unwrap().values() {
+    for ws in st.window_workspaces.lock().unwrap_or_else(|e| e.into_inner()).values() {
         roots.push(paths::native(ws));
     }
     if let Some(ref f) = st.initial_folder {
@@ -4144,7 +4244,7 @@ fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::p
     }
 
     let mut exact_files: Vec<std::path::PathBuf> = Vec::new();
-    for probed in st.probed_files.lock().unwrap().iter() {
+    for probed in st.probed_files.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         exact_files.push(probed.clone());
     }
     let settings_val = st.settings.get();
@@ -4169,7 +4269,58 @@ fn collect_file_protocol_scope(st: &App) -> (Vec<std::path::PathBuf>, Vec<std::p
     (roots, exact_files)
 }
 
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let data_dir = dirs::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("byndery");
+        let _ = std::fs::create_dir_all(&data_dir);
+        let log_path = data_dir.join("crash.log");
+
+        // Cap crash.log at 2 MiB so repeated non-fatal background unwinds never fill disk.
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                let _ = std::fs::write(&log_path, b"");
+            }
+        }
+
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "\n=== BYNDERY PANIC ts_ms={ts_ms} pid={} thread={thread_name} ===\nlocation: {loc}\npayload: {payload}\nbacktrace:\n{bt}\n",
+            std::process::id()
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            use std::io::Write;
+            let _ = f.write_all(entry.as_bytes());
+        }
+        prev(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Intercept `--elevated-pty <spec-file>` BEFORE Tauri or single-instance init so
     // the elevated broker stays completely headless and exits when its ConPTY ends.
@@ -4439,7 +4590,9 @@ pub fn run() {
                         }
                     }
                 };
-                responder.respond(resp.unwrap());
+                if let Ok(r) = resp {
+                    responder.respond(r);
+                }
             });
         })
         .setup(move |app| {
@@ -4571,7 +4724,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     if let Ok(ctl) = ctl_ipc::CtlServer::start(hub_ctl, sock_path).await {
                         let st: State<App> = h_ctl.state();
-                        st.servers.lock().unwrap().ctl = Some(ctl);
+                        st.servers.lock().unwrap_or_else(|e| e.into_inner()).ctl = Some(ctl);
                         emit_integration_status(&h_ctl);
                     }
                 });
@@ -4646,6 +4799,7 @@ pub fn run() {
             fs_read_hex,
             fs_inspect_archive,
             fs_read_archive_entry,
+            fs_read_archive_entry_bytes,
             fs_inspect_sqlite,
             fs_query_sqlite,
             fs_inspect_font,
@@ -4730,6 +4884,7 @@ pub fn run() {
             symbols_lookup_definitions,
             symbols_find_references,
             symbols_resolve_import,
+            symbols_lookup_external,
             workspace_search_text,
             workspace_replace_in_files,
             fonts_list,
@@ -4777,7 +4932,7 @@ pub fn run() {
                 let st: State<App> = app.state();
                 st.hub.cancel_all_pending();
                 {
-                    let mut srv = st.servers.lock().unwrap();
+                    let mut srv = st.servers.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(mut c) = srv.claude.take() {
                         c.shutdown();
                     }
@@ -4846,7 +5001,11 @@ fn path_ext_lower(p: &std::path::Path) -> String {
 /// Returns true iff `p` is a valid WSL UNC path (`//wsl.localhost/<distro>/...` or `//wsl$/<distro>/...`).
 fn is_wsl_unc_path_str(p: &str) -> bool {
     let norm = p.replace('\\', "/");
-    let canonical = if norm.len() >= 8 && norm[..8].eq_ignore_ascii_case("//?/UNC/") {
+    let canonical = if norm
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"//?/UNC/"))
+    {
         format!("//{}", &norm[8..])
     } else if let Some(rest) = norm.strip_prefix('/') {
         if rest.starts_with("//") {
@@ -5309,6 +5468,9 @@ mod tests {
         assert!(is_wsl_unc_path_str(r"\\?\UNC\wsl.localhost\Ubuntu\home\pic.png"));
         assert!(!is_wsl_unc_path_str("//server/share/img.png"));
         assert!(!is_wsl_unc_path_str("//wsl.localhost/"));
+        // Multi-byte CJK straddling byte index 8 must never panic.
+        assert!(!is_wsl_unc_path_str("C:/中文/目录/pic.png"));
+        assert!(!is_wsl_unc_path_str("中文中文中文.png"));
         assert!(is_allowed_asset_ext("ttc"));
         assert!(is_allowed_asset_ext("otc"));
         assert_eq!(mime_for_ext("ttc"), "font/collection");

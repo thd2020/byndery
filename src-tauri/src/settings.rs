@@ -1049,10 +1049,11 @@ mod tests {
         store.set(&["window".into(), "alwaysOnTop".into()], json!(false));
         assert_eq!(store.user(), json!({}));
 
-        // Float 1.0 matches integer default 1 for window.opacity.
-        store.set(&["window".into(), "opacity".into()], json!(0.85));
-        assert_eq!(store.user(), json!({ "window": { "opacity": 0.85 } }));
-        store.set(&["window".into(), "opacity".into()], json!(1.0));
+        // Float matches configured default for window.opacity regardless of default-settings.json tuning.
+        let default_opacity = defaults()["window"]["opacity"].clone();
+        store.set(&["window".into(), "opacity".into()], json!(0.73));
+        assert_eq!(store.user(), json!({ "window": { "opacity": 0.73 } }));
+        store.set(&["window".into(), "opacity".into()], default_opacity.clone());
         assert_eq!(store.user(), json!({}));
 
         // Integrations defaultIde -> custom -> "auto" prunes cleanly.
@@ -1084,11 +1085,14 @@ mod tests {
         std::fs::create_dir_all(&dirs.data).unwrap();
         std::fs::write(
             store.file(),
-            r#"{
-              "general": { "defaultLayout": "companion", "theme": "dark" },
-              "window": { "opacity": 1.0, "alwaysOnTop": false },
-              "integrations": { "defaultIde": "auto" }
-            }"#,
+            format!(
+                r#"{{
+              "general": {{ "defaultLayout": "companion", "theme": "dark" }},
+              "window": {{ "opacity": {}, "alwaysOnTop": false }},
+              "integrations": {{ "defaultIde": "auto" }}
+            }}"#,
+                default_opacity
+            ),
         )
         .unwrap();
         let reloaded = Store::new(dirs);

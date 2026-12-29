@@ -16,26 +16,56 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const MAX_TEXT: u64 = 8 * 1024 * 1024;
+const MAX_TEXT_ALLOW_LARGE: u64 = 32 * 1024 * 1024;
+const SNIFF_WINDOW: usize = 8 * 1024;
 const FIND_CAP: usize = 50_000;
+const FIND_BROAD_CAP: usize = 2_500;
+const FIND_HOME_CAP: usize = 8_000;
+const FIND_DEFAULT_MAX_DEPTH: usize = 32;
+const FIND_BROAD_MAX_DEPTH: usize = 3;
+const FIND_HOME_MAX_DEPTH: usize = 5;
+const FIND_DEFAULT_BUDGET: Duration = Duration::from_millis(6_000);
+const FIND_BROAD_BUDGET: Duration = Duration::from_millis(1_800);
 const DEBOUNCE_WINDOW: Duration = Duration::from_millis(60);
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 const MAX_WATCH_DIRS: usize = 4_096;
 
 const HIDDEN: [&str; 6] = [".git", ".hg", ".svn", "CVS", ".DS_Store", "Thumbs.db"];
-const SKIP_DIRS: [&str; 11] = [
+const SKIP_DIRS: [&str; 32] = [
     ".git",
     "node_modules",
     ".hg",
     ".svn",
     "__pycache__",
     ".venv",
+    "venv",
     "dist",
     "out",
     "build",
     "target",
     ".next",
+    "AppData",
+    ".cache",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".pnpm-store",
+    ".gradle",
+    ".m2",
+    ".nuget",
+    "anaconda3",
+    "miniconda3",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    "Windows",
+    "$Recycle.Bin",
+    "System Volume Information",
+    "ProgramData",
+    "WinSxS",
 ];
-const WATCH_IGNORED_DIRS: [&str; 9] = [
+const WATCH_IGNORED_DIRS: [&str; 13] = [
     "node_modules",
     "target",
     "dist",
@@ -43,8 +73,12 @@ const WATCH_IGNORED_DIRS: [&str; 9] = [
     ".next",
     "__pycache__",
     ".venv",
+    "venv",
     "AppData",
     ".cache",
+    ".cargo",
+    ".rustup",
+    "anaconda3",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +110,8 @@ pub struct ReadResult {
     pub bom: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -172,6 +208,53 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+#[cfg(windows)]
+fn is_reparse_point_path(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    std::fs::symlink_metadata(path)
+        .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point_path(_path: &Path) -> bool {
+    false
+}
+
+/// Returns true for Windows legacy compatibility junctions (e.g. `Application Data`,
+/// `My Documents`, `「开始」菜单`) which carry `ReparsePoint` + (`System` or `Hidden`)
+/// and deny directory enumeration with `ERROR_ACCESS_DENIED`.
+#[cfg(windows)]
+fn is_inaccessible_windows_junction(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0002;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0004;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let attrs = meta.file_attributes();
+    let is_junction = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if !is_junction {
+        return false;
+    }
+    if (attrs & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN)) == 0 {
+        return false;
+    }
+    matches!(
+        std::fs::read_dir(path),
+        Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    )
+}
+
+#[cfg(not(windows))]
+fn is_inaccessible_windows_junction(_path: &Path) -> bool {
+    false
+}
+
 pub fn list(dir: &str) -> Result<Vec<DirEntry>, String> {
     let rd = std::fs::read_dir(native(dir)).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -180,11 +263,15 @@ pub fn list(dir: &str) -> Result<Vec<DirEntry>, String> {
         if HIDDEN.iter().any(|h| eq_seg(&name, h, cfg!(windows))) {
             continue;
         }
+        let entry_path = e.path();
+        if is_inaccessible_windows_junction(&entry_path) {
+            continue;
+        }
         // Skip unreadable or vanished entries rather than aborting the whole directory.
         let Ok(ft) = e.file_type() else { continue };
         let link = ft.is_symlink();
         let is_dir = if link {
-            std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false)
+            std::fs::metadata(&entry_path).map(|m| m.is_dir()).unwrap_or(false)
         } else {
             ft.is_dir()
         };
@@ -247,9 +334,481 @@ fn error_reason_for(err: &std::io::Error) -> &'static str {
     }
 }
 
-/// Lossless text read: detects UTF-8 BOM and dominant line ending (`\n`, `\r\n`, `\r`)
-/// before normalizing in-memory text to `\n`.
+// ---------------------------------------------------------------------------
+// Text Encoding Detection, Decoding & Lossless Re-Encoding
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextSniff {
+    pub encoding: &'static str,
+    pub bom: bool,
+    pub sample_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedText {
+    pub text: String,
+    pub encoding: &'static str,
+    pub bom: bool,
+    pub eol: &'static str,
+}
+
+pub(crate) fn format_encoding_label(encoding: &str, bom: bool) -> String {
+    let base = match encoding {
+        "utf-16le" => "UTF-16 LE Text",
+        "utf-16be" => "UTF-16 BE Text",
+        "gb18030" => "GB18030 Text",
+        "shift-jis" => "Shift-JIS Text",
+        "big5" => "Big5 Text",
+        "windows-1252" => "Windows-1252 Text",
+        _ => "UTF-8 Text",
+    };
+    if bom {
+        format!("{base} (BOM)")
+    } else {
+        base.to_string()
+    }
+}
+
+fn canonical_encoding_label(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "utf-8" | "utf8" | "utf-8-bom" => Some("utf-8"),
+        "utf-16le" | "utf16le" | "utf-16" | "utf16" => Some("utf-16le"),
+        "utf-16be" | "utf16be" => Some("utf-16be"),
+        "gb18030" | "gbk" | "gb2312" | "cp936" | "x-gbk" => Some("gb18030"),
+        "shift-jis" | "shift_jis" | "sjis" | "cp932" | "windows-31j" => Some("shift-jis"),
+        "big5" | "cp950" => Some("big5"),
+        "windows-1252" | "cp1252" | "latin1" | "iso-8859-1" | "ansi" => Some("windows-1252"),
+        _ => None,
+    }
+}
+
+fn is_allowed_text_control_byte(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | b'\r' | 0x08 | 0x0C | 0x1B)
+}
+
+fn is_allowed_text_char(c: char) -> bool {
+    !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\u{0008}' | '\u{000C}' | '\u{001B}')
+}
+
+fn decode_utf16_slice(bytes: &[u8], little: bool, truncated: bool) -> Option<String> {
+    let even_len = if truncated {
+        bytes.len() & !1
+    } else if !bytes.len().is_multiple_of(2) {
+        return None;
+    } else {
+        bytes.len()
+    };
+    let slice = &bytes[..even_len];
+    let mut units = Vec::with_capacity(slice.len() / 2);
+    for pair in slice.chunks_exact(2) {
+        let u = if little {
+            u16::from_le_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_be_bytes([pair[0], pair[1]])
+        };
+        if u == 0 {
+            return None;
+        }
+        units.push(u);
+    }
+    // If truncated right after a leading UTF-16 surrogate, drop that trailing half so validation succeeds.
+    if truncated {
+        if let Some(&last) = units.last() {
+            if (0xD800..=0xDBFF).contains(&last) {
+                units.pop();
+            }
+        }
+    }
+    let decoded = String::from_utf16(&units).ok()?;
+    let total_chars = decoded.chars().count();
+    if total_chars > 0 {
+        let bad_ctrl = decoded.chars().filter(|&c| !is_allowed_text_char(c)).count();
+        if bad_ctrl > 0 && (total_chars < 64 || bad_ctrl * 50 > total_chars) {
+            return None;
+        }
+    }
+    Some(decoded)
+}
+
+/// Heuristic detection for BOM-less UTF-16 LE / BE text files (e.g. Windows `.ini`, `.inf`,
+/// `.reg`, `.ps1`, `.bat`, `.log`).
+fn sniff_bomless_utf16(sample: &[u8], full_size: u64, truncated: bool) -> Option<(&'static str, String)> {
+    if sample.len() < 4 || !full_size.is_multiple_of(2) {
+        return None;
+    }
+    let even_len = sample.len() & !1;
+    let slice = &sample[..even_len];
+    let mut even_nuls = 0usize;
+    let mut odd_nuls = 0usize;
+    for pair in slice.chunks_exact(2) {
+        if pair[0] == 0 && pair[1] == 0 {
+            return None;
+        }
+        if pair[0] == 0 {
+            even_nuls += 1;
+        }
+        if pair[1] == 0 {
+            odd_nuls += 1;
+        }
+    }
+    let pair_count = slice.len() / 2;
+    let (little, dominant_nuls, minor_nuls) = if odd_nuls >= even_nuls {
+        (true, odd_nuls, even_nuls)
+    } else {
+        (false, even_nuls, odd_nuls)
+    };
+    if dominant_nuls < 2 || dominant_nuls < minor_nuls.saturating_mul(3) {
+        return None;
+    }
+    // Require at least ~25% ASCII-range code units (high byte == 0) so random binary data is rejected.
+    if dominant_nuls * 4 < pair_count {
+        return None;
+    }
+
+    let decoded = decode_utf16_slice(slice, little, truncated)?;
+    let mut printable = 0usize;
+    let mut total = 0usize;
+    for c in decoded.chars() {
+        total += 1;
+        if is_allowed_text_char(c) {
+            printable += 1;
+        }
+    }
+    if total == 0 || printable * 100 < total * 92 {
+        return None;
+    }
+    Some((if little { "utf-16le" } else { "utf-16be" }, decoded))
+}
+
+fn decode_legacy_sample(
+    enc: &'static encoding_rs::Encoding,
+    sample: &[u8],
+    truncated: bool,
+) -> Option<String> {
+    let max_trim = if truncated { 3.min(sample.len()) } else { 0 };
+    for trim in 0..=max_trim {
+        let candidate = &sample[..sample.len() - trim];
+        if let Some(cow) = enc.decode_without_bom_handling_and_without_replacement(candidate) {
+            let text = cow.into_owned();
+            // Reject decoded text containing C0 or C1 control characters (common in binary noise).
+            let mut total = 0usize;
+            let mut bad = 0usize;
+            for c in text.chars() {
+                total += 1;
+                if !is_allowed_text_char(c) || ('\u{0080}'..='\u{009F}').contains(&c) {
+                    bad += 1;
+                }
+            }
+            if bad == 0 || (total >= 128 && bad * 100 <= total) {
+                return Some(text);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn score_cjk_text(s: &str, prefer_kana: bool) -> i64 {
+    let mut score: i64 = 0;
+    for c in s.chars() {
+        match c {
+            '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}' => {
+                score += if prefer_kana { 8 } else { 2 };
+            }
+            '\u{4E00}'..='\u{9FFF}' => score += 4,
+            '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' => score += 3,
+            '\u{0020}'..='\u{007E}' | '\n' | '\r' | '\t' => score += 1,
+            c if c.is_control() => score -= 20,
+            _ => {}
+        }
+    }
+    score
+}
+
+/// Sniffs whether `buf` represents text (UTF-8 with/without BOM, UTF-16 LE/BE with/without BOM,
+/// or legacy GB18030 / Shift-JIS / Big5 / Windows-1252) rather than binary data.
+pub(crate) fn sniff_text_encoding(buf: &[u8], full_size: u64, truncated: bool) -> Option<TextSniff> {
+    if buf.is_empty() {
+        return Some(TextSniff {
+            encoding: "utf-8",
+            bom: false,
+            sample_text: String::new(),
+        });
+    }
+
+    // 1. UTF-8 BOM (`EF BB BF`)
+    if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let slice = &buf[3..];
+        if !slice.contains(&0) {
+            let text = match std::str::from_utf8(slice) {
+                Ok(s) => Some(s),
+                Err(e) if truncated && e.error_len().is_none() && slice.len() - e.valid_up_to() < 4 => {
+                    std::str::from_utf8(&slice[..e.valid_up_to()]).ok()
+                }
+                Err(_) => None,
+            };
+            if let Some(t) = text {
+                let bad_ctrl = slice
+                    .iter()
+                    .filter(|&&b| b < 0x20 && !is_allowed_text_control_byte(b))
+                    .count();
+                if slice.is_empty() || bad_ctrl * 10 <= slice.len() * 3 {
+                    return Some(TextSniff {
+                        encoding: "utf-8",
+                        bom: true,
+                        sample_text: t.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. UTF-16 LE BOM (`FF FE`) — exclude UTF-32 LE BOM (`FF FE 00 00`).
+    if buf.len() >= 2 && buf[0] == 0xFF && buf[1] == 0xFE {
+        let is_utf32_le = buf.len() >= 4 && buf[2] == 0x00 && buf[3] == 0x00;
+        if !is_utf32_le {
+            if let Some(decoded) = decode_utf16_slice(&buf[2..], true, truncated) {
+                return Some(TextSniff {
+                    encoding: "utf-16le",
+                    bom: true,
+                    sample_text: decoded,
+                });
+            }
+        }
+    }
+
+    // 3. UTF-16 BE BOM (`FE FF`)
+    if buf.len() >= 2 && buf[0] == 0xFE && buf[1] == 0xFF {
+        if let Some(decoded) = decode_utf16_slice(&buf[2..], false, truncated) {
+            return Some(TextSniff {
+                encoding: "utf-16be",
+                bom: true,
+                sample_text: decoded,
+            });
+        }
+    }
+
+    // 4. Presence of NUL bytes -> check BOM-less UTF-16 LE/BE, otherwise binary!
+    if buf.contains(&0) {
+        if let Some((enc, decoded)) = sniff_bomless_utf16(buf, full_size, truncated) {
+            return Some(TextSniff {
+                encoding: enc,
+                bom: false,
+                sample_text: decoded,
+            });
+        }
+        return None;
+    }
+
+    // 5. Valid UTF-8 without BOM
+    let utf8_ok = match std::str::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(e) if truncated && e.error_len().is_none() && buf.len() - e.valid_up_to() < 4 => {
+            std::str::from_utf8(&buf[..e.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    };
+    if let Some(t) = utf8_ok {
+        let non_printable = buf
+            .iter()
+            .filter(|&&b| b < 0x20 && !is_allowed_text_control_byte(b))
+            .count();
+        if non_printable * 10 > buf.len() * 3 {
+            return None;
+        }
+        return Some(TextSniff {
+            encoding: "utf-8",
+            bom: false,
+            sample_text: t.to_string(),
+        });
+    }
+
+    // 6. Legacy non-UTF-8 text without NUL bytes (GB18030/GBK, Shift-JIS, Big5, Windows-1252).
+    // Reject obvious binary blobs carrying disallowed C0 control bytes or DEL (0x7F).
+    let bad_ctrl = buf
+        .iter()
+        .filter(|&&b| (b < 0x20 && !is_allowed_text_control_byte(b)) || b == 0x7F)
+        .count();
+    if bad_ctrl > 0 && (buf.len() < 64 || bad_ctrl * 50 > buf.len()) {
+        return None;
+    }
+
+    let gb = decode_legacy_sample(encoding_rs::GB18030, buf, truncated);
+    let sjis = decode_legacy_sample(encoding_rs::SHIFT_JIS, buf, truncated);
+    let big5 = decode_legacy_sample(encoding_rs::BIG5, buf, truncated);
+
+    let has_cjk_or_kana = |s: &str| {
+        s.chars().any(|c| {
+            matches!(
+                c,
+                '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}' | '\u{3000}'..='\u{303F}'
+            )
+        })
+    };
+
+    let mut best_cjk: Option<(&'static str, String, i64)> = None;
+    if let Some(ref s) = sjis {
+        let kana = s
+            .chars()
+            .filter(|&c| matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'))
+            .count();
+        if kana >= 2 {
+            let sc = score_cjk_text(s, true) + (kana as i64) * 6;
+            best_cjk = Some(("shift-jis", s.clone(), sc));
+        }
+    }
+    if let Some(ref s) = gb {
+        if has_cjk_or_kana(s) {
+            // Favor GB18030 slightly as Windows CP936 default for Simplified Chinese text.
+            let sc = score_cjk_text(s, false) + 4;
+            if best_cjk.as_ref().is_none_or(|b| sc > b.2) {
+                best_cjk = Some(("gb18030", s.clone(), sc));
+            }
+        }
+    }
+    if let Some(ref s) = big5 {
+        if has_cjk_or_kana(s) {
+            let sc = score_cjk_text(s, false);
+            if best_cjk.as_ref().is_none_or(|b| sc > b.2) {
+                best_cjk = Some(("big5", s.clone(), sc));
+            }
+        }
+    }
+    if let Some(ref s) = sjis {
+        if best_cjk.is_none() && has_cjk_or_kana(s) {
+            let sc = score_cjk_text(s, true);
+            best_cjk = Some(("shift-jis", s.clone(), sc));
+        }
+    }
+
+    if let Some((enc, sample_text, _)) = best_cjk {
+        return Some(TextSniff {
+            encoding: enc,
+            bom: false,
+            sample_text,
+        });
+    }
+
+    // Fallback to Windows-1252 when bytes decode cleanly without C1 control noise.
+    if let Some(sample_text) = decode_legacy_sample(encoding_rs::WINDOWS_1252, buf, truncated) {
+        return Some(TextSniff {
+            encoding: "windows-1252",
+            bom: false,
+            sample_text,
+        });
+    }
+
+    None
+}
+
+/// Decodes a full byte buffer into LF-normalized text, detecting encoding/BOM/EOL
+/// (or applying an explicit `encoding_override`). Returns `None` if binary.
+pub(crate) fn decode_text_bytes(buf: &[u8], encoding_override: Option<&str>) -> Option<DecodedText> {
+    let (enc_label, has_bom, raw_text) = if let Some(ov) = encoding_override.and_then(canonical_encoding_label) {
+        match ov {
+            "utf-16le" => {
+                let bom = buf.starts_with(&[0xFF, 0xFE]);
+                let slice = if bom { &buf[2..] } else { buf };
+                let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(slice);
+                ("utf-16le", bom, cow.into_owned())
+            }
+            "utf-16be" => {
+                let bom = buf.starts_with(&[0xFE, 0xFF]);
+                let slice = if bom { &buf[2..] } else { buf };
+                let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(slice);
+                ("utf-16be", bom, cow.into_owned())
+            }
+            "gb18030" => {
+                let (cow, _) = encoding_rs::GB18030.decode_without_bom_handling(buf);
+                ("gb18030", false, cow.into_owned())
+            }
+            "shift-jis" => {
+                let (cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(buf);
+                ("shift-jis", false, cow.into_owned())
+            }
+            "big5" => {
+                let (cow, _) = encoding_rs::BIG5.decode_without_bom_handling(buf);
+                ("big5", false, cow.into_owned())
+            }
+            "windows-1252" => {
+                let (cow, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(buf);
+                ("windows-1252", false, cow.into_owned())
+            }
+            _ => {
+                let bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
+                let slice = if bom { &buf[3..] } else { buf };
+                ("utf-8", bom, String::from_utf8_lossy(slice).into_owned())
+            }
+        }
+    } else {
+        let sniff_len = buf.len().min(SNIFF_WINDOW);
+        let sniff = sniff_text_encoding(&buf[..sniff_len], buf.len() as u64, buf.len() > sniff_len)?;
+        let raw = if buf.len() <= sniff_len {
+            sniff.sample_text
+        } else {
+            match sniff.encoding {
+                "utf-16le" => {
+                    let slice = if sniff.bom { &buf[2..] } else { buf };
+                    let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(slice);
+                    cow.into_owned()
+                }
+                "utf-16be" => {
+                    let slice = if sniff.bom { &buf[2..] } else { buf };
+                    let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(slice);
+                    cow.into_owned()
+                }
+                "gb18030" => {
+                    let (cow, _) = encoding_rs::GB18030.decode_without_bom_handling(buf);
+                    cow.into_owned()
+                }
+                "shift-jis" => {
+                    let (cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(buf);
+                    cow.into_owned()
+                }
+                "big5" => {
+                    let (cow, _) = encoding_rs::BIG5.decode_without_bom_handling(buf);
+                    cow.into_owned()
+                }
+                "windows-1252" => {
+                    let (cow, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(buf);
+                    cow.into_owned()
+                }
+                _ => {
+                    let slice = if sniff.bom { &buf[3..] } else { buf };
+                    String::from_utf8_lossy(slice).into_owned()
+                }
+            }
+        };
+        (sniff.encoding, sniff.bom, raw)
+    };
+
+    let eol = detect_eol(&raw_text);
+    let text = if raw_text.contains('\r') {
+        raw_text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw_text
+    };
+    Some(DecodedText {
+        text,
+        encoding: enc_label,
+        bom: has_bom,
+        eol,
+    })
+}
+
+/// Lossless text read: detects UTF-8 / UTF-16 LE/BE / legacy encodings, BOM, and
+/// dominant line ending (`\n`, `\r\n`, `\r`) before normalizing in-memory text to `\n`.
 pub fn read(path: &str) -> ReadResult {
+    read_with_options(path, None, false)
+}
+
+pub fn read_with_options(
+    path: &str,
+    encoding_override: Option<&str>,
+    allow_large: bool,
+) -> ReadResult {
     let p = native(path);
     let m = match std::fs::metadata(&p) {
         Ok(m) => m,
@@ -261,6 +820,7 @@ pub fn read(path: &str) -> ReadResult {
                 mtime: 0.0,
                 bom: None,
                 eol: None,
+                encoding: None,
             };
         }
     };
@@ -272,6 +832,7 @@ pub fn read(path: &str) -> ReadResult {
             mtime: mtime_ms(&m),
             bom: None,
             eol: None,
+            encoding: None,
         };
     }
     if !m.is_file() {
@@ -282,10 +843,12 @@ pub fn read(path: &str) -> ReadResult {
             mtime: mtime_ms(&m),
             bom: None,
             eol: None,
+            encoding: None,
         };
     }
     let (size, mtime) = (m.len(), mtime_ms(&m));
-    if size > MAX_TEXT {
+    let cap = if allow_large { MAX_TEXT_ALLOW_LARGE } else { MAX_TEXT };
+    if size > cap {
         return ReadResult {
             text: None,
             reason: Some("too-large".into()),
@@ -293,6 +856,7 @@ pub fn read(path: &str) -> ReadResult {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         };
     }
     let buf = match std::fs::read(&p) {
@@ -305,11 +869,11 @@ pub fn read(path: &str) -> ReadResult {
                 mtime,
                 bom: None,
                 eol: None,
+                encoding: None,
             };
         }
     };
-    // A NUL byte in the first 8 KB is how git decides a file is binary, too.
-    if buf[..buf.len().min(8192)].contains(&0) {
+    let Some(decoded) = decode_text_bytes(&buf, encoding_override) else {
         return ReadResult {
             text: None,
             reason: Some("binary".into()),
@@ -317,41 +881,104 @@ pub fn read(path: &str) -> ReadResult {
             mtime,
             bom: None,
             eol: None,
+            encoding: None,
         };
-    }
-    let has_bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
-    let content_bytes = if has_bom { &buf[3..] } else { &buf[..] };
-    let raw = String::from_utf8_lossy(content_bytes);
-    let eol = detect_eol(&raw);
-    let text = if raw.contains('\r') {
-        raw.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        raw.into_owned()
     };
     ReadResult {
-        text: Some(text),
+        text: Some(decoded.text),
         reason: None,
         size,
         mtime,
-        bom: Some(has_bom),
-        eol: Some(eol.to_string()),
+        bom: Some(decoded.bom),
+        eol: Some(decoded.eol.to_string()),
+        encoding: Some(decoded.encoding.to_string()),
     }
 }
 
-fn encode_with_bom_eol(text: &str, bom: Option<bool>, eol: Option<&str>) -> Vec<u8> {
+fn encode_with_bom_eol_encoding(
+    text: &str,
+    bom: Option<bool>,
+    eol: Option<&str>,
+    encoding: Option<&str>,
+    explicit_encoding: bool,
+) -> Vec<u8> {
     let body = match eol {
         Some("\r\n") => normalize_newlines(text).replace('\n', "\r\n"),
         Some("\r") => normalize_newlines(text).replace('\n', "\r"),
         Some("\n") => normalize_newlines(text),
-        _ => text.to_string(),
+        _ => text.strip_prefix('\u{feff}').unwrap_or(text).to_string(),
     };
-    let add_bom = bom == Some(true) && !body.starts_with('\u{feff}');
-    let mut out = Vec::with_capacity(body.len() + if add_bom { 3 } else { 0 });
-    if add_bom {
-        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    let enc_label = encoding
+        .and_then(canonical_encoding_label)
+        .unwrap_or("utf-8");
+
+    match enc_label {
+        "utf-16le" => {
+            let add_bom = bom == Some(true);
+            let mut out = Vec::with_capacity(body.len() * 2 + if add_bom { 2 } else { 0 });
+            if add_bom {
+                out.extend_from_slice(&[0xFF, 0xFE]);
+            }
+            for u in body.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+        "utf-16be" => {
+            let add_bom = bom == Some(true);
+            let mut out = Vec::with_capacity(body.len() * 2 + if add_bom { 2 } else { 0 });
+            if add_bom {
+                out.extend_from_slice(&[0xFE, 0xFF]);
+            }
+            for u in body.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            out
+        }
+        "gb18030" => {
+            let (cow, _, _) = encoding_rs::GB18030.encode(&body);
+            cow.into_owned()
+        }
+        "shift-jis" | "big5" | "windows-1252" => {
+            let enc = match enc_label {
+                "shift-jis" => encoding_rs::SHIFT_JIS,
+                "big5" => encoding_rs::BIG5,
+                _ => encoding_rs::WINDOWS_1252,
+            };
+            let (cow, _, unmappable) = enc.encode(&body);
+            // If encoding was only auto-detected and the user inserted characters that cannot
+            // be represented in the legacy code page, upgrade cleanly to UTF-8 rather than
+            // emitting numeric HTML entities (`&#...;`).
+            if unmappable && !explicit_encoding {
+                body.into_bytes()
+            } else {
+                cow.into_owned()
+            }
+        }
+        _ => {
+            let add_bom = bom == Some(true) && !body.starts_with('\u{feff}');
+            let mut out = Vec::with_capacity(body.len() + if add_bom { 3 } else { 0 });
+            if add_bom {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            out.extend_from_slice(body.as_bytes());
+            out
+        }
     }
-    out.extend_from_slice(body.as_bytes());
-    out
+}
+
+fn sniff_existing_file_encoding(target: &Path) -> Option<(&'static str, bool)> {
+    use std::io::Read;
+    let real = resolve_save_target(target);
+    let meta = std::fs::metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_TEXT_ALLOW_LARGE {
+        return None;
+    }
+    let mut f = std::fs::File::open(&real).ok()?;
+    let mut buf = Vec::with_capacity(SNIFF_WINDOW.min(meta.len() as usize));
+    (&mut f).take(SNIFF_WINDOW as u64).read_to_end(&mut buf).ok()?;
+    let sniff = sniff_text_encoding(&buf, meta.len(), meta.len() > buf.len() as u64)?;
+    Some((sniff.encoding, sniff.bom))
 }
 
 /// Resolves a symlink destination so saving edits the symlink target rather
@@ -521,10 +1148,41 @@ fn rename_replace(tmp: &Path, target: &Path, target_existed: bool) -> Result<(),
     }
 }
 
-/// Atomic file write, optionally re-applying UTF-8 BOM and line endings (`\n`, `\r\n`, `\r`).
+/// Atomic file write, optionally re-applying BOM, line endings (`\n`, `\r\n`, `\r`),
+/// and text encoding. When `encoding` is `None` and the file already exists on disk in
+/// a non-UTF-8 encoding (e.g. UTF-16 LE `.ini` or GB18030), preserves the on-disk encoding.
+#[allow(dead_code)]
 pub fn write(path: &str, text: &str, bom: Option<bool>, eol: Option<String>) -> Result<f64, String> {
+    write_with_encoding(path, text, bom, eol, None)
+}
+
+pub fn write_with_encoding(
+    path: &str,
+    text: &str,
+    bom: Option<bool>,
+    eol: Option<String>,
+    encoding: Option<String>,
+) -> Result<f64, String> {
     let p = native(path);
-    let bytes = encode_with_bom_eol(text, bom, eol.as_deref());
+    let explicit = encoding.as_deref().is_some_and(|e| !e.trim().is_empty());
+    let (eff_encoding, eff_bom) = if explicit {
+        (encoding, bom)
+    } else if let Some((disk_enc, disk_bom)) = sniff_existing_file_encoding(&p) {
+        if disk_enc != "utf-8" {
+            (Some(disk_enc.to_string()), bom.or(Some(disk_bom)))
+        } else {
+            (None, bom)
+        }
+    } else {
+        (None, bom)
+    };
+    let bytes = encode_with_bom_eol_encoding(
+        text,
+        eff_bom,
+        eol.as_deref(),
+        eff_encoding.as_deref(),
+        explicit,
+    );
     atomic_write_bytes(&p, &bytes)?;
     Ok(std::fs::metadata(&p).map(|m| mtime_ms(&m)).unwrap_or(0.0))
 }
@@ -742,50 +1400,164 @@ pub fn trash(path: &str) -> Result<(), String> {
     trash::delete(native(path)).map_err(|e| e.to_string())
 }
 
-/// Every file under root, relative. Uses git's list in a repository, so ignores are honoured.
-pub fn find(root: &str) -> Vec<String> {
-    let mut cmd = std::process::Command::new(git_executable(None));
-    cmd.args(["--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .current_dir(native(root));
-    if let Ok(out) = crate::shell::quiet(&mut cmd).output() {
-        if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout)
-                .split('\0')
-                .filter(|s| !s.is_empty())
-                .take(FIND_CAP)
-                .map(String::from)
-                .collect();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootBreadth {
+    Normal,
+    UserHome,
+    OsRoot,
+}
+
+/// Classifies whether `root` is a broad OS / drive / profile root (e.g. `C:/`, `/`,
+/// `C:/Users`, `C:/Windows`, or `%USERPROFILE%`) so directory walks and file watchers
+/// never hang or overload the system when opened directly.
+pub(crate) fn classify_root_breadth(root: &str) -> RootBreadth {
+    let norm = normalize(root);
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return RootBreadth::OsRoot;
+    }
+    // Windows drive root (`C:` / `C:/`)
+    let tb = trimmed.as_bytes();
+    if tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':' {
+        return RootBreadth::OsRoot;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "/users" | "/home" | "/var" | "/usr" | "/etc" | "/opt" | "/system" | "/library" | "/mnt"
+    ) {
+        return RootBreadth::OsRoot;
+    }
+    if tb.len() > 3 && tb[0].is_ascii_alphabetic() && tb[1] == b':' && tb[2] == b'/' {
+        let after_drive = &lower[3..];
+        if matches!(
+            after_drive,
+            "users"
+                | "windows"
+                | "program files"
+                | "program files (x86)"
+                | "programdata"
+                | "perflogs"
+        ) {
+            return RootBreadth::OsRoot;
         }
     }
+    if let Some(home) = dirs::home_dir() {
+        let home_norm = normalize_path(&home);
+        if eq_seg(trimmed, home_norm.trim_end_matches('/'), cfg!(windows)) {
+            return RootBreadth::UserHome;
+        }
+    }
+    RootBreadth::Normal
+}
+
+/// Bounded file enumeration under `root` (relative POSIX paths). Uses `git ls-files`
+/// inside a Git repository, or a depth/count/time-bounded BFS walk that skips symlinks,
+/// Windows reparse points, and noisy build/system directories.
+pub(crate) fn find_bounded(
+    root: &str,
+    max_files: usize,
+    max_depth: usize,
+    budget: Duration,
+) -> Vec<String> {
+    let norm_root = normalize(root);
+    let root_native = native(&norm_root);
+    let breadth = classify_root_breadth(&norm_root);
+
+    // Only invoke `git ls-files` when `root` itself is inside a git repo (never on `C:/` or `C:/Users`).
+    if breadth != RootBreadth::OsRoot && root_native.join(".git").exists()
+        || (breadth == RootBreadth::Normal && root_native.is_dir())
+    {
+        let mut cmd = std::process::Command::new(git_executable(None));
+        cmd.args([
+            "--no-optional-locks",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(&root_native);
+        if let Ok(out) = crate::shell::quiet(&mut cmd).output() {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .split('\0')
+                    .filter(|s| !s.is_empty())
+                    .take(max_files)
+                    .map(String::from)
+                    .collect();
+            }
+        }
+    }
+
+    let (eff_cap, eff_depth, eff_budget) = match breadth {
+        RootBreadth::OsRoot => (
+            max_files.min(FIND_BROAD_CAP),
+            max_depth.min(FIND_BROAD_MAX_DEPTH),
+            budget.min(FIND_BROAD_BUDGET),
+        ),
+        RootBreadth::UserHome => (
+            max_files.min(FIND_HOME_CAP),
+            max_depth.min(FIND_HOME_MAX_DEPTH),
+            budget.min(FIND_BROAD_BUDGET),
+        ),
+        RootBreadth::Normal => (max_files, max_depth, budget),
+    };
+
+    let deadline = Instant::now() + eff_budget;
     let mut out = Vec::new();
-    let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
-    while let Some(rel) = queue.pop_front() {
-        if out.len() >= FIND_CAP {
+    let mut queue: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0usize)]);
+    let mut steps = 0usize;
+
+    while let Some((rel, depth)) = queue.pop_front() {
+        if out.len() >= eff_cap {
+            break;
+        }
+        steps += 1;
+        if steps & 31 == 0 && Instant::now() >= deadline {
             break;
         }
         let dir = if rel.is_empty() {
-            native(root)
+            root_native.clone()
         } else {
-            native(&join(root, &rel))
+            native(&join(&norm_root, &rel))
         };
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
+            if out.len() >= eff_cap {
+                break;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            // Never traverse symlinks or Windows NTFS junctions/reparse points.
+            if ft.is_symlink() {
+                continue;
+            }
             let name = e.file_name().to_string_lossy().to_string();
             let r = if rel.is_empty() {
                 name.clone()
             } else {
                 format!("{rel}/{name}")
             };
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                if !SKIP_DIRS.iter().any(|s| eq_seg(&name, s, cfg!(windows))) {
-                    queue.push_back(r);
+            if ft.is_dir() {
+                if depth < eff_depth
+                    && !SKIP_DIRS.iter().any(|s| eq_seg(&name, s, cfg!(windows)))
+                    && !is_reparse_point_path(&e.path())
+                {
+                    queue.push_back((r, depth + 1));
                 }
-            } else {
+            } else if ft.is_file() {
                 out.push(r);
             }
         }
     }
     out
+}
+
+/// Every file under root, relative. Uses git's list in a repository, so ignores are honoured.
+pub fn find(root: &str) -> Vec<String> {
+    find_bounded(root, FIND_CAP, FIND_DEFAULT_MAX_DEPTH, FIND_DEFAULT_BUDGET)
 }
 
 /// Drive roots on Windows (C:/, D:/), or "/" elsewhere.
@@ -1164,7 +1936,13 @@ impl Watchers {
         };
 
         #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let watched_ok = raw_watcher.watch(&root_path, RecursiveMode::Recursive).is_ok();
+        let watched_ok = {
+            let mode = match classify_root_breadth(&base) {
+                RootBreadth::OsRoot => RecursiveMode::NonRecursive,
+                RootBreadth::UserHome | RootBreadth::Normal => RecursiveMode::Recursive,
+            };
+            raw_watcher.watch(&root_path, mode).is_ok()
+        };
 
         if !watched_ok {
             return;
@@ -1184,17 +1962,23 @@ impl Watchers {
             },
         );
 
-        self.map.lock().unwrap().insert(
-            label.to_string(),
-            WatchEntry {
-                _watcher: watcher_arc,
-                stop_tx: tx,
-            },
-        );
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                label.to_string(),
+                WatchEntry {
+                    _watcher: watcher_arc,
+                    stop_tx: tx,
+                },
+            );
     }
 
     pub fn unwatch(&self, label: &str) {
-        self.map.lock().unwrap().remove(label);
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label);
     }
 
     /// Watches a single file outside the workspace root by observing its parent
@@ -1205,7 +1989,7 @@ impl Watchers {
         if self
             .file_watches
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(label)
             .is_some_and(|m| m.contains_key(&key))
         {
@@ -1244,7 +2028,7 @@ impl Watchers {
 
         self.file_watches
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(label.to_string())
             .or_default()
             .insert(
@@ -1258,7 +2042,7 @@ impl Watchers {
 
     pub fn unwatch_file(&self, label: &str, path: &str) {
         let key = baseline_key(&normalize(path));
-        let mut guard = self.file_watches.lock().unwrap();
+        let mut guard = self.file_watches.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(files) = guard.get_mut(label) {
             files.remove(&key);
             if files.is_empty() {
@@ -1268,8 +2052,14 @@ impl Watchers {
     }
 
     pub fn unwatch_all(&self, label: &str) {
-        self.map.lock().unwrap().remove(label);
-        self.file_watches.lock().unwrap().remove(label);
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label);
+        self.file_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label);
     }
 }
 
@@ -1312,17 +2102,25 @@ impl Baselines {
     pub fn capture(&self, path: &str, text: String) {
         let norm = normalize(path);
         let key = baseline_key(&norm);
-        self.map.lock().unwrap().entry(key).or_insert((norm, text));
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_insert((norm, text));
     }
 
     pub fn get(&self, path: &str) -> Option<String> {
         let key = baseline_key(&normalize(path));
-        self.map.lock().unwrap().get(&key).map(|(_, text)| text.clone())
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .map(|(_, text)| text.clone())
     }
 
     /// Clears all captured baselines under `root` (or all baselines if `root` is empty).
     pub fn reset(&self, root: &str) {
-        let mut guard = self.map.lock().unwrap();
+        let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if root.trim().is_empty() {
             guard.clear();
             return;
@@ -1348,7 +2146,7 @@ impl Baselines {
     ) -> Vec<SessionChange> {
         let norm_root = normalize(root);
         let baselines_snapshot: Vec<(String, String)> = {
-            let guard = self.map.lock().unwrap();
+            let guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .values()
                 .filter_map(|(path, text)| {
@@ -1803,6 +2601,161 @@ mod tests {
         let c = dir.join("c.txt");
         rename(&normalize_path(&a), &normalize_path(&c)).unwrap();
         assert_eq!(std::fs::read_to_string(&c).unwrap(), "alpha");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn utf16_bytes(s: &str, little: bool, bom: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        if bom {
+            out.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+        }
+        for u in s.encode_utf16() {
+            out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
+        }
+        out
+    }
+
+    #[test]
+    fn utf16_le_and_be_ini_round_trip_with_and_without_bom() {
+        let dir = temp_dir("utf16-ini");
+        let ini_body = "[.ShellClassInfo]\r\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21787\r\nComment=中文配置\r\n";
+
+        // 1. UTF-16 LE with BOM (standard Windows desktop.ini)
+        let le_bom_path = dir.join("desktop.ini");
+        std::fs::write(&le_bom_path, utf16_bytes(ini_body, true, true)).unwrap();
+        let le_bom_str = normalize_path(&le_bom_path);
+        let r1 = read(&le_bom_str);
+        assert_eq!(r1.reason, None);
+        assert_eq!(r1.encoding.as_deref(), Some("utf-16le"));
+        assert_eq!(r1.bom, Some(true));
+        assert_eq!(r1.eol.as_deref(), Some("\r\n"));
+        assert_eq!(
+            r1.text.as_deref(),
+            Some("[.ShellClassInfo]\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21787\nComment=中文配置\n")
+        );
+
+        // Saving even WITHOUT passing explicit encoding preserves UTF-16 LE + BOM + CRLF!
+        write(&le_bom_str, "[.ShellClassInfo]\nComment=已更新\n", r1.bom, r1.eol.clone()).unwrap();
+        let saved_le_bom = std::fs::read(&le_bom_path).unwrap();
+        assert_eq!(saved_le_bom, utf16_bytes("[.ShellClassInfo]\r\nComment=已更新\r\n", true, true));
+
+        // 2. UTF-16 LE WITHOUT BOM
+        let le_nobom_path = dir.join("nobom_le.ini");
+        std::fs::write(&le_nobom_path, utf16_bytes(ini_body, true, false)).unwrap();
+        let le_nobom_str = normalize_path(&le_nobom_path);
+        let r2 = read(&le_nobom_str);
+        assert_eq!(r2.reason, None);
+        assert_eq!(r2.encoding.as_deref(), Some("utf-16le"));
+        assert_eq!(r2.bom, Some(false));
+        assert!(r2.text.as_deref().unwrap().contains("Comment=中文配置"));
+        write_with_encoding(
+            &le_nobom_str,
+            "[Section]\nKey=Value\n",
+            r2.bom,
+            r2.eol.clone(),
+            r2.encoding.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&le_nobom_path).unwrap(),
+            utf16_bytes("[Section]\r\nKey=Value\r\n", true, false)
+        );
+
+        // 3. UTF-16 BE with BOM
+        let be_bom_path = dir.join("be_bom.ini");
+        std::fs::write(&be_bom_path, utf16_bytes(ini_body, false, true)).unwrap();
+        let be_bom_str = normalize_path(&be_bom_path);
+        let r3 = read(&be_bom_str);
+        assert_eq!(r3.reason, None);
+        assert_eq!(r3.encoding.as_deref(), Some("utf-16be"));
+        assert_eq!(r3.bom, Some(true));
+        assert!(r3.text.as_deref().unwrap().contains("LocalizedResourceName"));
+
+        // 4. UTF-16 BE WITHOUT BOM
+        let be_nobom_path = dir.join("be_nobom.ini");
+        std::fs::write(&be_nobom_path, utf16_bytes(ini_body, false, false)).unwrap();
+        let be_nobom_str = normalize_path(&be_nobom_path);
+        let r4 = read(&be_nobom_str);
+        assert_eq!(r4.reason, None);
+        assert_eq!(r4.encoding.as_deref(), Some("utf-16be"));
+        assert_eq!(r4.bom, Some(false));
+        assert!(r4.text.as_deref().unwrap().contains("Comment=中文配置"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_gb18030_shiftjis_and_win1252_text_and_binary_rejection() {
+        let dir = temp_dir("legacy-enc");
+
+        // GB18030 / CP936 Chinese .ini
+        let gb_text = "[设置]\r\n标题=简体中文测试\r\n路径=C:\\测试\\文件\r\n";
+        let (gb_bytes, _, _) = encoding_rs::GB18030.encode(gb_text);
+        let gb_path = dir.join("gbk.ini");
+        std::fs::write(&gb_path, &*gb_bytes).unwrap();
+        let gb_str = normalize_path(&gb_path);
+        let r_gb = read(&gb_str);
+        assert_eq!(r_gb.reason, None);
+        assert_eq!(r_gb.encoding.as_deref(), Some("gb18030"));
+        assert!(r_gb.text.as_deref().unwrap().contains("简体中文测试"));
+        // Saving preserves GB18030 automatically.
+        write(&gb_str, "[设置]\n标题=更新成功\n", r_gb.bom, r_gb.eol.clone()).unwrap();
+        let r_gb2 = read(&gb_str);
+        assert_eq!(r_gb2.encoding.as_deref(), Some("gb18030"));
+        assert!(r_gb2.text.as_deref().unwrap().contains("更新成功"));
+
+        // Shift-JIS Japanese text
+        let sjis_text = "こんにちは世界\nテスト設定=1\n";
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode(sjis_text);
+        let sjis_path = dir.join("jp.ini");
+        std::fs::write(&sjis_path, &*sjis_bytes).unwrap();
+        let r_sjis = read(&normalize_path(&sjis_path));
+        assert_eq!(r_sjis.reason, None);
+        assert_eq!(r_sjis.encoding.as_deref(), Some("shift-jis"));
+        assert!(r_sjis.text.as_deref().unwrap().contains("こんにちは世界"));
+
+        // Windows-1252 accented Western text
+        let w1252_path = dir.join("europe.ini");
+        std::fs::write(&w1252_path, b"[Info]\ncafe=caf\xe9 \xa9 2026\n").unwrap();
+        let r_w1252 = read(&normalize_path(&w1252_path));
+        assert_eq!(r_w1252.reason, None);
+        assert_eq!(r_w1252.encoding.as_deref(), Some("windows-1252"));
+        assert!(r_w1252.text.as_deref().unwrap().contains("café © 2026"));
+
+        // Real binaries with NUL pairs or control bytes are still rejected as binary
+        let bin_nul_pairs = dir.join("zeros.bin");
+        std::fs::write(&bin_nul_pairs, b"\x00\x00\x01\x00\x02\x00\x00\x00").unwrap();
+        assert_eq!(read(&normalize_path(&bin_nul_pairs)).reason.as_deref(), Some("binary"));
+
+        let bin_ctrl = dir.join("ctrl.bin");
+        std::fs::write(&bin_ctrl, [0x80, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xFE, 0x07, 0x11, 0x12]).unwrap();
+        assert_eq!(read(&normalize_path(&bin_ctrl)).reason.as_deref(), Some("binary"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn root_breadth_guard_and_bounded_find() {
+        assert_eq!(classify_root_breadth("C:/"), RootBreadth::OsRoot);
+        assert_eq!(classify_root_breadth("C:/Users"), RootBreadth::OsRoot);
+        assert_eq!(classify_root_breadth("C:/Windows"), RootBreadth::OsRoot);
+        assert_eq!(classify_root_breadth("/"), RootBreadth::OsRoot);
+        assert_eq!(classify_root_breadth("/Users"), RootBreadth::OsRoot);
+
+        let dir = temp_dir("bounded-find");
+        std::fs::create_dir_all(dir.join("a/b/c/d/e")).unwrap();
+        std::fs::create_dir_all(dir.join("AppData/Local")).unwrap();
+        std::fs::write(dir.join("root.txt"), "ok").unwrap();
+        std::fs::write(dir.join("a/b/shallow.txt"), "ok").unwrap();
+        std::fs::write(dir.join("a/b/c/d/e/deep.txt"), "ok").unwrap();
+        std::fs::write(dir.join("AppData/Local/skip.txt"), "skip").unwrap();
+
+        let limited = find_bounded(&normalize_path(&dir), 100, 2, Duration::from_secs(2));
+        assert!(limited.iter().any(|p| p == "root.txt"));
+        assert!(limited.iter().any(|p| p == "a/b/shallow.txt"));
+        assert!(!limited.iter().any(|p| p.contains("deep.txt")));
+        assert!(!limited.iter().any(|p| p.contains("AppData")));
 
         let _ = std::fs::remove_dir_all(dir);
     }
