@@ -16,10 +16,22 @@ import type {
   ModeHostContext,
   SelectionRangeInfo
 } from '../../modes'
+import { parseOpenTypeMetadata, type OpenTypeMetrics } from './format-parsers'
 
-const WATERFALL_SIZES = [12, 14, 16, 20, 28, 36, 48]
+export { parseOpenTypeMetadata, type OpenTypeMetrics }
+
+const WATERFALL_SIZES = [12, 14, 16, 20, 28, 36, 48, 64]
 const LIGATURE_SAMPLE = '=> !== === <= >= :: -> <- |> <| /* */ // 0O 1lI {} [] () <> ~ # @'
 const DEFAULT_SAMPLE = 'The quick brown fox jumps over the lazy dog 0123456789'
+
+const GLYPH_BLOCKS: ReadonlyArray<{ id: string; label: string; start: number; end: number }> = [
+  { id: 'ascii', label: 'ASCII', start: 0x21, end: 0x7e },
+  { id: 'latin1', label: 'Latin-1', start: 0xa1, end: 0xff },
+  { id: 'greek', label: 'Greek', start: 0x0391, end: 0x03c9 },
+  { id: 'arrows', label: 'Arrows', start: 0x2190, end: 0x21d9 },
+  { id: 'math', label: 'Math', start: 0x2200, end: 0x2265 },
+  { id: 'box', label: 'Box', start: 0x2500, end: 0x254b }
+]
 
 const SAMPLE_PRESETS: { label: string; text: string }[] = [
   { label: 'Pangram', text: DEFAULT_SAMPLE },
@@ -72,7 +84,9 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
   let sampleText = DEFAULT_SAMPLE
   let specimenSize = 32
   let ligatures = true
+  let activeGlyphBlock = 'ascii'
   let overview: FontOverview | null = null
+  let otMetrics: OpenTypeMetrics | null = null
   let loadedFace: FontFace | null = null
   let scopedFamily: string | null = null
   let fontLoadWarning: string | null = null
@@ -136,8 +150,33 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
   function renderFaces(): void {
     if (!facesWrapEl) return
     facesWrapEl.replaceChildren()
+    if (otMetrics) {
+      const mCard = h('div', 'pv-font-card')
+      const mHead = h('div', 'pv-font-card-head')
+      mHead.append(
+        h('span', '', 'OpenType Metrics'),
+        h('span', 'pv-badge pv-badge-accent', otMetrics.variableAxes.length > 0 ? 'Variable Font' : otMetrics.sfntKind)
+      )
+      const kv = h('div', 'pv-kv-list')
+      const addM = (k: string, v: string): void => {
+        const r = h('div', 'pv-kv-row')
+        r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
+        kv.append(r)
+      }
+      if (otMetrics.unitsPerEm != null) addM('Units / Em', String(otMetrics.unitsPerEm))
+      if (otMetrics.numGlyphs != null) addM('Glyph Count', otMetrics.numGlyphs.toLocaleString())
+      if (otMetrics.ascender != null) addM('Ascender / Descender', `${otMetrics.ascender} / ${otMetrics.descender ?? 0}`)
+      if (otMetrics.lineGap != null) addM('Line Gap', String(otMetrics.lineGap))
+      if (otMetrics.variableAxes.length > 0) {
+        addM('Variable Axes', otMetrics.variableAxes.map((a) => `${a.tag} (${a.min}–${a.max})`).join(', '))
+      }
+      mCard.append(mHead, kv)
+      facesWrapEl.append(mCard)
+    }
     if (!overview || overview.faces.length === 0) {
-      facesWrapEl.append(h('div', 'pv-eyedrop-hint', 'No font face metadata available.'))
+      if (!otMetrics) {
+        facesWrapEl.append(h('div', 'pv-eyedrop-hint', 'No font face metadata available.'))
+      }
       return
     }
     for (const face of overview.faces) {
@@ -169,8 +208,9 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
     if (warnBannerEl) warnBannerEl.hidden = true
 
     const metaPromise = api.fs.inspectFont(doc.path).catch(() => null)
+    const rawBytesPromise = api.fs.readBytes(doc.path).catch(() => null)
 
-    // Register scoped FontFace via byndery-file:// URL
+    // Register scoped FontFace via byndery-file:// URL first, with binary FontFace fallback!
     const fam = `byndery-font-pv-${instanceId}-${seq}`
     const url = mediaUrl(doc.path, doc.mtime, reloadNonce)
     let nextFace: FontFace | null = null
@@ -184,17 +224,37 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       scopedFamily = fam
       nextFace = loaded
     } catch {
+      const rawBytes = await rawBytesPromise
       if (seq !== loadSeq || disposed) return
-      unloadFontFace()
-      fontLoadWarning = 'WebView could not render this font container directly; displaying inspected font metadata below.'
+      if (rawBytes && rawBytes.byteLength > 0) {
+        try {
+          const copy = new Uint8Array(rawBytes.byteLength)
+          copy.set(rawBytes)
+          const ff = new FontFace(fam, copy.buffer)
+          const loaded = await ff.load()
+          if (seq !== loadSeq || disposed) return
+          unloadFontFace()
+          document.fonts.add(loaded)
+          loadedFace = loaded
+          scopedFamily = fam
+          nextFace = loaded
+        } catch {
+          unloadFontFace()
+          fontLoadWarning = 'WebView could not render this font container directly; displaying inspected OpenType metadata below.'
+        }
+      } else {
+        unloadFontFace()
+        fontLoadWarning = 'WebView could not render this font container directly; displaying inspected font metadata below.'
+      }
     }
 
-    const ov = await metaPromise
+    const [ov, rawBytes] = await Promise.all([metaPromise, rawBytesPromise])
     if (seq !== loadSeq || disposed) {
       if (nextFace && nextFace === loadedFace) unloadFontFace()
       return
     }
     overview = ov
+    otMetrics = rawBytes ? parseOpenTypeMetadata(rawBytes) : null
 
     if (warnBannerEl) {
       if (fontLoadWarning) {
@@ -365,25 +425,48 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       facesWrapEl = facesWrap
       facesSec.append(facesWrap)
 
-      // ASCII Character Grid
+      // Character Map Grid with Unicode Block Selector
       const glyphSec = h('div', 'pv-font-section')
-      glyphSec.append(h('div', 'pv-font-section-label', 'Printable ASCII Glyphs (Click to Copy)'))
+      const glyphHead = h('div', 'pv-font-card-head')
+      glyphHead.append(h('div', 'pv-font-section-label', 'Glyph Character Map (Click to Copy)'))
+      const blockSeg = h('div', 'pv-seg')
       const grid = h('div', 'pv-glyph-grid')
-      for (let code = 0x21; code <= 0x7e; code++) {
-        const ch = String.fromCharCode(code)
-        const hex = `U+${code.toString(16).toUpperCase().padStart(4, '0')}`
-        const tile = h('button', 'pv-glyph-tile')
-        tile.type = 'button'
-        tile.title = `${ch} (${hex}) — click to copy`
-        tile.append(h('span', 'pv-glyph-char', ch), h('span', 'pv-glyph-code', hex))
-        tile.addEventListener('click', () => {
-          api.clipboard.write(ch)
-          ctx.notify(`Copied "${ch}" (${hex})`, 'info')
-        })
-        grid.append(tile)
+
+      const renderGlyphBlock = (): void => {
+        grid.replaceChildren()
+        const blk = GLYPH_BLOCKS.find((b) => b.id === activeGlyphBlock) ?? GLYPH_BLOCKS[0]
+        for (let code = blk.start; code <= blk.end; code++) {
+          const ch = String.fromCodePoint(code)
+          const hex = `U+${code.toString(16).toUpperCase().padStart(4, '0')}`
+          const tile = h('button', 'pv-glyph-tile')
+          tile.type = 'button'
+          tile.title = `${ch} (${hex}) — click to copy`
+          tile.append(h('span', 'pv-glyph-char', ch), h('span', 'pv-glyph-code', hex))
+          tile.addEventListener('click', () => {
+            api.clipboard.write(ch)
+            ctx.notify(`Copied "${ch}" (${hex})`, 'info')
+          })
+          grid.append(tile)
+        }
       }
+
+      for (const blk of GLYPH_BLOCKS) {
+        const btn = h('button', 'pv-seg-btn', blk.label)
+        btn.type = 'button'
+        btn.setAttribute('aria-pressed', String(blk.id === activeGlyphBlock))
+        btn.addEventListener('click', () => {
+          activeGlyphBlock = blk.id
+          for (const child of blockSeg.children) {
+            child.setAttribute('aria-pressed', String(child === btn))
+          }
+          renderGlyphBlock()
+        })
+        blockSeg.append(btn)
+      }
+      glyphHead.append(blockSeg)
+      renderGlyphBlock()
       glyphGridEl = grid
-      glyphSec.append(grid)
+      glyphSec.append(glyphHead, grid)
 
       scroll.append(heroSec, wfSec, ligSec, facesSec, glyphSec)
       root.append(bar, warn, scroll)

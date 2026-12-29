@@ -29,6 +29,8 @@ export interface EditorDocument {
   /** Monotonic revision counter bumped on load, save, and external reload for binary modes. */
   binaryRev?: number
   size?: number
+  /** Detected text encoding (e.g. 'utf-8', 'utf-16le', 'utf-16be', 'gb18030'). */
+  encoding?: string
   bom: boolean
   eol: '\n' | '\r\n' | '\r'
   mtime: number
@@ -201,9 +203,13 @@ export class EditorModeRegistry {
     const ext = extensionOf(path)
     const primary = this.resolve(path, doc)
     const kind = doc?.kind ?? this.resolveFileKind(primary, path, doc)
+    const allowTextFallback =
+      kind === 'binary' &&
+      (!!doc?.probe?.isText ||
+        (typeof doc?.probe?.metadata?.encoding === 'string' && doc.probe.metadata.encoding.length > 0))
     return this.list().filter((m) => {
       const mKind = m.fileKindFor ? m.fileKindFor(path, ext, doc) : m.kind
-      if (kind === 'binary' && mKind === 'text') return false
+      if (kind === 'binary' && mKind === 'text' && !allowTextFallback) return false
       if (kind === 'text' && mKind === 'binary') return false
       return m.matches(path, ext, doc)
     })
