@@ -36,6 +36,7 @@ import {
 } from '../settings/workbench-model'
 import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
+import { isSelfOrDescendantPath, parseUriListPaths } from '../tree-dnd-model'
 import {
   EditorModeRegistry,
   extensionOf,
@@ -460,6 +461,7 @@ export class EditorArea {
   private readonly unsubTheme: () => void
   private readonly onBeforeUnload: () => void
   private readonly onKeyUpResetMru: (e: KeyboardEvent) => void
+  private readonly onTreePathsDeleted: (e: Event) => void
 
   constructor(
     private readonly el: HTMLElement,
@@ -577,6 +579,69 @@ export class EditorArea {
       }
     }
     window.addEventListener('keyup', this.onKeyUpResetMru)
+
+    this.onTreePathsDeleted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ paths?: string[] }>).detail
+      if (detail?.paths?.length) {
+        this.handlePathsDeleted(detail.paths)
+      }
+    }
+    window.addEventListener('byndery:paths-deleted', this.onTreePathsDeleted)
+
+    // Accept HTML5 file drops onto the Editor tab bar or pane to open files directly.
+    const hasFileDragPayload = (dt: DataTransfer | null): boolean => {
+      if (!dt) return false
+      const types = Array.from(dt.types ?? [])
+      return (
+        types.includes('application/x-byndery-paths') ||
+        types.includes('text/uri-list') ||
+        types.includes('Files')
+      )
+    }
+
+    this.el.addEventListener('dragover', (e) => {
+      if (!hasFileDragPayload(e.dataTransfer)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      this.el.classList.add('drop-target')
+    })
+
+    this.el.addEventListener('dragleave', (e) => {
+      const next = e.relatedTarget as Node | null
+      if (!next || !this.el.contains(next)) {
+        this.el.classList.remove('drop-target')
+      }
+    })
+
+    this.el.addEventListener('drop', (e) => {
+      this.el.classList.remove('drop-target')
+      const dt = e.dataTransfer
+      if (!dt) return
+      let paths: string[] = []
+      const inner = dt.getData('application/x-byndery-paths')
+      if (inner) {
+        try {
+          const parsed = JSON.parse(inner)
+          if (Array.isArray(parsed)) {
+            paths = parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(normalize)
+          }
+        } catch {
+          // Ignore malformed internal drag payload.
+        }
+      } else {
+        paths = parseUriListPaths(dt.getData('text/uri-list'))
+      }
+      if (!paths.length) return
+      e.preventDefault()
+      e.stopPropagation()
+      void (async () => {
+        for (const p of paths) {
+          const st = await api.fs.stat(p).catch(() => null)
+          if (st?.dir) continue
+          await this.open(p, { pin: true })
+        }
+      })()
+    })
 
     this.renderEmptyState()
   }
@@ -2580,10 +2645,38 @@ export class EditorArea {
     return this.tabs.some((t) => !t.virtualUri && !t.doc.diff && this.isTabDirty(t))
   }
 
+  /** Synchronizes open tabs immediately when files or folders are deleted from the File Tree. */
+  handlePathsDeleted(deletedPaths: string[]): void {
+    if (!deletedPaths.length) return
+    const isWin = api.platform === 'win32'
+    const normalized = deletedPaths.map((p) => normalize(p))
+    const affected = [...this.tabs].filter(
+      (tab) =>
+        !tab.virtualUri &&
+        !tab.doc.diff &&
+        !tab.doc.untitled &&
+        normalized.some((del) => isSelfOrDescendantPath(del, tab.doc.path, isWin))
+    )
+    for (const tab of affected) {
+      if (!this.isTabDirty(tab)) {
+        void this.closeTab(tab, { force: true, skipHistory: true })
+      } else {
+        tab.deletedOnDisk = true
+        tab.unreadableOnDisk = undefined
+        tab.doc.unreadable = undefined
+        tab.doc.conflict = undefined
+        tab.doc.binaryConflict = undefined
+        this.renderTab(tab)
+        if (tab === this.active) this.renderChrome()
+      }
+    }
+  }
+
   dispose(): void {
     this.unsubTheme()
     window.removeEventListener('beforeunload', this.onBeforeUnload)
     window.removeEventListener('keyup', this.onKeyUpResetMru)
+    window.removeEventListener('byndery:paths-deleted', this.onTreePathsDeleted)
     for (const tab of [...this.tabs]) {
       this.clearExternalNotice(tab)
       this.finalizeExternalHandles(tab)

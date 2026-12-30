@@ -237,9 +237,28 @@
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
+.nb-root .pv-ic,
+.nb-outline .pv-ic,
+.nb-parse-error svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  display: block;
+}
+
+.nb-root .pv-ic-xs,
+.nb-outline .pv-ic-xs,
+.nb-search-wrap svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  display: block;
+}
+
 .nb-cell-btn svg {
   width: 12px;
   height: 12px;
+  flex: 0 0 auto;
 }
 
 /* ── Cell Source Area (Static Preview & Mounted CodeMirror 6) ───────────── */

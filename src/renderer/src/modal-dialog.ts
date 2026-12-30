@@ -57,7 +57,7 @@ function mountDialog(req: PendingConfirm): void {
   const backdrop = h('div', 'modal-dialog-backdrop')
   backdrop.dataset.ownKeys = ''
 
-  const dialog = h('div', 'modal-dialog')
+  const dialog = h('div', `modal-dialog${primaryDanger ? ' is-danger' : ''}`)
   dialog.setAttribute('role', 'alertdialog')
   dialog.setAttribute('aria-modal', 'true')
   dialog.setAttribute('aria-labelledby', titleId)

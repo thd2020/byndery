@@ -2488,6 +2488,7 @@ body.mod-held .md-link {
   width: 13px;
   height: 13px;
   flex: 0 0 auto;
+  display: block;
 }
 
 /* ── Print / PDF Export Styles ──────────────────────────────────────────── */

@@ -9,6 +9,7 @@ import { api, Emitter, h, isMac } from '../bridge'
 import { profileIconFor, svgIcon } from '../icons'
 import { isDark, onThemeChange } from '../theme'
 import { showToast } from '../toast'
+import { parseUriListPaths } from '../tree-dnd-model'
 import {
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
@@ -185,6 +186,56 @@ export class TerminalArea {
     this.emptyEl = this.buildEmptyState()
     this.emptyEl.hidden = true
     this.hostEl.append(this.viewsContainerEl, this.emptyEl)
+
+    // Accept HTML5 file/folder drops onto the Terminal tab bar or host container (pasting shell-quoted paths).
+    const attachHtmlDropZone = (zone: HTMLElement): void => {
+      zone.addEventListener('dragover', (e) => {
+        const types = Array.from(e.dataTransfer?.types ?? [])
+        if (
+          !types.includes('application/x-byndery-paths') &&
+          !types.includes('text/uri-list') &&
+          !types.includes('Files')
+        ) {
+          return
+        }
+        e.preventDefault()
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+        this.hostEl.classList.add('drop-target')
+      })
+      zone.addEventListener('dragleave', (e) => {
+        const next = e.relatedTarget as Node | null
+        if (!next || (!this.hostEl.contains(next) && !this.tabsEl.contains(next))) {
+          this.hostEl.classList.remove('drop-target')
+        }
+      })
+      zone.addEventListener('drop', (e) => {
+        this.hostEl.classList.remove('drop-target')
+        const dt = e.dataTransfer
+        if (!dt) return
+        let paths: string[] = []
+        const inner = dt.getData('application/x-byndery-paths')
+        if (inner) {
+          try {
+            const parsed = JSON.parse(inner)
+            if (Array.isArray(parsed)) {
+              paths = parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            }
+          } catch {
+            // Ignore malformed internal drag payload.
+          }
+        } else {
+          paths = parseUriListPaths(dt.getData('text/uri-list'))
+        }
+        if (!paths.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (!this.handleOsDrop(paths, e.clientX, e.clientY)) {
+          this.sendPaths(paths)
+        }
+      })
+    }
+    attachHtmlDropZone(this.tabsEl)
+    attachHtmlDropZone(this.emptyEl)
 
     this.searchBar = new TerminalSearchBar(
       this.hostEl,
@@ -649,9 +700,14 @@ export class TerminalArea {
   }
 
   sendPath(path: string): void {
+    this.sendPaths([path])
+  }
+
+  /** Formats and pastes one or more shell-quoted file/folder paths into the active terminal pane. */
+  sendPaths(paths: string[]): void {
+    if (!paths.length) return
     const deliver = (pane: TerminalPane): void => {
-      void pane.send(pane.pathForShell(normalize(path)) + ' ')
-      pane.focus()
+      pane.dropPaths(paths)
     }
     const cur = this.activePane()
     if (cur && cur.status !== 'exited') {
@@ -766,12 +822,24 @@ export class TerminalArea {
   }
 
   handleOsDrop(paths: string[], x: number, y: number): boolean {
-    if (!paths.length || !this.activeTab) return false
-    const pane = this.hitTestPane(this.activeTab, x, y)
-    if (!pane) return false
-    this.activatePaneInTab(this.activeTab, pane.paneId, false)
-    pane.dropPaths(paths)
-    return true
+    if (!paths.length) return false
+    if (this.activeTab) {
+      const pane = this.hitTestPane(this.activeTab, x, y)
+      if (pane) {
+        this.activatePaneInTab(this.activeTab, pane.paneId, false)
+        pane.dropPaths(paths)
+        return true
+      }
+    }
+    const inRect = (el: HTMLElement): boolean => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+    }
+    if (inRect(this.hostEl) || inRect(this.tabsEl)) {
+      this.sendPaths(paths)
+      return true
+    }
+    return false
   }
 
   getActiveSessionKey(): string | null {

@@ -6,6 +6,12 @@ import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from './icons'
 import { revealInOsLabel, toOsPath } from './pathbar'
 import { TreeSelectionModel, type TreeOpenRequest, type TreeRowItem } from './settings/workbench-model'
 import { showToast } from './toast'
+import {
+  canDropTreeItemsIntoDir,
+  filterTopLevelDragItems,
+  filterTopLevelPaths,
+  isSelfOrDescendantPath
+} from './tree-dnd-model'
 
 interface Row {
   entry: DirEntry
@@ -58,8 +64,12 @@ export class FileTree {
   private cancelActiveRename: (() => void) | null = null
   private cancelActiveCreate: (() => void) | null = null
   private frame = 0
-  private rowH = 28
+  private rowH = 24
   private suppressNextClick = false
+  private autoExpandTimer = 0
+  private autoExpandDir: string | null = null
+  private extHoverRowEl: HTMLElement | null = null
+  private extHoverRoot = false
 
   readonly open = new Emitter<TreeOpenRequest>()
   readonly sendToTerminal = new Emitter<string[]>()
@@ -107,7 +117,7 @@ export class FileTree {
 
   private syncRowHeight(): void {
     const raw = parseFloat(getComputedStyle(this.el).getPropertyValue('--row'))
-    const next = Number.isFinite(raw) && raw >= 20 ? Math.round(raw) : 28
+    const next = Number.isFinite(raw) && raw >= 20 ? Math.round(raw) : 24
     if (next !== this.rowH) {
       this.rowH = next
       this.spacer.style.height = `${this.rows.length * this.rowH}px`
@@ -328,15 +338,240 @@ export class FileTree {
     return el
   }
 
+  private scheduleAutoExpand(dir: string | null): void {
+    const norm = dir ? normalize(dir) : null
+    if (!norm || this.expanded.has(pathKey(norm))) {
+      this.cancelAutoExpand()
+      return
+    }
+    if (this.autoExpandDir && samePath(this.autoExpandDir, norm)) return
+    this.cancelAutoExpand()
+    this.autoExpandDir = norm
+    this.autoExpandTimer = window.setTimeout(() => {
+      this.autoExpandTimer = 0
+      const target = this.autoExpandDir
+      this.autoExpandDir = null
+      if (target && !this.expanded.has(pathKey(target))) {
+        void this.toggle(target, true)
+      }
+    }, 500)
+  }
+
+  private cancelAutoExpand(): void {
+    if (this.autoExpandTimer) {
+      window.clearTimeout(this.autoExpandTimer)
+      this.autoExpandTimer = 0
+    }
+    this.autoExpandDir = null
+  }
+
+  private findVisibleRowEl(path: string): HTMLDivElement | null {
+    for (const el of this.pool) {
+      if (el.hidden || el.dataset.i == null) continue
+      const row = this.rows[Number(el.dataset.i)]
+      if (row && samePath(row.entry.path, path)) return el
+    }
+    return null
+  }
+
+  private resolveTreeDropTargetAt(
+    x: number,
+    y: number
+  ): { dir: string; rowEl: HTMLElement | null; isRoot: boolean; expandableDir: string | null } | null {
+    if (!this.root || this.el.hidden) return null
+    const stack = document.elementsFromPoint(x, y)
+    const overTree = stack.some((node) => node === this.el || node === this.spacer)
+    if (!overTree) return null
+
+    const rowEl = stack.find(
+      (node): node is HTMLElement => node instanceof HTMLElement && node.classList.contains('row') && this.el.contains(node)
+    )
+    if (rowEl?.dataset.i != null) {
+      const row = this.rows[Number(rowEl.dataset.i)]
+      if (row) {
+        if (row.entry.dir) {
+          return { dir: row.entry.path, rowEl, isRoot: false, expandableDir: row.entry.path }
+        }
+        const parent = dirname(row.entry.path)
+        if (samePath(parent, this.root)) {
+          return { dir: this.root, rowEl: null, isRoot: true, expandableDir: null }
+        }
+        const parentEl = this.findVisibleRowEl(parent)
+        return { dir: parent, rowEl: parentEl, isRoot: !parentEl, expandableDir: null }
+      }
+    }
+
+    return { dir: this.root, rowEl: null, isRoot: true, expandableDir: null }
+  }
+
+  /** Highlights the drop target folder under (x, y) during an external OS drag over `#tree`. */
+  handleExternalDragOver(x: number, y: number): boolean {
+    const hit = this.resolveTreeDropTargetAt(x, y)
+    if (!hit) {
+      this.clearExternalDrag()
+      return false
+    }
+    if (this.extHoverRowEl && this.extHoverRowEl !== hit.rowEl) {
+      this.extHoverRowEl.classList.remove('drop-target')
+      this.extHoverRowEl = null
+    }
+    if (hit.rowEl) {
+      if (this.extHoverRoot) {
+        this.el.classList.remove('drop-target-root')
+        this.extHoverRoot = false
+      }
+      this.extHoverRowEl = hit.rowEl
+      this.extHoverRowEl.classList.add('drop-target')
+    } else {
+      this.extHoverRoot = true
+      this.el.classList.add('drop-target-root')
+    }
+    this.scheduleAutoExpand(hit.expandableDir)
+    return true
+  }
+
+  /** Clears external drag hover highlights and pending folder auto-expand timers. */
+  clearExternalDrag(): void {
+    this.extHoverRowEl?.classList.remove('drop-target')
+    this.extHoverRowEl = null
+    if (this.extHoverRoot) {
+      this.el.classList.remove('drop-target-root')
+      this.extHoverRoot = false
+    }
+    this.cancelAutoExpand()
+  }
+
+  clearExternalDragHover(): void {
+    this.clearExternalDrag()
+  }
+
+  /**
+   * Handles an external OS file/folder drop at window coordinates (x, y).
+   * Returns `true` synchronously when the drop lands on `#tree` and copies items into the target folder.
+   */
+  handleExternalDrop(paths: string[], x: number, y: number): boolean {
+    const hit = paths.length > 0 ? this.resolveTreeDropTargetAt(x, y) : null
+    this.clearExternalDrag()
+    if (!hit) return false
+    void this.copyExternalPathsInto(paths, hit.dir)
+    return true
+  }
+
+  private async copyExternalPathsInto(rawPaths: string[], targetDir: string): Promise<void> {
+    const isWin = api.platform === 'win32'
+    const topPaths = filterTopLevelPaths(rawPaths, isWin)
+    if (!topPaths.length) return
+    const destDir = normalize(targetDir)
+    const copied: string[] = []
+    let skippedSelf = 0
+
+    for (const src of topPaths) {
+      if (isSelfOrDescendantPath(src, destDir, isWin)) {
+        skippedSelf++
+        continue
+      }
+      const name = basename(src)
+      const dest = join(destDir, name)
+      try {
+        const finalPath = await api.fs.copy(src, dest, { autoRename: true })
+        copied.push(normalize(finalPath || dest))
+      } catch (err) {
+        showToast(`Could not copy ${name}`, 'error', { detail: String(err) })
+      }
+    }
+
+    if (skippedSelf > 0 && copied.length === 0) {
+      showToast('Cannot copy a folder into itself', 'warn', { durationMs: 2200 })
+      return
+    }
+
+    if (copied.length > 0) {
+      await this.load(destDir)
+      if (!samePath(destDir, this.root)) {
+        this.expanded.add(pathKey(destDir))
+      }
+      this.rebuild()
+      const last = copied[copied.length - 1]
+      this.selection.selectOnly(last)
+      this.paint()
+      const dirLabel = basename(destDir) || destDir
+      showToast(
+        copied.length === 1 ? `Copied ${basename(last)}` : `Copied ${copied.length} items`,
+        'info',
+        { detail: dirLabel, durationMs: 2200 }
+      )
+    }
+  }
+
+  private async performInternalTreeDrop(
+    dragItems: TreeRowItem[],
+    targetDir: string,
+    copyMode: boolean
+  ): Promise<void> {
+    const isWin = api.platform === 'win32'
+    const destDir = normalize(targetDir)
+    const touched: string[] = [destDir]
+    const succeeded: string[] = []
+
+    for (const item of dragItems) {
+      if (samePath(item.path, destDir) || (item.dir && isSelfOrDescendantPath(item.path, destDir, isWin))) {
+        continue
+      }
+      const itemName = basename(item.path)
+      const dest = join(destDir, itemName)
+      if (!copyMode && samePath(item.path, dest)) continue
+
+      try {
+        if (copyMode) {
+          const finalPath = await api.fs.copy(item.path, dest, { autoRename: true })
+          const normFinal = normalize(finalPath || dest)
+          touched.push(normFinal)
+          succeeded.push(normFinal)
+        } else {
+          await api.fs.rename(item.path, dest)
+          if (item.dir) this.migrateFolderState(item.path, dest)
+          touched.push(item.path, dest)
+          succeeded.push(dest)
+        }
+      } catch (err) {
+        showToast(
+          copyMode ? `Could not copy ${itemName}` : `Could not move ${itemName}`,
+          'error',
+          { detail: String(err) }
+        )
+      }
+    }
+
+    if (!succeeded.length) return
+    if (this.children.has(pathKey(destDir))) {
+      await this.load(destDir)
+    }
+    await this.changed(touched)
+    this.selection.selectOnly(succeeded[succeeded.length - 1])
+    this.paint()
+    const verb = copyMode ? 'Copied' : 'Moved'
+    const dirLabel = basename(destDir) || destDir
+    showToast(
+      succeeded.length === 1 ? `${verb} ${basename(succeeded[0])}` : `${verb} ${succeeded.length} items`,
+      'info',
+      { detail: dirLabel, durationMs: 2200 }
+    )
+  }
+
   private onPointerDown(el: HTMLDivElement, e: PointerEvent): void {
     if (e.button !== 0 || this.renaming) return
     if ((e.target as HTMLElement).closest('input, button')) return
     const r = this.rows[Number(el.dataset.i)]
     if (!r) return
     const entry = r.entry
+    const isWin = api.platform === 'win32'
     const startX = e.clientX
     const startY = e.clientY
+    let lastX = startX
+    let lastY = startY
+    let copyMode = isMac ? e.altKey : e.ctrlKey
     let dragging = false
+    let handedOffToNative = false
     let ghost: HTMLDivElement | null = null
     let ghostHint: HTMLSpanElement | null = null
     let hoverDirEl: HTMLElement | null = null
@@ -345,12 +580,13 @@ export class FileTree {
     let hoverTermEl: HTMLElement | null = null
     let hoverEditorEl: HTMLElement | null = null
 
-    const dragItems =
+    const rawDragItems =
       this.selection.size > 1 && this.selection.isSelected(entry.path)
         ? this.selection.orderedSelectedItems(this.visibleRowItems())
         : [{ path: entry.path, dir: entry.dir }]
+    const dragItems = filterTopLevelDragItems(rawDragItems, isWin)
 
-    const clearHover = (): void => {
+    const clearHover = (cancelExpand = true): void => {
       hoverDirEl?.classList.remove('drop-target')
       hoverDirEl = null
       hoverDirPath = null
@@ -362,9 +598,151 @@ export class FileTree {
       hoverTermEl = null
       hoverEditorEl?.classList.remove('drop-target')
       hoverEditorEl = null
+      if (cancelExpand) this.cancelAutoExpand()
+    }
+
+    const evaluateHover = (clientX: number, clientY: number): void => {
+      if (!ghost || !ghostHint) return
+      clearHover(false)
+      const stack = document.elementsFromPoint(clientX, clientY)
+
+      const termTarget = stack.find(
+        (node): node is HTMLElement =>
+          node instanceof HTMLElement &&
+          !node.hidden &&
+          (node.classList.contains('term-pane') || node.id === 'term-host' || node.id === 'terminals')
+      )
+      if (termTarget) {
+        this.cancelAutoExpand()
+        const highlight =
+          termTarget.id === 'terminals' ? (document.getElementById('term-host') ?? termTarget) : termTarget
+        hoverTermEl = highlight
+        hoverTermEl.classList.add('drop-target')
+        ghostHint.textContent =
+          dragItems.length > 1 ? `Insert ${dragItems.length} paths in terminal` : 'Insert in terminal'
+        ghostHint.hidden = false
+        return
+      }
+
+      const dragFiles = dragItems.filter((it) => !it.dir)
+      if (dragFiles.length > 0) {
+        const editorTarget = stack.find(
+          (node): node is HTMLElement => node instanceof HTMLElement && node.id === 'editor' && !node.hidden
+        )
+        if (editorTarget) {
+          this.cancelAutoExpand()
+          hoverEditorEl = editorTarget
+          hoverEditorEl.classList.add('drop-target')
+          ghostHint.textContent =
+            dragFiles.length > 1 ? `Open ${dragFiles.length} files in editor` : 'Open in editor'
+          ghostHint.hidden = false
+          return
+        }
+      }
+
+      const hit = this.resolveTreeDropTargetAt(clientX, clientY)
+      if (hit) {
+        const canAutoExpand =
+          hit.expandableDir &&
+          !dragItems.some(
+            (it) =>
+              samePath(it.path, hit.expandableDir!) ||
+              (it.dir && isSelfOrDescendantPath(it.path, hit.expandableDir!, isWin))
+          )
+        this.scheduleAutoExpand(canAutoExpand ? hit.expandableDir : null)
+
+        const mode = copyMode ? 'copy' : 'move'
+        if (canDropTreeItemsIntoDir(dragItems, hit.dir, mode, isWin)) {
+          hoverDirPath = hit.dir
+          if (hit.rowEl) {
+            hoverDirEl = hit.rowEl
+            hoverDirEl.classList.add('drop-target')
+          } else {
+            hoverRootTree = true
+            this.el.classList.add('drop-target-root')
+          }
+          const dirLabel = basename(hit.dir) || hit.dir
+          ghostHint.textContent = `${copyMode ? 'Copy' : 'Move'} to ${dirLabel}`
+          ghostHint.hidden = false
+          return
+        }
+        ghostHint.textContent = ''
+        ghostHint.hidden = true
+        return
+      }
+
+      this.cancelAutoExpand()
+      ghostHint.textContent = ''
+      ghostHint.hidden = true
+    }
+
+    const cleanup = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', onCancel)
+      window.removeEventListener('keydown', onKeyEvent, true)
+      window.removeEventListener('keyup', onKeyEvent, true)
+      document.documentElement.removeEventListener('mouseleave', onLeaveWindow)
+      ghost?.remove()
+      ghost = null
+      document.body.classList.remove('tree-dragging')
+      clearHover(true)
+    }
+
+    const handoffToNativeDrag = (): void => {
+      if (handedOffToNative) return
+      handedOffToNative = true
+      this.suppressNextClick = true
+      cleanup()
+      const paths = dragItems.map((it) => it.path)
+      void api.fs
+        .startDrag(paths, 'copy')
+        .then((outcome) => {
+          if (outcome === 'moved') void this.refresh()
+        })
+        .catch((err) => {
+          const msg = String(err)
+          if (!/cancel/i.test(msg)) {
+            showToast('Could not start drag', 'error', { detail: msg })
+          }
+        })
+        .finally(() => {
+          requestAnimationFrame(() => {
+            this.suppressNextClick = false
+          })
+        })
+    }
+
+    const onKeyEvent = (ke: KeyboardEvent): void => {
+      if (!dragging) return
+      if (ke.type === 'keydown' && ke.key === 'Escape') {
+        ke.preventDefault()
+        ke.stopPropagation()
+        onCancel()
+        return
+      }
+      const nextCopy = isMac ? ke.altKey : ke.ctrlKey
+      if (nextCopy !== copyMode) {
+        copyMode = nextCopy
+        evaluateHover(lastX, lastY)
+      }
+    }
+
+    const onLeaveWindow = (me: MouseEvent): void => {
+      if (handedOffToNative) return
+      if ((me.buttons & 1) === 0) return
+      if (dragging || Math.hypot(me.clientX - startX, me.clientY - startY) >= 4) {
+        handoffToNativeDrag()
+      }
     }
 
     const onMove = (ev: PointerEvent): void => {
+      if (handedOffToNative) return
+      lastX = ev.clientX
+      lastY = ev.clientY
+      copyMode = isMac ? ev.altKey : ev.ctrlKey
+
       if (!dragging) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return
         dragging = true
@@ -378,89 +756,28 @@ export class FileTree {
         document.body.append(ghost)
         document.body.classList.add('tree-dragging')
       }
-      if (!ghost || !ghostHint) return
-      ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 12}px)`
 
-      clearHover()
-      const stack = document.elementsFromPoint(ev.clientX, ev.clientY)
-
-      const termTarget = stack.find(
-        (node) => node instanceof HTMLElement && (node.id === 'term-host' || node.classList.contains('term-pane'))
-      ) as HTMLElement | undefined
-      if (termTarget) {
-        hoverTermEl = termTarget
-        hoverTermEl.classList.add('drop-target')
-        ghostHint.textContent = 'Insert in terminal'
-        ghostHint.hidden = false
+      const outsideWindow =
+        ev.clientX <= 1 ||
+        ev.clientY <= 1 ||
+        ev.clientX >= window.innerWidth - 1 ||
+        ev.clientY >= window.innerHeight - 1
+      if (outsideWindow) {
+        handoffToNativeDrag()
         return
       }
 
-      const dragFiles = dragItems.filter((it) => !it.dir)
-      if (dragFiles.length > 0) {
-        const editorTarget = stack.find(
-          (node) => node instanceof HTMLElement && node.id === 'editor' && !node.hidden
-        ) as HTMLElement | undefined
-        if (editorTarget) {
-          hoverEditorEl = editorTarget
-          hoverEditorEl.classList.add('drop-target')
-          ghostHint.textContent = dragFiles.length > 1 ? `Open ${dragFiles.length} editors` : 'Open in editor'
-          ghostHint.hidden = false
-          return
-        }
-      }
-
-      if (dragItems.length === 1) {
-        const dirRow = stack.find(
-          (node) => node instanceof HTMLElement && node.classList.contains('row') && node.classList.contains('dir')
-        ) as HTMLElement | undefined
-        if (dirRow?.dataset.i) {
-          const target = this.rows[Number(dirRow.dataset.i)]?.entry
-          if (
-            target &&
-            !samePath(target.path, entry.path) &&
-            !samePath(dirname(entry.path), target.path) &&
-            relative(entry.path, target.path) == null
-          ) {
-            hoverDirEl = dirRow
-            hoverDirPath = target.path
-            hoverDirEl.classList.add('drop-target')
-            ghostHint.textContent = `Move to ${target.name}`
-            ghostHint.hidden = false
-            return
-          }
-        }
-
-        const overRow = stack.some((node) => node instanceof HTMLElement && node.classList.contains('row'))
-        const overTree = stack.some((node) => node === this.el || node === this.spacer)
-        if (!overRow && overTree && !samePath(dirname(entry.path), this.root)) {
-          hoverRootTree = true
-          hoverDirPath = this.root
-          this.el.classList.add('drop-target-root')
-          ghostHint.textContent = `Move to ${basename(this.root) || this.root}`
-          ghostHint.hidden = false
-          return
-        }
-      }
-
-      ghostHint.textContent = ''
-      ghostHint.hidden = true
-    }
-
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onCancel)
-      window.removeEventListener('blur', onCancel)
-      ghost?.remove()
-      ghost = null
-      document.body.classList.remove('tree-dragging')
-      clearHover()
+      if (!ghost || !ghostHint) return
+      ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 12}px)`
+      evaluateHover(ev.clientX, ev.clientY)
     }
 
     const onUp = (ev: PointerEvent): void => {
+      if (handedOffToNative) return
       const targetTerm = hoverTermEl
       const targetEditor = hoverEditorEl
       const targetDir = hoverDirPath
+      const isCopy = isMac ? ev.altKey : ev.ctrlKey
       const wasDragging = dragging
       cleanup()
       if (!wasDragging) return
@@ -478,19 +795,8 @@ export class FileTree {
         }
         return
       }
-      if (targetDir && dragItems.length === 1) {
-        const dest = join(targetDir, basename(entry.path))
-        if (samePath(entry.path, dest)) return
-        void api.fs
-          .rename(entry.path, dest)
-          .then(async () => {
-            if (entry.dir) this.migrateFolderState(entry.path, dest)
-            await this.changed([entry.path, dest])
-            showToast(`Moved ${entry.name}`, 'info', { detail: basename(targetDir) || targetDir, durationMs: 2200 })
-          })
-          .catch((err) => {
-            showToast(`Could not move ${entry.name}`, 'error', { detail: String(err) })
-          })
+      if (targetDir && canDropTreeItemsIntoDir(dragItems, targetDir, isCopy ? 'copy' : 'move', isWin)) {
+        void this.performInternalTreeDrop(dragItems, targetDir, isCopy)
       }
     }
 
@@ -503,6 +809,9 @@ export class FileTree {
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
     window.addEventListener('blur', onCancel)
+    window.addEventListener('keydown', onKeyEvent, true)
+    window.addEventListener('keyup', onKeyEvent, true)
+    document.documentElement.addEventListener('mouseleave', onLeaveWindow)
   }
 
   private fillRow(el: HTMLDivElement, i: number): void {
@@ -519,7 +828,7 @@ export class FileTree {
     el.id = `tree-row-${i}`
     el.dataset.i = String(i)
     el.style.top = `${i * this.rowH}px`
-    el.style.paddingLeft = `${10 + depth * 15}px`
+    el.style.paddingLeft = `${8 + depth * 14}px`
     const code = this.gitFiles.get(ek)
     const roll = entry.dir ? this.dirtyDirs.get(ek) : undefined
     const cls = ['row']
@@ -891,7 +1200,14 @@ export class FileTree {
         if (r && this.selection.size <= 1) this.startRename(r.entry)
         break
       case 'Delete':
-        if (this.selection.size > 1) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.shiftKey) {
+          if (this.selection.size > 1) {
+            void this.deletePermanentMultiple(this.selection.orderedSelectedItems(this.visibleRowItems()))
+          } else if (r) {
+            void this.deletePermanent(r.entry)
+          }
+        } else if (this.selection.size > 1) {
           void this.trashMultiple(this.selection.orderedSelectedItems(this.visibleRowItems()))
         } else if (r) {
           void this.trash(r.entry)
@@ -949,13 +1265,24 @@ export class FileTree {
       if (canUnstage) items.push({ id: 'git:unstage-multi', label: 'Unstage Selected', icon: 'rotateCcw' })
     }
 
+    const recycleMultiLabel =
+      api.platform === 'win32'
+        ? `Move ${selectedItems.length} Items to Recycle Bin`
+        : `Move ${selectedItems.length} Items to Trash`
+
     items.push(
       { separator: true },
       {
         id: 'trash-multi',
-        label: `Delete ${selectedItems.length} Items`,
+        label: recycleMultiLabel,
         icon: 'trash',
-        accel: 'Delete',
+        accel: 'Delete'
+      },
+      {
+        id: 'delete-permanent-multi',
+        label: `Delete ${selectedItems.length} Items Permanently`,
+        icon: 'trash',
+        accel: 'Shift+Delete',
         danger: true
       }
     )
@@ -1007,17 +1334,42 @@ export class FileTree {
       case 'trash-multi':
         await this.trashMultiple(selectedItems)
         break
+      case 'delete-permanent-multi':
+        await this.deletePermanentMultiple(selectedItems)
+        break
     }
+  }
+
+  private pruneFolderCaches(paths: string[]): void {
+    const isWin = api.platform === 'win32'
+    const normalized = paths.map((p) => normalize(p))
+    for (const k of [...this.expanded]) {
+      const orig = this.dirPaths.get(k) ?? k
+      if (normalized.some((p) => isSelfOrDescendantPath(p, orig, isWin))) {
+        this.expanded.delete(k)
+      }
+    }
+    for (const [k, orig] of [...this.dirPaths]) {
+      if (normalized.some((p) => isSelfOrDescendantPath(p, orig, isWin))) {
+        this.dirPaths.delete(k)
+        this.children.delete(k)
+      }
+    }
+  }
+
+  private notifyPathsDeleted(paths: string[], permanent: boolean): void {
+    if (!paths.length) return
+    window.dispatchEvent(
+      new CustomEvent('byndery:paths-deleted', {
+        detail: { paths: paths.map((p) => normalize(p)), permanent }
+      })
+    )
   }
 
   private async trashMultiple(items: TreeRowItem[]): Promise<void> {
     if (!items.length) return
-    // Filter out descendants of already-selected directories so parent folder trash handles them cleanly
-    const dirPaths = items.filter((it) => it.dir).map((it) => normalize(it.path))
-    const topLevel = items.filter((it) => {
-      const norm = normalize(it.path)
-      return !dirPaths.some((d) => !samePath(d, norm) && relative(d, norm) != null)
-    })
+    const topLevel = filterTopLevelDragItems(items, api.platform === 'win32')
+    const binName = api.platform === 'win32' ? 'Recycle Bin' : 'Trash'
 
     if (this.opts.getConfirmDelete?.() !== false) {
       const preview = topLevel
@@ -1026,9 +1378,9 @@ export class FileTree {
         .join('\n')
       const more = topLevel.length > 5 ? `\n• +${topLevel.length - 5} more` : ''
       const choice = await api.confirm(
-        `Move ${topLevel.length} items to trash?`,
+        `Move ${topLevel.length} items to ${binName}?`,
         `${preview}${more}`,
-        ['Move to Trash', 'Cancel']
+        [`Move to ${binName}`, 'Cancel']
       )
       if (choice !== 0) return
     }
@@ -1044,8 +1396,54 @@ export class FileTree {
     }
     if (deleted.length) {
       this.selection.clear()
+      this.pruneFolderCaches(deleted)
       await this.changed(deleted)
-      showToast(`Moved ${deleted.length} items to trash`, 'info', { durationMs: 2200 })
+      this.notifyPathsDeleted(deleted, false)
+      showToast(`Moved ${deleted.length} items to ${binName}`, 'info', { durationMs: 2200 })
+    }
+  }
+
+  private async deletePermanentMultiple(items: TreeRowItem[]): Promise<void> {
+    if (!items.length) return
+    const topLevel = filterTopLevelDragItems(items, api.platform === 'win32')
+    if (topLevel.length === 1) {
+      const single = topLevel[0]
+      await this.deletePermanent({
+        path: single.path,
+        dir: single.dir,
+        name: basename(single.path),
+        symlink: false
+      })
+      return
+    }
+
+    // Permanent deletion ALWAYS requires explicit confirmation, ignoring files.confirmDelete.
+    const preview = topLevel
+      .slice(0, 6)
+      .map((it) => `• ${basename(it.path)}`)
+      .join('\n')
+    const more = topLevel.length > 6 ? `\n• +${topLevel.length - 6} more` : ''
+    const choice = await api.confirm(
+      `Permanently delete ${topLevel.length} items? This cannot be undone.`,
+      `${preview}${more}\n\nThese items will be permanently removed from disk.`,
+      ['Delete Permanently', 'Cancel']
+    )
+    if (choice !== 0) return
+
+    const deleted: string[] = []
+    for (const it of topLevel) {
+      try {
+        await api.fs.deletePermanent(it.path)
+        deleted.push(it.path)
+      } catch (err) {
+        showToast(`Could not permanently delete ${basename(it.path)}`, 'error', { detail: String(err) })
+      }
+    }
+    if (deleted.length) {
+      this.selection.clear()
+      this.pruneFolderCaches(deleted)
+      await this.changed(deleted)
+      this.notifyPathsDeleted(deleted, true)
     }
   }
 
@@ -1148,7 +1546,19 @@ export class FileTree {
         ? [
             { separator: true },
             { id: 'rename', label: 'Rename…', icon: 'edit', accel: 'F2' },
-            { id: 'trash', label: 'Delete', icon: 'trash', accel: 'Delete', danger: true }
+            {
+              id: 'trash',
+              label: api.platform === 'win32' ? 'Move to Recycle Bin' : 'Move to Trash',
+              icon: 'trash',
+              accel: 'Delete'
+            },
+            {
+              id: 'delete-permanent',
+              label: 'Delete Permanently',
+              icon: 'trash',
+              accel: 'Shift+Delete',
+              danger: true
+            }
           ]
         : [])
     ]
@@ -1240,6 +1650,9 @@ export class FileTree {
       case 'trash':
         if (entry) void this.trash(entry)
         break
+      case 'delete-permanent':
+        if (entry) void this.deletePermanent(entry)
+        break
     }
   }
 
@@ -1278,23 +1691,47 @@ export class FileTree {
   }
 
   private async trash(entry: DirEntry): Promise<void> {
+    const binName = api.platform === 'win32' ? 'Recycle Bin' : 'Trash'
     if (this.opts.getConfirmDelete?.() !== false) {
       const choice = await api.confirm(
-        `Move "${entry.name}" to trash?`,
+        `Move "${entry.name}" to ${binName}?`,
         entry.dir
-          ? 'This folder and everything inside it will be moved to the system trash.'
-          : 'You can restore it from the system trash.',
-        ['Move to Trash', 'Cancel']
+          ? `This folder and everything inside it will be moved to the ${binName}.`
+          : `You can restore it from the ${binName}.`,
+        [`Move to ${binName}`, 'Cancel']
       )
       if (choice !== 0) return
     }
     try {
       await api.fs.trash(entry.path)
       if (this.selection.isSelected(entry.path)) this.selection.clear()
+      this.pruneFolderCaches([entry.path])
       await this.changed([entry.path])
-      showToast(`Moved ${entry.name} to trash`, 'info', { durationMs: 2200 })
+      this.notifyPathsDeleted([entry.path], false)
+      showToast(`Moved ${entry.name} to ${binName}`, 'info', { durationMs: 2200 })
     } catch (err) {
       showToast(`Could not delete ${entry.name}`, 'error', { detail: String(err) })
+    }
+  }
+
+  private async deletePermanent(entry: DirEntry): Promise<void> {
+    // Permanent deletion ALWAYS requires explicit confirmation, ignoring files.confirmDelete.
+    const choice = await api.confirm(
+      `Permanently delete "${entry.name}"? This cannot be undone.`,
+      entry.dir
+        ? `This folder and all of its contents will be permanently removed from disk.\n${toOsPath(entry.path)}`
+        : `This file will be permanently removed from disk.\n${toOsPath(entry.path)}`,
+      ['Delete Permanently', 'Cancel']
+    )
+    if (choice !== 0) return
+    try {
+      await api.fs.deletePermanent(entry.path)
+      if (this.selection.isSelected(entry.path)) this.selection.clear()
+      this.pruneFolderCaches([entry.path])
+      await this.changed([entry.path])
+      this.notifyPathsDeleted([entry.path], true)
+    } catch (err) {
+      showToast(`Could not permanently delete ${entry.name}`, 'error', { detail: String(err) })
     }
   }
 
@@ -1335,7 +1772,7 @@ export class FileTree {
 
       const el = h('div', 'row renaming')
       el.style.top = `${index * this.rowH}px`
-      el.style.paddingLeft = `${6 + depth * 13 + 22}px`
+      el.style.paddingLeft = `${8 + depth * 14 + 20}px`
       el.style.zIndex = '2'
       el.style.background = 'var(--bg-chrome)'
       const input = h('input')
