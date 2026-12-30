@@ -152,79 +152,79 @@ interface SectionMeta {
 const SECTION_META: SectionMeta[] = [
   {
     id: 'commonly-used',
-    eyebrow: 'ESSENTIALS',
+    eyebrow: 'Essentials',
     title: 'Commonly Used',
     subtitle: 'Most frequently adjusted workbench, editor, and shell preferences.'
   },
   {
     id: 'workbench-appearance',
-    eyebrow: 'WORKBENCH',
+    eyebrow: 'Workbench',
     title: 'Appearance',
     subtitle: 'Theme, accent color, interface typography, and startup layout.'
   },
   {
     id: 'workbench-window',
-    eyebrow: 'WORKBENCH',
+    eyebrow: 'Workbench',
     title: 'Window & Material',
     subtitle: 'Native backdrop translucency, focus dimming, and OS window behavior.'
   },
   {
     id: 'workbench-tabs',
-    eyebrow: 'WORKBENCH',
+    eyebrow: 'Workbench',
     title: 'Tabs & Confirmation',
     subtitle: 'Chrome density, session restore, close confirmation, and updates.'
   },
   {
     id: 'terminal-defaults',
-    eyebrow: 'TERMINAL',
+    eyebrow: 'Terminal',
     title: 'Profile Defaults',
     subtitle: 'Baseline typography, colors, cursor, and interaction settings inherited by every profile.'
   },
   {
     id: 'terminal-shell',
-    eyebrow: 'TERMINAL',
+    eyebrow: 'Terminal',
     title: 'Shell Environment',
     subtitle: 'Shared Zsh plugins, command aliases, environment variables, and PATH additions.'
   },
   {
     id: 'terminal-history',
-    eyebrow: 'TERMINAL',
+    eyebrow: 'Terminal',
     title: 'Command History',
     subtitle: 'Local command recording, stdout/stderr capture, and disk storage budget.'
   },
   {
     id: 'editor-font',
-    eyebrow: 'TEXT EDITOR',
+    eyebrow: 'Text Editor',
     title: 'Font & Formatting',
     subtitle: 'Source typeface, indentation, wrapping, line numbers, and save behavior.'
   },
   {
     id: 'editor-intelligence',
-    eyebrow: 'TEXT EDITOR',
+    eyebrow: 'Text Editor',
     title: 'Language Intelligence & Lint',
     subtitle: 'Language servers, inline diagnostics, inlay hints, breadcrumbs, and symbol outlines.'
   },
   {
     id: 'editor-markdown',
-    eyebrow: 'TEXT EDITOR',
+    eyebrow: 'Text Editor',
     title: 'Markdown & Prose',
     subtitle: 'Reading typography, default editor mode, pasted image storage, and writing aids.'
   },
   {
     id: 'editor-office',
-    eyebrow: 'TEXT EDITOR',
+    eyebrow: 'Text Editor',
     title: 'Office Documents',
     subtitle: 'Rendering preferences for Word, Excel, and PowerPoint files.'
   },
   {
     id: 'files-git',
-    eyebrow: 'WORKSPACE',
+    eyebrow: 'Workspace',
     title: 'Files & Git',
     subtitle: 'Explorer visibility, terminal folder sync, background fetch, and diff layout.'
   },
   {
     id: 'integrations-mirrors',
-    eyebrow: 'ECOSYSTEM',
+    eyebrow: 'Ecosystem',
     title: 'Integrations & Mirrors',
     subtitle: 'External IDEs, coding agent bridges, OS shell hooks, and extension download mirrors.'
   }
