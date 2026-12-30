@@ -1549,6 +1549,386 @@ pub fn create(path: &str, dir: bool) -> Result<(), String> {
     }
 }
 
+/// Returns `true` if `raw` is empty, relative dot/dotdot, or a filesystem/drive/UNC root
+/// that must never be permanently deleted.
+fn is_protected_root_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let norm = normalize(trimmed);
+    if norm.is_empty() || norm == "/" || norm == "." || norm == ".." {
+        return true;
+    }
+    let nb = norm.as_bytes();
+    // Windows drive root: `C:` or `C:/`
+    if nb.len() == 2 && nb[0].is_ascii_alphabetic() && nb[1] == b':' {
+        return true;
+    }
+    if nb.len() == 3 && nb[0].is_ascii_alphabetic() && nb[1] == b':' && nb[2] == b'/' {
+        return true;
+    }
+    // UNC server or share root: `//server` or `//server/share` (including `//wsl.localhost/Ubuntu`)
+    if let Some(rest) = norm.strip_prefix("//") {
+        let segs = rest.split('/').filter(|s| !s.is_empty()).count();
+        if segs <= 2 {
+            return true;
+        }
+    }
+    let p = native(&norm);
+    p.file_name().is_none()
+}
+
+/// Returns `true` when `path` is a symlink or (on Windows) an NTFS directory junction /
+/// symlink reparse point, without mistaking OneDrive cloud placeholders for junctions.
+fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+        const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+            let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+            if handle == INVALID_HANDLE_VALUE {
+                // Fail safe: never recurse into an uninspectable reparse point.
+                return true;
+            }
+            unsafe {
+                FindClose(handle);
+            }
+            return matches!(
+                data.dwReserved0,
+                IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK
+            );
+        }
+    }
+    let _ = path;
+    false
+}
+
+/// Clears the read-only attribute on a regular file or directory (never called on symlinks).
+fn clear_readonly_if_needed(path: &Path, meta: &std::fs::Metadata) {
+    if meta.permissions().readonly() {
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+/// Removes ONLY a symlink or Windows directory junction without ever touching its target.
+fn remove_link_only(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if meta.is_dir() {
+            match std::fs::remove_dir(path) {
+                Ok(()) => Ok(()),
+                Err(_) => std::fs::remove_file(path).map_err(|e| e.to_string()),
+            }
+        } else {
+            match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(_) => std::fs::remove_dir(path).map_err(|e| e.to_string()),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+fn remove_dir_recursive_force(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        clear_readonly_if_needed(dir, &meta);
+    }
+    let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in rd {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ep = entry.path();
+        let em = std::fs::symlink_metadata(&ep).map_err(|e| e.to_string())?;
+        if is_symlink_or_junction(&ep, &em) {
+            remove_link_only(&ep, &em)?;
+        } else if em.is_dir() {
+            remove_dir_recursive_force(&ep)?;
+        } else {
+            clear_readonly_if_needed(&ep, &em);
+            std::fs::remove_file(&ep).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::remove_dir(dir).map_err(|e| e.to_string())
+}
+
+/// Permanently deletes a file, directory, symlink, or Windows junction directly from disk
+/// (bypassing the Recycle Bin / Trash).
+///
+/// Safety guarantees:
+/// - Refuses empty paths and filesystem/drive/UNC roots.
+/// - Unlinks symlinks and Windows directory junctions without recursing into their targets.
+/// - Clears Windows/Unix read-only bits recursively on normal files/dirs (e.g. `.git` repos).
+pub fn delete_permanent(path: &str) -> Result<(), String> {
+    if is_protected_root_path(path) {
+        return Err(format!("Refusing to permanently delete root or invalid path: {path}"));
+    }
+    let p = native(&normalize(path));
+    let meta = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+    if is_symlink_or_junction(&p, &meta) {
+        return remove_link_only(&p, &meta);
+    }
+    if meta.is_dir() {
+        return remove_dir_recursive_force(&p);
+    }
+    clear_readonly_if_needed(&p, &meta);
+    std::fs::remove_file(&p).map_err(|e| e.to_string())
+}
+
+/// Resolves a path (which may not exist yet) against the canonical form of its nearest
+/// existing ancestor so self/descendant containment checks remain accurate across symlinks
+/// and case-insensitive volumes.
+fn canonicalize_loose(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut tail = Vec::new();
+    let mut cur = path.to_path_buf();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        if !cur.pop() {
+            break;
+        }
+        if cur.exists() {
+            if let Ok(mut base) = std::fs::canonicalize(&cur) {
+                for seg in tail.into_iter().rev() {
+                    base.push(seg);
+                }
+                return base;
+            }
+            break;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_strict_descendant(src_dir: &Path, candidate: &Path) -> bool {
+    let src_norm = normalize_path(&canonicalize_loose(src_dir));
+    let dst_norm = normalize_path(&canonicalize_loose(candidate));
+    let prefix = if src_norm.ends_with('/') {
+        src_norm
+    } else {
+        format!("{src_norm}/")
+    };
+    if cfg!(windows) {
+        dst_norm.len() > prefix.len()
+            && dst_norm
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+    } else {
+        dst_norm.starts_with(&prefix) && dst_norm.len() > prefix.len()
+    }
+}
+
+fn is_same_resolved_path(a: &Path, b: &Path) -> bool {
+    let na = normalize_path(&canonicalize_loose(a));
+    let nb = normalize_path(&canonicalize_loose(b));
+    if cfg!(windows) {
+        na.eq_ignore_ascii_case(&nb)
+    } else {
+        na == nb
+    }
+}
+
+/// Generates a non-colliding Explorer-style copy name (`name - Copy.ext`, `name - Copy (2).ext`,
+/// or `folder - Copy`, `folder - Copy (2)` for directories).
+fn unique_copy_destination(dst: &Path, is_dir: bool) -> PathBuf {
+    if std::fs::symlink_metadata(dst).is_err() {
+        return dst.to_path_buf();
+    }
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "item".to_string());
+    let (stem, ext) = if is_dir {
+        (name.as_str(), "")
+    } else {
+        split_stem_ext(&name)
+    };
+    let first = parent.join(format!("{stem} - Copy{ext}"));
+    if std::fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    let mut n = 2u32;
+    loop {
+        let cand = parent.join(format!("{stem} - Copy ({n}){ext}"));
+        if std::fs::symlink_metadata(&cand).is_err() {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn copy_symlink_entry(src: &Path, dst: &Path, src_meta: &std::fs::Metadata) -> Result<(), String> {
+    let target = std::fs::read_link(src).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        let _ = src_meta;
+        std::os::unix::fs::symlink(&target, dst).map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        let is_dir_link = src_meta.is_dir();
+        let res = if is_dir_link {
+            std::os::windows::fs::symlink_dir(&target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst)
+        };
+        match res {
+            Ok(()) => Ok(()),
+            // On Windows without Developer Mode / SeCreateSymbolicLinkPrivilege, gracefully
+            // copy regular file symlink target contents instead of failing the whole copy.
+            Err(e) if !is_dir_link && e.raw_os_error() == Some(1314) => {
+                std::fs::copy(src, dst).map(|_| ()).map_err(|ce| ce.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Result<(), String> {
+    if let Ok(canon) = std::fs::canonicalize(src) {
+        if !visited.insert(canon) {
+            return Ok(());
+        }
+    }
+    std::fs::create_dir(dst).map_err(|e| e.to_string())?;
+    let rd = std::fs::read_dir(src).map_err(|e| e.to_string())?;
+    for entry in rd {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ep = entry.path();
+        let dp = dst.join(entry.file_name());
+        let em = std::fs::symlink_metadata(&ep).map_err(|e| e.to_string())?;
+        if is_symlink_or_junction(&ep, &em) {
+            copy_symlink_entry(&ep, &dp, &em)?;
+        } else if em.is_dir() {
+            copy_dir_recursive(&ep, &dp, visited)?;
+        } else {
+            std::fs::copy(&ep, &dp).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a file or directory recursively from `src` to `dst`.
+///
+/// When `auto_rename` is `true`, collisions at `dst` automatically generate
+/// Explorer-style sibling names (`name - Copy.ext`, `name - Copy (2).ext`).
+/// Always refuses copying a directory into itself or any of its descendants.
+/// Returns the final normalized destination path.
+pub fn copy_path_with_options(src: &str, dst: &str, auto_rename: bool) -> Result<String, String> {
+    let norm_src = normalize(src.trim());
+    let norm_dst = normalize(dst.trim());
+    if norm_src.is_empty() || norm_dst.is_empty() {
+        return Err("Source and destination paths must not be empty".into());
+    }
+    let src_p = native(&norm_src);
+    let raw_dst = native(&norm_dst);
+    let src_meta = std::fs::symlink_metadata(&src_p).map_err(|e| e.to_string())?;
+    let src_is_link = is_symlink_or_junction(&src_p, &src_meta);
+    let src_is_real_dir = !src_is_link && src_meta.is_dir();
+
+    if src_is_real_dir && is_strict_descendant(&src_p, &raw_dst) {
+        return Err("Cannot copy a folder into itself or one of its subfolders".into());
+    }
+
+    let final_dst = if std::fs::symlink_metadata(&raw_dst).is_ok() {
+        if auto_rename {
+            unique_copy_destination(&raw_dst, src_is_real_dir)
+        } else {
+            return Err(format!("Destination already exists: {norm_dst}"));
+        }
+    } else {
+        raw_dst
+    };
+
+    if src_is_real_dir
+        && (is_same_resolved_path(&src_p, &final_dst) || is_strict_descendant(&src_p, &final_dst))
+    {
+        return Err("Cannot copy a folder into itself or one of its subfolders".into());
+    }
+
+    let Some(parent) = final_dst.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err("Destination path has no parent directory".into());
+    };
+    if !parent.is_dir() {
+        return Err(format!(
+            "Destination parent directory does not exist: {}",
+            normalize_path(parent)
+        ));
+    }
+
+    if src_is_link {
+        copy_symlink_entry(&src_p, &final_dst, &src_meta)?;
+    } else if src_is_real_dir {
+        let mut visited = std::collections::HashSet::new();
+        if let Err(e) = copy_dir_recursive(&src_p, &final_dst, &mut visited) {
+            let _ = remove_dir_recursive_force(&final_dst);
+            return Err(e);
+        }
+    } else {
+        std::fs::copy(&src_p, &final_dst).map_err(|e| e.to_string())?;
+    }
+
+    Ok(normalize_path(&final_dst))
+}
+
+/// Copies a file or directory recursively from `src` to `dst`, auto-generating
+/// `"name - Copy.ext"` on collision and returning the final normalized destination path.
+pub fn copy_path(src: &str, dst: &str) -> Result<String, String> {
+    copy_path_with_options(src, dst, true)
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_NOT_SAME_DEVICE = 17
+        err.raw_os_error() == Some(17)
+    }
+    #[cfg(not(windows))]
+    {
+        // EXDEV = 18 on Linux/macOS
+        err.raw_os_error() == Some(18)
+    }
+}
+
+fn move_via_copy_then_delete(norm_from: &str, norm_to: &str) -> Result<(), String> {
+    let copied = copy_path_with_options(norm_from, norm_to, false)?;
+    delete_permanent(norm_from)
+        .map_err(|e| format!("Copied to {copied} but failed to remove source: {e}"))
+}
+
 pub fn rename(from: &str, to: &str) -> Result<(), String> {
     let norm_from = normalize(from);
     let norm_to = normalize(to);
@@ -1557,12 +1937,21 @@ pub fn rename(from: &str, to: &str) -> Result<(), String> {
     }
     let src = native(&norm_from);
     let dst = native(&norm_to);
+    let src_meta = std::fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+    let src_is_real_dir = !is_symlink_or_junction(&src, &src_meta) && src_meta.is_dir();
+    if src_is_real_dir && is_strict_descendant(&src, &dst) {
+        return Err("Cannot move a folder into itself or one of its subfolders".into());
+    }
     let case_only =
         cfg!(any(windows, target_os = "macos")) && norm_from.eq_ignore_ascii_case(&norm_to);
     if !case_only && std::fs::symlink_metadata(&dst).is_ok() {
         return Err(format!("Destination already exists: {norm_to}"));
     }
-    std::fs::rename(src, dst).map_err(|e| e.to_string())
+    match std::fs::rename(&src, &dst) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device_error(&e) => move_via_copy_then_delete(&norm_from, &norm_to),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn trash(path: &str) -> Result<(), String> {
@@ -3027,5 +3416,208 @@ mod tests {
         assert!(!limited.iter().any(|p| p.contains("AppData")));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_permanent_refuses_roots_clears_readonly_and_preserves_symlink_targets() {
+        // 1. Refuse empty paths and filesystem/drive/UNC roots
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "/",
+            "\\",
+            "C:",
+            "C:/",
+            "C:\\",
+            r"\\?\C:\",
+            "//server",
+            "//server/share",
+            "//server/share/",
+            r"\\server\share",
+            "//wsl.localhost/Ubuntu",
+            "//wsl$/Debian",
+        ] {
+            assert!(
+                delete_permanent(bad).is_err(),
+                "delete_permanent should refuse root/invalid path {bad:?}"
+            );
+        }
+
+        let dir = temp_dir("delete-perm");
+
+        // 2. Delete regular file (including read-only file)
+        let ro_file = dir.join("readonly.txt");
+        std::fs::write(&ro_file, "locked").unwrap();
+        let mut perms = std::fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).unwrap();
+        delete_permanent(&normalize_path(&ro_file)).unwrap();
+        assert!(!ro_file.exists());
+
+        // 3. Delete nested directory containing read-only files (like .git/objects)
+        let repo = dir.join("nested_repo");
+        let obj_dir = repo.join(".git").join("objects").join("ab");
+        std::fs::create_dir_all(&obj_dir).unwrap();
+        let obj_file = obj_dir.join("123456");
+        std::fs::write(&obj_file, "git-blob").unwrap();
+        let mut obj_perms = std::fs::metadata(&obj_file).unwrap().permissions();
+        obj_perms.set_readonly(true);
+        std::fs::set_permissions(&obj_file, obj_perms).unwrap();
+        delete_permanent(&normalize_path(&repo)).unwrap();
+        assert!(!repo.exists());
+
+        // 4. Symlink / Windows junction deletion must NEVER touch the target!
+        let precious_dir = dir.join("precious_target");
+        std::fs::create_dir_all(&precious_dir).unwrap();
+        let precious_file = precious_dir.join("keep.txt");
+        std::fs::write(&precious_file, "do-not-delete").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("dir_link");
+            std::os::unix::fs::symlink(&precious_dir, &link).unwrap();
+            delete_permanent(&normalize_path(&link)).unwrap();
+            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert!(precious_file.exists());
+            assert_eq!(std::fs::read_to_string(&precious_file).unwrap(), "do-not-delete");
+
+            // Symlink nested inside a deleted parent folder must also leave target intact.
+            let wrapper = dir.join("wrapper");
+            std::fs::create_dir_all(&wrapper).unwrap();
+            let nested_link = wrapper.join("inner_link");
+            std::os::unix::fs::symlink(&precious_dir, &nested_link).unwrap();
+            delete_permanent(&normalize_path(&wrapper)).unwrap();
+            assert!(!wrapper.exists());
+            assert!(precious_file.exists());
+        }
+
+        #[cfg(windows)]
+        {
+            // Create an NTFS directory junction via `cmd /C mklink /J` (works without admin!).
+            let junction = dir.join("dir_junction");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &precious_dir.to_string_lossy(),
+                ])
+                .output();
+            if status.is_ok_and(|o| o.status.success()) {
+                delete_permanent(&normalize_path(&junction)).unwrap();
+                assert!(std::fs::symlink_metadata(&junction).is_err());
+                assert!(precious_file.exists());
+                assert_eq!(std::fs::read_to_string(&precious_file).unwrap(), "do-not-delete");
+
+                // Nested junction inside a deleted parent directory must also preserve target!
+                let wrapper = dir.join("wrapper_win");
+                std::fs::create_dir_all(&wrapper).unwrap();
+                let nested_j = wrapper.join("inner_junction");
+                let st2 = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &nested_j.to_string_lossy(),
+                        &precious_dir.to_string_lossy(),
+                    ])
+                    .output();
+                if st2.is_ok_and(|o| o.status.success()) {
+                    delete_permanent(&normalize_path(&wrapper)).unwrap();
+                    assert!(!wrapper.exists());
+                    assert!(precious_file.exists());
+                    assert_eq!(std::fs::read_to_string(&precious_file).unwrap(), "do-not-delete");
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copy_path_and_cross_device_move_handle_files_dirs_collisions_and_self_descendants() {
+        let dir = temp_dir("copy-move");
+
+        // 1. Copy single file + Explorer-style auto-rename on collision
+        let src_file = dir.join("notes.md");
+        std::fs::write(&src_file, "# Notes\n").unwrap();
+        let src_str = normalize_path(&src_file);
+
+        let dest_dir = dir.join("dest");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let dst1 = normalize_path(&dest_dir.join("notes.md"));
+        let res1 = copy_path(&src_str, &dst1).unwrap();
+        assert_eq!(res1, dst1);
+        assert_eq!(std::fs::read_to_string(dest_dir.join("notes.md")).unwrap(), "# Notes\n");
+
+        // Colliding copy with auto_rename=true creates "notes - Copy.md" then "notes - Copy (2).md"
+        let res2 = copy_path(&src_str, &dst1).unwrap();
+        assert_eq!(res2, normalize_path(&dest_dir.join("notes - Copy.md")));
+        let res3 = copy_path(&src_str, &dst1).unwrap();
+        assert_eq!(res3, normalize_path(&dest_dir.join("notes - Copy (2).md")));
+
+        // Colliding copy with auto_rename=false fails cleanly
+        assert!(copy_path_with_options(&src_str, &dst1, false).is_err());
+
+        // 2. Recursive directory copy + duplicate in same parent + self/descendant refusal
+        let folder = dir.join("pkg");
+        std::fs::create_dir_all(folder.join("src").join("sub")).unwrap();
+        std::fs::write(folder.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(folder.join("src").join("sub").join("mod.rs"), "pub fn ok() {}\n").unwrap();
+        let folder_str = normalize_path(&folder);
+
+        // Copying folder into its own descendant MUST fail (both auto_rename true & false)
+        let inside_dst = normalize_path(&folder.join("src").join("pkg"));
+        assert!(copy_path(&folder_str, &inside_dst).is_err());
+        assert!(copy_path_with_options(&folder_str, &inside_dst, false).is_err());
+
+        // Moving folder into its own descendant MUST fail
+        assert!(rename(&folder_str, &inside_dst).is_err());
+
+        // Duplicating folder onto itself with auto_rename=true creates "pkg - Copy" sibling cleanly!
+        let dup = copy_path(&folder_str, &folder_str).unwrap();
+        assert_eq!(dup, normalize_path(&dir.join("pkg - Copy")));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pkg - Copy").join("src").join("sub").join("mod.rs"))
+                .unwrap(),
+            "pub fn ok() {}\n"
+        );
+
+        // 3. Cross-folder rename + cross-device fallback (move_via_copy_then_delete)
+        let moved_file = dir.join("dest").join("moved-notes.md");
+        rename(&src_str, &normalize_path(&moved_file)).unwrap();
+        assert!(!src_file.exists());
+        assert_eq!(std::fs::read_to_string(&moved_file).unwrap(), "# Notes\n");
+
+        // Test cross-device error detection helper
+        assert!(is_cross_device_error(&std::io::Error::from(
+            std::io::ErrorKind::CrossesDevices
+        )));
+        #[cfg(windows)]
+        assert!(is_cross_device_error(&std::io::Error::from_raw_os_error(17)));
+        #[cfg(not(windows))]
+        assert!(is_cross_device_error(&std::io::Error::from_raw_os_error(18)));
+
+        // Test move_via_copy_then_delete directly on a nested directory with a read-only file
+        let xdev_src = dir.join("xdev_src");
+        std::fs::create_dir_all(xdev_src.join("inner")).unwrap();
+        let xdev_ro = xdev_src.join("inner").join("ro.txt");
+        std::fs::write(&xdev_ro, "across-drives").unwrap();
+        let mut p = std::fs::metadata(&xdev_ro).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&xdev_ro, p).unwrap();
+
+        let xdev_dst = dir.join("dest").join("xdev_dst");
+        move_via_copy_then_delete(&normalize_path(&xdev_src), &normalize_path(&xdev_dst)).unwrap();
+        assert!(!xdev_src.exists());
+        assert_eq!(
+            std::fs::read_to_string(xdev_dst.join("inner").join("ro.txt")).unwrap(),
+            "across-drives"
+        );
+
+        let _ = remove_dir_recursive_force(&dir);
     }
 }

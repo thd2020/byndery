@@ -823,6 +823,94 @@ fn compute_win32_max_minmax(
     Some((work.0 - monitor.0, work.1 - monitor.1, work_w, work_h))
 }
 
+/// Computes an adjusted `(x, y, cx, cy)` for Win32 `WM_WINDOWPOSCHANGING` given:
+/// - proposed `wp = (x, y, cx, cy)`,
+/// - target monitor's `work = (wl, wt, wr, wb)` and `monitor = (ml, mt, mr, mb)`,
+/// - whether `IsZoomed(hwnd)` is currently true, whether `WS_THICKFRAME` is set,
+/// - and whether the user is actively dragging/resizing (`in_size_move`).
+///
+/// Guarantees:
+/// 1. Maximized windows AND windows transitioning into maximized (where Win32 sends
+///    `WM_WINDOWPOSCHANGING` *before* setting `WS_MAXIMIZE`, expanding by `-8px` on all 4 sides
+///    even on secondary monitors!) are strictly clamped to `(wl, wt, wr - wl, wb - wt)`.
+/// 2. Restored / programmatically positioned unmaximized windows (`!in_size_move`) never start
+///    with `WindowRect.top < rcWork.top` (e.g. underneath Seelen UI's top bar).
+/// 3. Minimized sentinel coordinates (`-32000, -32000`), interactive user drags across stacked
+///    monitors, Aero Snap halves (`cx < work_w`), and borderless fullscreen are never disturbed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compute_win32_windowpos_clamp(
+    wp: (i32, i32, i32, i32),
+    work: (i32, i32, i32, i32),
+    monitor: (i32, i32, i32, i32),
+    is_zoomed: bool,
+    has_thickframe: bool,
+    in_size_move: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    let (x, y, cx, cy) = wp;
+    let work_w = work.2 - work.0;
+    let work_h = work.3 - work.1;
+    // Skip degenerate or Win32 minimized sentinel coords (-32000, -32000).
+    if work_w <= 0 || work_h <= 0 || cx <= 0 || cy <= 0 || x <= -30_000 || y <= -30_000 {
+        return None;
+    }
+
+    let right = x.saturating_add(cx);
+    let bottom = y.saturating_add(cy);
+    let covers_work = cx >= work_w && cy >= work_h;
+    let overflows_work = x < work.0 || y < work.1 || right > work.2 || bottom > work.3;
+    let is_borderless_fullscreen = !is_zoomed
+        && !has_thickframe
+        && x == monitor.0
+        && y == monitor.1
+        && right == monitor.2
+        && bottom == monitor.3;
+
+    // 1. Maximized or transitioning into maximized (e.g. ShowWindow(SW_MAXIMIZE) before WS_MAXIMIZE
+    //    is set, or Win+Shift+Arrow onto a secondary monitor with -8px WS_THICKFRAME overhang).
+    if !is_borderless_fullscreen && covers_work && (is_zoomed || overflows_work) {
+        if x != work.0 || y != work.1 || cx != work_w || cy != work_h {
+            return Some((work.0, work.1, work_w, work_h));
+        }
+        return None;
+    }
+
+    // 2. Unmaximized restore / placement guard: never start with top above rcWork.top.
+    if !in_size_move && !is_borderless_fullscreen && y < work.1 {
+        let clamped_h = if cy > work_h { work_h } else { cy };
+        return Some((x, work.1, cx, clamped_h));
+    }
+
+    None
+}
+
+/// Computes the exact client rect for a maximized borderless window in `WM_NCCALCSIZE`.
+/// When `proposed` (`rgrc[0]`) is already clamped within `work` (`rcWork`), returns `proposed`
+/// unchanged so `ClientRect == WindowRect == DwmExtendedFrame == rcWork` with zero `+8px` gap
+/// and zero `-8px` overhang into system top bars. If `proposed` still overhangs `work`, intersects
+/// it strictly with `work`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compute_win32_maximized_nccalcsize(
+    proposed: (i32, i32, i32, i32),
+    work: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    if proposed.0 >= work.0
+        && proposed.1 >= work.1
+        && proposed.2 <= work.2
+        && proposed.3 <= work.3
+    {
+        return proposed;
+    }
+    let l = proposed.0.max(work.0);
+    let t = proposed.1.max(work.1);
+    let r = proposed.2.min(work.2);
+    let b = proposed.3.min(work.3);
+    if r > l && b > t {
+        (l, t, r, b)
+    } else {
+        work
+    }
+}
+
 /// Computes window-relative `(x1, y1, x2, y2)` clip bounds when a maximized Win32 `WS_THICKFRAME`
 /// window's `WindowRect` overflows `rcWork` (e.g. Windows 10's `(-8, 20, 1928, 1028)` around
 /// `rcWork (0, 28, 1920, 1020)`). Clipping the window region strictly to `rcWork` prevents Win10
@@ -859,27 +947,56 @@ fn compute_win32_workarea_clip_region(
 const WORKAREA_SUBCLASS_ID: usize = 0x4259_4E44;
 
 #[cfg(windows)]
-fn has_autohide_appbar(edge: u32) -> bool {
-    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAR, APPBARDATA};
-    let mut data: APPBARDATA = unsafe { std::mem::zeroed() };
-    data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-    data.uEdge = edge;
-    unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAR, &mut data) != 0 }
+thread_local! {
+    static WORKAREA_IN_SIZEMOVE: std::cell::RefCell<HashSet<isize>> =
+        std::cell::RefCell::new(HashSet::new());
+    static WORKAREA_CLAMPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(windows)]
-fn monitor_work_and_full_rect(
+fn has_autohide_appbar_on_monitor(
+    edge: u32,
+    mon: windows_sys::Win32::Foundation::RECT,
+) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAR, APPBARDATA};
+    const ABM_GETAUTOHIDEBAREX: u32 = 0x0000_000B;
+
+    let mut data: APPBARDATA = unsafe { std::mem::zeroed() };
+    data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+    data.uEdge = edge;
+    data.rc = mon;
+    if unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut data) != 0 } {
+        return true;
+    }
+    // Fall back to primary-monitor query ONLY when checking the primary monitor (0, 0).
+    if mon.left == 0 && mon.top == 0 {
+        let mut fallback: APPBARDATA = unsafe { std::mem::zeroed() };
+        fallback.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        fallback.uEdge = edge;
+        return unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAR, &mut fallback) != 0 };
+    }
+    false
+}
+
+#[cfg(windows)]
+fn monitor_work_and_full_rect_for_rect(
     hwnd: windows_sys::Win32::Foundation::HWND,
+    proposed: Option<windows_sys::Win32::Foundation::RECT>,
 ) -> Option<(
     windows_sys::Win32::Foundation::RECT,
     windows_sys::Win32::Foundation::RECT,
 )> {
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
 
-    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let hmon = match proposed {
+        Some(r) if r.right > r.left && r.bottom > r.top => unsafe {
+            MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST)
+        },
+        _ => unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) },
+    };
     if hmon.is_null() {
         return None;
     }
@@ -890,21 +1007,41 @@ fn monitor_work_and_full_rect(
     }
     let mut work = mi.rcWork;
     let mon = mi.rcMonitor;
-    // Match tao's WM_NCCALCSIZE 1px auto-hide taskbar allowance ONLY on edges where rcWork touches rcMonitor
-    // (never subtracting from fixed AppBars like Seelen UI top bar / bottom dock).
-    if work.bottom == mon.bottom && has_autohide_appbar(ABE_BOTTOM) {
+    // Match tao's WM_NCCALCSIZE 1px auto-hide taskbar allowance ONLY on edges where rcWork touches
+    // rcMonitor on THAT monitor (never subtracting from fixed AppBars like Seelen UI Fancy Toolbar).
+    if work.bottom == mon.bottom && has_autohide_appbar_on_monitor(ABE_BOTTOM, mon) {
         work.bottom -= 1;
     }
-    if work.top == mon.top && has_autohide_appbar(ABE_TOP) {
+    if work.top == mon.top && has_autohide_appbar_on_monitor(ABE_TOP, mon) {
         work.top += 1;
     }
-    if work.left == mon.left && has_autohide_appbar(ABE_LEFT) {
+    if work.left == mon.left && has_autohide_appbar_on_monitor(ABE_LEFT, mon) {
         work.left += 1;
     }
-    if work.right == mon.right && has_autohide_appbar(ABE_RIGHT) {
+    if work.right == mon.right && has_autohide_appbar_on_monitor(ABE_RIGHT, mon) {
         work.right -= 1;
     }
     Some((work, mon))
+}
+
+#[cfg(windows)]
+fn monitor_work_and_full_rect(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<(
+    windows_sys::Win32::Foundation::RECT,
+    windows_sys::Win32::Foundation::RECT,
+)> {
+    monitor_work_and_full_rect_for_rect(hwnd, None)
+}
+
+#[cfg(windows)]
+fn is_placement_maximized(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
+    };
+    let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    unsafe { GetWindowPlacement(hwnd, &mut wp) != 0 && wp.showCmd == SW_SHOWMAXIMIZED as u32 }
 }
 
 #[cfg(windows)]
@@ -998,27 +1135,81 @@ fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWN
         right: 0,
         bottom: 0,
     };
-    unsafe {
-        if GetWindowRect(hwnd, &mut wr) == 0
+    let needs_clamp = unsafe {
+        GetWindowRect(hwnd, &mut wr) == 0
             || wr.left != work.left
             || wr.top != work.top
             || wr.right != work.right
             || wr.bottom != work.bottom
-        {
+    };
+    if needs_clamp {
+        let already = WORKAREA_CLAMPING.with(|c| c.replace(true));
+        if !already {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    work.left,
+                    work.top,
+                    work_w,
+                    work_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+            WORKAREA_CLAMPING.with(|c| c.set(false));
+        }
+    }
+    // Safety net: clear region once WindowRect == rcWork, or clip if OS forced an overhang.
+    sync_maximized_workarea_region(hwnd);
+}
+
+#[cfg(windows)]
+fn clamp_unmaximized_window_below_topbar(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    if unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+        return;
+    }
+    let mut wr = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
+        return;
+    }
+    let Some((work, mon)) = monitor_work_and_full_rect_for_rect(hwnd, Some(wr)) else {
+        return;
+    };
+    if wr.top >= work.top {
+        return;
+    }
+    // Nudge down if top edge sits inside THIS monitor's topbar band (mon.top..work.top),
+    // or if the titlebar top edge is off-screen above every monitor (never blocking vertical
+    // dual-monitor dragging when another monitor exists above).
+    let in_topbar_band = work.top > mon.top && wr.top >= mon.top - 16;
+    let center_x = wr.left + (wr.right - wr.left) / 2;
+    let top_offscreen = unsafe {
+        MonitorFromPoint(POINT { x: center_x, y: wr.top }, MONITOR_DEFAULTTONULL).is_null()
+    };
+    if in_topbar_band || top_offscreen {
+        unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
-                work.left,
+                wr.left,
                 work.top,
-                work_w,
-                work_h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
-    // Windows 10 WS_THICKFRAME maximized windows keep an 8px non-client overhang in WindowRect;
-    // clip the HWND region strictly to rcWork so SWCA Acrylic never bleeds into top bars or docks.
-    sync_maximized_workarea_region(hwnd);
 }
 
 #[cfg(windows)]
@@ -1030,11 +1221,14 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
     uid_subclass: usize,
     _ref_data: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsZoomed, MINMAXINFO, SPI_SETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
-        WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE,
-        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+        GetWindowLongW, GetWindowRect, IsZoomed, GWL_STYLE, MINMAXINFO, NCCALCSIZE_PARAMS,
+        SIZE_MAXIMIZED, SPI_SETWORKAREA, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
+        WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCCALCSIZE,
+        WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+        WS_THICKFRAME,
     };
 
     match msg {
@@ -1063,32 +1257,141 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             res
         }
         WM_WINDOWPOSCHANGING => {
-            // Run DefSubclassProc first so Win32 DefWindowProc doesn't undo our clamp afterwards.
+            // Run DefSubclassProc first so DefWindowProc cannot undo our clamp afterwards.
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-            if lparam != 0 && IsZoomed(hwnd) != 0 {
+            if lparam != 0 {
                 let wp = &mut *(lparam as *mut WINDOWPOS);
+                let hiding = (wp.flags & SWP_HIDEWINDOW) != 0;
                 let changing_pos = (wp.flags & SWP_NOMOVE) == 0;
                 let changing_size = (wp.flags & SWP_NOSIZE) == 0;
-                if changing_pos && changing_size {
-                    if let Some((work, _)) = monitor_work_and_full_rect(hwnd) {
-                        let work_w = work.right - work.left;
-                        let work_h = work.bottom - work.top;
-                        let overflows = wp.x < work.left
-                            || wp.y < work.top
-                            || wp.x + wp.cx > work.right
-                            || wp.y + wp.cy > work.bottom;
-                        if work_w > 0 && work_h > 0 && overflows && wp.cx >= work_w && wp.cy >= work_h {
-                            wp.x = work.left;
-                            wp.y = work.top;
-                            wp.cx = work_w;
-                            wp.cy = work_h;
+                if !hiding && (changing_pos || changing_size) {
+                    let mut cur = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    let have_cur = GetWindowRect(hwnd, &mut cur) != 0;
+                    let eff_x = if changing_pos { wp.x } else if have_cur { cur.left } else { wp.x };
+                    let eff_y = if changing_pos { wp.y } else if have_cur { cur.top } else { wp.y };
+                    let eff_cx = if changing_size {
+                        wp.cx
+                    } else if have_cur {
+                        cur.right - cur.left
+                    } else {
+                        wp.cx
+                    };
+                    let eff_cy = if changing_size {
+                        wp.cy
+                    } else if have_cur {
+                        cur.bottom - cur.top
+                    } else {
+                        wp.cy
+                    };
+                    let proposed = RECT {
+                        left: eff_x,
+                        top: eff_y,
+                        right: eff_x.saturating_add(eff_cx),
+                        bottom: eff_y.saturating_add(eff_cy),
+                    };
+                    if let Some((work, mon)) = monitor_work_and_full_rect_for_rect(hwnd, Some(proposed)) {
+                        let is_zoomed = IsZoomed(hwnd) != 0;
+                        let has_thickframe =
+                            (GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME) != 0;
+                        let in_size_move =
+                            WORKAREA_IN_SIZEMOVE.with(|s| s.borrow().contains(&(hwnd as isize)));
+                        if let Some((nx, ny, ncx, ncy)) = compute_win32_windowpos_clamp(
+                            (eff_x, eff_y, eff_cx, eff_cy),
+                            (work.left, work.top, work.right, work.bottom),
+                            (mon.left, mon.top, mon.right, mon.bottom),
+                            is_zoomed,
+                            has_thickframe,
+                            in_size_move,
+                        ) {
+                            if nx != eff_x || ny != eff_y {
+                                wp.x = nx;
+                                wp.y = ny;
+                                wp.flags &= !SWP_NOMOVE;
+                            }
+                            if ncx != eff_cx || ncy != eff_cy {
+                                wp.cx = ncx;
+                                wp.cy = ncy;
+                                wp.flags &= !SWP_NOSIZE;
+                            }
                         }
                     }
                 }
             }
             res
         }
-        WM_WINDOWPOSCHANGED | WM_SIZE => {
+        WM_NCCALCSIZE if lparam != 0 => {
+            let zoomed = IsZoomed(hwnd) != 0 || is_placement_maximized(hwnd);
+            let has_thickframe = (GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME) != 0;
+            if zoomed && has_thickframe {
+                let client_rect = if wparam == 0 {
+                    &mut *(lparam as *mut RECT)
+                } else {
+                    &mut (*(lparam as *mut NCCALCSIZE_PARAMS)).rgrc[0]
+                };
+                if let Some((work, _)) =
+                    monitor_work_and_full_rect_for_rect(hwnd, Some(*client_rect))
+                {
+                    let work_w = work.right - work.left;
+                    let work_h = work.bottom - work.top;
+                    let prop_w = client_rect.right - client_rect.left;
+                    let prop_h = client_rect.bottom - client_rect.top;
+                    // Only intercept maximized rects (covering >= work_w x work_h); let restoring
+                    // smaller rects pass through to tao's unmaximized shadow-inset calculation.
+                    if work_w > 0 && work_h > 0 && prop_w >= work_w && prop_h >= work_h {
+                        let (l, t, r, b) = compute_win32_maximized_nccalcsize(
+                            (
+                                client_rect.left,
+                                client_rect.top,
+                                client_rect.right,
+                                client_rect.bottom,
+                            ),
+                            (work.left, work.top, work.right, work.bottom),
+                        );
+                        client_rect.left = l;
+                        client_rect.top = t;
+                        client_rect.right = r;
+                        client_rect.bottom = b;
+                        // Return 0 directly without calling DefSubclassProc so tao does NOT inset
+                        // by +8px or subtract global autohide margins from our clamped rcWork!
+                        return 0;
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_ENTERSIZEMOVE => {
+            WORKAREA_IN_SIZEMOVE.with(|s| {
+                s.borrow_mut().insert(hwnd as isize);
+            });
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_EXITSIZEMOVE => {
+            WORKAREA_IN_SIZEMOVE.with(|s| {
+                s.borrow_mut().remove(&(hwnd as isize));
+            });
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if IsZoomed(hwnd) != 0 {
+                clamp_maximized_window_to_work_area(hwnd);
+            } else {
+                clamp_unmaximized_window_below_topbar(hwnd);
+            }
+            res
+        }
+        WM_SIZE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if wparam == SIZE_MAXIMIZED as usize {
+                clamp_maximized_window_to_work_area(hwnd);
+            } else {
+                sync_maximized_workarea_region(hwnd);
+            }
+            res
+        }
+        WM_WINDOWPOSCHANGED => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             sync_maximized_workarea_region(hwnd);
             res
@@ -1097,6 +1400,8 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             if IsZoomed(hwnd) != 0 {
                 clamp_maximized_window_to_work_area(hwnd);
+            } else {
+                clamp_unmaximized_window_below_topbar(hwnd);
             }
             res
         }
@@ -1108,6 +1413,9 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             res
         }
         WM_NCDESTROY => {
+            WORKAREA_IN_SIZEMOVE.with(|s| {
+                s.borrow_mut().remove(&(hwnd as isize));
+            });
             let _ = RemoveWindowSubclass(hwnd, Some(maximized_workarea_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
@@ -2876,10 +3184,341 @@ async fn fs_rename(from: String, to: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn fs_copy(src: String, dst: String, auto_rename: Option<bool>) -> R<String> {
+    let rename_on_collision = auto_rename.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        if rename_on_collision {
+            files::copy_path(&src, &dst)
+        } else {
+            files::copy_path_with_options(&src, &dst, false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn fs_trash(path: String) -> R<()> {
     tauri::async_runtime::spawn_blocking(move || files::trash(&path))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_delete_permanent(path: String) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || files::delete_permanent(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+static OS_DRAG_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct DragActiveGuard;
+
+impl Drop for DragActiveGuard {
+    fn drop(&mut self) {
+        OS_DRAG_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], payload: &[u8]) {
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(payload);
+    let crc = png_crc32(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+/// Generates a compact 32x32 RGBA PNG preview badge (file, folder, or multi-item stack)
+/// in memory for native OS drag-and-drop (`IDragSourceHelper` / `NSImage` / `GdkPixbuf`).
+fn build_drag_preview_png(is_dir: bool, multi: bool) -> Vec<u8> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    const W: usize = 32;
+    const H: usize = 32;
+    let mut rgba = vec![0u8; W * H * 4];
+    let mut set_px = |x: usize, y: usize, r: u8, g: u8, b: u8, a: u8| {
+        if x < W && y < H {
+            let i = (y * W + x) * 4;
+            rgba[i] = r;
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+            rgba[i + 3] = a;
+        }
+    };
+
+    // Optional back card for multi-item selection
+    if multi {
+        for y in 3..25 {
+            for x in 9..28 {
+                let border = x == 9 || x == 27 || y == 3 || y == 24;
+                if border {
+                    set_px(x, y, 76, 122, 184, 210);
+                } else {
+                    set_px(x, y, 224, 236, 250, 195);
+                }
+            }
+        }
+    }
+
+    if is_dir {
+        // Fluent folder glyph: top tab (4..15, 6..10) + body (4..27, 9..27)
+        for y in 6..10 {
+            for x in 4..15 {
+                let border = x == 4 || x == 14 || y == 6;
+                if border {
+                    set_px(x, y, 184, 134, 42, 240);
+                } else {
+                    set_px(x, y, 245, 206, 114, 235);
+                }
+            }
+        }
+        for y in 9..27 {
+            for x in 4..28 {
+                let corner = (x == 4 || x == 27) && (y == 9 || y == 26);
+                if corner {
+                    continue;
+                }
+                let border = x == 4 || x == 27 || y == 9 || y == 26;
+                if border {
+                    set_px(x, y, 184, 134, 42, 245);
+                } else {
+                    set_px(x, y, 250, 218, 138, 232);
+                }
+            }
+        }
+    } else {
+        // Fluent document sheet (6..25, 5..28) with folded top-right corner
+        for y in 5..29 {
+            for x in 6..26 {
+                let fold_cut = x >= 20 && y <= 10 && (x - 20) + (10 - y) > 5;
+                if fold_cut {
+                    continue;
+                }
+                let border = x == 6
+                    || x == 25
+                    || y == 5
+                    || y == 28
+                    || (x >= 20 && y <= 10 && (x - 20) + (10 - y) == 5)
+                    || (x == 20 && y <= 10)
+                    || (y == 10 && x >= 20);
+                if border {
+                    set_px(x, y, 48, 118, 214, 245);
+                } else if (y == 15 || y == 19 || y == 23) && (10..22).contains(&x) {
+                    set_px(x, y, 102, 148, 206, 220);
+                } else {
+                    set_px(x, y, 240, 246, 254, 238);
+                }
+            }
+        }
+    }
+
+    // Encode PNG scanlines (filter byte 0 per row)
+    let mut raw = Vec::with_capacity(H * (1 + W * 4));
+    for y in 0..H {
+        raw.push(0u8);
+        let row = &rgba[y * W * 4..(y + 1) * W * 4];
+        raw.extend_from_slice(row);
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let _ = encoder.write_all(&raw);
+    let compressed = encoder.finish().unwrap_or_default();
+
+    let mut png = Vec::with_capacity(compressed.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(W as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(H as u32).to_be_bytes());
+    ihdr[8] = 8; // 8-bit depth
+    ihdr[9] = 6; // RGBA
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &compressed);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn drag_preview_png(is_dir: bool, count: usize) -> Vec<u8> {
+    static FILE_SINGLE: OnceLock<Vec<u8>> = OnceLock::new();
+    static DIR_SINGLE: OnceLock<Vec<u8>> = OnceLock::new();
+    static MULTI_ITEMS: OnceLock<Vec<u8>> = OnceLock::new();
+    if count > 1 {
+        MULTI_ITEMS
+            .get_or_init(|| build_drag_preview_png(is_dir, true))
+            .clone()
+    } else if is_dir {
+        DIR_SINGLE
+            .get_or_init(|| build_drag_preview_png(true, false))
+            .clone()
+    } else {
+        FILE_SINGLE
+            .get_or_init(|| build_drag_preview_png(false, false))
+            .clone()
+    }
+}
+
+fn prepare_drag_paths(paths: &[String]) -> R<(Vec<std::path::PathBuf>, bool)> {
+    if paths.is_empty() {
+        return Err("No paths provided for native drag".into());
+    }
+    let mut seen = HashSet::new();
+    let mut resolved = Vec::with_capacity(paths.len());
+    let mut first_is_dir = false;
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = normalize(trimmed);
+        let dedup_key = if cfg!(windows) {
+            norm.to_ascii_lowercase()
+        } else {
+            norm.clone()
+        };
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let mut native_p = paths::native(&norm);
+        if !native_p.is_absolute() {
+            if let Ok(cwd) = std::env::current_dir() {
+                native_p = cwd.join(native_p);
+            }
+        }
+        let meta = std::fs::metadata(&native_p)
+            .map_err(|e| format!("Cannot drag '{}': {e}", norm))?;
+        if resolved.is_empty() {
+            first_is_dir = meta.is_dir();
+        }
+        resolved.push(native_p);
+    }
+    if resolved.is_empty() {
+        return Err("No valid existing paths provided for native drag".into());
+    }
+    Ok((resolved, first_is_dir))
+}
+
+#[tauri::command]
+async fn fs_start_drag(
+    window: WebviewWindow,
+    paths: Vec<String>,
+    mode: Option<String>,
+) -> R<String> {
+    let (native_paths, first_is_dir) =
+        tauri::async_runtime::spawn_blocking(move || prepare_drag_paths(&paths))
+            .await
+            .map_err(|e| e.to_string())??;
+
+    if OS_DRAG_ACTIVE
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Ok("cancelled".into());
+    }
+    let guard = DragActiveGuard;
+    let is_move = mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("move"));
+    let drag_mode = if is_move {
+        drag::DragMode::Move
+    } else {
+        drag::DragMode::Copy
+    };
+    let preview_png = drag_preview_png(first_is_dir, native_paths.len());
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<R<String>>();
+    let shared_state = Arc::new(Mutex::new(Some((tx, guard))));
+    let state_cb = shared_state.clone();
+    let state_err = shared_state.clone();
+    let win_main = window.clone();
+
+    if let Err(e) = window.run_on_main_thread(move || {
+        let on_drop = move |res: drag::DragResult, _cursor: drag::CursorPosition| {
+            if let Some((tx, _guard)) = state_cb
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let outcome = match res {
+                    drag::DragResult::Dropped => {
+                        if is_move {
+                            "moved"
+                        } else {
+                            "copied"
+                        }
+                    }
+                    drag::DragResult::Cancel => "cancelled",
+                };
+                let _ = tx.send(Ok(outcome.to_string()));
+            }
+        };
+        let opts = drag::Options {
+            skip_animatation_on_cancel_or_failure: false,
+            mode: drag_mode,
+        };
+        let item = drag::DragItem::Files(native_paths);
+        let image = drag::Image::Raw(preview_png);
+
+        #[cfg(target_os = "linux")]
+        let drag_res: Result<(), String> = match win_main.gtk_window() {
+            Ok(gtk_win) => drag::start_drag(&gtk_win, item, image, on_drop, opts)
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+
+        #[cfg(any(windows, target_os = "macos"))]
+        let drag_res: Result<(), String> =
+            drag::start_drag(&win_main, item, image, on_drop, opts)
+                .map_err(|err| err.to_string());
+
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let drag_res: Result<(), String> = {
+            let _ = (win_main, item, image, on_drop, opts);
+            Err("Native drag-and-drop is not supported on this platform".into())
+        };
+
+        if let Err(err) = drag_res {
+            if let Some((tx, _guard)) = state_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = tx.send(Err(err));
+            }
+        }
+    }) {
+        if let Some((tx, _guard)) = shared_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(Err(e.to_string()));
+        }
+    }
+
+    rx.await
+        .unwrap_or_else(|_| Ok("cancelled".to_string()))
 }
 
 #[tauri::command]
@@ -5259,7 +5898,10 @@ pub fn run() {
             fs_drives,
             fs_find,
             fs_rename,
+            fs_copy,
             fs_trash,
+            fs_delete_permanent,
+            fs_start_drag,
             fs_create,
             fs_capture_baseline,
             fs_get_baseline,
@@ -6013,5 +6655,128 @@ mod tests {
             compute_win32_workarea_clip_region((120, 60, 1560, 940), (0, 28, 1920, 1020)),
             None
         );
+    }
+
+    #[test]
+    fn win32_windowpos_clamp_fixes_secondary_monitor_maximize_transition_and_restore() {
+        // Live Monitor 2 repro with Seelen UI Fancy Toolbar (0..28):
+        // Monitor rcMonitor = (1920, 0, 3840, 1080), rcWork = (1920, 28, 3840, 1080)
+        let work2 = (1920, 28, 3840, 1080);
+        let mon2 = (1920, 0, 3840, 1080);
+
+        // Transitioning into maximize BEFORE WS_MAXIMIZE is set (is_zoomed == false!):
+        // DefWindowProc expands WindowRect by -8px on all 4 sides -> (1912, 20, 1936, 1068)
+        assert_eq!(
+            compute_win32_windowpos_clamp((1912, 20, 1936, 1068), work2, mon2, false, true, false),
+            Some((1920, 28, 1920, 1052))
+        );
+
+        // Already zoomed with -8px overhang is also strictly clamped
+        assert_eq!(
+            compute_win32_windowpos_clamp((1912, 20, 1936, 1068), work2, mon2, true, true, false),
+            Some((1920, 28, 1920, 1052))
+        );
+
+        // Already exact rcWork returns None (no-op)
+        assert_eq!(
+            compute_win32_windowpos_clamp((1920, 28, 1920, 1052), work2, mon2, true, true, false),
+            None
+        );
+
+        // Restoring from maximized while IsZoomed is still true: smaller restored rect is NOT
+        // forced back to maximized size, but its top IS guarded against topbar overlap (20 < 28)
+        assert_eq!(
+            compute_win32_windowpos_clamp((2100, 20, 1280, 800), work2, mon2, true, true, false),
+            Some((2100, 28, 1280, 800))
+        );
+
+        // Normal restored window strictly below topbar passes through untouched
+        assert_eq!(
+            compute_win32_windowpos_clamp((2100, 80, 1280, 800), work2, mon2, false, true, false),
+            None
+        );
+
+        // Aero Snap left half (x=1913 for 7px shadow inset, y=28 == work.top, cx=974 < 1920) passes untouched
+        assert_eq!(
+            compute_win32_windowpos_clamp((1913, 28, 974, 1059), work2, mon2, false, true, false),
+            None
+        );
+
+        // Interactive drag across vertical monitors (in_size_move == true) is NOT blocked
+        assert_eq!(
+            compute_win32_windowpos_clamp((2100, 10, 1280, 800), work2, mon2, false, true, true),
+            None
+        );
+
+        // Minimized sentinel (-32000, -32000) is NEVER clamped
+        assert_eq!(
+            compute_win32_windowpos_clamp((-32000, -32000, 160, 28), work2, mon2, false, true, false),
+            None
+        );
+
+        // True borderless fullscreen (no WS_THICKFRAME, exact rcMonitor) is NEVER clamped
+        assert_eq!(
+            compute_win32_windowpos_clamp((1920, 0, 1920, 1080), work2, mon2, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn win32_maximized_nccalcsize_preserves_clamped_workarea_and_clips_overhang() {
+        let work2 = (1920, 28, 3840, 1080);
+
+        // Already clamped WindowRect == rcWork -> returns exact rcWork (0px inset gap!)
+        assert_eq!(
+            compute_win32_maximized_nccalcsize((1920, 28, 3840, 1080), work2),
+            (1920, 28, 3840, 1080)
+        );
+
+        // Overhanging WindowRect (1912, 20, 3848, 1088) -> intersected cleanly to rcWork
+        assert_eq!(
+            compute_win32_maximized_nccalcsize((1912, 20, 3848, 1088), work2),
+            (1920, 28, 3840, 1080)
+        );
+
+        // Primary monitor with topbar (28px) and bottom dock (60px)
+        let work1 = (0, 28, 1920, 1020);
+        assert_eq!(
+            compute_win32_maximized_nccalcsize((-8, 20, 1928, 1028), work1),
+            (0, 28, 1920, 1020)
+        );
+    }
+
+    #[test]
+    fn drag_preview_png_and_prepare_drag_paths_validate_correctly() {
+        // Generated PNG preview badges carry valid PNG signature and IHDR/IDAT/IEND chunks
+        for (is_dir, count) in [(false, 1), (true, 1), (false, 3)] {
+            let png = drag_preview_png(is_dir, count);
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(png.windows(4).any(|w| w == b"IHDR"));
+            assert!(png.windows(4).any(|w| w == b"IDAT"));
+            assert!(png.windows(4).any(|w| w == b"IEND"));
+        }
+
+        // Empty or missing paths are rejected cleanly before invoking OS drag
+        assert!(prepare_drag_paths(&[]).is_err());
+        assert!(prepare_drag_paths(&["   ".into()]).is_err());
+        assert!(prepare_drag_paths(&["C:/__definitely_missing_byndery_drag_test__".into()]).is_err());
+
+        // Existing paths are deduplicated and classified cleanly
+        let dir = std::env::temp_dir().join(format!("byndery-drag-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("sample.txt");
+        std::fs::write(&f, "hello").unwrap();
+        let f_str = paths::normalize_path(&f);
+        let d_str = paths::normalize_path(&dir);
+
+        let (res_f, is_dir_f) = prepare_drag_paths(&[f_str.clone(), f_str]).unwrap();
+        assert_eq!(res_f.len(), 1);
+        assert!(!is_dir_f);
+
+        let (res_d, is_dir_d) = prepare_drag_paths(&[d_str]).unwrap();
+        assert_eq!(res_d.len(), 1);
+        assert!(is_dir_d);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

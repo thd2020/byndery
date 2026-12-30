@@ -49,6 +49,7 @@ tar = "0.4"
 flate2 = "1.1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 trash = "5"
+drag = "2.2"
 gethostname = "1"
 fontdb = "0.24"
 similar = "3"
@@ -61,7 +62,7 @@ encoding_rs = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects"] }
 
 [profile.release]
 codegen-units = 1
