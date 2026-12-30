@@ -367,3 +367,63 @@ test('Sharp Architectural icons: rich folder/file tree categories, tonal classes
   assert.equal(symbolIconFor('method'), 'symbolMethod')
   assert.equal(symbolIconFor('interface'), 'symbolInterface')
 })
+
+test('Wave 3 UI discipline: SVG safety guard, compact lists, formal history & integrations, removed redundant Shell Profiles button', () => {
+  const indexHtml = readFileSync(resolve('src/renderer/index.html'), 'utf8')
+  const mainSrc = readFileSync(resolve('src/renderer/src/main.ts'), 'utf8')
+  const stylesCss = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
+  const gitPanelCss = readFileSync(resolve('src/renderer/src/git-panel.css'), 'utf8')
+  const sidebarViews = readFileSync(resolve('src/renderer/src/sidebar-views.ts'), 'utf8')
+  const historyPanel = readFileSync(resolve('src/renderer/src/history-panel.ts'), 'utf8')
+
+  const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const stylesRules = stripComments(stylesCss)
+  const gitRules = stripComments(gitPanelCss)
+
+  // #9: Redundant Shell Profiles button above Settings removed cleanly
+  assert.equal(indexHtml.includes('ab-profiles-btn'), false)
+  assert.equal(indexHtml.includes('id="ab-manage-btn"'), true)
+  assert.equal(mainSrc.includes('ab-profiles-btn'), false)
+  assert.equal(mainSrc.includes('openProfilesActivityMenu'), false)
+
+  // #1: Global SVG safety guard & .ic-xs prevent stretched icons in flex buttons
+  assert.equal(stylesRules.includes(':where(svg.ms-ic, .ic, button svg:not(.logo):not(.gp-graph-svg))'), true)
+  assert.equal(stylesRules.includes('.ic-xs'), true)
+  assert.equal(stylesRules.includes('width: var(--ic-sm, 16px)'), true)
+
+  // #2: Expert font stack, zero display-font drift, compact 24px tree & 25px context menu rows
+  assert.equal(stylesRules.includes("'Segoe UI Variable Text'"), true)
+  assert.equal(stylesRules.includes('--font-display: var(--font-ui)'), true)
+  assert.equal(stylesRules.includes('font-feature-settings: "cv02", "cv03", "cv04", "cv11"'), true)
+  assert.equal(stylesRules.includes('--row: 24px'), true)
+  assert.equal(stylesRules.includes('--row: 22px'), true)
+  assert.equal(stylesRules.includes('height: 25px'), true)
+  assert.equal(gitRules.includes('height: var(--row)'), true)
+  assert.equal(gitRules.includes('var(--font-display)'), false)
+
+  // #2: Compact 2-line Extensions rows with sentence-case section headers
+  assert.equal(sidebarViews.includes("buildAccordionSection('Installed'"), true)
+  assert.equal(sidebarViews.includes("buildAccordionSection('Available'"), true)
+  assert.equal(sidebarViews.includes("buildAccordionSection('INSTALLED'"), false)
+  assert.equal(stylesRules.includes('width: 30px;\n  height: 30px;'), true)
+
+  // #6: Formal date-grouped Command History list (no noisy green OK badges on every row)
+  assert.equal(sidebarViews.includes('sb-hist-group-head'), true)
+  assert.equal(sidebarViews.includes('sb-hist-exit-tag'), true)
+  assert.equal(sidebarViews.includes('sb-hist-rail'), false)
+  assert.equal(historyPanel.includes('history-group'), true)
+  assert.equal(historyPanel.includes('sb-hist-exit-tag'), true)
+
+  // #8: Formal engineering Integrations sidebar sections & Language Servers readout
+  assert.equal(sidebarViews.includes("makeSectionHead('Agent Bridges')"), true)
+  assert.equal(sidebarViews.includes("makeSectionHead('Client Configs')"), true)
+  assert.equal(sidebarViews.includes("makeSectionHead('System Integration')"), true)
+  assert.equal(sidebarViews.includes("'Language Servers'"), true)
+  assert.equal(sidebarViews.includes('AGENT BRIDGES'), false)
+  assert.equal(sidebarViews.includes('SYSTEM HOOKS'), false)
+
+  // External drag-drop hook wired cleanly in main.ts for @tree-dnd-3
+  assert.equal(mainSrc.includes('handleExternalDragOver'), true)
+  assert.equal(mainSrc.includes('clearExternalDrag'), true)
+  assert.equal(mainSrc.includes('handleExternalDrop'), true)
+})

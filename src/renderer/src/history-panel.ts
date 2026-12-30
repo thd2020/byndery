@@ -268,7 +268,7 @@ export class HistoryPanel {
         ? Math.max(0, Math.min(preserveIndex, rows.length - 1))
         : 0
     this.renderList()
-    this.list.children[this.index]?.scrollIntoView({ block: 'nearest' })
+    this.list.querySelector(`li[data-i="${this.index}"]`)?.scrollIntoView({ block: 'nearest' })
     void this.showPreview()
   }
 
@@ -276,12 +276,12 @@ export class HistoryPanel {
     const frag = document.createDocumentFragment()
     if (!this.entries.length) {
       const msg = this.failedOnly
-        ? 'No failed commands match'
+        ? 'No failed commands.'
         : this.recordedOnly
-          ? 'No Byndery-recorded commands yet'
+          ? 'No recorded commands.'
           : this.input.value
-            ? 'No matching commands'
-            : 'No commands recorded yet'
+            ? 'No matching commands.'
+            : 'No commands recorded.'
       const empty = h('li', 'empty', msg)
       empty.setAttribute('role', 'option')
       empty.setAttribute('aria-disabled', 'true')
@@ -290,8 +290,32 @@ export class HistoryPanel {
       this.list.replaceChildren(frag)
       return
     }
+
+    const now = new Date()
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const startOfYesterday = startOfToday - 86_400_000
+    let currentBucket = ''
+
     this.entries.forEach((e, i) => {
-      const li = h('li')
+      const imported = isImportedEntry(e)
+      const bucket = !isValidTimestamp(e.startedAt)
+        ? imported
+          ? 'Imported'
+          : 'Earlier'
+        : e.startedAt >= startOfToday
+          ? 'Today'
+          : e.startedAt >= startOfYesterday
+            ? 'Yesterday'
+            : 'Earlier'
+
+      if (bucket !== currentBucket) {
+        currentBucket = bucket
+        const groupLi = h('li', 'history-group', bucket)
+        groupLi.setAttribute('role', 'presentation')
+        frag.append(groupLi)
+      }
+
+      const li = h('li', 'history-row')
       li.id = `history-opt-${i}`
       li.dataset.i = String(i)
       li.setAttribute('role', 'option')
@@ -299,18 +323,36 @@ export class HistoryPanel {
       li.setAttribute('aria-selected', String(active))
       if (active) li.classList.add('active')
 
-      const imported = isImportedEntry(e)
-      const markCls = imported ? 'imported' : e.exit == null ? '' : e.exit === 0 ? 'ok' : 'fail'
-      const mark = h('span', `history-mark ${markCls}`)
+      const failed = !imported && e.exit != null && e.exit !== 0
+      const top = h('div', 'history-row-top')
       const firstLine = (e.command.split('\n').find((l) => l.trim().length > 0) ?? e.command).trim()
       const cmd = h('span', 'history-cmd', firstLine || e.command)
-      const whenLabel = isValidTimestamp(e.startedAt)
-        ? formatRelativeTime(e.startedAt)
-        : imported
-          ? 'imported'
-          : ''
-      const when = h('span', 'history-when', whenLabel)
-      li.append(mark, cmd, when)
+      top.append(cmd)
+      if (failed) {
+        top.append(h('span', 'sb-hist-exit-tag', `exit ${e.exit}`))
+      }
+
+      const sub = h('div', 'history-row-sub')
+      const parts: string[] = []
+      const rel = formatRelativeTime(e.startedAt)
+      if (imported) {
+        parts.push('imported')
+        const shell = formatShellName(e.shell)
+        if (shell) parts.push(shell)
+        if (rel) parts.push(rel)
+      } else {
+        if (e.cwd) parts.push(basename(e.cwd) || e.cwd)
+        if (typeof e.durationMs === 'number' && e.durationMs >= 100) {
+          const dur = formatDurationMs(e.durationMs)
+          if (dur) parts.push(dur)
+        }
+        if (rel) parts.push(rel)
+      }
+      sub.textContent = parts.join(' · ')
+
+      li.title = e.command
+      li.append(top)
+      if (parts.length > 0) li.append(sub)
       frag.append(li)
     })
     this.list.replaceChildren(frag)
@@ -320,25 +362,25 @@ export class HistoryPanel {
   private select(i: number): void {
     if (!this.entries.length) return
     this.index = (i + this.entries.length) % this.entries.length
-    for (const li of this.list.children) {
-      const isAct = Number((li as HTMLElement).dataset.i) === this.index
+    for (const li of this.list.querySelectorAll<HTMLElement>('li[data-i]')) {
+      const isAct = Number(li.dataset.i) === this.index
       li.classList.toggle('active', isAct)
       li.setAttribute('aria-selected', String(isAct))
     }
     this.input.setAttribute('aria-activedescendant', `history-opt-${this.index}`)
-    this.list.children[this.index]?.scrollIntoView({ block: 'nearest' })
+    this.list.querySelector(`li[data-i="${this.index}"]`)?.scrollIntoView({ block: 'nearest' })
     void this.showPreview()
   }
 
   private emptyOutputMessage(e: HistoryEntry, truncated: boolean): string {
     const shell = formatShellName(e.shell)
     if (isImportedEntry(e)) {
-      return `Imported from ${shell || 'shell'} history. External history files only store commands, not output, duration, or working directory.`
+      return `Imported from ${shell || 'shell'} history. External history files do not include output or working directory.`
     }
     if (truncated || e.outputTruncated) {
-      return 'Output was pruned to stay within your history storage limit.'
+      return 'Output pruned to stay within the history size limit.'
     }
-    return "Command completed with no captured stdout/stderr (silent commands and full-screen TUI apps don't leave scrollback)."
+    return 'No output captured.'
   }
 
   private async showPreview(): Promise<void> {
@@ -362,35 +404,49 @@ export class HistoryPanel {
     this.cmdPreview.textContent = e.command
 
     const imported = isImportedEntry(e)
-    const chips: HTMLElement[] = []
+    const items: HTMLElement[] = []
 
     if (imported) {
-      chips.push(h('span', 'history-chip', 'Imported'))
-    } else if (e.exit != null) {
-      chips.push(h('span', `history-chip ${e.exit === 0 ? 'ok' : 'fail'}`, `Exit ${e.exit}`))
+      items.push(h('span', 'history-meta-item', 'Imported'))
+    } else if (e.exit != null && e.exit !== 0) {
+      items.push(h('span', 'sb-hist-exit-tag', `exit ${e.exit}`))
+    } else if (e.exit === 0) {
+      items.push(h('span', 'history-meta-item is-mono', 'exit 0'))
     }
 
     const shell = formatShellName(e.shell)
-    if (shell) chips.push(h('span', 'history-chip', shell))
+    if (shell) items.push(h('span', 'history-meta-item', shell))
 
     if (e.cwd) {
-      const cwdChip = h('span', 'history-chip', basename(e.cwd) || e.cwd)
-      cwdChip.title = toOsPath(e.cwd)
-      chips.push(cwdChip)
+      const cwdEl = h('span', 'history-meta-item is-mono', basename(e.cwd) || e.cwd)
+      cwdEl.title = toOsPath(e.cwd)
+      items.push(cwdEl)
     }
 
-    const dur = formatDurationMs(e.durationMs)
-    if (dur) chips.push(h('span', 'history-chip', dur))
+    if (typeof e.durationMs === 'number' && e.durationMs >= 100) {
+      const dur = formatDurationMs(e.durationMs)
+      if (dur) items.push(h('span', 'history-meta-item is-mono', dur))
+    }
 
     // Guard timestamp strictly — NEVER render 1/1/1970!
     if (isValidTimestamp(e.startedAt)) {
-      chips.push(h('span', 'history-chip', new Date(e.startedAt).toLocaleString()))
+      items.push(h('span', 'history-meta-item is-mono', new Date(e.startedAt).toLocaleString()))
     }
 
     const sizeTxt = formatByteSize(e.outputBytes)
-    if (sizeTxt) chips.push(h('span', 'history-chip', sizeTxt))
+    if (sizeTxt) items.push(h('span', 'history-meta-item is-mono', sizeTxt))
 
-    this.meta.replaceChildren(...chips)
+    const metaNodes: Node[] = []
+    items.forEach((item, idx) => {
+      if (idx > 0) {
+        const sep = h('span', 'sb-hist-dot', '·')
+        sep.setAttribute('aria-hidden', 'true')
+        metaNodes.push(sep)
+      }
+      metaNodes.push(item)
+    })
+
+    this.meta.replaceChildren(...metaNodes)
     this.meta.title = e.cwd ? toOsPath(e.cwd) : ''
 
     this.preview.classList.add('none')

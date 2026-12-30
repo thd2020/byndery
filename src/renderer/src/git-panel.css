@@ -56,8 +56,8 @@ svg.is-spinning {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px;
+  gap: 6px;
+  padding: 8px;
   border-bottom: 1px solid var(--md-outline-variant);
   background: transparent;
 }
@@ -65,24 +65,23 @@ svg.is-spinning {
 .gp-repo-top {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
 .gp-branch-pill {
   flex: 1 1 auto;
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  border-radius: var(--radius-sm);
+  gap: 6px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--md-outline-variant);
   background: var(--md-surface-container);
   color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
+  font: 500 12.5px var(--font-mono);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
@@ -93,8 +92,8 @@ svg.is-spinning {
 }
 
 .gp-branch-pill .ic {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   color: var(--accent-text);
   flex: 0 0 auto;
 }
@@ -109,8 +108,8 @@ svg.is-spinning {
 }
 
 .gp-branch-pill-chev {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   color: var(--text-3);
   flex: 0 0 auto;
 }
@@ -118,31 +117,31 @@ svg.is-spinning {
 .gp-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex: 0 0 auto;
 }
 
 .gp-head-actions .icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
 }
 
 .gp-head-actions .icon-btn svg {
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
 }
 
 .gp-sync-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .gp-sync-btn {
   flex: 1 1 0;
   min-width: 0;
-  height: 26px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -151,8 +150,8 @@ svg.is-spinning {
   border: 1px solid var(--fl-line);
   background: var(--fl-chrome);
   color: var(--text-2);
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
@@ -214,8 +213,8 @@ svg.is-spinning {
 
 .gp-op-badge {
   font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   padding: 2px 6px;
   border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--md-warn) 22%, transparent);
@@ -244,14 +243,14 @@ svg.is-spinning {
 }
 
 .gp-mini-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--fl-line-strong);
   background: var(--fl-surface);
   color: var(--text);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -331,9 +330,9 @@ svg.is-spinning {
   gap: 9px;
 }
 
-.gp-empty-repo-ic { width: 28px; height: 28px; color: var(--text-3); }
-.gp-empty-repo-title { font-family: var(--font-display); font-size: 14.5px; font-weight: 600; color: var(--text); }
-.gp-empty-repo-sub { font-size: 13px; color: var(--text-2); line-height: 1.48; }
+.gp-empty-repo-ic { width: 24px; height: 24px; color: var(--text-3); }
+.gp-empty-repo-title { font-family: var(--font-ui); font-size: 13.5px; font-weight: 600; color: var(--text); }
+.gp-empty-repo-sub { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
 
 .gp-primary-btn {
   height: 32px;
@@ -617,17 +616,18 @@ svg.is-spinning {
 .gp-section:last-child { border-bottom: 0; }
 
 .gp-section-head {
-  height: 34px;
-  padding: 0 8px 0 7px;
+  height: 26px;
+  padding: 0 6px 0 7px;
   display: flex;
   align-items: center;
   gap: 5px;
+  background: color-mix(in srgb, var(--fl-chrome) 55%, transparent);
   cursor: pointer;
   user-select: none;
   transition: background var(--dur-fast) var(--ease-standard);
 }
 
-.gp-section-head:hover { background: var(--md-state-hover); }
+.gp-section-head:hover { background: var(--fl-subtle-hover); }
 .gp-section.is-conflict .gp-section-head { background: var(--md-error-container); }
 .gp-section.is-conflict .gp-section-title { color: var(--md-on-error-container); }
 
@@ -637,15 +637,15 @@ svg.is-spinning {
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
   text-align: left;
   color: inherit;
 }
 
 .gp-section-chev {
-  width: 16px;
-  height: 16px;
+  width: 13px;
+  height: 13px;
   color: var(--text-3);
   flex: 0 0 auto;
   transition: transform var(--dur-fast) var(--ease-standard);
@@ -654,9 +654,8 @@ svg.is-spinning {
 .gp-section.is-open .gp-section-chev { transform: rotate(90deg); }
 
 .gp-section-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.01em;
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -664,14 +663,13 @@ svg.is-spinning {
 }
 
 .gp-section-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
   border-radius: var(--radius-xs);
   display: inline-grid;
   place-items: center;
-  font-size: 11px;
-  font-weight: 600;
+  font: 500 11px var(--font-mono);
   font-variant-numeric: tabular-nums;
   background: var(--fl-subtle-active);
   color: var(--text-2);
@@ -699,8 +697,8 @@ svg.is-spinning {
 }
 
 .gp-act-btn {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-xs);
@@ -710,20 +708,20 @@ svg.is-spinning {
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
-.gp-act-btn svg { width: 16px; height: 16px; }
+.gp-act-btn svg { width: 14px; height: 14px; }
 .gp-act-btn:hover { background: var(--md-state-press); color: var(--text); }
 .gp-act-btn.danger:hover { color: var(--md-on-error-container); background: var(--md-error-container); }
 .gp-act-btn.ok:hover { color: var(--md-on-success-container); background: var(--md-success-container); }
 
 .gp-act-pill {
-  height: 22px;
-  padding: 0 8px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--fl-line);
   background: var(--fl-surface);
   color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
@@ -736,36 +734,36 @@ svg.is-spinning {
 }
 
 .gp-section-body {
-  padding: 3px 6px 8px;
+  padding: 2px 4px 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .gp-section:not(.is-open) .gp-section-body { display: none; }
 
 .gp-section-empty {
-  padding: 10px 12px;
-  font-size: 12.5px;
+  padding: 8px 10px;
+  font-size: 12px;
   color: var(--text-3);
   text-align: left;
 }
 
-/* ── File & Tree Rows ───────────────────────────────────────────────────── */
+/* ── File & Tree Rows (aligned to 24px --row compact rhythm) ────────────── */
 
 .gp-file-row {
-  height: 30px;
-  padding: 0 6px 0 8px;
+  height: var(--row);
+  padding: 0 5px 0 7px;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard);
 }
 
-.gp-file-row:hover { background: var(--md-state-hover); }
+.gp-file-row:hover { background: var(--fl-subtle-hover); }
 .gp-file-row.is-active { background: var(--md-secondary-container); }
 
 .gp-file-main {
@@ -774,16 +772,16 @@ svg.is-spinning {
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   text-align: left;
   cursor: pointer;
 }
 
-.gp-file-ic { width: 17px; height: 17px; color: var(--text-3); flex: 0 0 auto; }
+.gp-file-ic { width: 15px; height: 15px; color: var(--text-3); flex: 0 0 auto; }
 
 .gp-file-name {
   font-size: var(--ui-size);
-  font-weight: 500;
+  font-weight: 400;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -797,7 +795,8 @@ svg.is-spinning {
 }
 
 .gp-file-dir {
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -810,7 +809,7 @@ svg.is-spinning {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font: 600 11.5px var(--font-mono);
+  font: 500 11px var(--font-mono);
   font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
 }
@@ -819,10 +818,10 @@ svg.is-spinning {
 .gp-stat-del { color: var(--danger); }
 
 .gp-status-code {
-  width: 17px;
+  width: 15px;
   text-align: center;
-  font: 700 11.5px var(--font-mono);
-  flex: 0 0 17px;
+  font: 600 11px var(--font-mono);
+  flex: 0 0 15px;
   user-select: none;
 }
 
@@ -843,22 +842,22 @@ svg.is-spinning {
 .gp-file-row:focus-within .gp-file-stats { display: none; }
 
 .gp-tree-dir {
-  height: 28px;
-  padding: 0 8px;
+  height: var(--row);
+  padding: 0 6px;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--ui-size);
   user-select: none;
 }
 
-.gp-tree-dir:hover { background: var(--md-state-hover); color: var(--text); }
-.gp-tree-dir .gp-tree-chev { width: 15px; height: 15px; color: var(--text-3); flex: 0 0 auto; transition: transform var(--dur-fast) var(--ease-standard); }
+.gp-tree-dir:hover { background: var(--fl-subtle-hover); color: var(--text); }
+.gp-tree-dir .gp-tree-chev { width: 13px; height: 13px; color: var(--text-3); flex: 0 0 auto; transition: transform var(--dur-fast) var(--ease-standard); }
 .gp-tree-dir.is-open .gp-tree-chev { transform: rotate(90deg); }
-.gp-tree-dir .gp-tree-folder-ic { width: 17px; height: 17px; color: var(--tone-folder); flex: 0 0 auto; }
+.gp-tree-dir .gp-tree-folder-ic { width: 15px; height: 15px; color: var(--tone-folder); flex: 0 0 auto; }
 .gp-tree-dir-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Commits History & Multi-Lane Graph ─────────────────────────────────── */
@@ -869,8 +868,8 @@ svg.is-spinning {
 .gp-commit-row {
   display: flex;
   align-items: stretch;
-  min-height: 44px;
-  padding-right: 8px;
+  min-height: 38px;
+  padding-right: 6px;
   border-radius: var(--radius-xs);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard);
@@ -1010,28 +1009,27 @@ svg.is-spinning {
 
 .gp-branch-row,
 .gp-stash-row {
-  min-height: 30px;
-  padding: 4px 6px 4px 9px;
+  min-height: var(--row);
+  padding: 2px 5px 2px 7px;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard);
 }
 
 .gp-branch-row:hover,
-.gp-stash-row:hover { background: var(--md-state-hover); }
+.gp-stash-row:hover { background: var(--fl-subtle-hover); }
 .gp-branch-row.is-current { background: var(--md-secondary-container); }
 
-.gp-branch-ic { width: 16px; height: 16px; color: var(--text-3); flex: 0 0 auto; }
+.gp-branch-ic { width: 14px; height: 14px; color: var(--text-3); flex: 0 0 auto; }
 .gp-branch-row.is-current .gp-branch-ic { color: var(--md-on-primary-container); }
 
 .gp-branch-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
+  font: 400 12.5px var(--font-mono);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1039,7 +1037,7 @@ svg.is-spinning {
 }
 
 .gp-branch-row.is-current .gp-branch-name { font-weight: 600; color: var(--md-on-primary-container); }
-.gp-branch-delta { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--accent-text); flex: 0 0 auto; }
+.gp-branch-delta { font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--accent-text); flex: 0 0 auto; }
 
 .gp-branch-row:hover .gp-row-actions,
 .gp-branch-row:focus-within .gp-row-actions,
@@ -1059,8 +1057,8 @@ svg.is-spinning {
 
 .sb-op-badge {
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   padding: 1px 5px;
   border-radius: var(--radius-xs);
   background: var(--md-warn-container);
@@ -1146,29 +1144,29 @@ svg.is-spinning {
 
 .sb-pop-item {
   width: 100%;
-  min-height: 34px;
-  padding: 5px 10px;
+  min-height: 26px;
+  padding: 3px 8px;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   text-align: left;
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard);
 }
 
 .sb-pop-item:hover,
-.sb-pop-item.is-active { background: var(--md-state-hover); }
+.sb-pop-item.is-active { background: var(--fl-subtle-hover); }
 .sb-pop-item.is-current { background: var(--md-secondary-container); color: var(--md-on-primary-container); font-weight: 600; }
-.sb-pop-item .ic { width: 16px; height: 16px; color: var(--text-3); flex: 0 0 auto; }
+.sb-pop-item .ic { width: 14px; height: 14px; color: var(--text-3); flex: 0 0 auto; }
 .sb-pop-item.is-current .ic { color: var(--md-on-primary-container); }
 
 .sb-pop-item-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
-.sb-pop-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-pop-item-sub { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-pop-item-delta { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--accent-text); flex: 0 0 auto; }
+.sb-pop-item-name { font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-pop-item-sub { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-pop-item-delta { font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--accent-text); flex: 0 0 auto; }
 
 .sb-pop-empty {
   padding: 16px 12px;
@@ -1188,11 +1186,11 @@ svg.is-spinning {
 }
 
 .sb-pop-foot-btn {
-  height: 26px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 8px;
   border-radius: var(--radius-xs);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--text-2);
   display: inline-flex;
   align-items: center;
@@ -1228,14 +1226,14 @@ svg.is-spinning {
 }
 
 .diff-tool-btn {
-  height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--fl-line);
   background: var(--fl-chrome);
   color: var(--text-2);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1292,14 +1290,14 @@ svg.is-spinning {
 }
 
 .diff-hunk-btn {
-  height: 26px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 8px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--fl-line);
   background: var(--fl-chrome);
   color: var(--text);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 5px;

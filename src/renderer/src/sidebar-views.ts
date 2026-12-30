@@ -422,6 +422,21 @@ export class SearchSidebarView {
 // 2. Command History Sidebar View (Mod+K / Activity Bar)
 // ============================================================================
 
+type HistoryDateBucket = 'Today' | 'Yesterday' | 'Earlier' | 'Imported'
+
+function historyDateBucket(
+  entry: HistoryEntry,
+  startOfToday: number,
+  startOfYesterday: number
+): HistoryDateBucket {
+  if (!isValidTimestamp(entry.startedAt)) {
+    return isImportedEntry(entry) ? 'Imported' : 'Earlier'
+  }
+  if (entry.startedAt >= startOfToday) return 'Today'
+  if (entry.startedAt >= startOfYesterday) return 'Yesterday'
+  return 'Earlier'
+}
+
 export interface HistoryViewCallbacks {
   getRoot: () => string
   getCwd: () => string
@@ -456,7 +471,7 @@ export class HistorySidebarView {
     })
   }
 
-  /** Optional live terminal session provider wired by main.ts for the "This Terminal" scope. */
+  /** Optional live terminal session provider wired by main.ts for the "Terminal" scope. */
   setSessionProvider(fn: () => string | undefined): void {
     this.sessionProvider = fn
   }
@@ -468,12 +483,12 @@ export class HistorySidebarView {
   private build(): void {
     const bar = h('div', 'sb-view-toolbar sb-hist-toolbar')
 
-    const box = h('div', 'vs-input-box')
+    const box = h('div', 'vs-input-box sb-compact-input')
     box.append(svgIcon('search', 'ic vs-search-lead-ic'))
 
     this.filterInput = h('input', 'vs-input-inner')
     this.filterInput.type = 'text'
-    this.filterInput.placeholder = 'Filter commands & output…'
+    this.filterInput.placeholder = 'Filter commands…'
     this.filterInput.spellcheck = false
     this.filterInput.dataset.ownKeys = ''
     this.filterInput.addEventListener('input', () => {
@@ -496,7 +511,8 @@ export class HistorySidebarView {
     this.clearSearchBtn = h('button', 'vs-inline-toggle')
     this.clearSearchBtn.type = 'button'
     this.clearSearchBtn.hidden = true
-    this.clearSearchBtn.title = 'Clear Filter'
+    this.clearSearchBtn.title = 'Clear filter'
+    this.clearSearchBtn.setAttribute('aria-label', 'Clear filter')
     this.clearSearchBtn.append(svgIcon('close', 'ic'))
     this.clearSearchBtn.addEventListener('click', () => {
       this.filterInput.value = ''
@@ -507,7 +523,7 @@ export class HistorySidebarView {
 
     box.append(this.filterInput, this.clearSearchBtn)
 
-    // Filter bar: Scope dropdown + Recorded & Failed toggle chips
+    // Filter bar: Scope selector + Recorded & Failed toggles
     const filterBar = h('div', 'sb-hist-filter-bar')
 
     this.scopeSelect = h('select', 'vs-select sb-history-scope-sel')
@@ -515,8 +531,8 @@ export class HistorySidebarView {
     for (const [val, label] of [
       ['all', 'All Folders'],
       ['workspace', 'Workspace'],
-      ['folder', 'Current Folder'],
-      ['session', 'This Terminal']
+      ['folder', 'Folder'],
+      ['session', 'Terminal']
     ] as [HistoryScope, string][]) {
       const opt = h('option', '', label)
       opt.value = val
@@ -529,7 +545,7 @@ export class HistorySidebarView {
 
     this.recordedChip = h('button', 'sb-filter-chip', 'Recorded')
     this.recordedChip.type = 'button'
-    this.recordedChip.title = 'Show commands recorded by Byndery (hide imported shell history)'
+    this.recordedChip.title = 'Recorded commands only'
     this.recordedChip.setAttribute('aria-pressed', 'false')
     this.recordedChip.addEventListener('click', () => {
       this.recordedOnly = !this.recordedOnly
@@ -540,7 +556,7 @@ export class HistorySidebarView {
 
     this.failedChip = h('button', 'sb-filter-chip is-danger-chip', 'Failed')
     this.failedChip.type = 'button'
-    this.failedChip.title = 'Show failed commands only (non-zero exit code)'
+    this.failedChip.title = 'Non-zero exit codes only'
     this.failedChip.setAttribute('aria-pressed', 'false')
     this.failedChip.addEventListener('click', () => {
       this.failedOnly = !this.failedOnly
@@ -621,130 +637,130 @@ export class HistorySidebarView {
     this.listEl.replaceChildren()
     if (!this.entries.length) {
       const emptyMsg = this.failedOnly
-        ? 'No failed commands match.'
+        ? 'No failed commands.'
         : this.recordedOnly
-          ? 'No Byndery-recorded commands yet.'
+          ? 'No recorded commands.'
           : this.filterInput.value.trim()
             ? 'No matching commands.'
-            : 'No commands recorded yet.'
+            : 'No commands recorded.'
       this.listEl.append(h('div', 'sb-empty-msg', emptyMsg))
       return
     }
 
+    const now = new Date()
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const startOfYesterday = startOfToday - 86_400_000
+
     const frag = document.createDocumentFragment()
+    let currentBucket: HistoryDateBucket | null = null
+
     this.entries.forEach((entry, idx) => {
+      const bucket = historyDateBucket(entry, startOfToday, startOfYesterday)
+      if (bucket !== currentBucket) {
+        currentBucket = bucket
+        const head = h('div', 'sb-hist-group-head', bucket)
+        head.setAttribute('role', 'presentation')
+        frag.append(head)
+      }
+
       const imported = isImportedEntry(entry)
+      const failed = !imported && entry.exit != null && entry.exit !== 0
       const isSelected = this.selectedId === entry.id
-      const row = h('div', `sb-hist-row${isSelected ? ' is-selected' : ''}${imported ? ' is-imported' : ''}`)
+      const row = h(
+        'div',
+        `sb-hist-row${isSelected ? ' is-selected' : ''}${imported ? ' is-imported' : ''}${failed ? ' is-failed' : ''}`
+      )
       row.tabIndex = 0
       row.dataset.entryId = String(entry.id)
       row.setAttribute('role', 'option')
       row.setAttribute('aria-selected', String(isSelected))
 
-      // 18px left status rail
-      const rail = h('div', 'sb-hist-rail')
-      if (imported) {
-        const imp = h('span', 'sb-hist-import-ic')
-        imp.append(svgIcon('history', 'ic'))
-        imp.title = 'Imported from shell history'
-        rail.append(imp)
-      } else if (entry.exit === 0) {
-        const ok = h('span', 'sb-hist-exit ok', '✓')
-        ok.title = 'Exit 0'
-        rail.append(ok)
-      } else if (entry.exit != null) {
-        const fail = h('span', 'sb-hist-exit fail', '×')
-        fail.title = `Exit code ${entry.exit}`
-        fail.setAttribute('aria-label', `Exit code ${entry.exit}`)
-        rail.append(fail)
-      } else {
-        const dot = h('span', 'sb-hist-exit', '•')
-        rail.append(dot)
-      }
-
-      // Main 2-line column
       const main = h('div', 'sb-hist-main')
 
-      // Line 1: monospace command + right-aligned output size chip
+      // Line 1: crisp monospace command + non-zero exit tag only
       const topLine = h('div', 'sb-hist-top')
       const firstLine = (entry.command.split('\n').find((l) => l.trim().length > 0) ?? entry.command).trim()
       const cmdEl = h('span', 'sb-hist-cmd', firstLine || entry.command)
       topLine.append(cmdEl)
 
-      const sizeText = formatByteSize(entry.outputBytes)
-      if (sizeText) {
-        topLine.append(h('span', 'sb-hist-size', sizeText))
+      if (failed) {
+        const exitTag = h('span', 'sb-hist-exit-tag', `exit ${entry.exit}`)
+        exitTag.title = `Exit code ${entry.exit}`
+        topLine.append(exitTag)
       }
 
-      // Line 2: readable muted metadata (NEVER blank, NEVER 1970)
-      const metaBits: string[] = []
-      const shellName = formatShellName(entry.shell)
+      // Line 2: sparse high-signal metadata (folder basename · duration >= 100ms · relative time)
+      const metaEl = h('div', 'sb-hist-meta')
+      const parts: HTMLElement[] = []
       const relTime = formatRelativeTime(entry.startedAt)
 
       if (imported) {
-        metaBits.push('Imported')
-        if (shellName) metaBits.push(shellName)
-        if (relTime) metaBits.push(relTime)
+        parts.push(h('span', 'sb-hist-meta-label', 'imported'))
+        const shellName = formatShellName(entry.shell)
+        if (shellName) parts.push(h('span', 'sb-hist-meta-label', shellName))
+        if (relTime) parts.push(h('span', 'sb-hist-meta-time', relTime))
       } else {
-        if (entry.cwd) metaBits.push(basename(entry.cwd) || entry.cwd)
-        const dur = formatDurationMs(entry.durationMs)
-        if (dur) metaBits.push(dur)
-        if (relTime) metaBits.push(relTime)
-        if (shellName) metaBits.push(shellName)
-        if (!metaBits.length && (entry.exit == null || entry.exit === 0)) metaBits.push('Recorded')
+        const folderName = entry.cwd ? basename(entry.cwd) || entry.cwd : ''
+        if (folderName) parts.push(h('span', 'sb-hist-meta-cwd', folderName))
+        if (typeof entry.durationMs === 'number' && entry.durationMs >= 100) {
+          const dur = formatDurationMs(entry.durationMs)
+          if (dur) parts.push(h('span', 'sb-hist-meta-dur', dur))
+        }
+        if (relTime) parts.push(h('span', 'sb-hist-meta-time', relTime))
       }
 
-      const metaEl = h('div', 'sb-hist-meta')
-      if (!imported && entry.exit != null && entry.exit !== 0) {
-        const exitChip = h('span', 'sb-hist-exit-chip', `exit ${entry.exit}`)
-        exitChip.title = `Exit code ${entry.exit}`
-        metaEl.append(exitChip)
-      }
-      if (metaBits.length) {
-        metaEl.append(h('span', 'sb-hist-meta-text', metaBits.join(' · ')))
-      }
-      main.append(topLine, metaEl)
+      parts.forEach((part, pIdx) => {
+        if (pIdx > 0) {
+          const sep = h('span', 'sb-hist-dot', '·')
+          sep.setAttribute('aria-hidden', 'true')
+          metaEl.append(sep)
+        }
+        metaEl.append(part)
+      })
 
-      // Smooth hover action strip (Run, Paste, Copy)
+      main.append(topLine)
+      if (parts.length > 0) main.append(metaEl)
+
+      // Hover-only quiet icon actions: Run, Copy, Inspect
       const actions = h('div', 'sb-hist-actions')
 
       const runBtn = h('button', 'icon-btn sb-hist-act-run')
       runBtn.type = 'button'
-      runBtn.title = 'Run in Terminal'
-      runBtn.setAttribute('aria-label', 'Run in Terminal')
+      runBtn.title = 'Run'
+      runBtn.setAttribute('aria-label', 'Run command')
       runBtn.append(svgIcon('play', 'ic'))
       runBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         this.cb.onPasteToTerminal(entry.command, true)
       })
 
-      const pasteBtn = h('button', 'icon-btn')
-      pasteBtn.type = 'button'
-      pasteBtn.title = 'Paste to Terminal'
-      pasteBtn.setAttribute('aria-label', 'Paste to Terminal')
-      pasteBtn.append(svgIcon('terminal', 'ic'))
-      pasteBtn.addEventListener('click', (e) => {
-        e.stopPropagation()
-        this.cb.onPasteToTerminal(entry.command, false)
-      })
-
       const copyBtn = h('button', 'icon-btn')
       copyBtn.type = 'button'
-      copyBtn.title = 'Copy Command'
-      copyBtn.setAttribute('aria-label', 'Copy Command')
+      copyBtn.title = 'Copy'
+      copyBtn.setAttribute('aria-label', 'Copy command')
       copyBtn.append(svgIcon('copy', 'ic'))
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         api.clipboard.write(entry.command)
-        showToast('Copied command', 'info', { durationMs: 1500 })
+        showToast('Copied command', 'info', { durationMs: 1400 })
       })
 
-      actions.append(runBtn, pasteBtn, copyBtn)
-      row.append(rail, main, actions)
+      const inspectBtn = h('button', 'icon-btn')
+      inspectBtn.type = 'button'
+      inspectBtn.title = 'Inspect'
+      inspectBtn.setAttribute('aria-label', 'Inspect command output')
+      inspectBtn.append(svgIcon('eye', 'ic'))
+      inspectBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.setSelected(entry.id)
+        this.cb.onOpenHistoryEntry(entry, true)
+      })
 
-      // Exact full tooltip (command + exit code + full cwd + valid timestamp)
+      actions.append(runBtn, copyBtn, inspectBtn)
+      row.append(main, actions)
+
       const tipParts = [entry.command]
-      if (!imported && entry.exit != null && entry.exit !== 0) tipParts.push(`Exit code ${entry.exit}`)
+      if (failed) tipParts.push(`Exit ${entry.exit}`)
       if (entry.cwd) tipParts.push(toOsPath(entry.cwd))
       if (isValidTimestamp(entry.startedAt)) tipParts.push(new Date(entry.startedAt).toLocaleString())
       row.title = tipParts.join('\n')
@@ -890,19 +906,20 @@ export class ExtensionsSidebarView {
   private build(): void {
     const bar = h('div', 'sb-view-toolbar sb-ext-toolbar')
 
-    const box = h('div', 'vs-input-box')
+    const box = h('div', 'vs-input-box sb-compact-input')
     box.append(svgIcon('search', 'ic vs-search-lead-ic'))
 
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search Extensions…'
+    this.searchInput.placeholder = 'Search extensions…'
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
 
     this.clearBtn = h('button', 'vs-inline-toggle')
     this.clearBtn.type = 'button'
     this.clearBtn.hidden = true
-    this.clearBtn.title = 'Clear Search'
+    this.clearBtn.title = 'Clear search'
+    this.clearBtn.setAttribute('aria-label', 'Clear search')
     this.clearBtn.append(svgIcon('close', 'ic'))
     this.clearBtn.addEventListener('click', () => {
       this.searchInput.value = ''
@@ -1094,10 +1111,10 @@ export class ExtensionsSidebarView {
     const available = filtered.filter((p) => !p.installed)
 
     this.listEl.append(
-      this.buildAccordionSection('INSTALLED', installed, this.installedOpen, (next) => {
+      this.buildAccordionSection('Installed', installed, this.installedOpen, (next) => {
         this.installedOpen = next
       }),
-      this.buildAccordionSection('AVAILABLE', available, this.availableOpen, (next) => {
+      this.buildAccordionSection('Available', available, this.availableOpen, (next) => {
         this.availableOpen = next
       })
     )
@@ -1153,7 +1170,7 @@ export class ExtensionsSidebarView {
     const row = h('div', `sb-ext-row${this.selectedPackId === m.id ? ' is-selected' : ''}${busy ? ' is-busy' : ''}`)
     row.tabIndex = 0
 
-    // Left 34x34 tinted squircle emblem with 8px live status dot overlay
+    // Compact 30x30 architectural emblem
     const emblem = renderExtensionEmblem(m, {
       size: 'sm',
       installed: status.installed,
@@ -1162,9 +1179,13 @@ export class ExtensionsSidebarView {
 
     const info = h('div', 'sb-ext-info')
 
-    // Line 1: 13px semibold title + quiet right action
+    // Line 1: Semibold title + inline mono version + quiet right action
     const topLine = h('div', 'sb-ext-top')
-    topLine.append(h('span', 'sb-ext-name', m.name))
+    const titleGroup = h('div', 'sb-ext-title-group')
+    titleGroup.append(h('span', 'sb-ext-name', m.name))
+    const verText = `v${status.installedVersion || m.version}`
+    titleGroup.append(h('span', 'sb-ext-ver-tag', verText))
+    topLine.append(titleGroup)
 
     const actSlot = h('div', 'sb-ext-act')
     if (busy && job) {
@@ -1181,7 +1202,7 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (!status.healthy) {
-      const btn = h('button', 'vs-btn vs-btn-warn vs-btn-xs', 'Repair')
+      const btn = h('button', 'sb-ext-act-btn is-warn', 'Repair')
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1189,7 +1210,7 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (status.updateAvailable) {
-      const btn = h('button', 'vs-btn vs-btn-primary vs-btn-xs', 'Update')
+      const btn = h('button', 'sb-ext-act-btn is-primary', 'Update')
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1197,9 +1218,9 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (lspMissing) {
-      const btn = h('button', 'vs-btn vs-btn-warn vs-btn-xs', 'Setup')
+      const btn = h('button', 'sb-ext-act-btn is-warn', 'Setup')
       btn.type = 'button'
-      btn.title = 'Language server binary not found on PATH — open details for setup'
+      btn.title = 'Language server binary not found on PATH'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
         this.selectedPackId = m.id
@@ -1207,28 +1228,27 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else {
-      const verSpan = h('span', 'sb-ext-ver-quiet', `v${status.installedVersion || m.version}`)
       const gearBtn = h('button', 'icon-btn sb-ext-gear')
       gearBtn.type = 'button'
-      gearBtn.title = 'Manage Extension'
+      gearBtn.title = 'Manage extension'
       gearBtn.setAttribute('aria-label', `Manage ${m.name}`)
       gearBtn.append(svgIcon('gear', 'ic'))
       gearBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.openPackContextMenu(status, gearBtn)
       })
-      actSlot.append(verSpan, gearBtn)
+      actSlot.append(gearBtn)
     }
     topLine.append(actSlot)
 
-    // Line 2: 1-line summary
+    // Line 2: clean 1-line truncated summary (no multi-line bloat)
     const sumLine = h('div', 'sb-ext-summary', m.summary)
 
-    // Line 3: High-signal micro-meta
-    const microLine = h('div', 'sb-ext-micro', this.buildMicroMeta(status, lspState))
-
-    info.append(topLine, sumLine, microLine)
+    info.append(topLine, sumLine)
     row.append(emblem, info)
+
+    const microMeta = this.buildMicroMeta(status, lspState)
+    row.title = [ `${m.name} (${verText})`, m.summary, microMeta ].filter(Boolean).join('\n')
 
     // Bottom-edge 2px accent progress bar when installing
     if (busy && job) {
@@ -1358,8 +1378,96 @@ function estimateManifestBytes(status: PackStatus): number {
 }
 
 // ============================================================================
-// 4. Integrations Sidebar View (Bridges, MCP Snippets, External IDE, OS Hooks)
+// 4. Integrations Sidebar View (Bridges, Client Configs, System Integration)
 // ============================================================================
+
+interface ClientConfigRowSpec {
+  id: string
+  name: string
+  icon: IconName
+  targetPath: string
+  snippet: string
+  priority: number
+}
+
+function normalizeClientConfigs(snippets: McpSnippet[]): ClientConfigRowSpec[] {
+  const valid = snippets.filter(
+    (s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet)
+  )
+  const out: ClientConfigRowSpec[] = []
+
+  for (const s of valid) {
+    const low = s.agent.toLowerCase()
+    if (low.includes('claude')) {
+      out.push({
+        id: 'claude',
+        name: 'Claude Code',
+        icon: 'terminal',
+        targetPath: s.configPath || '~/.claude.json',
+        snippet: s.snippet,
+        priority: 1
+      })
+    } else if (low.includes('cursor') && low.includes('windsurf')) {
+      out.push(
+        {
+          id: 'cursor',
+          name: 'Cursor',
+          icon: 'code',
+          targetPath: '~/.cursor/mcp.json',
+          snippet: s.snippet,
+          priority: 2
+        },
+        {
+          id: 'windsurf',
+          name: 'Windsurf',
+          icon: 'code',
+          targetPath: '~/.codeium/windsurf/mcp_config.json',
+          snippet: s.snippet,
+          priority: 4
+        }
+      )
+    } else if (low.includes('codex')) {
+      out.push({
+        id: 'codex',
+        name: 'Codex',
+        icon: 'terminal',
+        targetPath: s.configPath || '~/.codex/config.toml',
+        snippet: s.snippet,
+        priority: 3
+      })
+    } else if (low.includes('gemini') || low.includes('antigravity')) {
+      out.push({
+        id: 'gemini',
+        name: 'Gemini CLI',
+        icon: 'terminal',
+        targetPath: s.configPath || '~/.gemini/settings.json',
+        snippet: s.snippet,
+        priority: 5
+      })
+    } else if (low.includes('editor') || low.includes('git')) {
+      out.push({
+        id: 'git',
+        name: 'Git $EDITOR',
+        icon: 'gitBranch',
+        targetPath: s.configPath || '~/.gitconfig',
+        snippet: s.snippet,
+        priority: 6
+      })
+    } else {
+      out.push({
+        id: s.agent,
+        name: s.agent,
+        icon: 'plug',
+        targetPath: s.configPath || '',
+        snippet: s.snippet,
+        priority: 10
+      })
+    }
+  }
+
+  out.sort((a, b) => a.priority - b.priority)
+  return out
+}
 
 export interface IntegrationsViewCallbacks {
   getSettingsState: () => SettingsState
@@ -1373,6 +1481,7 @@ export class IntegrationsSidebarView {
   private status: IntegrationStatus | null = null
   private ides: DetectedIde[] = []
   private snippets: McpSnippet[] = []
+  private lspStatuses: LspServerStatus[] = []
 
   constructor(private readonly cb: IntegrationsViewCallbacks) {
     this.render()
@@ -1382,7 +1491,7 @@ export class IntegrationsSidebarView {
     this.status = status
     if (ides?.length) this.ides = ides
     else if (status?.detectedIdes?.length) this.ides = status.detectedIdes
-    void this.loadSnippets()
+    void this.loadAuxiliary()
     this.render()
   }
 
@@ -1392,24 +1501,31 @@ export class IntegrationsSidebarView {
 
   async refresh(userInitiated = false): Promise<void> {
     try {
-      const [st, ides, snips] = await Promise.all([
+      const [st, ides, snips, lsps] = await Promise.all([
         api.integrations.status(),
         api.editors.detect().catch(() => [] as DetectedIde[]),
-        api.integrations.snippets().catch(() => [] as McpSnippet[])
+        api.integrations.snippets().catch(() => [] as McpSnippet[]),
+        api.lsp.statuses().catch(() => this.lspStatuses)
       ])
       this.status = st
       this.ides = ides.length ? ides : st.detectedIdes
       this.snippets = snips
+      this.lspStatuses = lsps
       this.render()
-      if (userInitiated) showToast('Integrations refreshed.', 'info', { durationMs: 1600 })
+      if (userInitiated) showToast('Integrations refreshed.', 'info', { durationMs: 1500 })
     } catch (err) {
       if (userInitiated) showToast('Could not refresh integrations', 'error', { detail: String(err) })
     }
   }
 
-  private async loadSnippets(): Promise<void> {
+  private async loadAuxiliary(): Promise<void> {
     try {
-      this.snippets = await api.integrations.snippets()
+      const [snips, lsps] = await Promise.all([
+        api.integrations.snippets().catch(() => this.snippets),
+        api.lsp.statuses().catch(() => this.lspStatuses)
+      ])
+      this.snippets = snips
+      this.lspStatuses = lsps
       this.render()
     } catch {
       // Ignore transient bridge init
@@ -1424,152 +1540,336 @@ export class IntegrationsSidebarView {
     this.el.replaceChildren()
     const scroll = h('div', 'sb-int-scroll')
 
+    // 1. Agent Bridges
     const bridgeSec = h('section', 'sb-int-section')
-    bridgeSec.append(h('div', 'sb-int-title', 'AGENT BRIDGES'))
+    bridgeSec.append(this.makeSectionHead('Agent Bridges'))
 
-    const claudeStatus = !it.claudeIdeBridge
-      ? 'Off'
+    const claudeLive = Boolean(it.claudeIdeBridge && st?.claudeBridgePort)
+    const claudeEndpoint = !it.claudeIdeBridge
+      ? 'off'
       : st?.claudeBridgePort
         ? st.claudeClients > 0
-          ? `Connected (${st.claudeClients}) · :${st.claudeBridgePort}`
-          : `Ready · :${st.claudeBridgePort}`
-        : 'Starting…'
+          ? `:${st.claudeBridgePort} · ${st.claudeClients}`
+          : `:${st.claudeBridgePort}`
+        : 'starting'
+    const claudeTip = claudeLive
+      ? `127.0.0.1:${st!.claudeBridgePort} (${st!.claudeClients} connected)`
+      : 'Claude Code IDE bridge'
+
     bridgeSec.append(
-      this.makeCheckboxRow(
-        'Claude Code IDE Bridge',
-        claudeStatus,
-        !!it.claudeIdeBridge,
-        Boolean(it.claudeIdeBridge && st?.claudeBridgePort),
-        (v) => void api.settings.set(['integrations', 'claudeIdeBridge'], v)
-      )
+      this.makeBridgeRow({
+        name: 'Claude Code IDE',
+        endpoint: claudeEndpoint,
+        tooltip: claudeTip,
+        live: claudeLive,
+        checked: !!it.claudeIdeBridge,
+        copyValue: claudeLive ? `127.0.0.1:${st!.claudeBridgePort}` : null,
+        copyLabel: 'Copy endpoint',
+        copyToast: 'Copied Claude bridge endpoint',
+        onToggle: (v) => void api.settings.set(['integrations', 'claudeIdeBridge'], v)
+      })
     )
 
-    const mcpStatus = !it.mcpServer
-      ? 'Off'
+    const mcpLive = Boolean(it.mcpServer && st?.mcpServerPort)
+    const mcpEndpoint = !it.mcpServer
+      ? 'off'
       : st?.mcpServerPort
-        ? `127.0.0.1:${st.mcpServerPort}`
-        : 'Starting…'
+        ? `:${st.mcpServerPort}`
+        : 'starting'
+    const mcpUrl = mcpLive ? `http://127.0.0.1:${st!.mcpServerPort}/mcp` : ''
+    const mcpCopyPayload = mcpLive
+      ? st?.mcpToken
+        ? `${mcpUrl}\nAuthorization: Bearer ${st.mcpToken}`
+        : mcpUrl
+      : null
+
     bridgeSec.append(
-      this.makeCheckboxRow(
-        'Local MCP Server',
-        mcpStatus,
-        !!it.mcpServer,
-        Boolean(it.mcpServer && st?.mcpServerPort),
-        (v) => void api.settings.set(['integrations', 'mcpServer'], v)
-      )
+      this.makeBridgeRow({
+        name: 'MCP Server',
+        endpoint: mcpEndpoint,
+        tooltip: mcpLive ? mcpUrl : 'Local Streamable HTTP MCP server',
+        live: mcpLive,
+        checked: !!it.mcpServer,
+        copyValue: mcpCopyPayload,
+        copyLabel: st?.mcpToken ? 'Copy endpoint & token' : 'Copy endpoint',
+        copyToast: st?.mcpToken ? 'Copied MCP endpoint and token' : 'Copied MCP endpoint',
+        onToggle: (v) => void api.settings.set(['integrations', 'mcpServer'], v)
+      })
     )
 
-    const validSnippets = this.snippets.filter(
-      (s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet)
-    )
-    if (validSnippets.length > 0) {
-      const snipList = h('div', 'sb-int-snippets')
-      for (const snip of validSnippets) {
-        const row = h('div', 'sb-int-snip-row')
-        const lbl = h('div', 'sb-int-snip-info')
-        lbl.append(h('span', 'sb-int-snip-agent', snip.agent), h('span', 'sb-int-snip-sub', snip.label))
-        const copyBtn = h('button', 'vs-btn vs-btn-xs')
-        copyBtn.type = 'button'
-        copyBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy'))
-        copyBtn.addEventListener('click', () => {
-          api.clipboard.write(snip.snippet)
-          showToast(`Copied ${snip.agent} snippet`, 'success', { durationMs: 1800 })
-        })
-        row.append(lbl, copyBtn)
-        snipList.append(row)
+    // 2. Client Configs
+    const configSec = h('section', 'sb-int-section')
+    configSec.append(this.makeSectionHead('Client Configs'))
+
+    const configs = normalizeClientConfigs(this.snippets)
+    if (configs.length > 0) {
+      for (const cfg of configs) {
+        configSec.append(this.makeClientConfigRow(cfg))
       }
-      bridgeSec.append(snipList)
+    } else {
+      configSec.append(
+        h('div', 'sb-int-empty-row', it.mcpServer ? 'Waiting for MCP endpoint…' : 'Enable MCP Server to copy configs.')
+      )
     }
 
-    const ideSec = h('section', 'sb-int-section')
-    ideSec.append(h('div', 'sb-int-title', 'EXTERNAL IDE'))
+    // 3. System Integration
+    const sysSec = h('section', 'sb-int-section')
+    sysSec.append(this.makeSectionHead('System Integration'))
 
-    const ideSel = h('select', 'vs-select')
+    // CLI on PATH status row
+    const cliReady = Boolean(st?.cliOnPath || st?.appPaths)
+    sysSec.append(
+      this.makeStatusRow(
+        'CLI on PATH',
+        st == null ? '…' : cliReady ? 'byndery-cli' : 'not found',
+        cliReady ? 'live' : 'off',
+        st == null ? 'Checking CLI status' : cliReady ? 'byndery-cli is registered on PATH' : 'byndery-cli is not on PATH'
+      )
+    )
+
+    // Explorer Context Menu & OS hooks
+    if (api.platform === 'win32') {
+      sysSec.append(
+        this.makeSwitchRow(
+          'Explorer Context Menu',
+          !!it.explorerMenu,
+          'Register folder menu in File Explorer',
+          (v) => void api.settings.set(['integrations', 'explorerMenu'], v)
+        ),
+        this.makeSwitchRow(
+          'Explorer File Menu',
+          it.explorerFileMenu !== false,
+          'Register file menu in File Explorer',
+          (v) => void api.settings.set(['integrations', 'explorerFileMenu'], v)
+        ),
+        this.makeSwitchRow(
+          'Git Bash for Claude',
+          !!it.gitBashForApps,
+          st?.gitBashPath ? toOsPath(st.gitBashPath) : 'Export CLAUDE_CODE_GIT_BASH_PATH',
+          (v) => void api.settings.set(['integrations', 'gitBashForApps'], v)
+        ),
+        this.makeSwitchRow(
+          'Binaries on User PATH',
+          !!it.toolsOnPath,
+          'Add extension binaries to Windows User PATH',
+          (v) => void api.settings.set(['integrations', 'toolsOnPath'], v)
+        )
+      )
+    } else {
+      sysSec.append(
+        this.makeSwitchRow(
+          'Binaries on Terminal PATH',
+          !!state.effective.packs.addBinsToPath,
+          'Add extension binaries to integrated terminal PATH',
+          (v) => void api.settings.set(['packs', 'addBinsToPath'], v)
+        )
+      )
+    }
+
+    // External IDE inline selector row
+    sysSec.append(this.makeExternalIdeRow(it.defaultIde || 'auto'))
+
+    // Active Language Servers summary + compact tabular list
+    const uniqueLsps = this.dedupeLspStatuses()
+    const runningCount = uniqueLsps.filter((s) => s.running).length
+    const availCount = uniqueLsps.filter((s) => s.available).length
+    const lspSummary =
+      runningCount > 0
+        ? `${runningCount} active`
+        : availCount > 0
+          ? `${availCount} ready`
+          : uniqueLsps.length > 0
+            ? `${uniqueLsps.length} missing`
+            : '0 active'
+
+    sysSec.append(
+      this.makeStatusRow(
+        'Language Servers',
+        lspSummary,
+        runningCount > 0 ? 'live' : availCount > 0 ? 'ready' : 'off',
+        `${runningCount} active, ${availCount} available`
+      )
+    )
+
+    if (uniqueLsps.length > 0) {
+      const lspList = h('div', 'sb-int-lsp-list')
+      for (const lsp of uniqueLsps) {
+        const row = h('div', 'sb-int-lsp-row')
+        const dotCls = lsp.running ? 'is-live' : lsp.available ? 'is-ready' : 'is-warn'
+        const dot = h('span', `sb-status-dot ${dotCls}`)
+        const cmd = h('span', 'sb-int-lsp-cmd', lsp.command)
+        const stateText = lsp.running ? 'active' : lsp.available ? 'ready' : 'missing'
+        const lang = h('span', 'sb-int-lsp-meta', `${lsp.languageId} · ${stateText}`)
+        row.append(dot, cmd, lang)
+        row.title = lsp.resolvedPath
+          ? `${lsp.command} (${lsp.resolvedPath})`
+          : lsp.installCommand
+            ? `${lsp.command} — ${lsp.installCommand}`
+            : lsp.command
+        lspList.append(row)
+      }
+      sysSec.append(lspList)
+    }
+
+    scroll.append(bridgeSec, configSec, sysSec)
+    this.el.append(scroll)
+  }
+
+  private dedupeLspStatuses(): LspServerStatus[] {
+    const seen = new Set<string>()
+    const out: LspServerStatus[] = []
+    for (const s of this.lspStatuses) {
+      const key = `${s.command}:${s.languageId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(s)
+    }
+    return out
+  }
+
+  private makeSectionHead(title: string): HTMLElement {
+    return h('div', 'sb-int-section-head', title)
+  }
+
+  private makeToggleSwitch(checked: boolean, label: string, onChange: (next: boolean) => void): HTMLButtonElement {
+    const btn = h('button', `sb-int-switch${checked ? ' is-on' : ''}`)
+    btn.type = 'button'
+    btn.setAttribute('role', 'switch')
+    btn.setAttribute('aria-checked', String(checked))
+    btn.setAttribute('aria-label', label)
+    btn.append(h('span', 'sb-int-switch-thumb'))
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      onChange(!checked)
+    })
+    return btn
+  }
+
+  private makeBridgeRow(opts: {
+    name: string
+    endpoint: string
+    tooltip: string
+    live: boolean
+    checked: boolean
+    copyValue: string | null
+    copyLabel: string
+    copyToast: string
+    onToggle: (next: boolean) => void
+  }): HTMLElement {
+    const row = h('div', 'sb-int-row')
+    row.title = opts.tooltip
+
+    const dot = h('span', `sb-status-dot${opts.live ? ' is-live' : ''}`)
+    const nameEl = h('span', 'sb-int-name', opts.name)
+    const valEl = h('span', `sb-int-mono${opts.live ? ' is-live' : ''}`, opts.endpoint)
+
+    const right = h('div', 'sb-int-right')
+    right.append(valEl)
+
+    if (opts.copyValue) {
+      const copyBtn = h('button', 'icon-btn sb-int-icon-btn')
+      copyBtn.type = 'button'
+      copyBtn.title = opts.copyLabel
+      copyBtn.setAttribute('aria-label', opts.copyLabel)
+      copyBtn.append(svgIcon('copy', 'ic'))
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        api.clipboard.write(opts.copyValue!)
+        showToast(opts.copyToast, 'info', { durationMs: 1500 })
+      })
+      right.append(copyBtn)
+    }
+
+    right.append(this.makeToggleSwitch(opts.checked, opts.name, opts.onToggle))
+    row.append(dot, nameEl, right)
+    return row
+  }
+
+  private makeClientConfigRow(cfg: ClientConfigRowSpec): HTMLElement {
+    const row = h('div', 'sb-int-row sb-int-cfg-row')
+    row.title = `${cfg.name} — ${cfg.targetPath || 'Copy configuration'}`
+
+    const ic = svgIcon(cfg.icon, 'ic sb-int-row-ic')
+    const nameEl = h('span', 'sb-int-name', cfg.name)
+    const pathEl = h('span', 'sb-int-path', cfg.targetPath)
+
+    const copyBtn = h('button', 'icon-btn sb-int-icon-btn')
+    copyBtn.type = 'button'
+    copyBtn.title = `Copy ${cfg.name} config`
+    copyBtn.setAttribute('aria-label', `Copy ${cfg.name} config`)
+    copyBtn.append(svgIcon('copy', 'ic'))
+    copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      api.clipboard.write(cfg.snippet)
+      showToast(`Copied ${cfg.name} config`, 'info', { durationMs: 1500 })
+    })
+
+    row.append(ic, nameEl, pathEl, copyBtn)
+    return row
+  }
+
+  private makeSwitchRow(
+    label: string,
+    checked: boolean,
+    tooltip: string,
+    onChange: (next: boolean) => void
+  ): HTMLElement {
+    const row = h('div', 'sb-int-row')
+    row.title = tooltip
+    row.append(h('span', 'sb-int-name', label), this.makeToggleSwitch(checked, label, onChange))
+    return row
+  }
+
+  private makeStatusRow(
+    label: string,
+    value: string,
+    state: 'live' | 'ready' | 'off',
+    tooltip: string
+  ): HTMLElement {
+    const row = h('div', 'sb-int-row')
+    row.title = tooltip
+    const dotCls = state === 'live' ? 'is-live' : state === 'ready' ? 'is-ready' : ''
+    const right = h('div', 'sb-int-right')
+    right.append(h('span', `sb-status-dot ${dotCls}`), h('span', 'sb-int-mono', value))
+    row.append(h('span', 'sb-int-name', label), right)
+    return row
+  }
+
+  private makeExternalIdeRow(currentIde: string): HTMLElement {
+    const row = h('div', 'sb-int-row sb-int-ide-row')
+
+    const label = h('span', 'sb-int-name', 'External IDE')
+    const controls = h('div', 'sb-int-ide-controls')
+
+    const ideSel = h('select', 'vs-select sb-int-select')
+    ideSel.setAttribute('aria-label', 'External IDE')
     const availIdes = this.ides.filter((i) => i.available)
     const firstAvail = availIdes[0]
-    const autoOpt = h('option', '', firstAvail ? `Auto (${firstAvail.name})` : 'Auto-Detect')
+    const autoOpt = h('option', '', firstAvail ? `Auto (${firstAvail.name})` : 'Auto')
     autoOpt.value = 'auto'
     ideSel.append(autoOpt)
     for (const ide of this.ides) {
-      const opt = h('option', '', ide.available ? ide.name : `${ide.name} (not found)`)
+      const opt = h('option', '', ide.available ? ide.name : `${ide.name} (missing)`)
       opt.value = ide.id
       ideSel.append(opt)
     }
-    const customOpt = h('option', '', 'Custom Command')
+    const customOpt = h('option', '', 'Custom')
     customOpt.value = 'custom'
     ideSel.append(customOpt)
-    ideSel.value = it.defaultIde || 'auto'
+    ideSel.value = currentIde
     ideSel.addEventListener('change', () => {
       void api.settings.set(['integrations', 'defaultIde'], ideSel.value)
     })
 
-    const openIdeBtn = h('button', 'vs-btn sb-int-full-btn')
-    openIdeBtn.type = 'button'
-    openIdeBtn.append(svgIcon('externalLink', 'ic'), h('span', '', 'Open Active File in External IDE'))
-    openIdeBtn.addEventListener('click', () => this.cb.onOpenInExternalIde())
+    const openBtn = h('button', 'icon-btn sb-int-icon-btn')
+    openBtn.type = 'button'
+    openBtn.title = 'Open active file in external IDE'
+    openBtn.setAttribute('aria-label', 'Open active file in external IDE')
+    openBtn.append(svgIcon('externalLink', 'ic'))
+    openBtn.addEventListener('click', () => this.cb.onOpenInExternalIde())
 
-    ideSec.append(ideSel, openIdeBtn)
-
-    const osSec = h('section', 'sb-int-section')
-    osSec.append(h('div', 'sb-int-title', 'SYSTEM HOOKS'))
-    if (api.platform === 'win32') {
-      osSec.append(
-        this.makeSimpleCheck('File Explorer Folder Menu', !!it.explorerMenu, (v) =>
-          void api.settings.set(['integrations', 'explorerMenu'], v)
-        ),
-        this.makeSimpleCheck('File Explorer File Menu', it.explorerFileMenu !== false, (v) =>
-          void api.settings.set(['integrations', 'explorerFileMenu'], v)
-        ),
-        this.makeSimpleCheck('Git Bash Path for Claude', !!it.gitBashForApps, (v) =>
-          void api.settings.set(['integrations', 'gitBashForApps'], v)
-        ),
-        this.makeSimpleCheck('Extension Binaries on User PATH', !!it.toolsOnPath, (v) =>
-          void api.settings.set(['integrations', 'toolsOnPath'], v)
-        )
-      )
-    } else {
-      osSec.append(
-        this.makeSimpleCheck('Extension Binaries on Terminal PATH', !!state.effective.packs.addBinsToPath, (v) =>
-          void api.settings.set(['packs', 'addBinsToPath'], v)
-        )
-      )
-    }
-
-    scroll.append(bridgeSec, ideSec, osSec)
-    this.el.append(scroll)
-  }
-
-  private makeCheckboxRow(
-    title: string,
-    statusText: string,
-    checked: boolean,
-    isLive: boolean,
-    onChange: (next: boolean) => void
-  ): HTMLElement {
-    const row = h('label', 'sb-int-check-row')
-    const box = h('input', 'vs-checkbox')
-    box.type = 'checkbox'
-    box.checked = checked
-    box.addEventListener('change', () => onChange(box.checked))
-
-    const body = h('div', 'sb-int-check-body')
-    body.append(h('div', 'sb-int-check-title', title))
-    const meta = h('div', 'sb-int-check-status')
-    const dot = h('span', `sb-status-dot${isLive ? ' is-live' : ''}`)
-    meta.append(dot, h('span', '', statusText))
-    body.append(meta)
-
-    row.append(box, body)
-    return row
-  }
-
-  private makeSimpleCheck(label: string, checked: boolean, onChange: (next: boolean) => void): HTMLElement {
-    const row = h('label', 'sb-int-simple-check')
-    const box = h('input', 'vs-checkbox')
-    box.type = 'checkbox'
-    box.checked = checked
-    box.addEventListener('change', () => onChange(box.checked))
-    row.append(box, h('span', '', label))
+    controls.append(ideSel, openBtn)
+    row.append(label, controls)
     return row
   }
 }

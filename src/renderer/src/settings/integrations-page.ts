@@ -194,9 +194,9 @@ export class HistoryOutputView {
       const statusCell = h('div', 'by-hist-meta-cell')
       statusCell.append(h('span', 'by-hist-meta-label', 'Status'))
       if (imported) {
-        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Imported History'))
+        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Imported'))
       } else if (entry.exit === 0) {
-        statusCell.append(h('span', 'by-hist-status-pill is-ok', 'Exit 0'))
+        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Exit 0'))
       } else if (entry.exit != null) {
         statusCell.append(h('span', 'by-hist-status-pill is-fail', `Exit ${entry.exit}`))
       } else {
@@ -308,7 +308,7 @@ export class HistoryOutputView {
           h(
             'p',
             'by-hist-empty-desc',
-            'External history files only store commands, not output, duration, or working directory.'
+            'External history files do not include command output, duration, or working directory.'
           )
         )
         if (entry) {
@@ -323,18 +323,14 @@ export class HistoryOutputView {
         empty.append(
           icWrap,
           h('div', 'by-hist-empty-title', 'Output pruned'),
-          h('p', 'by-hist-empty-desc', 'Output was pruned to stay within your history storage limit.')
+          h('p', 'by-hist-empty-desc', 'Output exceeded the configured history size limit.')
         )
       } else {
         icWrap.append(svgIcon('terminal', 'ic'))
         empty.append(
           icWrap,
-          h('div', 'by-hist-empty-title', 'No captured output'),
-          h(
-            'p',
-            'by-hist-empty-desc',
-            "Command completed with no captured stdout/stderr (silent commands and full-screen TUI apps don't leave scrollback)."
-          )
+          h('div', 'by-hist-empty-title', 'No output captured'),
+          h('p', 'by-hist-empty-desc', 'Command completed with no captured stdout or stderr.')
         )
       }
 
@@ -346,7 +342,7 @@ export class HistoryOutputView {
 }
 
 /**
- * Compact live Agent Bridges & MCP Snippets status block embedded
+ * Compact live Agent Bridges & Client Configs table embedded
  * inside Settings -> Integrations & Mirrors.
  */
 export function buildLiveIntegrationsStatusWidget(
@@ -362,51 +358,94 @@ export function buildLiveIntegrationsStatusWidget(
   const title = h('div', 'vs-setting-title')
   title.append(
     h('span', 'vs-setting-cat', 'Integrations › '),
-    h('span', 'vs-setting-name', 'Live Agent Endpoints & MCP Snippets')
+    h('span', 'vs-setting-name', 'Agent Bridges & Client Configs')
   )
   titleRow.append(title)
-  const statusLine = h('div', 'vs-setting-desc', 'Checking active loopback endpoints…')
+  const statusLine = h('div', 'vs-setting-desc', 'Checking loopback endpoints…')
   infoEl.append(titleRow, statusLine)
 
   const body = h('div', 'by-setting-stacked-body')
-  const snipContainer = h('div', 'vs-table-list')
-  body.append(snipContainer)
+  const tableContainer = h('div', 'vs-table-list')
+  body.append(tableContainer)
   el.append(infoEl, body)
 
   let disposed = false
 
-  const renderData = (st: IntegrationStatus | null, snippets: McpSnippet[]) => {
-    const parts: string[] = []
-    if (st?.claudeBridgePort) {
-      parts.push(
-        `Claude IDE Bridge: 127.0.0.1:${st.claudeBridgePort} (${st.claudeClients} client${st.claudeClients === 1 ? '' : 's'})`
-      )
-    } else {
-      parts.push('Claude IDE Bridge: Off')
+  const makeTableRow = (
+    key: string,
+    val: string,
+    copyPayload?: { text: string; label: string; toast: string },
+    dotState?: 'live' | 'off'
+  ): HTMLElement => {
+    const row = h('div', 'vs-table-row')
+    const keyWrap = h('span', 'vs-table-key')
+    if (dotState) {
+      keyWrap.append(h('span', `sb-status-dot${dotState === 'live' ? ' is-live' : ''}`), ' ')
     }
-    if (st?.mcpServerPort) {
-      parts.push(`MCP HTTP Server: 127.0.0.1:${st.mcpServerPort}`)
-    } else {
-      parts.push('MCP HTTP Server: Off')
-    }
-    statusLine.textContent = parts.join('   ·   ')
-
-    snipContainer.replaceChildren()
-    const valid = snippets.filter((s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet))
-    for (const s of valid) {
-      const row = h('div', 'vs-table-row')
-      row.append(
-        h('strong', 'vs-table-key', s.agent),
-        h('code', 'vs-table-val', s.snippet.split('\n')[0])
-      )
-      const copyBtn = h('button', 'vs-btn vs-btn-xs', 'Copy')
+    keyWrap.append(document.createTextNode(key))
+    const valEl = h('code', 'vs-table-val', val)
+    valEl.title = val
+    row.append(keyWrap, valEl)
+    if (copyPayload) {
+      const copyBtn = h('button', 'vs-btn vs-btn-xs', copyPayload.label)
       copyBtn.type = 'button'
       copyBtn.addEventListener('click', () => {
-        api.clipboard.write(s.snippet)
-        showToast(`Copied ${s.agent} snippet.`, 'success')
+        api.clipboard.write(copyPayload.text)
+        showToast(copyPayload.toast, 'info', { durationMs: 1500 })
       })
       row.append(copyBtn)
-      snipContainer.append(row)
+    }
+    return row
+  }
+
+  const renderData = (st: IntegrationStatus | null, snippets: McpSnippet[]) => {
+    const claudePort = st?.claudeBridgePort ?? null
+    const mcpPort = st?.mcpServerPort ?? null
+    const summaryParts: string[] = [
+      claudePort ? `Claude IDE :${claudePort}` : 'Claude IDE off',
+      mcpPort ? `MCP :${mcpPort}` : 'MCP off'
+    ]
+    statusLine.textContent = summaryParts.join(' · ')
+
+    tableContainer.replaceChildren()
+
+    tableContainer.append(
+      makeTableRow(
+        'Claude Code IDE',
+        claudePort
+          ? `127.0.0.1:${claudePort}${st?.claudeClients ? ` (${st.claudeClients} connected)` : ''}`
+          : 'Off',
+        claudePort
+          ? { text: `127.0.0.1:${claudePort}`, label: 'Copy', toast: 'Copied Claude bridge endpoint' }
+          : undefined,
+        claudePort ? 'live' : 'off'
+      ),
+      makeTableRow(
+        'MCP Server',
+        mcpPort ? `http://127.0.0.1:${mcpPort}/mcp` : 'Off',
+        mcpPort
+          ? {
+              text: st?.mcpToken
+                ? `http://127.0.0.1:${mcpPort}/mcp\nAuthorization: Bearer ${st.mcpToken}`
+                : `http://127.0.0.1:${mcpPort}/mcp`,
+              label: st?.mcpToken ? 'Copy Token' : 'Copy',
+              toast: st?.mcpToken ? 'Copied MCP endpoint and token' : 'Copied MCP endpoint'
+            }
+          : undefined,
+        mcpPort ? 'live' : 'off'
+      )
+    )
+
+    const valid = snippets.filter((s) => !/127\.0\.0\.1:0\b/.test(s.snippet) && !/<enable-mcp/i.test(s.snippet))
+    for (const s of valid) {
+      const targetVal = s.configPath || s.command || s.label
+      tableContainer.append(
+        makeTableRow(s.agent, targetVal, {
+          text: s.snippet,
+          label: 'Copy',
+          toast: `Copied ${s.agent} config`
+        })
+      )
     }
   }
 
