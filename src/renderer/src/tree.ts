@@ -732,6 +732,14 @@ export class FileTree {
     const onLeaveWindow = (me: MouseEvent): void => {
       if (handedOffToNative) return
       if ((me.buttons & 1) === 0) return
+      // Guard against spurious strictly-interior mouseleave events (e.g. transient OS overlays or
+      // IME popups) so internal tree drags stay smooth until the pointer actually reaches a window edge.
+      const nearEdge =
+        me.clientX <= 4 ||
+        me.clientY <= 4 ||
+        me.clientX >= window.innerWidth - 4 ||
+        me.clientY >= window.innerHeight - 4
+      if (!nearEdge) return
       if (dragging || Math.hypot(me.clientX - startX, me.clientY - startY) >= 4) {
         handoffToNativeDrag()
       }

@@ -943,6 +943,46 @@ fn compute_win32_workarea_clip_region(
     Some((x1, y1, x2, y2))
 }
 
+/// Computes whether `WS_CAPTION` (`0x00C0_0000`) should be temporarily stripped while a
+/// borderless `WS_THICKFRAME` window is maximized and restored upon unmaximizing.
+///
+/// On Windows 10 (`win32kfull.sys`), any `WS_MAXIMIZE | WS_CAPTION` window positioned at a
+/// primary monitor's exact `rcWork` is forcefully expanded by `±8px` (`(-8, 20, 1928, 1028)`)
+/// between `WM_WINDOWPOSCHANGING` and `WM_NCCALCSIZE`, invading top bars like Seelen UI's
+/// Fancy Toolbar (`0..28`). Temporarily clearing `WS_CAPTION` while `IsZoomed` is true (while
+/// keeping `WS_THICKFRAME` and `WS_MAXIMIZE` intact) lets `SetWindowPos` settle cleanly at
+/// `WindowRect == ClientScreen == DwmExtendedFrame == rcWork` with 0px overhang.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compute_win32_maximized_caption_style(
+    style: u32,
+    is_zoomed: bool,
+    is_iconic: bool,
+    previously_stripped: bool,
+) -> (Option<u32>, bool) {
+    const WS_CAPTION_BITS: u32 = 0x00C0_0000;
+    const WS_THICKFRAME_BIT: u32 = 0x0004_0000;
+    let has_thickframe = (style & WS_THICKFRAME_BIT) != 0;
+    let has_caption = (style & WS_CAPTION_BITS) == WS_CAPTION_BITS;
+
+    if is_zoomed && has_thickframe {
+        if has_caption {
+            return (Some(style & !WS_CAPTION_BITS), true);
+        }
+        return (None, previously_stripped);
+    }
+    if is_iconic {
+        // Keep tracked state while minimized so restoring back to maximized stays clamped.
+        return (None, previously_stripped);
+    }
+    if previously_stripped {
+        if has_thickframe && !has_caption {
+            return (Some(style | WS_CAPTION_BITS), false);
+        }
+        return (None, false);
+    }
+    (None, false)
+}
+
 #[cfg(windows)]
 const WORKAREA_SUBCLASS_ID: usize = 0x4259_4E44;
 
@@ -950,7 +990,56 @@ const WORKAREA_SUBCLASS_ID: usize = 0x4259_4E44;
 thread_local! {
     static WORKAREA_IN_SIZEMOVE: std::cell::RefCell<HashSet<isize>> =
         std::cell::RefCell::new(HashSet::new());
+    static WORKAREA_STRIPPED_CAPTION: std::cell::RefCell<HashSet<isize>> =
+        std::cell::RefCell::new(HashSet::new());
     static WORKAREA_CLAMPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+fn sync_maximized_caption_style(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, IsIconic, IsZoomed, SetWindowLongW, GWL_STYLE,
+    };
+    let key = hwnd as isize;
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
+    let is_zoomed = unsafe { IsZoomed(hwnd) != 0 };
+    let is_iconic = unsafe { IsIconic(hwnd) != 0 };
+    let prev = WORKAREA_STRIPPED_CAPTION.with(|s| s.borrow().contains(&key));
+    let (next_style, next_tracked) =
+        compute_win32_maximized_caption_style(style, is_zoomed, is_iconic, prev);
+    WORKAREA_STRIPPED_CAPTION.with(|s| {
+        let mut set = s.borrow_mut();
+        if next_tracked {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    });
+    if let Some(ns) = next_style {
+        unsafe {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, ns as i32);
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn restore_maximized_caption_style_now(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CAPTION, WS_THICKFRAME,
+    };
+    let key = hwnd as isize;
+    let was_stripped = WORKAREA_STRIPPED_CAPTION.with(|s| s.borrow_mut().remove(&key));
+    if !was_stripped {
+        return;
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
+    if (style & WS_THICKFRAME) != 0 && (style & WS_CAPTION) != WS_CAPTION {
+        unsafe {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, (style | WS_CAPTION) as i32);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1114,10 +1203,28 @@ fn sync_maximized_workarea_region(hwnd: windows_sys::Win32::Foundation::HWND) {
 fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsZoomed, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+        GetWindowRect, IsZoomed, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER,
     };
 
     if unsafe { IsZoomed(hwnd) } == 0 {
+        if sync_maximized_caption_style(hwnd) {
+            let already = WORKAREA_CLAMPING.with(|c| c.replace(true));
+            if !already {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+                WORKAREA_CLAMPING.with(|c| c.set(false));
+            }
+        }
         sync_maximized_workarea_region(hwnd);
         return;
     }
@@ -1129,19 +1236,21 @@ fn clamp_maximized_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWN
     if work_w <= 0 || work_h <= 0 {
         return;
     }
+    let style_changed = sync_maximized_caption_style(hwnd);
     let mut wr = RECT {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
     };
-    let needs_clamp = unsafe {
-        GetWindowRect(hwnd, &mut wr) == 0
-            || wr.left != work.left
-            || wr.top != work.top
-            || wr.right != work.right
-            || wr.bottom != work.bottom
-    };
+    let needs_clamp = style_changed
+        || unsafe {
+            GetWindowRect(hwnd, &mut wr) == 0
+                || wr.left != work.left
+                || wr.top != work.top
+                || wr.right != work.right
+                || wr.bottom != work.bottom
+        };
     if needs_clamp {
         let already = WORKAREA_CLAMPING.with(|c| c.replace(true));
         if !already {
@@ -1224,11 +1333,12 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, GetWindowRect, IsZoomed, GWL_STYLE, MINMAXINFO, NCCALCSIZE_PARAMS,
-        SIZE_MAXIMIZED, SPI_SETWORKAREA, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
+        GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, SetWindowPos, GWL_STYLE, MINMAXINFO,
+        NCCALCSIZE_PARAMS, SC_MOVE, SC_RESTORE, SIZE_MAXIMIZED, SPI_SETWORKAREA, SWP_FRAMECHANGED,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
         WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
-        WS_THICKFRAME,
+        WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+        WM_WINDOWPOSCHANGING, WS_THICKFRAME,
     };
 
     match msg {
@@ -1364,6 +1474,13 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam & 0xFFF0) as u32;
+            if (cmd == SC_RESTORE || cmd == SC_MOVE) && IsZoomed(hwnd) != 0 {
+                restore_maximized_caption_style_now(hwnd);
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
         WM_ENTERSIZEMOVE => {
             WORKAREA_IN_SIZEMOVE.with(|s| {
                 s.borrow_mut().insert(hwnd as isize);
@@ -1378,6 +1495,7 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             if IsZoomed(hwnd) != 0 {
                 clamp_maximized_window_to_work_area(hwnd);
             } else {
+                clamp_maximized_window_to_work_area(hwnd);
                 clamp_unmaximized_window_below_topbar(hwnd);
             }
             res
@@ -1387,12 +1505,58 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             if wparam == SIZE_MAXIMIZED as usize {
                 clamp_maximized_window_to_work_area(hwnd);
             } else {
+                if !WORKAREA_CLAMPING.with(|c| c.get())
+                    && IsZoomed(hwnd) == 0
+                    && IsIconic(hwnd) == 0
+                    && sync_maximized_caption_style(hwnd)
+                {
+                    let already = WORKAREA_CLAMPING.with(|c| c.replace(true));
+                    if !already {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_FRAMECHANGED,
+                        );
+                        WORKAREA_CLAMPING.with(|c| c.set(false));
+                    }
+                }
                 sync_maximized_workarea_region(hwnd);
             }
             res
         }
         WM_WINDOWPOSCHANGED => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if !WORKAREA_CLAMPING.with(|c| c.get())
+                && IsZoomed(hwnd) == 0
+                && IsIconic(hwnd) == 0
+                && sync_maximized_caption_style(hwnd)
+            {
+                let already = WORKAREA_CLAMPING.with(|c| c.replace(true));
+                if !already {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_FRAMECHANGED,
+                    );
+                    WORKAREA_CLAMPING.with(|c| c.set(false));
+                }
+            }
             sync_maximized_workarea_region(hwnd);
             res
         }
@@ -1414,6 +1578,9 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
         }
         WM_NCDESTROY => {
             WORKAREA_IN_SIZEMOVE.with(|s| {
+                s.borrow_mut().remove(&(hwnd as isize));
+            });
+            WORKAREA_STRIPPED_CAPTION.with(|s| {
                 s.borrow_mut().remove(&(hwnd as isize));
             });
             let _ = RemoveWindowSubclass(hwnd, Some(maximized_workarea_subclass_proc), uid_subclass);
@@ -6742,6 +6909,40 @@ mod tests {
         assert_eq!(
             compute_win32_maximized_nccalcsize((-8, 20, 1928, 1028), work1),
             (0, 28, 1920, 1020)
+        );
+    }
+
+    #[test]
+    fn win32_maximized_caption_style_strips_on_zoom_and_restores_on_unmaximize() {
+        const STYLE_MAX: u32 = 0x15CF_0000; // WS_VISIBLE | WS_CLIPSIBLINGS | WS_MAXIMIZE | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        const STYLE_MAX_NO_CAP: u32 = 0x150F_0000;
+        const STYLE_RESTORED_NO_CAP: u32 = 0x140F_0000;
+        const STYLE_RESTORED: u32 = 0x14CF_0000;
+
+        // Maximizing strips WS_CAPTION while keeping WS_THICKFRAME & WS_MAXIMIZE
+        assert_eq!(
+            compute_win32_maximized_caption_style(STYLE_MAX, true, false, false),
+            (Some(STYLE_MAX_NO_CAP), true)
+        );
+        // Already stripped while maximized is a no-op
+        assert_eq!(
+            compute_win32_maximized_caption_style(STYLE_MAX_NO_CAP, true, false, true),
+            (None, true)
+        );
+        // Minimizing while maximized preserves tracked state
+        assert_eq!(
+            compute_win32_maximized_caption_style(STYLE_RESTORED_NO_CAP, false, true, true),
+            (None, true)
+        );
+        // Restoring to unmaximized re-applies WS_CAPTION cleanly
+        assert_eq!(
+            compute_win32_maximized_caption_style(STYLE_RESTORED_NO_CAP, false, false, true),
+            (Some(STYLE_RESTORED), false)
+        );
+        // Fullscreen window (no WS_THICKFRAME) never gets WS_CAPTION added back
+        assert_eq!(
+            compute_win32_maximized_caption_style(0x1400_0000, false, false, true),
+            (None, false)
         );
     }
 

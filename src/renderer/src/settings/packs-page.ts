@@ -768,11 +768,11 @@ export class ExtensionDetailView {
       const tbody = h('tbody')
       const tr = h('tr')
       tr.append(
-        h('td', 'is-mono', p.editorEngine.id),
-        h('td', 'is-strong', p.editorEngine.name),
-        h('td', 'is-mono', p.editorEngine.family),
+        h('td', 'is-mono is-nowrap', p.editorEngine.id),
+        h('td', 'is-strong is-nowrap', p.editorEngine.name),
+        h('td', 'is-mono is-nowrap', p.editorEngine.family),
         h('td', 'is-mono', p.editorEngine.extensions.map(dotExt).join(' ')),
-        h('td', 'is-mono', p.editorEngine.entryHtml)
+        h('td', 'is-mono is-nowrap', p.editorEngine.entryHtml)
       )
       tbody.append(tr)
       table.append(thead, tbody)
@@ -972,7 +972,7 @@ export class ExtensionDetailView {
       const tbody = h('tbody')
       for (const cmd of commands) {
         const tr = h('tr')
-        tr.append(h('td', 'is-mono', cmd.id), h('td', '', cmd.title))
+        tr.append(h('td', 'is-mono is-nowrap', cmd.id), h('td', '', cmd.title))
         const trigTd = h('td', 'is-nowrap')
         if (cmd.keybinding) {
           trigTd.append(h('kbd', 'vs-kbd', cmd.keybinding))
@@ -1000,7 +1000,7 @@ export class ExtensionDetailView {
       const tbody = h('tbody')
       for (const row of settingsRows) {
         const tr = h('tr')
-        tr.append(h('td', 'is-mono', row.key), h('td', '', row.description))
+        tr.append(h('td', 'is-mono is-nowrap', row.key), h('td', '', row.description))
         const actTd = h('td', 'is-nowrap')
         const btn = h('button', 'by-ext-text-link')
         btn.type = 'button'
