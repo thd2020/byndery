@@ -1815,12 +1815,12 @@ fn apply_windows_backdrop_inner(
 /// Applies platform window backdrop material and opacity cleanly without ever using
 /// `SetLayeredWindowAttributes` window-wide alpha (which would make text/menus transparent).
 fn apply_window_effects(window: &WebviewWindow, material: &str, dark: bool, opacity: f64) {
-    let is_settings = window.label() == "settings";
     let eff_mat = effective_material_for_build(material, windows_build());
     let eff_opacity = opacity;
 
     #[cfg(windows)]
     {
+        let is_settings = window.label() == "settings";
         // Only borderless workspace windows disable tao's undecorated shadow under Win10 SWCA;
         // the native decorated Settings window keeps its standard OS frame intact.
         let want_shadow = is_settings || !uses_win10_swca_acrylic(eff_mat);
