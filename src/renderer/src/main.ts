@@ -350,6 +350,9 @@ async function bootSettingsWindow(): Promise<void> {
     applyingSettingsTheme = true
     try {
       applyAppAppearance(next.effective)
+      if (next.effective.general.uiFont !== 'mono' && next.effective.general.uiFont !== 'custom') {
+        document.documentElement.style.removeProperty('--font-ui')
+      }
     } finally {
       applyingSettingsTheme = false
     }
@@ -822,10 +825,6 @@ function bootWorkspaceWindow(): void {
     abViewBtns.set(view, btn)
   }
 
-  const abProfilesBtn = $<HTMLButtonElement>('#ab-profiles-btn')
-  abProfilesBtn.prepend(svgIcon('terminal', 'ic'))
-  abProfilesBtn.addEventListener('click', () => void openProfilesActivityMenu())
-
   const abManageBtn = $<HTMLButtonElement>('#ab-manage-btn')
   abManageBtn.prepend(svgIcon('gear', 'ic'))
   abManageBtn.addEventListener('click', () => void openManageActivityMenu())
@@ -865,68 +864,6 @@ function bootWorkspaceWindow(): void {
 
   function syncUpdateDot(): void {
     abUpdateDot.hidden = !updateState?.availableVersion
-  }
-
-  async function openProfilesActivityMenu(): Promise<void> {
-    const rect = abProfilesBtn.getBoundingClientRect()
-    const anchor = { x: Math.round(rect.right + 4), y: Math.round(rect.bottom) }
-    const visibleProfiles = state.profiles.filter((p) => !p.hidden)
-    const activeId = effectiveActiveProfileId()
-    const activeP = currentProfile()
-    const activeRole = api.platform !== 'win32' || activeP?.shellKind === 'wsl' ? 'Root' : 'Admin'
-
-    const items: RichMenuItem[] = [{ header: true, label: 'Launch Shell Profile' }]
-    for (const p of visibleProfiles) {
-      items.push({
-        id: `prof:${p.id}`,
-        label: p.name,
-        icon: profileIconFor(p),
-        checked: p.id === activeId
-      })
-    }
-    items.push(
-      { separator: true },
-      {
-        id: 'new-admin',
-        label: `New ${activeRole} Terminal Tab`,
-        icon: 'shield',
-        accel: keymap.keysOf('term.newAdmin')[0]
-      },
-      {
-        id: 'split-h',
-        label: 'Split Terminal Right',
-        icon: 'splitRight',
-        accel: keymap.keysOf('term.splitH')[0]
-      },
-      {
-        id: 'split-v',
-        label: 'Split Terminal Down',
-        icon: 'splitV',
-        accel: keymap.keysOf('term.splitV')[0]
-      },
-      { separator: true },
-      {
-        id: 'configure',
-        label: 'Configure Profiles…',
-        icon: 'gear'
-      }
-    )
-
-    const picked = await popupMenu(items, anchor)
-    if (!picked) return
-    if (picked.startsWith('prof:')) {
-      void openTerminalTab(currentCwd(), { profileId: picked.slice(5), elevated: false })
-    } else if (picked === 'new-admin') {
-      openAdminTerminal(currentCwd(), activeP?.id)
-    } else if (picked === 'split-h') {
-      ensureTerminalVisible()
-      void terms.split('horizontal')
-    } else if (picked === 'split-v') {
-      ensureTerminalVisible()
-      void terms.split('vertical')
-    } else if (picked === 'configure') {
-      void openSettings('terminal-defaults')
-    }
   }
 
   async function openManageActivityMenu(): Promise<void> {
@@ -2027,18 +1964,38 @@ function bootWorkspaceWindow(): void {
     }
   }
 
+  interface ExternalTreeDropHost {
+    handleExternalDragOver?: (x: number, y: number) => boolean
+    clearExternalDrag?: () => void
+    handleExternalDrop?: (paths: string[], x: number, y: number) => boolean
+  }
+  const treeDropHost = tree as unknown as ExternalTreeDropHost
+
   api.win.onDragDrop((ev) => {
     const termHost = $('#term-host')
+    const editorEl = $('#editor')
     if (ev.type === 'enter' || ev.type === 'over') {
-      const overTerm = document
-        .elementsFromPoint(ev.x, ev.y)
-        .some((el) => el instanceof HTMLElement && el.id === 'term-host')
+      const overTree = Boolean(treeDropHost.handleExternalDragOver?.(ev.x, ev.y))
+      if (overTree) {
+        termHost.classList.remove('drop-target')
+        editorEl.classList.remove('drop-target')
+        return
+      }
+      treeDropHost.clearExternalDrag?.()
+      const stack = document.elementsFromPoint(ev.x, ev.y)
+      const overTerm = stack.some((el) => el instanceof HTMLElement && el.id === 'term-host')
+      const overEditor =
+        !overTerm && !editorEl.hidden && stack.some((el) => el instanceof HTMLElement && el.id === 'editor')
       termHost.classList.toggle('drop-target', overTerm)
+      editorEl.classList.toggle('drop-target', overEditor)
       return
     }
+    treeDropHost.clearExternalDrag?.()
     termHost.classList.remove('drop-target')
+    editorEl.classList.remove('drop-target')
     if (ev.type !== 'drop' || !ev.paths.length) return
 
+    if (treeDropHost.handleExternalDrop?.(ev.paths, ev.x, ev.y)) return
     if (terms.handleOsDrop(ev.paths, ev.x, ev.y)) return
 
     const normalizedPaths = ev.paths.map((raw) => normalize(raw))
@@ -2317,6 +2274,9 @@ function bootWorkspaceWindow(): void {
     suppressThemeEffects = true
     try {
       applyAppAppearance(next.effective)
+      if (next.effective.general.uiFont !== 'mono' && next.effective.general.uiFont !== 'custom') {
+        document.documentElement.style.removeProperty('--font-ui')
+      }
     } finally {
       suppressThemeEffects = false
     }
