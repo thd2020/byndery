@@ -96,6 +96,7 @@
 .pdf-tb-step svg {
   width: 12px;
   height: 12px;
+  flex: 0 0 auto;
 }
 
 .pdf-page-input {
@@ -160,6 +161,7 @@
   width: 11px;
   height: 11px;
   opacity: 0.72;
+  flex: 0 0 auto;
 }
 
 .pdf-tb-badge {
@@ -233,6 +235,7 @@
 .pdf-tool-btn svg {
   width: 14px;
   height: 14px;
+  flex: 0 0 auto;
 }
 
 .pdf-tool-btn:hover:not(:disabled) {
@@ -320,6 +323,17 @@
   isolation: isolate;
 }
 
+.pdf-root .ic-xs,
+.pdf-rail .ic-xs,
+.pdf-aa-popover .ic-xs,
+.pdf-sig-popover .ic-xs,
+.pdf-note-popover .ic-xs {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
+}
+
 .pdf-search-bar .ic-xs {
   color: var(--text-3);
 }
@@ -377,6 +391,7 @@
 .pdf-back-pill svg {
   width: 14px;
   height: 14px;
+  flex: 0 0 auto;
 }
 
 @keyframes pdf-pill-in {
@@ -785,6 +800,7 @@
   width: 12px;
   height: 12px;
   stroke-width: 2;
+  flex: 0 0 auto;
 }
 
 /* Expandable Sticky Note / Highlight Comment Card */
@@ -863,6 +879,12 @@
   place-items: center;
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.pdf-pw-icon svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
 }
 
 .pdf-pw-title {
@@ -956,6 +978,19 @@
   color: var(--text-2);
   cursor: pointer;
   flex: 0 0 auto;
+}
+
+.pdf-icon-btn svg,
+.pdf-thumb-qbtn svg,
+.pdf-outline-twisty svg,
+.pdf-rail-act-btn svg,
+.pdf-notes-export-btn svg,
+.pdf-aa-act-btn svg,
+.pdf-sig-upload-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .pdf-icon-btn:hover {

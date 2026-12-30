@@ -443,9 +443,9 @@ export function createOfficeMode(
         switchBtn.title = 'Switch installed Office engine for this tab'
         switchBtn.setAttribute('aria-haspopup', 'menu')
         switchBtn.append(
-          svgIcon(curMeta.icon, 'ed-tb-ic'),
-          h('span', '', curMeta.displayName),
-          svgIcon('chevronDown', 'ic-xs')
+          svgIcon(curMeta.icon, 'off-engine-ic'),
+          h('span', 'off-engine-label', curMeta.displayName),
+          svgIcon('chevronDown', 'off-engine-chev')
         )
         switchBtn.addEventListener('click', async () => {
           const items = availablePackIds.map((pid) => {
@@ -465,7 +465,7 @@ export function createOfficeMode(
         slots.toolbar.append(switchBtn)
       } else {
         const pill = h('span', 'off-engine-pill')
-        pill.append(svgIcon(curMeta.icon, 'ic-xs'), h('span', '', curMeta.displayName))
+        pill.append(svgIcon(curMeta.icon, 'off-engine-ic'), h('span', 'off-engine-label', curMeta.displayName))
         slots.toolbar.append(pill)
       }
     }

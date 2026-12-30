@@ -184,9 +184,11 @@
   cursor: pointer;
 }
 
-.wb-fx-badge .ic {
+.wb-fx-badge .ic,
+.wb-fx-badge svg {
   width: 13.5px;
   height: 13.5px;
+  flex: 0 0 auto;
 }
 
 .wb-fx-badge:hover,
@@ -270,9 +272,11 @@
   color: var(--accent-text);
 }
 
-.wb-fmt-btn .ic {
+.wb-fmt-btn .ic,
+.wb-fmt-btn svg {
   width: 13.5px;
   height: 13.5px;
+  flex: 0 0 auto;
 }
 
 .wb-fmt-num-btn {
@@ -565,9 +569,11 @@
   z-index: 2;
 }
 
-.wb-filter-btn .ic {
+.wb-filter-btn .ic,
+.wb-filter-btn svg {
   width: 10px;
   height: 10px;
+  flex: 0 0 auto;
 }
 
 .wb-filter-btn:hover {
@@ -845,6 +851,15 @@
   padding: 0 3px;
 }
 
+.wb-root .ic-xs,
+.wb-popover .ic-xs,
+.wb-rail .ic-xs {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
+}
+
 .wb-icon-btn {
   width: 22px;
   height: 22px;
@@ -855,6 +870,15 @@
   color: var(--text-2);
   cursor: pointer;
   flex: 0 0 auto;
+}
+
+.wb-icon-btn svg,
+.wb-sheet-add-btn svg,
+.wb-pop-act-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .wb-icon-btn:hover {

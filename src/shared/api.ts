@@ -867,7 +867,10 @@ export interface Bridge {
     drives(): Promise<string[]>
     find(root: string): Promise<string[]>
     rename(from: string, to: string): Promise<void>
+    copy(src: string, dst: string, opts?: { autoRename?: boolean }): Promise<string>
     trash(path: string): Promise<void>
+    deletePermanent(path: string): Promise<void>
+    startDrag(paths: string[], mode?: 'copy' | 'move'): Promise<'copied' | 'moved' | 'cancelled'>
     create(path: string, dir: boolean): Promise<void>
     /** Snapshot baseline helpers for Agent Changes review. */
     captureBaseline(path: string, text: string): Promise<void>

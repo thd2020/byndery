@@ -237,7 +237,11 @@ function createTauriBridge(): Bridge {
       drives: () => invoke('fs_drives'),
       find: (root) => invoke('fs_find', { root }),
       rename: (from, to) => invoke('fs_rename', { from, to }),
+      copy: (src, dst, opts) =>
+        invoke('fs_copy', { src, dst, autoRename: opts?.autoRename ?? null }),
       trash: (path) => invoke('fs_trash', { path }),
+      deletePermanent: (path) => invoke('fs_delete_permanent', { path }),
+      startDrag: (paths, mode) => invoke('fs_start_drag', { paths, mode: mode ?? null }),
       create: (path, dir) => invoke('fs_create', { path, dir }),
       captureBaseline: (path, text) => invoke('fs_capture_baseline', { path, text }),
       getBaseline: (path) => invoke('fs_get_baseline', { path }),

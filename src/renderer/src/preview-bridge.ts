@@ -1131,8 +1131,34 @@ export function createBrowserPreviewBridge(): Bridge {
         'assets/badge.svg',
         'assets/chime.wav'
       ],
-      rename: async () => {},
-      trash: async () => {},
+      rename: async (from, to) => {
+        const text = files.get(from)
+        if (text != null) {
+          files.delete(from)
+          files.set(to, text)
+        }
+        const bin = binaryFiles.get(from)
+        if (bin != null) {
+          binaryFiles.delete(from)
+          binaryFiles.set(to, bin)
+        }
+      },
+      copy: async (src, dst) => {
+        const text = files.get(src)
+        if (text != null) files.set(dst, text)
+        const bin = binaryFiles.get(src)
+        if (bin != null) binaryFiles.set(dst, new Uint8Array(bin))
+        return dst
+      },
+      trash: async (p) => {
+        files.delete(p)
+        binaryFiles.delete(p)
+      },
+      deletePermanent: async (p) => {
+        files.delete(p)
+        binaryFiles.delete(p)
+      },
+      startDrag: async () => 'cancelled',
       create: async (p, dir) => {
         if (!dir) files.set(p, '')
       },
