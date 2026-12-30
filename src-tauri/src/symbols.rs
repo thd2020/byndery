@@ -6597,7 +6597,7 @@ fn lookup_go_external(module: &str, symbol: Option<&str>) -> Option<ExternalSymb
 // ---------------------------------------------------------------------------
 
 const MAX_PS_CACHE_ENTRIES: usize = 256;
-const PS_REFLECTION_TIMEOUT: Duration = Duration::from_secs(3);
+const PS_REFLECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Quote-free static PowerShell script reading the strictly validated command name from
 /// `$env:BYNDERY_PS_CMD` (zero string interpolation / zero command injection possible).
@@ -7877,25 +7877,40 @@ mod tests {
             assert_eq!(sp.kind, "cmdlet");
             assert_eq!(sp.package_name.as_deref(), Some("Microsoft.PowerShell.Management"));
             assert!(sp.signature.as_deref().unwrap().contains("-FilePath"));
-            assert!(sp.parameters.iter().any(|p| p.name == "-Verb"));
             assert!(sp.parameters.iter().any(|p| p.name == "-FilePath" && p.mandatory && p.position == Some(0)));
-            let ws_param = sp
-                .parameters
-                .iter()
-                .find(|p| p.name == "-WindowStyle")
-                .expect("-WindowStyle param present");
-            assert!(ws_param.valid_values.iter().any(|v| v == "Hidden"));
 
-            // Parameter-specific lookup: `-Verb` AND `Verb`
-            let verb = lookup_external("", "powershell", "Start-Process", Some("-Verb"), None)
+            // Parameter-specific lookup that exists across Windows, Linux, and macOS: `-FilePath`
+            let fp = lookup_external("", "powershell", "Start-Process", Some("-FilePath"), None)
                 .unwrap()
-                .expect("resolve Start-Process -Verb");
-            assert_eq!(verb.name, "-Verb");
-            assert_eq!(verb.qualified_name, "Start-Process -Verb");
-            assert_eq!(verb.kind, "parameter");
-            assert_eq!(verb.signature.as_deref(), Some("-Verb <String>"));
-            assert_eq!(verb.parameters.len(), 1);
-            assert!(verb.parameters[0].parameter_sets.iter().any(|s| s == "UseShellExecute"));
+                .expect("resolve Start-Process -FilePath");
+            assert_eq!(fp.name, "-FilePath");
+            assert_eq!(fp.qualified_name, "Start-Process -FilePath");
+            assert_eq!(fp.kind, "parameter");
+            assert_eq!(fp.signature.as_deref(), Some("-FilePath <String>"));
+            assert_eq!(fp.parameters.len(), 1);
+            assert!(fp.parameters[0].mandatory);
+
+            // Windows-only Start-Process parameters (`-Verb`, `-WindowStyle`, `UseShellExecute` set)
+            #[cfg(windows)]
+            {
+                assert!(sp.parameters.iter().any(|p| p.name == "-Verb"));
+                let ws_param = sp
+                    .parameters
+                    .iter()
+                    .find(|p| p.name == "-WindowStyle")
+                    .expect("-WindowStyle param present");
+                assert!(ws_param.valid_values.iter().any(|v| v == "Hidden"));
+
+                let verb = lookup_external("", "powershell", "Start-Process", Some("-Verb"), None)
+                    .unwrap()
+                    .expect("resolve Start-Process -Verb");
+                assert_eq!(verb.name, "-Verb");
+                assert_eq!(verb.qualified_name, "Start-Process -Verb");
+                assert_eq!(verb.kind, "parameter");
+                assert_eq!(verb.signature.as_deref(), Some("-Verb <String>"));
+                assert_eq!(verb.parameters.len(), 1);
+                assert!(verb.parameters[0].parameter_sets.iter().any(|s| s == "UseShellExecute"));
+            }
 
             // Alias lookup (`saps` -> `Start-Process`)
             let alias = lookup_external("", "powershell", "saps", None, None)

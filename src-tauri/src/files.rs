@@ -462,11 +462,11 @@ fn decode_utf16_slice(bytes: &[u8], little: bool, truncated: bool) -> Option<Str
     };
     let slice = &bytes[..even_len];
     let mut units = Vec::with_capacity(slice.len() / 2);
-    for pair in slice.chunks_exact(2) {
+    for &pair in slice.as_chunks::<2>().0 {
         let u = if little {
-            u16::from_le_bytes([pair[0], pair[1]])
+            u16::from_le_bytes(pair)
         } else {
-            u16::from_be_bytes([pair[0], pair[1]])
+            u16::from_be_bytes(pair)
         };
         if u == 0 {
             return None;
@@ -502,7 +502,7 @@ fn sniff_bomless_utf16(sample: &[u8], full_size: u64, truncated: bool) -> Option
     let slice = &sample[..even_len];
     let mut even_nuls = 0usize;
     let mut odd_nuls = 0usize;
-    for pair in slice.chunks_exact(2) {
+    for &pair in slice.as_chunks::<2>().0 {
         if pair[0] == 0 && pair[1] == 0 {
             return None;
         }
