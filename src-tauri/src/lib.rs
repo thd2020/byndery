@@ -854,10 +854,19 @@ fn compute_win32_windowpos_clamp(
         return None;
     }
 
+    // Never block interactive user dragging or resizing (including dragging a work-area-sized
+    // unmaximized window or dragging off a maximized titlebar); WM_EXITSIZEMOVE guards topbar
+    // overlap cleanly after release.
+    if in_size_move {
+        return None;
+    }
+
     let right = x.saturating_add(cx);
     let bottom = y.saturating_add(cy);
     let covers_work = cx >= work_w && cy >= work_h;
-    let overflows_work = x < work.0 || y < work.1 || right > work.2 || bottom > work.3;
+    // Detect Win32 ShowWindow(SW_MAXIMIZE) -8px WS_THICKFRAME overhang before WS_MAXIMIZE flips,
+    // without misclassifying a work-area-sized unmaximized window shifted by a few pixels.
+    let symmetric_maximize_overhang = x < work.0 && y < work.1 && right > work.2;
     let is_borderless_fullscreen = !is_zoomed
         && !has_thickframe
         && x == monitor.0
@@ -867,7 +876,7 @@ fn compute_win32_windowpos_clamp(
 
     // 1. Maximized or transitioning into maximized (e.g. ShowWindow(SW_MAXIMIZE) before WS_MAXIMIZE
     //    is set, or Win+Shift+Arrow onto a secondary monitor with -8px WS_THICKFRAME overhang).
-    if !is_borderless_fullscreen && covers_work && (is_zoomed || overflows_work) {
+    if !is_borderless_fullscreen && covers_work && (is_zoomed || symmetric_maximize_overhang) {
         if x != work.0 || y != work.1 || cx != work_w || cy != work_h {
             return Some((work.0, work.1, work_w, work_h));
         }
@@ -875,7 +884,7 @@ fn compute_win32_windowpos_clamp(
     }
 
     // 2. Unmaximized restore / placement guard: never start with top above rcWork.top.
-    if !in_size_move && !is_borderless_fullscreen && y < work.1 {
+    if !is_borderless_fullscreen && y < work.1 {
         let clamped_h = if cy > work_h { work_h } else { cy };
         return Some((x, work.1, cx, clamped_h));
     }
@@ -1333,11 +1342,12 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, SetWindowPos, GWL_STYLE, MINMAXINFO,
-        NCCALCSIZE_PARAMS, SC_MOVE, SC_RESTORE, SIZE_MAXIMIZED, SPI_SETWORKAREA, SWP_FRAMECHANGED,
-        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
-        WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+        GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, SetWindowPos, GWL_STYLE, HTCAPTION,
+        MINMAXINFO, NCCALCSIZE_PARAMS, SC_MOVE, SC_RESTORE, SC_SIZE, SIZE_MAXIMIZED,
+        SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WINDOWPOS, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
         WM_WINDOWPOSCHANGING, WS_THICKFRAME,
     };
 
@@ -1474,9 +1484,25 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            // Tauri's `data-tauri-drag-region` (`startDragging`) sends WM_NCLBUTTONDOWN(HTCAPTION),
+            // and titlebar double-click sends WM_NCLBUTTONDBLCLK(HTCAPTION). DefWindowProc ignores
+            // both when WS_CAPTION is stripped, so restore WS_CAPTION before delegating.
+            if wparam == HTCAPTION as usize && IsZoomed(hwnd) != 0 {
+                restore_maximized_caption_style_now(hwnd);
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_NCLBUTTONUP => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if wparam == HTCAPTION as usize && IsZoomed(hwnd) != 0 {
+                clamp_maximized_window_to_work_area(hwnd);
+            }
+            res
+        }
         WM_SYSCOMMAND => {
             let cmd = (wparam & 0xFFF0) as u32;
-            if (cmd == SC_RESTORE || cmd == SC_MOVE) && IsZoomed(hwnd) != 0 {
+            if (cmd == SC_RESTORE || cmd == SC_MOVE || cmd == SC_SIZE) && IsZoomed(hwnd) != 0 {
                 restore_maximized_caption_style_now(hwnd);
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -2368,6 +2394,17 @@ fn win_minimize(window: WebviewWindow) {
 #[tauri::command]
 fn win_toggle_maximize(window: WebviewWindow) {
     if window.is_maximized().unwrap_or(false) {
+        #[cfg(windows)]
+        if window.label() != "settings" {
+            let w_cap = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if let Ok(hwnd) = w_cap.hwnd() {
+                    restore_maximized_caption_style_now(
+                        hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    );
+                }
+            });
+        }
         let _ = window.unmaximize();
     } else {
         #[cfg(windows)]
@@ -6872,6 +6909,21 @@ mod tests {
         // Interactive drag across vertical monitors (in_size_move == true) is NOT blocked
         assert_eq!(
             compute_win32_windowpos_clamp((2100, 10, 1280, 800), work2, mon2, false, true, true),
+            None
+        );
+
+        // Regression: dragging a work-area-sized unmaximized window (e.g. 1920x1052 shifted by 1px)
+        // or dragging off a maximized titlebar (in_size_move == true) MUST NEVER freeze the window!
+        assert_eq!(
+            compute_win32_windowpos_clamp((1921, 28, 1920, 1052), work2, mon2, false, true, true),
+            None
+        );
+        assert_eq!(
+            compute_win32_windowpos_clamp((1921, 28, 1920, 1052), work2, mon2, false, true, false),
+            None
+        );
+        assert_eq!(
+            compute_win32_windowpos_clamp((1925, 40, 1920, 1052), work2, mon2, true, true, true),
             None
         );
 
