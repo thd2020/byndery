@@ -398,6 +398,8 @@ test('Wave 3 UI discipline: SVG safety guard, compact lists, formal history & in
   assert.equal(stylesRules.includes('--row: 24px'), true)
   assert.equal(stylesRules.includes('--row: 22px'), true)
   assert.equal(stylesRules.includes('height: 25px'), true)
+  // Descenders (g, p, q, y, j) must not clip inside overflow:hidden tree/context rows
+  assert.equal(/\.row\s*\{[^}]*line-height:\s*1\s*;/.test(stylesRules), false)
   assert.equal(gitRules.includes('height: var(--row)'), true)
   assert.equal(gitRules.includes('var(--font-display)'), false)
 
