@@ -221,3 +221,138 @@ test('extractCodeSymbols, computeSmartFoldRange, and analyzeDocumentStructure co
   assert.equal(logStruct.logStats?.stackTraces, 1)
 })
 
+test('custom XML linter validates minified vendor XMLs, attributes, entities, namespaces, and sibling identities', () => {
+  const validCustomXml =
+    '<FWPropertyManager><Item id="NICKNAME" value="0"><Item id="ePTKWJobAuthentication_Ni" value="1"/></Item></FWPropertyManager>'
+  assert.equal(
+    runStandardLint(stateOf(validCustomXml), 'C:\\UNIDRV\\LPT1%3A\\wlk.xml', 'xml').filter(
+      (d) => d.severity === 'error' || d.severity === 'warning'
+    ).length,
+    0,
+    'valid minified custom XML must produce zero errors/warnings'
+  )
+
+  // Parent-scoped sibling identity allows same id in distinct branches, flags duplicates in same parent
+  const distinctBranches = '<Root><GroupA><Item id="X"/></GroupA><GroupB><Item id="X"/></GroupB></Root>'
+  assert.equal(
+    runStandardLint(stateOf(distinctBranches), '/repo/custom.xml', 'xml').filter(
+      (d) => d.severity === 'error' || d.severity === 'warning'
+    ).length,
+    0
+  )
+
+  const dupSibling =
+    '<FWPropertyManager><Item id="NICKNAME" value="0"/><Item id="NICKNAME" value="1"/></FWPropertyManager>'
+  const dupSiblingDiags = runStandardLint(stateOf(dupSibling), '/repo/wlk.xml', 'xml')
+  assert.ok(
+    dupSiblingDiags.some((d) => d.severity === 'warning' && d.message.includes('Duplicate <Item id="NICKNAME">')),
+    'duplicate sibling id in custom XML should warn'
+  )
+
+  // Structural errors with Quick Fixes: duplicate attr, unquoted value, unescaped &, mismatched case, unclosed tag, undeclared ns
+  const brokenXml =
+    '<FWPropertyManager xmlns:unused="urn:u"><Item id="a" id="b" value=0 label="A & B"><Sub></sub></Item><ns:Bad/></FWPropertyManager>'
+  const brokenDiags = runStandardLint(stateOf(brokenXml), '/repo/wlk.xml', 'xml')
+  assert.ok(brokenDiags.some((d) => d.severity === 'error' && /Duplicate attribute 'id'/.test(d.message) && d.actions?.length))
+  assert.ok(brokenDiags.some((d) => d.severity === 'error' && /must be enclosed in quotes/.test(d.message) && d.actions?.length))
+  assert.ok(brokenDiags.some((d) => d.severity === 'error' && /Unescaped '&'/.test(d.message) && d.actions?.length))
+  assert.ok(brokenDiags.some((d) => d.severity === 'error' && /case mismatch/i.test(d.message) && d.actions?.length))
+  assert.ok(brokenDiags.some((d) => d.severity === 'error' && /Undeclared XML namespace prefix 'ns'/.test(d.message)))
+  assert.ok(brokenDiags.some((d) => d.severity === 'hint' && /Unused XML namespace declaration 'xmlns:unused'/.test(d.message)))
+
+  // Content-sniffed custom XML saved under `.config` or unknown extension
+  const sniffed = runStandardLint(
+    stateOf('<FWPropertyManager><Item value=0></FWPropertyManager>'),
+    '/repo/printer.config',
+    'ini'
+  )
+  assert.ok(sniffed.some((d) => d.source === 'xml' && d.severity === 'error'))
+  const unknownExt = runStandardLint(
+    stateOf('<?xml version="1.0"?><Root><Unclosed></Root>'),
+    '/repo/custom.wlk',
+    'plaintext'
+  )
+  assert.ok(unknownExt.some((d) => d.source === 'xml' && /Unclosed XML tag '<Unclosed>'/.test(d.message)))
+})
+
+test('expanded standard lint covers C-family, Protobuf, HCL, Nginx, CMake, Ruby/Lua, Lisp, LaTeX, BibTeX, templates, diff, Python, and systemd', () => {
+  // C# / preprocessor balance
+  const csBad = runStandardLint(stateOf('#if DEBUG\nclass App {\n  void Run() {\n}\n'), '/repo/App.cs', 'csharp')
+  assert.ok(csBad.some((d) => d.severity === 'error' && /Unclosed block/.test(d.message)))
+  assert.ok(csBad.some((d) => d.severity === 'error' && /Unclosed '#if'/.test(d.message)))
+
+  // Protobuf duplicate field numbers & reserved range
+  const protoBad = runStandardLint(
+    stateOf('syntax = "proto3";\nmessage User {\n  string id = 1;\n  string name = 1;\n  int32 bad = 19005;\n}\n'),
+    '/repo/user.proto',
+    'protobuf'
+  )
+  assert.ok(protoBad.some((d) => d.message.includes('Duplicate Protobuf field number 1')))
+  assert.ok(protoBad.some((d) => d.message.includes('reserved range 19000..19999')))
+
+  // HCL duplicate key & unclosed heredoc
+  const hclBad = runStandardLint(
+    stateOf('resource "aws_s3_bucket" "b" {\n  bucket = "a"\n  bucket = "b"\n  policy = <<EOF\n  {}\n'),
+    '/repo/main.tf',
+    'hcl'
+  )
+  assert.ok(hclBad.some((d) => d.message.includes("Duplicate HCL attribute 'bucket'")))
+  assert.ok(hclBad.some((d) => d.message.includes("Unclosed HCL heredoc '<<EOF'")))
+
+  // Nginx missing semicolon
+  const nginxBad = runStandardLint(stateOf('server {\n  listen 80\n}\n'), '/etc/nginx/nginx.conf', 'nginx')
+  assert.ok(nginxBad.some((d) => d.severity === 'error' && d.message.includes("missing a trailing ';'")))
+
+  // CMake mismatched block
+  const cmakeBad = runStandardLint(stateOf('if(WIN32)\n  message("hi")\nendforeach()\n'), '/repo/CMakeLists.txt', 'cmake')
+  assert.ok(cmakeBad.some((d) => d.severity === 'error' && d.message.includes("Mismatched CMake 'endforeach()'")))
+
+  // Ruby postfix `if` (valid) vs missing `end` (error)
+  assert.equal(
+    runStandardLint(stateOf('def greet(x)\n  return if x.nil?\n  puts x\nend\n'), '/repo/app.rb', 'ruby').length,
+    0
+  )
+  const rbBad = runStandardLint(stateOf('def greet(x)\n  puts x\n'), '/repo/app.rb', 'ruby')
+  assert.ok(rbBad.some((d) => d.severity === 'error' && d.message.includes("Unclosed 'def'")))
+
+  // Clojure unmatched paren
+  const cljBad = runStandardLint(stateOf('(defn add [a b] (+ a b)\n'), '/repo/core.clj', 'clojure')
+  assert.ok(cljBad.some((d) => d.severity === 'error' && d.message.includes("Unclosed '('")))
+
+  // LaTeX env mismatch & BibTeX duplicate key
+  const texBad = runStandardLint(stateOf('\\begin{itemize}\n\\item One\n\\end{enumerate}\n'), '/repo/doc.tex', 'latex')
+  assert.ok(texBad.some((d) => d.severity === 'error' && d.message.includes("Mismatched '\\end{enumerate}'") && d.actions?.length))
+  const bibBad = runStandardLint(
+    stateOf('@article{knuth84,\n  title={TeX}\n}\n@book{knuth84,\n  title={Again}\n}\n'),
+    '/repo/refs.bib',
+    'bibtex'
+  )
+  assert.ok(bibBad.some((d) => d.severity === 'warning' && d.message.includes("Duplicate BibTeX citation key 'knuth84'")))
+
+  // Jinja template mismatch
+  const jinjaBad = runStandardLint(stateOf('{% if ok %}\n{{ name }}\n{% endfor %}\n'), '/repo/page.j2', 'jinja')
+  assert.ok(jinjaBad.some((d) => d.severity === 'error' && d.message.includes("Mismatched '{% endfor %}'")))
+
+  // Unified diff hunk count mismatch
+  const diffBad = runStandardLint(stateOf('@@ -1,3 +1,3 @@\n line1\n-old\n+new\n'), '/repo/fix.patch', 'diff')
+  assert.ok(diffBad.some((d) => d.severity === 'warning' && d.message.includes('Diff hunk line count mismatch')))
+
+  // Python semantic checks: == None, bare except, mutable default
+  const pyBad = runStandardLint(
+    stateOf('def fn(items=[]):\n    try:\n        if items == None:\n            return 1\n    except:\n        return 0\n'),
+    '/repo/mod.py',
+    'python'
+  )
+  assert.ok(pyBad.some((d) => d.message.includes("Compare to None using 'is None'") && d.actions?.length))
+  assert.ok(pyBad.some((d) => d.message.includes("Bare 'except:'") && d.actions?.length))
+  assert.ok(pyBad.some((d) => d.message.includes('Mutable default argument')))
+
+  // Systemd unit allows repeated Environment= / ExecStart= without false duplicate warnings
+  const systemdOk = runStandardLint(
+    stateOf('[Service]\nEnvironment=A=1\nEnvironment=B=2\nExecStart=/bin/a\nExecStart=/bin/b\n'),
+    '/etc/systemd/system/app.service',
+    'ini'
+  )
+  assert.equal(systemdOk.filter((d) => d.severity === 'error' || d.severity === 'warning').length, 0)
+})
+

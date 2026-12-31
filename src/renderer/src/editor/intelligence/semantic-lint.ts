@@ -378,8 +378,10 @@ function lintScopeBindings(
       b.kind === 'import' ||
       b.kind === 'html-id'
     ) {
-      // Rust allows intentional `let x = ...; let x = ...;` shadowing! Skip Rust `let` shadowing.
-      const allowShadow = analysis.langId === 'rust' && (b.kind === 'variable' || b.kind === 'constant')
+      // Rust allows intentional `let x = ...; let x = ...;` shadowing; custom XML uses parent-scoped sibling identity checks in `lintXmlDocument`
+      const allowShadow =
+        (analysis.langId === 'rust' && (b.kind === 'variable' || b.kind === 'constant')) ||
+        (analysis.langId === 'xml' && b.kind === 'html-id')
       if (!allowShadow) {
         const dupKey = `${b.scopeId}::${b.kind === 'html-id' ? 'html-id' : 'val'}::${b.name}`
         const prev = seenInScope.get(dupKey)
@@ -543,6 +545,19 @@ const CONTROL_FLOW_LANGS = new Set([
   'cpp',
   'java',
   'csharp',
+  'kotlin',
+  'swift',
+  'scala',
+  'dart',
+  'zig',
+  'groovy',
+  'solidity',
+  'vlang',
+  'odin',
+  'gleam',
+  'glsl',
+  'wgsl',
+  'hlsl',
   'php',
   'python'
 ])
@@ -1417,6 +1432,133 @@ function lintDelimitedSemantic(
   }
 }
 
+function lintPythonSemantic(
+  state: EditorState,
+  text: string,
+  analysis: ScopeAnalysis,
+  out: Diagnostic[]
+): void {
+  const len = Math.min(text.length, MAX_DEEP_ANALYZE_CHARS)
+  const slice = text.slice(0, len)
+
+  // 1. `== None` / `!= None` -> `is None` / `is not None`
+  const noneCmpRe = /(?<![A-Za-z0-9_])(==|!=)\s*None\b/g
+  let nm: RegExpExecArray | null
+  while ((nm = noneCmpRe.exec(slice)) !== null) {
+    if (isMasked(analysis, nm.index)) continue
+    const repl = nm[1] === '==' ? 'is None' : 'is not None'
+    out.push(
+      makeSemanticDiag(state, {
+        from: nm.index,
+        to: nm.index + nm[0].length,
+        severity: 'warning',
+        source: 'python',
+        ruleId: 'py-eq-none',
+        message: `Compare to None using '${repl}' instead of '${nm[0]}'`,
+        actions: [
+          {
+            name: `Use '${repl}'`,
+            apply(view, from, to) {
+              view.dispatch({ changes: { from, to, insert: repl } })
+            }
+          }
+        ]
+      })
+    )
+  }
+
+  // 2. Bare `except:` catches SystemExit/KeyboardInterrupt
+  const bareExceptRe = /^([ \t]*)(except\s*:)/gm
+  let bm: RegExpExecArray | null
+  while ((bm = bareExceptRe.exec(slice)) !== null) {
+    const start = bm.index + bm[1].length
+    if (isMasked(analysis, start)) continue
+    out.push(
+      makeSemanticDiag(state, {
+        from: start,
+        to: start + bm[2].length,
+        severity: 'warning',
+        source: 'python',
+        ruleId: 'py-bare-except',
+        message: "Bare 'except:' also catches KeyboardInterrupt and SystemExit; prefer 'except Exception:'",
+        actions: [
+          {
+            name: "Change to 'except Exception:'",
+            apply(view, from, to) {
+              view.dispatch({ changes: { from, to, insert: 'except Exception:' } })
+            }
+          }
+        ]
+      })
+    )
+  }
+
+  // 3. Mutable default arguments `def f(x=[]):` / `def f(x={}):`
+  const mutDefRe = /\bdef\s+[A-Za-z_]\w*\s*\(([^)\n]*)\)/g
+  let dm: RegExpExecArray | null
+  while ((dm = mutDefRe.exec(slice)) !== null) {
+    if (isMasked(analysis, dm.index)) continue
+    const params = dm[1]
+    const paramsOffset = dm.index + dm[0].indexOf('(') + 1
+    const mutArgRe = /\b([A-Za-z_]\w*)\s*(?::[^=,]+)?=\s*(\[\s*\]|\{\s*\}|set\(\s*\))/g
+    let am: RegExpExecArray | null
+    while ((am = mutArgRe.exec(params)) !== null) {
+      const aFrom = paramsOffset + am.index
+      out.push(
+        makeSemanticDiag(state, {
+          from: aFrom,
+          to: aFrom + am[0].length,
+          severity: 'warning',
+          source: 'python',
+          ruleId: 'py-mutable-default',
+          message: `Mutable default argument '${am[2]}' for '${am[1]}' is shared across calls; default to None instead`
+        })
+      )
+    }
+  }
+
+  // 4. Mixed tabs and spaces indentation in Python
+  const doc = state.doc
+  let sawSpaceIndent = false
+  let sawTabIndent = false
+  for (let ln = 1; ln <= Math.min(doc.lines, 4000); ln++) {
+    const line = doc.line(ln)
+    if (line.from >= len) break
+    const t = line.text
+    if (!t.trim() || t.trimStart().startsWith('#')) continue
+    const lead = t.match(/^[ \t]+/)?.[0] ?? ''
+    if (!lead) continue
+    if (lead.includes('\t') && lead.includes(' ')) {
+      out.push(
+        makeSemanticDiag(state, {
+          from: line.from,
+          to: line.from + lead.length,
+          severity: 'error',
+          source: 'python',
+          ruleId: 'py-mixed-indent',
+          message: 'Inconsistent use of tabs and spaces in indentation'
+        })
+      )
+      break
+    }
+    if (lead.includes('\t')) sawTabIndent = true
+    if (lead.includes(' ')) sawSpaceIndent = true
+    if (sawTabIndent && sawSpaceIndent) {
+      out.push(
+        makeSemanticDiag(state, {
+          from: line.from,
+          to: line.from + lead.length,
+          severity: 'error',
+          source: 'python',
+          ruleId: 'py-mixed-indent',
+          message: 'Mixed tabs and spaces indentation across Python file'
+        })
+      )
+      break
+    }
+  }
+}
+
 // ── Public Semantic Lint Entry Point ─────────────────────────────────────────
 
 export function runSemanticLint(
@@ -1445,7 +1587,9 @@ export function runSemanticLint(
   lintControlFlowAndBugs(state, fullText, analysis, out)
 
   // 4. Language-specific expanded checks
-  if (normLang === 'markdown') {
+  if (normLang === 'python') {
+    lintPythonSemantic(state, fullText, analysis, out)
+  } else if (normLang === 'markdown') {
     lintMarkdownSemantic(state, analysis, out)
   } else if (normLang === 'css' || normLang === 'scss' || normLang === 'less') {
     lintCssSemantic(state, fullText, analysis, out)

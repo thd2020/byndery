@@ -10,6 +10,24 @@ import type { EditorState } from '@codemirror/state'
 import { parseAllDocuments, parseDocument } from 'yaml'
 import { basename } from '../../../shared/paths.ts'
 import { stripComments } from '../../../shared/settings.ts'
+import {
+  hasBraceProfile,
+  isXmlLikePath,
+  lintBibtex,
+  lintBraceLanguage,
+  lintCmake,
+  lintDiffPatch,
+  lintHcl,
+  lintKeywordBlockLanguage,
+  lintLatex,
+  lintLisp,
+  lintNginx,
+  lintPreprocessorBalance,
+  lintProtobuf,
+  lintTemplateExpressions,
+  lintXmlDocument,
+  looksLikeXmlContent
+} from './lint-extended.ts'
 import { analyzeDocumentScope, findClosestMatch } from './intelligence/scope-analyzer.ts'
 import {
   lintMergeConflictsWithFixes,
@@ -860,57 +878,10 @@ function lintToml(state: EditorState, out: Diagnostic[]): void {
   }
 }
 
-// ── 5. XML / SVG Validator (DOMParser) ───────────────────────────────────────
-
-function isXmlLikePath(path: string, langId: string): boolean {
-  if (langId === 'xml' || langId === 'wsf') return true
-  const lower = basename(path).toLowerCase()
-  return /\.(xml|svg|plist|csproj|fsproj|vbproj|xaml|xsd|xsl|xslt|rss|atom|wsf|ps1xml|cdxml|psc1)$/.test(lower)
-}
+// ── 5. XML / Custom XML / SVG Validator (Streaming + DOMParser) ──────────────
 
 function lintXml(state: EditorState, out: Diagnostic[]): void {
-  if (typeof DOMParser === 'undefined') return
-  const text = state.doc.toString()
-  if (!text.trim()) return
-
-  try {
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(text, 'application/xml')
-    const errNode =
-      doc.getElementsByTagName('parsererror')[0] ??
-      doc.querySelector('parsererror')
-    if (!errNode) return
-
-    const raw = (errNode.textContent ?? 'Malformed XML').trim()
-    // Extract line & col across Chromium/WebKit ("line 4 at column 12: ...") and Firefox ("Line Number 4, Column 12:")
-    let line = 1
-    let col = 1
-    const webkitMatch = /line\s+(\d+)\s+at\s+column\s+(\d+)\s*:\s*([^\n]+)/i.exec(raw)
-    const firefoxMatch = /Line Number\s+(\d+),\s*Column\s+(\d+)/i.exec(raw)
-    let message = raw
-
-    if (webkitMatch) {
-      line = Number(webkitMatch[1])
-      col = Number(webkitMatch[2])
-      message = webkitMatch[3].trim()
-    } else if (firefoxMatch) {
-      line = Number(firefoxMatch[1])
-      col = Number(firefoxMatch[2])
-      const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean)
-      message = lines.find((l) => !/^XML Parsing Error|^Location:|^Line Number/i.test(l)) ?? lines[0] ?? raw
-    } else {
-      const genericLine = /line\s+(\d+)/i.exec(raw)
-      const genericCol = /col(?:umn)?\s+(\d+)/i.exec(raw)
-      if (genericLine) line = Number(genericLine[1])
-      if (genericCol) col = Number(genericCol[1])
-      message = raw.replace(/^This page contains the following errors:\s*/i, '').split('\n')[0]?.trim() || 'Malformed XML'
-    }
-
-    const offset = lineColToOffset(state, line, col)
-    out.push(makeDiag(state, offset, offset + 1, 'error', message, 'xml'))
-  } catch {
-    // Ignore DOMParser exceptions
-  }
+  lintXmlDocument(state, out)
 }
 
 // ── 6. HTML Tag Balance Validator ────────────────────────────────────────────
@@ -1293,7 +1264,8 @@ function lintEnvOrIni(state: EditorState, path: string, isDotenv: boolean, out: 
   const lowerBase = basename(path).toLowerCase()
   const isReg = !isDotenv && lowerBase.endsWith('.reg')
   const isProperties = !isDotenv && lowerBase.endsWith('.properties')
-  const source = isDotenv ? 'dotenv' : isReg ? 'reg' : 'ini'
+  const isSystemdUnit = !isDotenv && /\.(service|socket|timer|mount|target|path|slice|scope)$/.test(lowerBase)
+  const source = isDotenv ? 'dotenv' : isReg ? 'reg' : isSystemdUnit ? 'systemd' : 'ini'
   let section = ''
   const seenBySection = new Map<string, Set<string>>()
   seenBySection.set('', new Set())
@@ -1398,8 +1370,13 @@ function lintEnvOrIni(state: EditorState, path: string, isDotenv: boolean, out: 
     }
 
     const normKey = isDotenv ? rawKey : rawKey.toLowerCase()
+    const allowRepeatedSystemdKey =
+      isSystemdUnit &&
+      /^(?:execstart(?:pre|post)?|execstop(?:post)?|execreload|environment|environmentfile|wants|requires|after|before|bindsto|partof|wantedby|requiredby|alias|condition|assert|bindpaths|readwritepaths|readonlypaths|listenstream|listendatagram|documentation|passenvironment|unsetenvironment)/.test(
+        normKey
+      )
     const seen = seenBySection.get(section)!
-    if (seen.has(normKey)) {
+    if (seen.has(normKey) && !allowRepeatedSystemdKey) {
       const keyStart = lineObj.from + text.indexOf(rawKey)
       const dupIni = makeDiag(
         state,
@@ -2169,6 +2146,8 @@ export function runStandardLint(
 
   if (langId === 'json' || langId === 'jsonc') {
     lintJson(state, path, langId, out)
+  } else if (langId === 'json5') {
+    lintBraceLanguage(state, 'json5', out)
   } else if (langId === 'jsonl') {
     lintJsonl(state, out)
   } else if (langId === 'yaml') {
@@ -2179,6 +2158,19 @@ export function runStandardLint(
     lintXml(state, out)
   } else if (langId === 'html') {
     lintHtml(state, out)
+    lintLezerTree(state, langId, out)
+  } else if (
+    langId === 'vue' ||
+    langId === 'svelte' ||
+    langId === 'astro' ||
+    langId === 'handlebars' ||
+    langId === 'jinja' ||
+    langId === 'liquid'
+  ) {
+    lintTemplateExpressions(state, langId, out)
+    if (langId === 'vue' || langId === 'astro') {
+      lintHtml(state, out)
+    }
     lintLezerTree(state, langId, out)
   } else if (langId === 'css' || langId === 'scss' || langId === 'less') {
     lintCssLike(state, langId, out)
@@ -2194,7 +2186,12 @@ export function runStandardLint(
   } else if (langId === 'dotenv') {
     lintEnvOrIni(state, path, true, out)
   } else if (langId === 'ini') {
-    lintEnvOrIni(state, path, false, out)
+    // Some `.config` / `.conf` / `.cfg` files on Windows are actually XML documents!
+    if (looksLikeXmlContent(state.doc.sliceString(0, Math.min(len, 16_384)))) {
+      lintXml(state, out)
+    } else {
+      lintEnvOrIni(state, path, false, out)
+    }
   } else if (langId === 'log') {
     lintLog(state, out)
   } else if (langId === 'dockerfile') {
@@ -2204,8 +2201,35 @@ export function runStandardLint(
     lintLezerTree(state, langId, out)
   } else if (langId === 'makefile') {
     lintMakefile(state, out)
+  } else if (langId === 'protobuf') {
+    lintProtobuf(state, out)
+  } else if (langId === 'hcl' || langId === 'terraform') {
+    lintHcl(state, langId, out)
+  } else if (langId === 'nginx') {
+    lintNginx(state, out)
+  } else if (langId === 'cmake') {
+    lintCmake(state, out)
+  } else if (langId === 'ruby' || langId === 'lua' || langId === 'elixir' || langId === 'julia' || langId === 'crystal') {
+    lintKeywordBlockLanguage(state, langId, out)
+  } else if (langId === 'clojure' || langId === 'scheme' || langId === 'common lisp' || langId === 'edn') {
+    lintLisp(state, langId, out)
+  } else if (langId === 'latex') {
+    lintLatex(state, out)
+  } else if (langId === 'bibtex') {
+    lintBibtex(state, out)
+  } else if (langId === 'diff') {
+    lintDiffPatch(state, out)
+  } else if (hasBraceProfile(langId)) {
+    lintBraceLanguage(state, langId, out)
+    lintPreprocessorBalance(state, langId, out)
+  } else if (
+    (langId === 'plaintext' || langId === 'text' || !langId) &&
+    looksLikeXmlContent(state.doc.sliceString(0, Math.min(len, 16_384)))
+  ) {
+    lintXml(state, out)
   } else {
     lintLezerTree(state, langId, out)
+    lintPreprocessorBalance(state, langId, out)
   }
 
   // Run universal & language-specific semantic lint checks (unused vars/imports, @deprecated,
