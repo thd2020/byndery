@@ -4619,7 +4619,9 @@ async fn download_artifact_resumable(
 async fn sha256_file_async(path: &Path, token: &AtomicBool) -> Result<String, String> {
     let mut f = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    // Heap-allocate the read buffer so nested pack install/repair futures stay
+    // tiny on Windows' 1 MB UI/IPC thread stack (avoids 0xc00000fd overflow).
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         check_cancelled(token)?;
         let n = f.read(&mut buf).await.map_err(|e| e.to_string())?;
@@ -4642,7 +4644,7 @@ fn copy_bounded<R: Read, W: std::io::Write>(
     max_bytes: u64,
     token: &AtomicBool,
 ) -> Result<u64, String> {
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     let mut written = 0u64;
     loop {
         check_cancelled(token)?;
@@ -7011,6 +7013,18 @@ mod tests {
         assert_eq!(editor.version, "1.0.0");
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn sha256_async_future_stays_small() {
+        let p = PathBuf::from("pack.tar.zst");
+        let tok = AtomicBool::new(false);
+        let fut = sha256_file_async(&p, &tok);
+        assert!(
+            std::mem::size_of_val(&fut) < 4096,
+            "packs::sha256_file_async future too large: {} bytes",
+            std::mem::size_of_val(&fut)
+        );
     }
 }
 

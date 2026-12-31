@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Fix Windows `0xc00000fd` stack overflow on Check for Updates & Extension Install/Repair (`updater.rs`, `packs.rs`, `inspect.rs`, `lib.rs`):** Moved 64 KB `sha256_file_async` / `copy_bounded` / `compute_sha256` read buffers from the stack to the heap (`vec![0u8; 64 * 1024]`) so nested async Tauri command futures stay under 4 KB on Windows' 1 MB UI/IPC thread stack instead of expanding to ~807 KB under `panic = "unwind"`, and enabled `#![warn(clippy::large_futures)]` so Clippy fails CI on any future ≥16 KB.
+
 ## [0.3.0] - 2026-12-31
 
 Fluent 2 × Acrylic Philosophy workbench overhaul, permanent Win32 maximized work-area clamping & native window drag/resize fixes, Permanent Delete (`Shift+Del`) & Explorer-parity native Drag-and-Drop, 16-encoding Reopen/Save pickers, formal IDE Quick Documentation with steady clicks, Mouse 4/5 Back/Forward navigation, multi-hop symbol chains & live PowerShell reflection, streaming custom XML & 35+ expanded language linters, 70+ built-in languages, 7 new lazy format modes including Log Studio, VS Code-style Extension Detail specification view, formal Command History & Integrations sidebars, frosted top-right Notification Center, and UTF-8/panic crash hardening.

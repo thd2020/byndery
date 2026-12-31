@@ -452,7 +452,9 @@ fn download_client() -> reqwest::Client {
 async fn sha256_file_async(p: &Path) -> String {
     let Ok(mut f) = tokio::fs::File::open(p).await else { return String::new() };
     let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    // Heap-allocate the read buffer so the async state machine stays tiny on
+    // Windows' 1 MB UI/IPC thread stack (avoids 0xc00000fd stack overflow).
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         match f.read(&mut buf).await {
             Ok(0) => break,
@@ -580,5 +582,22 @@ mod tests {
         let err = updater.install(true).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(updater.installer.lock().unwrap().as_ref(), Some(&missing));
+    }
+
+    #[test]
+    fn async_futures_stay_small_for_ui_thread_stack() {
+        let p = PathBuf::from("byndery.exe");
+        let f_hash = sha256_file_async(&p);
+        assert!(
+            std::mem::size_of_val(&f_hash) < 4096,
+            "sha256_file_async future too large: {} bytes",
+            std::mem::size_of_val(&f_hash)
+        );
+        let f_rel = fetch_release("win", "x64", Kind::Nsis);
+        assert!(
+            std::mem::size_of_val(&f_rel) < 4096,
+            "fetch_release future too large: {} bytes",
+            std::mem::size_of_val(&f_rel)
+        );
     }
 }

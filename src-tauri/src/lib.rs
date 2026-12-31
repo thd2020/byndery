@@ -2,6 +2,8 @@
 //! lossless file I/O & baselines, git, FTS5 command memory, optional packs,
 //! system fonts, Claude Code IDE bridge, universal MCP server, and local CLI IPC.
 
+#![warn(clippy::large_futures)]
+
 mod claude_ide;
 mod ctl_ipc;
 mod editors;
