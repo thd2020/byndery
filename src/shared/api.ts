@@ -731,6 +731,47 @@ export interface UpdateState {
   error: string | null
 }
 
+export interface UpdateNotification {
+  key: string
+  message: string
+  detail?: string
+  actionLabel: string
+}
+
+/**
+ * Returns a user-facing notification for an update state, or `null` while still
+ * checking, downloading, or waiting silently for an auto-download to finish.
+ */
+export function describeUpdateNotification(u: UpdateState): UpdateNotification | null {
+  const ver = u.availableVersion?.trim()
+  if (!ver) return null
+  if (u.status === 'ready' && u.canInstall && u.installSupported) {
+    return {
+      key: `ready:${ver}`,
+      message: `Byndery v${ver} is ready to install`,
+      detail: u.autoEnabled ? 'Installs when you close Byndery, or restart now.' : undefined,
+      actionLabel: 'Restart & Update'
+    }
+  }
+  if (u.status !== 'idle') return null
+  if (u.installSupported) {
+    if (u.autoEnabled) return null
+    return {
+      key: `avail:${ver}`,
+      message: `Byndery v${ver} is available`,
+      actionLabel: 'Download & Install'
+    }
+  }
+  if (u.releasePage) {
+    return {
+      key: `manual:${ver}`,
+      message: `Byndery v${ver} is available`,
+      actionLabel: 'Release Notes'
+    }
+  }
+  return null
+}
+
 export interface DefaultTerminalState {
   available: boolean
   supported: boolean

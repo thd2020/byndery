@@ -4,7 +4,7 @@ import '@fontsource-variable/source-serif-4/opsz-italic.css'
 import './terminal/terminal.css'
 import './editor/editor.css'
 
-import type { DetectedIde, GitState, IntegrationStatus, SelectionSnapshot, UpdateState } from '../../shared/api'
+import { describeUpdateNotification, type DetectedIde, type GitState, type IntegrationStatus, type SelectionSnapshot, type UpdateState } from '../../shared/api'
 import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
@@ -505,6 +505,7 @@ function bootWorkspaceWindow(): void {
   let integrationStatus: IntegrationStatus | null = null
   let detectedIdes: DetectedIde[] = []
   let updateState: UpdateState | null = null
+  let notifiedUpdateKey: string | null = null
 
   const samePath = (a: string, b: string): boolean =>
     api.platform === 'win32' ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b)
@@ -866,6 +867,35 @@ function bootWorkspaceWindow(): void {
     abUpdateDot.hidden = !updateState?.availableVersion
   }
 
+  function runUpdateInstall(): void {
+    void api.updates
+      .install()
+      .then((next) => {
+        updateState = next
+        syncUpdateDot()
+        if (next.status === 'error' && next.error) {
+          showToast('Update failed', 'error', { detail: next.error })
+        }
+      })
+      .catch((err) => showToast('Update failed', 'error', { detail: String(err) }))
+  }
+
+  function applyUpdateState(next: UpdateState, opts?: { notify?: boolean; force?: boolean }): boolean {
+    updateState = next
+    syncUpdateDot()
+    if (opts?.notify === false) return false
+    const notice = describeUpdateNotification(next)
+    if (!notice) return false
+    if (!opts?.force && notifiedUpdateKey === notice.key) return false
+    notifiedUpdateKey = notice.key
+    showToast(notice.message, 'info', {
+      detail: notice.detail,
+      durationMs: 12000,
+      action: { label: notice.actionLabel, run: runUpdateInstall }
+    })
+    return true
+  }
+
   async function openManageActivityMenu(): Promise<void> {
     const rect = abManageBtn.getBoundingClientRect()
     const anchor = { x: Math.round(rect.right + 4), y: Math.round(rect.bottom) }
@@ -953,23 +983,19 @@ function bootWorkspaceWindow(): void {
         break
       case 'updates':
         if (updateState?.availableVersion && (updateState.installSupported || updateState.releasePage)) {
-          void api.updates
-            .install()
-            .then((next) => {
-              updateState = next
-              syncUpdateDot()
-            })
-            .catch((err) => showToast('Update failed', 'error', { detail: String(err) }))
+          runUpdateInstall()
         } else {
           void api.updates
             .check()
             .then((next) => {
-              updateState = next
-              syncUpdateDot()
+              const notified = applyUpdateState(next, { force: true })
+              if (notified) return
               if (next.availableVersion) {
-                showToast(`Update v${next.availableVersion} is available.`, 'info', {
+                showToast(`Byndery v${next.availableVersion} is available`, 'info', {
                   action: { label: 'Open Settings', run: () => void openSettings('workbench-window') }
                 })
+              } else if (next.status === 'error') {
+                showToast('Could not check for updates', 'error', { detail: next.error ?? undefined })
               } else {
                 showToast(`Byndery v${next.currentVersion} is up to date.`, 'info', { durationMs: 2200 })
               }
@@ -2081,8 +2107,7 @@ function bootWorkspaceWindow(): void {
   })
 
   api.updates.onChange((u) => {
-    updateState = u
-    syncUpdateDot()
+    applyUpdateState(u)
   })
 
   window.addEventListener('byndery:open-settings', (ev) => {
@@ -3087,8 +3112,7 @@ function bootWorkspaceWindow(): void {
       void api.updates
         .get()
         .then((u) => {
-          updateState = u
-          syncUpdateDot()
+          applyUpdateState(u, { notify: false })
         })
         .catch(() => {})
 

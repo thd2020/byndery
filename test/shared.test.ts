@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { findPaths } from '../src/shared/links.ts'
+import { describeUpdateNotification, type UpdateState } from '../src/shared/api.ts'
 import { rank } from '../src/shared/fuzzy.ts'
 import { fromMsys, toMsys, normalize, join, relative, relativeFrom, shellQuote, dirname } from '../src/shared/paths.ts'
 
@@ -69,4 +70,45 @@ test('fuzzy ranking prefers file names and segment starts', () => {
   assert.equal(rank('terminal', files)[0].item, 'src/renderer/terminal.ts')
   assert.equal(rank('land', files)[0].item, 'docs/landscape.md')
   assert.equal(rank('xyz', files).length, 0)
+})
+
+test('describeUpdateNotification surfaces ready, manual, and opt-out updates without mid-download noise', () => {
+  const base: UpdateState = {
+    currentVersion: '0.3.1',
+    availableVersion: null,
+    releasePage: 'https://github.com/thd2020/byndery/releases/tag/v0.3.2',
+    status: 'idle',
+    progress: 0,
+    canCheck: true,
+    supportsAutoUpdate: true,
+    installSupported: true,
+    canInstall: false,
+    autoEnabled: true,
+    error: null
+  }
+  assert.equal(describeUpdateNotification(base), null)
+  // Auto-download enabled: stay silent during idle/downloading until verified ready.
+  assert.equal(describeUpdateNotification({ ...base, availableVersion: '0.3.2', status: 'idle' }), null)
+  assert.equal(describeUpdateNotification({ ...base, availableVersion: '0.3.2', status: 'downloading', progress: 0.4 }), null)
+  const ready = describeUpdateNotification({ ...base, availableVersion: '0.3.2', status: 'ready', canInstall: true, progress: 1 })
+  assert.deepEqual(ready, {
+    key: 'ready:0.3.2',
+    message: 'Byndery v0.3.2 is ready to install',
+    detail: 'Installs when you close Byndery, or restart now.',
+    actionLabel: 'Restart & Update'
+  })
+  // Auto-download off: offer one-click Download & Install.
+  const optOut = describeUpdateNotification({ ...base, availableVersion: '0.3.2', autoEnabled: false })
+  assert.deepEqual(optOut, {
+    key: 'avail:0.3.2',
+    message: 'Byndery v0.3.2 is available',
+    actionLabel: 'Download & Install'
+  })
+  // Manual platforms (macOS / deb / rpm): link straight to Release Notes.
+  const manual = describeUpdateNotification({ ...base, availableVersion: '0.3.2', supportsAutoUpdate: false, installSupported: false })
+  assert.deepEqual(manual, {
+    key: 'manual:0.3.2',
+    message: 'Byndery v0.3.2 is available',
+    actionLabel: 'Release Notes'
+  })
 })
