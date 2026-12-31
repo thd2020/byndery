@@ -1,5 +1,10 @@
 # Byndery design route
 
+2026-12-31 (`v0.3.0` release polish — interactive drag/resize fix, list descender clearance & cross-platform CI hardening):
+1. **Unblocked window dragging and resizing alongside 0 px maximized topbar clamping (`src-tauri/src/lib.rs`).** Bypassed `compute_win32_windowpos_clamp` during active `WM_ENTERSIZEMOVE` (`in_size_move == true`), restricted pre-zoom overhang clamping to symmetric `ShowWindow(SW_MAXIMIZE)` bounds (`x < work.0 && y < work.1 && right > work.2`) so work-area-sized unmaximized windows move and resize freely, and restored `WS_CAPTION` ahead of `WM_NCLBUTTONDOWN(HTCAPTION)`, `WM_NCLBUTTONDBLCLK(HTCAPTION)`, `SC_SIZE`, and `win_toggle_maximize` (re-clamping on `WM_NCLBUTTONUP` if still zoomed) so maximized titlebar drag-to-restore and double-click restore work natively.
+2. **Descender clearance across compact lists (`src/renderer/src/styles.css`).** Replaced `line-height: 1` / `1.2` with `1.4`–`1.45` on `overflow: hidden` `24 px` File Tree rows, `25 px` context menu items, search matches, breadcrumbs, and Integrations rows so Latin descenders (`g`, `p`, `q`, `y`, `j`) and CJK glyphs never clip while keeping compact density intact.
+3. **Cross-platform CI & Rust 1.101 readiness (`files.rs`, `symbols.rs`, `lib.rs`).** Raised cold PowerShell reflection timeout to 10 s, gated Windows-only `Start-Process` parameter specs under `cfg(windows)`, adopted `as_chunks::<2>()` for UTF-16 encoding loops, and kept Linux/macOS Clippy warning-free.
+
 2026-12-30 (Wave 3 engineering typography & compact lists, permanent Win32 maximized work-area clamp, global/Office SVG safety, Permanent Delete, native Explorer-parity DnD, formal History/Integrations & VS Code-grade Extension Detail):
 1. **Permanent Win32 maximized work-area clamp across Primary & Secondary monitors (`src-tauri/src/lib.rs`).** Live Win32 inspection on Windows 10 Build 19044 with Seelen UI's Fancy Toolbar (`0..28`) exposed two subtle kernel behaviors: (a) `ShowWindow(SW_MAXIMIZE)` sends `WM_WINDOWPOSCHANGING` before setting `WS_MAXIMIZE`, and (b) `win32kfull.sys` forces `±8 px` border expansion (`-8, 20, 1928, 1028`) on any `WS_MAXIMIZE | WS_CAPTION` window positioned at a primary monitor's exact `rcWork` between `WM_WINDOWPOSCHANGING` and `WM_NCCALCSIZE`, while `tao`'s `WM_NCCALCSIZE` insets by `+8 px`. `maximized_workarea_subclass_proc` now pairs `WM_GETMINMAXINFO`, pre-zoom `WM_WINDOWPOSCHANGING`, maximized `WM_NCCALCSIZE` short-circuiting, per-monitor `ABM_GETAUTOHIDEBAREX` + `MonitorFromRect`, restored-window topbar guards, and temporary `WS_CAPTION` stripping while zoomed (restored cleanly on `SC_RESTORE`/`SC_MOVE`/unmaximize while preserving `WS_THICKFRAME` and `WS_MAXIMIZE`), guaranteeing `WindowRect == ClientScreen == DwmExtendedFrame == rcWork` with 0 px topbar invasion on both Primary and Secondary monitors in Solid and Acrylic without relying on `SetWindowRgn`.
 2. **Global SVG safety, expert typography, compact lists & Activity Bar declutter (`styles.css`, `git-panel.css`, `office-frame.ts`, `office.css`, mode CSS, `index.html`, `main.ts`).** Eliminated the stretched `ONLYOFFICE Suite` engine chevron and left-clipped label by hoisting `.ic-xs` globally, adding low-specificity `:where(svg.ms-ic, .ic, button svg:not(.logo):not(.gp-graph-svg))` defaults, and enforcing explicit `flex: 0 0 auto` icon dimensions across every editor mode. Unified desktop typography onto `Segoe UI Variable Text` / `Segoe UI` (`--font-display: var(--font-ui)`, `cv02/cv03/cv04/cv11`, `tabular-nums`, `400`/`500`/`600` weight discipline) with purposeful `var(--font-mono)` in technical slots; compacted File Tree & Source Control to `24 px` rows (`22 px` compact), right-click Context Menus to `25 px` rows with `11 px` mono shortcuts, and Extensions sidebar to 2-line Marketplace rows with `30×30` emblems; and removed the redundant `#ab-profiles-btn` Shell Profiles button above Settings in the Activity Bar.
@@ -260,12 +265,9 @@ MesloLGS NF is under the Apache License 2.0. MSYS2's packages, zsh, Powerlevel10
 
 ## Next
 
-The order below follows what the research ranked most valuable and what the first build did not reach.
+*(Items 1–3 and 5–7 from the original 2026-11-09 roadmap — persistent multi-shell tabs, hunk-level agent diff review, Claude Code IDE bridge + MCP server, terminal attention indicators, split panes + regex search, and full internal/external native OS drag-and-drop — have all shipped as of `v0.3.0`.)*
 
-1. One PowerShell process per terminal tab, so PowerShell variables persist between lines and routed lines start instantly.
-2. Review agent edits as hunks you keep or revert, collected in one review view.
-3. Register as Claude Code's IDE (the `~/.claude/ide/` lock file), so the agent sees the editor's selection and can open diffs.
-4. Sync the command memory across devices with end-to-end encryption on the Holarky account, and share a command with its output as a link, choosing which parts go, as Warp's shared blocks do.
-5. Attention marks: a badge on a terminal tab when its command finishes or an agent waits for input.
-6. Split terminals, and a terminal search bar.
-7. Paths for files dropped onto a terminal from Explorer or Finder. The move to Tauri lost them: while the tree's own drag and drop works, the web view gives a dropped file no path.
+Remaining directions:
+1. Optional end-to-end encrypted command memory sync across machines and selective command+output snippet sharing.
+2. Signed Windows Authenticode and macOS Developer ID / notarized release installers so SmartScreen and Gatekeeper pass silently on first run.
+3. Remote SSH / container workspace sessions with the same synced tree, editor, and terminal ergonomics.
