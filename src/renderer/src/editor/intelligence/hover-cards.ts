@@ -4564,9 +4564,22 @@ export interface LookupNavController {
 
 const lookupNavStack: LookupNavController[] = []
 let lookupNavListenersInstalled = false
-let nativeMouseNavUnsub: (() => void) | null = null
-let lastDomMouseNavAt = 0
+let nativeMouseNavSubscribed = false
 let lastMouseNavHandledAt = 0
+let lastMouseNavDir: 'back' | 'forward' | null = null
+
+function ensureNativeMouseNavBridge(opts?: HoverCardsOptions): void {
+  if (nativeMouseNavSubscribed || !opts?.bridge?.onMouseNav) return
+  nativeMouseNavSubscribed = true
+  opts.bridge.onMouseNav((dir) => {
+    if (lookupNavStack.length === 0) return
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (lastMouseNavDir === dir && now - lastMouseNavHandledAt < 180) return
+    lastMouseNavDir = dir
+    lastMouseNavHandledAt = now
+    dispatchLookupCardNav(dir)
+  })
+}
 
 function promoteLookupNavController(ctrl: LookupNavController): void {
   const idx = lookupNavStack.indexOf(ctrl)
@@ -4627,11 +4640,13 @@ function onWindowMouseNavDown(e: MouseEvent): void {
   e.preventDefault()
   e.stopPropagation()
   e.stopImmediatePropagation()
+  const dir: 'back' | 'forward' = e.button === 3 ? 'back' : 'forward'
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  lastDomMouseNavAt = now
+  if (lastMouseNavDir === dir && now - lastMouseNavHandledAt < 180) return
+  lastMouseNavDir = dir
   lastMouseNavHandledAt = now
   ctrl.engage()
-  if (e.button === 3) ctrl.onBack()
+  if (dir === 'back') ctrl.onBack()
   else ctrl.onForward()
 }
 
@@ -4676,31 +4691,21 @@ function onWindowLookupKeyNav(e: KeyboardEvent): void {
 
 function syncLookupNavListeners(opts?: HoverCardsOptions): void {
   if (typeof window === 'undefined') return
+  ensureNativeMouseNavBridge(opts)
   if (lookupNavStack.length > 0 && !lookupNavListenersInstalled) {
     lookupNavListenersInstalled = true
+    window.addEventListener('pointerdown', onWindowMouseNavDown, true)
     window.addEventListener('mousedown', onWindowMouseNavDown, true)
     window.addEventListener('mouseup', onWindowMouseNavUpOrAux, true)
     window.addEventListener('auxclick', onWindowMouseNavUpOrAux, true)
     window.addEventListener('keydown', onWindowLookupKeyNav, true)
   } else if (lookupNavStack.length === 0 && lookupNavListenersInstalled) {
     lookupNavListenersInstalled = false
+    window.removeEventListener('pointerdown', onWindowMouseNavDown, true)
     window.removeEventListener('mousedown', onWindowMouseNavDown, true)
     window.removeEventListener('mouseup', onWindowMouseNavUpOrAux, true)
     window.removeEventListener('auxclick', onWindowMouseNavUpOrAux, true)
     window.removeEventListener('keydown', onWindowLookupKeyNav, true)
-  }
-
-  if (lookupNavStack.length > 0 && !nativeMouseNavUnsub && opts?.bridge?.onMouseNav) {
-    nativeMouseNavUnsub = opts.bridge.onMouseNav((dir) => {
-      if (lookupNavStack.length === 0) return
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      // Deduplicate against DOM mousedown button 3/4 when both fire for the same physical click
-      if (now - lastDomMouseNavAt < 180) return
-      dispatchLookupCardNav(dir)
-    })
-  } else if (lookupNavStack.length === 0 && nativeMouseNavUnsub) {
-    nativeMouseNavUnsub()
-    nativeMouseNavUnsub = null
   }
 }
 
@@ -6024,6 +6029,7 @@ export function intelligenceHoverExtension(opts: HoverCardsOptions): Extension {
 
       constructor(view: EditorView) {
         this.view = view
+        ensureNativeMouseNavBridge(opts)
         this.view.dom.addEventListener('mousemove', this.onEditorMouseMove)
         this.view.dom.addEventListener('mouseleave', this.onEditorMouseLeave)
         this.view.dom.addEventListener('mousedown', this.onEditorMouseDown)

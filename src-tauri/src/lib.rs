@@ -1004,6 +1004,119 @@ thread_local! {
     static WORKAREA_CLAMPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WORKAREA_WINDOWS: std::cell::RefCell<HashMap<isize, WebviewWindow>> =
         std::cell::RefCell::new(HashMap::new());
+    static RAW_MOUSE_SINK_HWND: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(windows)]
+fn register_raw_mouse_sink(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::Input::{
+        RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK,
+    };
+    const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+    const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
+    let rid = RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_MOUSE,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    unsafe {
+        if RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) != 0 {
+            RAW_MOUSE_SINK_HWND.with(|c| c.set(hwnd as isize));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn unregister_raw_mouse_sink() {
+    use windows_sys::Win32::UI::Input::{
+        RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE,
+    };
+    const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+    const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
+    let rid = RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_MOUSE,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: std::ptr::null_mut(),
+    };
+    unsafe {
+        let _ = RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+    }
+    RAW_MOUSE_SINK_HWND.with(|c| c.set(0));
+}
+
+#[cfg(windows)]
+fn handle_win32_raw_mouse_nav(lparam: windows_sys::Win32::Foundation::LPARAM) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetCursorPos, GetForegroundWindow, WindowFromPoint, GA_ROOT,
+        RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN,
+    };
+
+    let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let got = unsafe {
+        GetRawInputData(
+            lparam as HRAWINPUT,
+            RID_INPUT,
+            &mut raw as *mut RAWINPUT as *mut _,
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if got == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE {
+        return;
+    }
+
+    let button_flags = unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags } as u32;
+    let dir = if (button_flags & RI_MOUSE_BUTTON_4_DOWN) != 0 {
+        "back"
+    } else if (button_flags & RI_MOUSE_BUTTON_5_DOWN) != 0 {
+        "forward"
+    } else {
+        return;
+    };
+
+    // Route only when the cursor or foreground focus belongs to one of Byndery's own windows
+    // (WebView2's cross-process Chrome_RenderWidgetHostHWND is a child of our top-level HWND,
+    // so `GetAncestor(WindowFromPoint(pt), GA_ROOT)` resolves directly to our HWND).
+    let mut pt = POINT { x: 0, y: 0 };
+    let root_under = unsafe {
+        if GetCursorPos(&mut pt) != 0 {
+            let child = WindowFromPoint(pt);
+            if !child.is_null() {
+                GetAncestor(child, GA_ROOT) as isize
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    };
+    let fg = unsafe { GetForegroundWindow() as isize };
+
+    let target_win = WORKAREA_WINDOWS.with(|m| {
+        let map = m.borrow();
+        if root_under != 0 {
+            if let Some(w) = map.get(&root_under) {
+                return Some(w.clone());
+            }
+        }
+        if fg != 0 && root_under == 0 {
+            if let Some(w) = map.get(&fg) {
+                return Some(w.clone());
+            }
+        }
+        None
+    });
+
+    if let Some(w) = target_win {
+        let _ = w.emit_to(w.label(), "win:mouse-nav", dir);
+    }
 }
 
 #[cfg(windows)]
@@ -1604,6 +1717,10 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             }
             res
         }
+        0x00FF /* WM_INPUT */ => {
+            handle_win32_raw_mouse_nav(lparam);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
         0x0319 /* WM_APPCOMMAND */ => {
             const APPCOMMAND_BROWSER_BACKWARD: u32 = 1;
             const APPCOMMAND_BROWSER_FORWARD: u32 = 2;
@@ -1616,19 +1733,19 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
                     } else {
                         "forward"
                     };
-                    let _ = w.emit("win:mouse-nav", dir);
+                    let _ = w.emit_to(w.label(), "win:mouse-nav", dir);
                     return 1;
                 }
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
         0x020B /* WM_XBUTTONDOWN */ => {
-            let xbtn = (((wparam) >> 16) & 0xFFFF) as u32;
+            let xbtn = ((wparam >> 16) & 0xFFFF) as u32;
             if xbtn == 1 || xbtn == 2 {
                 let win = WORKAREA_WINDOWS.with(|m| m.borrow().get(&(hwnd as isize)).cloned());
                 if let Some(w) = win {
                     let dir = if xbtn == 1 { "back" } else { "forward" };
-                    let _ = w.emit("win:mouse-nav", dir);
+                    let _ = w.emit_to(w.label(), "win:mouse-nav", dir);
                     return 1;
                 }
             }
@@ -1641,9 +1758,18 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             WORKAREA_STRIPPED_CAPTION.with(|s| {
                 s.borrow_mut().remove(&(hwnd as isize));
             });
-            WORKAREA_WINDOWS.with(|m| {
-                m.borrow_mut().remove(&(hwnd as isize));
+            let remaining_hwnd = WORKAREA_WINDOWS.with(|m| {
+                let mut map = m.borrow_mut();
+                map.remove(&(hwnd as isize));
+                map.keys().next().copied()
             });
+            if RAW_MOUSE_SINK_HWND.with(|c| c.get()) == hwnd as isize {
+                if let Some(next_h) = remaining_hwnd {
+                    register_raw_mouse_sink(next_h as windows_sys::Win32::Foundation::HWND);
+                } else {
+                    unregister_raw_mouse_sink();
+                }
+            }
             let _ = RemoveWindowSubclass(hwnd, Some(maximized_workarea_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
@@ -1657,17 +1783,21 @@ fn install_maximized_workarea_subclass(window: &WebviewWindow) {
         return;
     }
     let Ok(hwnd) = window.hwnd() else { return };
+    let raw_hwnd = hwnd.0 as windows_sys::Win32::Foundation::HWND;
     WORKAREA_WINDOWS.with(|m| {
-        m.borrow_mut().insert(hwnd.0 as isize, window.clone());
+        m.borrow_mut().insert(raw_hwnd as isize, window.clone());
     });
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     unsafe {
         let _ = SetWindowSubclass(
-            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+            raw_hwnd,
             Some(maximized_workarea_subclass_proc),
             WORKAREA_SUBCLASS_ID,
             0,
         );
+    }
+    if RAW_MOUSE_SINK_HWND.with(|c| c.get()) == 0 {
+        register_raw_mouse_sink(raw_hwnd);
     }
 }
 
