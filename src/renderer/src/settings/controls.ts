@@ -1,4 +1,5 @@
 import type { MenuItem, SystemFont } from '../../../shared/api'
+import { t } from '../../../shared/i18n/index.ts'
 import type { SettingsState } from '../../../shared/settings'
 import { api, h, pickFolder } from '../bridge'
 import { anchorFromElement } from '../context-menu'
@@ -150,8 +151,8 @@ function createItemBase(
   const resetBtn = h('button', 'by-setting-reset')
   resetBtn.type = 'button'
   resetBtn.hidden = true
-  resetBtn.title = 'Reset to default'
-  resetBtn.setAttribute('aria-label', `Reset ${spec.name} to default`)
+  resetBtn.title = t('settings.resetToDefault')
+  resetBtn.setAttribute('aria-label', t('settings.resetSettingAria', { name: spec.name }))
   resetBtn.append(svgIcon('reset', 'ic'))
   resetBtn.addEventListener('click', (e) => {
     e.stopPropagation()
@@ -162,8 +163,8 @@ function createItemBase(
   // Quiet hover overflow menu (Copy Setting ID / Copy JSON / Reset)
   const moreBtn = h('button', 'by-setting-more')
   moreBtn.type = 'button'
-  moreBtn.title = 'More Actions…'
-  moreBtn.setAttribute('aria-label', `Actions for ${spec.category}: ${spec.name}`)
+  moreBtn.title = t('settings.moreActions')
+  moreBtn.setAttribute('aria-label', t('settings.actionsForAria', { category: spec.category, name: spec.name }))
   moreBtn.append(svgIcon('more', 'ic'))
   moreBtn.addEventListener('click', async (e) => {
     e.stopPropagation()
@@ -171,10 +172,10 @@ function createItemBase(
     const mod = ctx.isModified(st, spec.path)
     const curVal = ctx.getValue(st, spec.path)
     const items: MenuItem[] = [
-      { id: 'reset', label: 'Reset Setting', icon: 'reset', enabled: mod },
+      { id: 'reset', label: t('settings.resetSetting'), icon: 'reset', enabled: mod },
       { separator: true },
-      { id: 'copy-id', label: 'Copy Setting ID', icon: 'copy' },
-      { id: 'copy-json', label: 'Copy Setting as JSON', icon: 'json' }
+      { id: 'copy-id', label: t('settings.copySettingId'), icon: 'copy' },
+      { id: 'copy-json', label: t('settings.copySettingJson'), icon: 'json' }
     ]
     const picked = await api.menu(items, anchorFromElement(moreBtn, { align: 'right' }))
     if (picked === 'reset') {
@@ -182,10 +183,10 @@ function createItemBase(
       else ctx.resetValue(spec.path)
     } else if (picked === 'copy-id') {
       api.clipboard.write(settingId)
-      showToast(`Copied ${settingId}`, 'info', { durationMs: 1500 })
+      showToast(t('settings.copiedSettingId', { id: settingId }), 'info', { durationMs: 1500 })
     } else if (picked === 'copy-json') {
       api.clipboard.write(`"${settingId}": ${JSON.stringify(curVal)}`)
-      showToast('Copied setting JSON', 'info', { durationMs: 1500 })
+      showToast(t('settings.copiedSettingJson'), 'info', { durationMs: 1500 })
     }
   })
 
@@ -542,7 +543,7 @@ export function createNumberSetting(
   const decBtn = h('button', 'by-stepper-btn', '−')
   decBtn.type = 'button'
   decBtn.tabIndex = -1
-  decBtn.title = `Decrease by ${step}`
+  decBtn.title = t('settings.decreaseBy', { step })
 
   const input = h('input', 'by-stepper-input')
   input.type = 'number'
@@ -554,7 +555,7 @@ export function createNumberSetting(
   const incBtn = h('button', 'by-stepper-btn', '+')
   incBtn.type = 'button'
   incBtn.tabIndex = -1
-  incBtn.title = `Increase by ${step}`
+  incBtn.title = t('settings.increaseBy', { step })
 
   const roundStep = (n: number): number => {
     const clamped = Math.max(spec.min, Math.min(spec.max, n))
@@ -677,14 +678,14 @@ export function createTextSetting(
   row.append(input)
 
   if (spec.fontPicker && ctx.loadFonts) {
-    const pickFontBtn = h('button', 'vs-btn', 'Choose Font…')
+    const pickFontBtn = h('button', 'vs-btn', t('settings.chooseFont'))
     pickFontBtn.type = 'button'
     pickFontBtn.addEventListener('click', async () => {
       const fonts = await ctx.loadFonts!()
       const filtered = spec.fontPicker === 'mono' ? fonts.filter((f) => f.monospaced) : fonts
       const list = filtered.length ? filtered : fonts
       if (!list.length) {
-        showToast('No system fonts detected; type a font family name directly.', 'info')
+        showToast(t('settings.noSystemFonts'), 'info')
         return
       }
       const cur = String(ctx.getValue(ctx.getState(), spec.path) ?? '').toLowerCase()
@@ -692,7 +693,7 @@ export function createTextSetting(
         id: f.family,
         label: f.family,
         checked: cur === f.family.toLowerCase(),
-        hint: f.fromPack ? 'Extension' : undefined
+        hint: f.fromPack ? t('settings.fontFromExtension') : undefined
       }))
       const picked = await api.menu(items, anchorFromElement(pickFontBtn, { align: 'left' }))
       if (!picked) return
@@ -704,7 +705,7 @@ export function createTextSetting(
   }
 
   if (spec.browseFolder) {
-    const btn = h('button', 'vs-btn', 'Browse…')
+    const btn = h('button', 'vs-btn', t('settings.browse'))
     btn.type = 'button'
     btn.addEventListener('click', async () => {
       const dir = await pickFolder()
@@ -714,7 +715,7 @@ export function createTextSetting(
     })
     row.append(btn)
   } else if (spec.browseFile) {
-    const btn = h('button', 'vs-btn', 'Browse…')
+    const btn = h('button', 'vs-btn', t('settings.browse'))
     btn.type = 'button'
     btn.addEventListener('click', async () => {
       const picked = await api.workspace.pickFile(spec.browseFile)
@@ -794,7 +795,7 @@ export function createColorSetting(
   }
 
   const nativeWrap = h('label', 'vs-color-native-box')
-  nativeWrap.title = 'Pick custom color'
+  nativeWrap.title = t('settings.pickCustomColor')
   const nativeInput = h('input', 'vs-color-native-input')
   nativeInput.type = 'color'
   nativeWrap.append(nativeInput)
@@ -802,7 +803,7 @@ export function createColorSetting(
   const hexInput = h('input', 'vs-input vs-color-hex-input')
   hexInput.type = 'text'
   hexInput.id = inputId
-  hexInput.placeholder = spec.allowEmpty ? 'Default' : '#0e7c86'
+  hexInput.placeholder = spec.allowEmpty ? t('settings.defaultPlaceholder') : '#0e7c86'
   hexInput.spellcheck = false
 
   nativeInput.addEventListener('input', () => {
@@ -824,7 +825,7 @@ export function createColorSetting(
       ctx.setValue(spec.path, v, 0)
     } else {
       hexInput.value = String(ctx.getValue(ctx.getState(), spec.path) ?? '')
-      showToast('Enter a valid hex color such as #0e7c86.', 'warn')
+      showToast(t('settings.invalidHexColor'), 'warn')
     }
   })
 
@@ -889,7 +890,7 @@ export function createStringListSetting(
   addInput.placeholder = spec.placeholder
   addInput.spellcheck = false
 
-  const addBtn = h('button', 'vs-btn', spec.addLabel ?? 'Add Item')
+  const addBtn = h('button', 'vs-btn', spec.addLabel ?? t('settings.addItem'))
   addBtn.type = 'button'
 
   const commitAdd = (): void => {
@@ -934,7 +935,7 @@ export function createStringListSetting(
           if (idx > 0) {
             const up = h('button', 'icon-btn')
             up.type = 'button'
-            up.title = 'Move Up'
+            up.title = t('settings.moveUp')
             up.append(svgIcon('arrowUp', 'ic'))
             up.addEventListener('click', () => {
               const next = [...items]
@@ -945,7 +946,7 @@ export function createStringListSetting(
           }
           const rm = h('button', 'icon-btn')
           rm.type = 'button'
-          rm.title = 'Remove'
+          rm.title = t('common.remove')
           rm.append(svgIcon('close', 'ic'))
           rm.addEventListener('click', () => {
             ctx.setValue(
@@ -997,7 +998,7 @@ export function createKeyValueSetting(
   valIn.placeholder = spec.valuePlaceholder
   valIn.spellcheck = false
 
-  const addBtn = h('button', 'vs-btn', 'Add')
+  const addBtn = h('button', 'vs-btn', t('settings.add'))
   addBtn.type = 'button'
 
   const commitAdd = (): void => {
@@ -1052,7 +1053,7 @@ export function createKeyValueSetting(
           })
           const rm = h('button', 'icon-btn')
           rm.type = 'button'
-          rm.title = `Remove ${k}`
+          rm.title = t('settings.removeKey', { key: k })
           rm.append(svgIcon('close', 'ic'))
           rm.addEventListener('click', () => {
             const next = { ...((ctx.getValue(ctx.getState(), spec.path) as Record<string, string>) ?? {}) }

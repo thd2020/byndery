@@ -285,8 +285,8 @@ test('Workbench & Settings UX hygiene: crisp Fluent 2 tokens, Solid default + Ac
   assert.equal(hostSrc.includes('async saveWithEncoding('), true)
   assert.equal(hostSrc.includes('setActiveEol('), true)
   assert.equal(mainSrc.includes("'editor.changeEncoding'"), true)
-  assert.equal(mainSrc.includes('Reopen with Encoding'), true)
-  assert.equal(mainSrc.includes('Save with Encoding'), true)
+  assert.equal(mainSrc.includes("t('workbench.cmd.reopenWithEncoding')"), true)
+  assert.equal(mainSrc.includes("t('workbench.cmd.saveWithEncoding')"), true)
   for (const encId of ['utf-8', 'utf-8-bom', 'utf-16le', 'utf-16be', 'gb18030', 'gbk', 'big5', 'shift-jis', 'windows-1252', 'iso-8859-1']) {
     assert.equal(hostSrc.includes(`id: '${encId}'`), true, `Expected encoding ${encId} in host.ts`)
   }
@@ -404,8 +404,8 @@ test('Wave 3 UI discipline: SVG safety guard, compact lists, formal history & in
   assert.equal(gitRules.includes('var(--font-display)'), false)
 
   // #2: Compact 2-line Extensions rows with sentence-case section headers
-  assert.equal(sidebarViews.includes("buildAccordionSection('Installed'"), true)
-  assert.equal(sidebarViews.includes("buildAccordionSection('Available'"), true)
+  assert.equal(sidebarViews.includes("t('explorer.extensions.installed')"), true)
+  assert.equal(sidebarViews.includes("t('explorer.extensions.available')"), true)
   assert.equal(sidebarViews.includes("buildAccordionSection('INSTALLED'"), false)
   assert.equal(stylesRules.includes('width: 30px;\n  height: 30px;'), true)
 
@@ -417,10 +417,10 @@ test('Wave 3 UI discipline: SVG safety guard, compact lists, formal history & in
   assert.equal(historyPanel.includes('sb-hist-exit-tag'), true)
 
   // #8: Formal engineering Integrations sidebar sections & Language Servers readout
-  assert.equal(sidebarViews.includes("makeSectionHead('Agent Bridges')"), true)
-  assert.equal(sidebarViews.includes("makeSectionHead('Client Configs')"), true)
-  assert.equal(sidebarViews.includes("makeSectionHead('System Integration')"), true)
-  assert.equal(sidebarViews.includes("'Language Servers'"), true)
+  assert.equal(sidebarViews.includes("makeSectionHead(t('explorer.integrations.agentBridges'))"), true)
+  assert.equal(sidebarViews.includes("makeSectionHead(t('explorer.integrations.clientConfigs'))"), true)
+  assert.equal(sidebarViews.includes("makeSectionHead(t('explorer.integrations.systemIntegration'))"), true)
+  assert.equal(sidebarViews.includes("t('explorer.integrations.languageServers')"), true)
   assert.equal(sidebarViews.includes('AGENT BRIDGES'), false)
   assert.equal(sidebarViews.includes('SYSTEM HOOKS'), false)
 

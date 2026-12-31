@@ -3,6 +3,7 @@
 // flip horizontal, background toggle, sandboxed live-reloading SVG preview,
 // info rail, and pixel color eyedropper.
 
+import { formatBytes, formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -45,12 +46,24 @@ const MIN_ZOOM = 0.1
 const MAX_ZOOM = 16
 const ZOOM_STEP = 1.25
 
-function formatBytes(bytes: number | undefined): string {
+const META_KEY_LABELS = {
+  width: 'modes.preview.image.metaWidth',
+  height: 'modes.preview.image.metaHeight',
+  bitDepth: 'modes.preview.image.metaBitDepth',
+  colorType: 'modes.preview.image.metaColorType',
+  progressive: 'modes.preview.image.metaProgressive',
+  version: 'modes.preview.image.metaVersion',
+  lossless: 'modes.preview.image.metaLossless',
+  alpha: 'modes.preview.image.metaAlpha',
+  animated: 'modes.preview.image.metaAnimated',
+  imageCount: 'modes.preview.image.metaImageCount',
+  encoding: 'modes.preview.image.metaEncoding',
+  bom: 'modes.preview.image.metaBom'
+} as const
+
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  return formatBytes(bytes)
 }
 
 function gcd(a: number, b: number): number {
@@ -101,7 +114,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
   let naturalWidth = 0
   let naturalHeight = 0
-  let loadError: string | null = null
+  let hasLoadError = false
   let pickedPixel: PickedPixel | null = null
   let eyedropUnavailable = false
 
@@ -149,7 +162,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
   function formatLabel(): string {
     if (doc.probe?.magicLabel) return doc.probe.magicLabel
     const ext = extensionOf(doc.path).toUpperCase()
-    return ext || doc.mime || 'Image'
+    return ext || doc.mime || t('modes.preview.image.fallbackLabel')
   }
 
   function effectiveSize(): { w: number; h: number } {
@@ -184,7 +197,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
     const scaleY = zoom
     imgEl.style.transform = `translate(${panX.toFixed(2)}px, ${panY.toFixed(2)}px) rotate(${rotation}deg) scale(${scaleX.toFixed(5)}, ${scaleY.toFixed(5)})`
     imgEl.classList.toggle('is-pixelated', zoom >= 4 && !isSvgDoc())
-    if (zoomReadoutEl) zoomReadoutEl.textContent = `${Math.round(zoom * 100)}%`
+    if (zoomReadoutEl) zoomReadoutEl.textContent = formatPercent(zoom)
     if (fitBtnEl) fitBtnEl.setAttribute('aria-pressed', String(fitMode))
     if (actualBtnEl) actualBtnEl.setAttribute('aria-pressed', String(!fitMode && Math.abs(zoom - 1) < 0.005))
     if (flipBtnEl) flipBtnEl.setAttribute('aria-pressed', String(flipH))
@@ -240,9 +253,14 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
   function updateBgButton(): void {
     if (!bgBtnEl) return
-    const label = bg === 'checker' ? 'Checkerboard' : bg === 'dark' ? 'Dark' : 'Light'
-    bgBtnEl.title = `Background: ${label} (click to cycle)`
-    bgBtnEl.setAttribute('aria-label', `Background: ${label}`)
+    const label =
+      bg === 'checker'
+        ? t('modes.preview.image.bgCheckerboard')
+        : bg === 'dark'
+          ? t('modes.preview.image.bgDark')
+          : t('modes.preview.image.bgLight')
+    bgBtnEl.title = t('modes.preview.image.bgTooltip', { bg: label })
+    bgBtnEl.setAttribute('aria-label', t('modes.preview.image.bgAria', { bg: label }))
   }
 
   function toggleRail(): void {
@@ -376,7 +394,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
   function loadImage(): void {
     if (!imgEl || !stageEl || !errorEl) return
-    loadError = null
+    hasLoadError = false
     errorEl.hidden = true
     imgEl.hidden = false
     resetPixelBuffer()
@@ -385,25 +403,32 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
     imgEl.src = src
   }
 
-  function showLoadError(msg: string): void {
-    loadError = msg
+  function renderLoadError(): void {
+    if (!errorEl) return
+    if (!hasLoadError) {
+      errorEl.hidden = true
+      return
+    }
+    errorEl.hidden = false
+    errorEl.replaceChildren()
+    errorEl.append(
+      svgIcon('alertCircle'),
+      h('div', 'pv-center-title', t('modes.preview.image.loadErrorTitle')),
+      h('div', 'pv-center-sub', t('modes.preview.image.loadErrorDetail', { name: basename(doc.path) }))
+    )
+    const openBtn = h('button', 'pv-btn pv-btn-primary')
+    openBtn.type = 'button'
+    openBtn.append(svgIcon('external', 'pv-ic'), h('span', '', t('modes.preview.image.openExternally')))
+    openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
+    errorEl.append(openBtn)
+  }
+
+  function showLoadError(): void {
+    hasLoadError = true
     naturalWidth = 0
     naturalHeight = 0
     if (imgEl) imgEl.hidden = true
-    if (errorEl) {
-      errorEl.hidden = false
-      errorEl.replaceChildren()
-      errorEl.append(
-        svgIcon('alertCircle'),
-        h('div', 'pv-center-title', 'Could not display image'),
-        h('div', 'pv-center-sub', msg)
-      )
-      const openBtn = h('button', 'pv-btn pv-btn-primary')
-      openBtn.type = 'button'
-      openBtn.append(svgIcon('external', 'pv-ic'), h('span', '', 'Open Externally'))
-      openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
-      errorEl.append(openBtn)
-    }
+    renderLoadError()
     updateStatus()
     renderRail()
   }
@@ -415,25 +440,25 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const zoomOutBtn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomOutBtn.type = 'button'
-    zoomOutBtn.title = 'Zoom Out (-)'
-    zoomOutBtn.setAttribute('aria-label', 'Zoom Out')
+    zoomOutBtn.title = t('modes.preview.image.zoomOutTooltip')
+    zoomOutBtn.setAttribute('aria-label', t('modes.preview.image.zoomOut'))
     zoomOutBtn.append(svgIcon('zoomOut', 'ed-tb-ic'))
     zoomOutBtn.addEventListener('click', () => setZoom(zoom / ZOOM_STEP))
 
-    const readout = h('span', 'pv-tb-readout', `${Math.round(zoom * 100)}%`)
+    const readout = h('span', 'pv-tb-readout', formatPercent(zoom))
     zoomReadoutEl = readout
 
     const zoomInBtn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomInBtn.type = 'button'
-    zoomInBtn.title = 'Zoom In (+)'
-    zoomInBtn.setAttribute('aria-label', 'Zoom In')
+    zoomInBtn.title = t('modes.preview.image.zoomInTooltip')
+    zoomInBtn.setAttribute('aria-label', t('modes.preview.image.zoomIn'))
     zoomInBtn.append(svgIcon('zoomIn', 'ed-tb-ic'))
     zoomInBtn.addEventListener('click', () => setZoom(zoom * ZOOM_STEP))
 
     const fitBtn = h('button', 'ed-tb-btn ed-tb-icon')
     fitBtn.type = 'button'
-    fitBtn.title = 'Fit to Window (0)'
-    fitBtn.setAttribute('aria-label', 'Fit to Window')
+    fitBtn.title = t('modes.preview.image.fitTooltip')
+    fitBtn.setAttribute('aria-label', t('modes.preview.image.fitToWindow'))
     fitBtn.setAttribute('aria-pressed', String(fitMode))
     fitBtn.append(svgIcon('zoom', 'ed-tb-ic'))
     fitBtn.addEventListener('click', () => setFit())
@@ -441,8 +466,8 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const rotBtn = h('button', 'ed-tb-btn ed-tb-icon')
     rotBtn.type = 'button'
-    rotBtn.title = 'Rotate 90° Clockwise (R)'
-    rotBtn.setAttribute('aria-label', 'Rotate 90° Clockwise')
+    rotBtn.title = t('modes.preview.image.rotateTooltip')
+    rotBtn.setAttribute('aria-label', t('modes.preview.image.rotateCw'))
     rotBtn.append(svgIcon('rotateCw', 'ed-tb-ic'))
     rotBtn.addEventListener('click', () => rotateCw())
 
@@ -455,8 +480,8 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const infoBtn = h('button', 'ed-tb-btn ed-tb-icon')
     infoBtn.type = 'button'
-    infoBtn.title = 'Toggle Image Info & Eyedropper Rail (I)'
-    infoBtn.setAttribute('aria-label', 'Toggle Image Info')
+    infoBtn.title = t('modes.preview.image.infoRailTooltip')
+    infoBtn.setAttribute('aria-label', t('modes.preview.image.toggleInfo'))
     infoBtn.setAttribute('aria-pressed', String(railOpen))
     infoBtn.append(svgIcon('info', 'ed-tb-ic'))
     infoBtn.addEventListener('click', () => toggleRail())
@@ -479,10 +504,11 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
     const panel = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
     const title = h('div', 'pv-rail-title')
-    title.append(svgIcon('fileImage', 'pv-ic'), h('span', '', 'Image Info'))
+    title.append(svgIcon('fileImage', 'pv-ic'), h('span', '', t('modes.preview.image.imageInfo')))
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Info Rail'
+    closeBtn.title = t('modes.preview.image.hideInfoRail')
+    closeBtn.setAttribute('aria-label', t('modes.preview.image.hideInfoRail'))
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleRail())
     head.append(title, closeBtn)
@@ -491,7 +517,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     // Eyedropper section
     const eyeSec = h('div', 'pv-rail-section')
-    eyeSec.append(h('div', 'pv-rail-section-title', 'Pixel Eyedropper'))
+    eyeSec.append(h('div', 'pv-rail-section-title', t('modes.preview.image.pixelEyedropper')))
     const card = h('div', 'pv-eyedrop-card')
     if (pickedPixel) {
       const top = h('div', 'pv-eyedrop-top')
@@ -510,55 +536,68 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
         const row = h('div', 'pv-kv-row')
         row.append(h('span', 'pv-kv-key', label))
         const valEl = h('span', 'pv-kv-val pv-kv-copyable', val)
-        valEl.title = 'Click to copy'
+        valEl.title = t('modes.preview.image.clickToCopy')
         valEl.addEventListener('click', () => {
           api.clipboard.write(val)
-          ctx.notify(`Copied ${val}`, 'info')
+          ctx.notify(t('modes.preview.image.copiedValue', { value: val }), 'info')
         })
         row.append(valEl)
         kv.append(row)
       }
-      addCopyRow('HEX', pickedPixel.hex)
-      addCopyRow('RGB', pickedPixel.rgb)
-      addCopyRow('Coords', `${pickedPixel.x}, ${pickedPixel.y}`)
+      addCopyRow(t('modes.preview.image.hex'), pickedPixel.hex)
+      addCopyRow(t('modes.preview.image.rgb'), pickedPixel.rgb)
+      addCopyRow(t('modes.preview.image.coords'), `${pickedPixel.x}, ${pickedPixel.y}`)
       card.append(kv)
     } else if (eyedropUnavailable) {
-      card.append(h('div', 'pv-eyedrop-hint', 'Pixel sampling is unavailable for this image source.'))
+      card.append(h('div', 'pv-eyedrop-hint', t('modes.preview.image.eyedropUnavailable')))
     } else {
-      card.append(h('div', 'pv-eyedrop-hint', 'Click any pixel on the image to inspect its HEX, RGB, and coordinates.'))
+      card.append(h('div', 'pv-eyedrop-hint', t('modes.preview.image.eyedropHint')))
     }
     eyeSec.append(card)
     body.append(eyeSec)
 
     // File properties section
     const propSec = h('div', 'pv-rail-section')
-    propSec.append(h('div', 'pv-rail-section-title', 'Properties'))
+    propSec.append(h('div', 'pv-rail-section-title', t('modes.preview.image.properties')))
     const props = h('div', 'pv-kv-list')
     const addProp = (k: string, v: string): void => {
       const r = h('div', 'pv-kv-row')
       r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
       props.append(r)
     }
-    addProp('Dimensions', naturalWidth && naturalHeight ? `${naturalWidth} × ${naturalHeight} px` : '—')
-    addProp('Aspect Ratio', formatAspect(naturalWidth, naturalHeight))
-    addProp('File Size', formatBytes(doc.size ?? doc.probe?.size))
-    addProp('Format', formatLabel())
+    addProp(
+      t('modes.preview.image.dimensions'),
+      naturalWidth && naturalHeight
+        ? t('modes.preview.image.dimensionsValue', { width: String(naturalWidth), height: String(naturalHeight) })
+        : '—'
+    )
+    addProp(t('modes.preview.image.aspectRatio'), formatAspect(naturalWidth, naturalHeight))
+    addProp(t('modes.preview.image.fileSize'), fmtBytes(doc.size ?? doc.probe?.size))
+    addProp(t('modes.preview.image.format'), formatLabel())
     if (doc.mime || doc.probe?.mime) {
-      addProp('MIME', doc.mime ?? doc.probe?.mime ?? '')
+      addProp(t('modes.preview.image.mime'), doc.mime ?? doc.probe?.mime ?? '')
     }
     if (rotation !== 0 || flipH) {
-      addProp('Transform', `${rotation}°${flipH ? ' · Flipped H' : ''}`)
+      addProp(
+        t('modes.preview.image.transform'),
+        flipH
+          ? t('modes.preview.image.transformFlipped', { degrees: String(rotation) })
+          : t('modes.preview.image.transformRotated', { degrees: String(rotation) })
+      )
     }
 
     const meta = doc.probe?.metadata
     if (meta) {
       for (const [key, val] of Object.entries(meta)) {
         if (val == null || val === '') continue
-        const prettyKey = key
-          .replace(/([a-z])([A-Z])/g, '$1 $2')
-          .replace(/_/g, ' ')
-          .replace(/^./, (c) => c.toUpperCase())
-        addProp(prettyKey, String(val))
+        const label = Object.prototype.hasOwnProperty.call(META_KEY_LABELS, key)
+          ? t(META_KEY_LABELS[key as keyof typeof META_KEY_LABELS])
+          : key
+              .replace(/([a-z])([A-Z])/g, '$1 $2')
+              .replace(/_/g, ' ')
+              .replace(/^./, (c) => c.toUpperCase())
+        const formattedVal = typeof val === 'boolean' ? (val ? t('common.yes') : t('common.no')) : String(val)
+        addProp(label, formattedVal)
       }
     }
     propSec.append(props)
@@ -572,11 +611,17 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
     if (!slots) return
     const items = h('div', 'ed-status-items')
     if (naturalWidth && naturalHeight) {
-      items.append(h('span', 'ed-status-item', `${naturalWidth} × ${naturalHeight} px`))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          t('modes.preview.image.dimensionsValue', { width: String(naturalWidth), height: String(naturalHeight) })
+        )
+      )
     }
     items.append(
-      h('span', 'ed-status-item', `${Math.round(zoom * 100)}%`),
-      h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size)),
+      h('span', 'ed-status-item', formatPercent(zoom)),
+      h('span', 'ed-status-item', fmtBytes(doc.size ?? doc.probe?.size)),
       h('span', 'ed-status-item ed-status-lang', formatLabel())
     )
     slots.status.replaceChildren(items)
@@ -621,14 +666,14 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
         if (disposed) return
         naturalWidth = img.naturalWidth || (isSvgDoc() ? img.width || 300 : 0)
         naturalHeight = img.naturalHeight || (isSvgDoc() ? img.height || 150 : 0)
-        loadError = null
+        hasLoadError = false
         applyTransform()
         renderRail()
       })
 
       img.addEventListener('error', () => {
         if (disposed) return
-        showLoadError(`Unable to decode ${basename(doc.path)}. Try opening it in an external viewer.`)
+        showLoadError()
       })
 
       // Wheel zoom (Ctrl/Cmd + Wheel or plain wheel when zoomed)
@@ -643,7 +688,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
 
       // Pointer drag pan + click eyedropper
       const onPointerDown = (e: PointerEvent): void => {
-        if (e.button !== 0 || loadError) return
+        if (e.button !== 0 || hasLoadError) return
         root.focus()
         dragging = true
         dragMoved = false
@@ -680,7 +725,7 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
         }
       }
       const onDblClick = (): void => {
-        if (loadError) return
+        if (hasLoadError) return
         if (fitMode) setActual()
         else setFit()
       }
@@ -839,20 +884,30 @@ export function createImagePreviewMode(ctx: ModeHostContext): EditorModeInstance
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.image.category')
       return [
-        { id: 'image.fit', label: 'Image: Fit to Window', category: 'Preview', shortcut: '0', run: () => setFit() },
-        { id: 'image.actual', label: 'Image: Actual Size (1:1)', category: 'Preview', shortcut: '1', run: () => setActual() },
-        { id: 'image.zoomIn', label: 'Image: Zoom In', category: 'Preview', shortcut: '+', run: () => setZoom(zoom * ZOOM_STEP) },
-        { id: 'image.zoomOut', label: 'Image: Zoom Out', category: 'Preview', shortcut: '-', run: () => setZoom(zoom / ZOOM_STEP) },
-        { id: 'image.rotate', label: 'Image: Rotate 90° Clockwise', category: 'Preview', shortcut: 'R', run: () => rotateCw() },
-        { id: 'image.flipH', label: 'Image: Flip Horizontal', category: 'Preview', shortcut: 'F', run: () => toggleFlipH() },
-        { id: 'image.cycleBg', label: 'Image: Cycle Background', category: 'Preview', run: () => cycleBg() },
-        { id: 'image.toggleInfo', label: 'Image: Toggle Info & Eyedropper Rail', category: 'Preview', shortcut: 'I', run: () => toggleRail() },
-        { id: 'image.openExternal', label: 'Image: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'image.fit', label: t('modes.preview.image.cmdFit'), category, shortcut: '0', run: () => setFit() },
+        { id: 'image.actual', label: t('modes.preview.image.cmdActual'), category, shortcut: '1', run: () => setActual() },
+        { id: 'image.zoomIn', label: t('modes.preview.image.cmdZoomIn'), category, shortcut: '+', run: () => setZoom(zoom * ZOOM_STEP) },
+        { id: 'image.zoomOut', label: t('modes.preview.image.cmdZoomOut'), category, shortcut: '-', run: () => setZoom(zoom / ZOOM_STEP) },
+        { id: 'image.rotate', label: t('modes.preview.image.cmdRotate'), category, shortcut: 'R', run: () => rotateCw() },
+        { id: 'image.flipH', label: t('modes.preview.image.cmdFlipH'), category, shortcut: 'F', run: () => toggleFlipH() },
+        { id: 'image.cycleBg', label: t('modes.preview.image.cmdCycleBg'), category, run: () => cycleBg() },
+        { id: 'image.toggleInfo', label: t('modes.preview.image.cmdToggleInfo'), category, shortcut: 'I', run: () => toggleRail() },
+        { id: 'image.openExternal', label: t('modes.preview.image.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {},
+
+    refreshLocale(): void {
+      if (!slots) return
+      renderToolbar(slots.toolbar)
+      renderLoadError()
+      applyTransform()
+      renderRail()
+      ctx.onCommandsChange()
+    },
 
     dispose(): void {
       if (disposed) return

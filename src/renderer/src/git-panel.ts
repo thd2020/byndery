@@ -11,6 +11,7 @@ import type {
   GitState,
   SessionChange
 } from '../../shared/api'
+import { formatNumber, onUiLocaleChange, t, type MessageKey } from '../../shared/i18n/index.ts'
 import { basename, dirname, join, normalize, relative } from '../../shared/paths'
 import { api, h, isMac } from './bridge'
 import { anchorFromElement, popupMenu, type RichMenuItem } from './context-menu'
@@ -68,12 +69,20 @@ const GRAPH_COLORS = [
   '#84cc16'
 ]
 
-const OPERATION_LABELS: Record<GitOperationState, string> = {
-  merging: 'MERGING',
-  rebasing: 'REBASING',
-  'cherry-picking': 'CHERRY-PICKING',
-  reverting: 'REVERTING',
-  bisecting: 'BISECTING'
+const OPERATION_LABEL_KEYS: Record<GitOperationState, MessageKey> = {
+  merging: 'git.op.merging',
+  rebasing: 'git.op.rebasing',
+  'cherry-picking': 'git.op.cherryPicking',
+  reverting: 'git.op.reverting',
+  bisecting: 'git.op.bisecting'
+}
+
+const OPERATION_NAME_KEYS: Record<GitOperationState, MessageKey> = {
+  merging: 'git.op.name.merging',
+  rebasing: 'git.op.name.rebasing',
+  'cherry-picking': 'git.op.name.cherryPicking',
+  reverting: 'git.op.name.reverting',
+  bisecting: 'git.op.name.bisecting'
 }
 
 const pathKey = (p: string): string => {
@@ -109,24 +118,24 @@ function miniIcon(kind: 'minus' | 'tree' | 'list' | 'fetch' | 'unstage', cls = '
 function formatRelativeTime(timestampSec: number): string {
   if (!timestampSec || !Number.isFinite(timestampSec)) return ''
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - timestampSec)
-  if (diffSec < 60) return 'now'
+  if (diffSec < 60) return t('git.time.now')
   const mins = Math.floor(diffSec / 60)
-  if (mins < 60) return `${mins}m`
+  if (mins < 60) return t('git.time.minutes', { count: mins })
   const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs}h`
+  if (hrs < 24) return t('git.time.hours', { count: hrs })
   const days = Math.floor(hrs / 24)
-  if (days < 14) return `${days}d`
+  if (days < 14) return t('git.time.days', { count: days })
   const weeks = Math.floor(days / 7)
-  if (weeks < 9) return `${weeks}w`
+  if (weeks < 9) return t('git.time.weeks', { count: weeks })
   const months = Math.floor(days / 30)
-  if (months < 12) return `${months}mo`
+  if (months < 12) return t('git.time.months', { count: months })
   const years = Math.floor(days / 365)
-  return `${years}y`
+  return t('git.time.years', { count: years })
 }
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
-  return String(err ?? 'Unknown error')
+  return String(err ?? t('git.error.unknown'))
 }
 
 function normalizeCheckoutTarget(branch: GitBranchInfo): string {
@@ -411,13 +420,13 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
 
   const pop = h('div', 'sb-branch-popover')
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', 'Switch Git branch')
+  pop.setAttribute('aria-label', t('git.branchPopover.ariaLabel'))
   pop.dataset.ownKeys = ''
 
   const searchWrap = h('div', 'sb-pop-search-wrap')
   const searchInput = h('input', 'sb-pop-search')
   searchInput.type = 'text'
-  searchInput.placeholder = 'Filter or create branch…'
+  searchInput.placeholder = t('git.branchPopover.filterPlaceholder')
   searchInput.spellcheck = false
   searchInput.autocomplete = 'off'
   searchInput.dataset.ownKeys = ''
@@ -429,11 +438,13 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
   const foot = h('div', 'sb-pop-foot')
   const createBtn = h('button', 'sb-pop-foot-btn')
   createBtn.type = 'button'
-  createBtn.append(svgIcon('plus', 'ic'), h('span', '', 'New branch…'))
+  const createBtnLabel = h('span', '', t('git.branchPopover.newBranch'))
+  createBtn.append(svgIcon('plus', 'ic'), createBtnLabel)
 
   const openScBtn = h('button', 'sb-pop-foot-btn')
   openScBtn.type = 'button'
-  openScBtn.append(svgIcon('gitBranch', 'ic'), h('span', '', 'Source Control'))
+  const openScBtnLabel = h('span', '', t('git.sourceControl'))
+  openScBtn.append(svgIcon('gitBranch', 'ic'), openScBtnLabel)
 
   foot.append(createBtn)
   if (opts.onOpenSourceControl) foot.append(openScBtn)
@@ -462,14 +473,27 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
   let closed = false
   let branches: GitBranchInfo[] = []
   let loading = true
+  let loadError: string | null = null
   let creatingMode = false
   let busy = false
   let flatActions: { el: HTMLButtonElement; run: () => void }[] = []
   let activeIdx = 0
 
+  const offLocale = onUiLocaleChange(() => {
+    if (closed) return
+    pop.setAttribute('aria-label', t('git.branchPopover.ariaLabel'))
+    searchInput.placeholder = creatingMode
+      ? t('git.branchPopover.newBranchPlaceholder')
+      : t('git.branchPopover.filterPlaceholder')
+    createBtnLabel.textContent = t('git.branchPopover.newBranch')
+    openScBtnLabel.textContent = t('git.sourceControl')
+    renderList()
+  })
+
   const close = (): void => {
     if (closed) return
     closed = true
+    offLocale()
     if (activeBranchPopoverCleanup === close) activeBranchPopoverCleanup = null
     window.removeEventListener('pointerdown', onOutside, true)
     window.removeEventListener('keydown', onKeyDown, true)
@@ -502,15 +526,19 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
     busy = true
     try {
       await api.git.checkout(opts.gitRoot, trimmed, createNew)
-      showToast(createNew ? `Created & switched to ${trimmed}` : `Switched to ${trimmed}`, 'success', {
-        durationMs: 2200
-      })
+      showToast(
+        createNew
+          ? t('git.toast.createdAndSwitchedBranch', { name: trimmed })
+          : t('git.toast.switchedBranch', { name: trimmed }),
+        'success',
+        { durationMs: 2200 }
+      )
       close()
       opts.onGitMutated?.()
       window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
     } catch (err) {
       busy = false
-      showToast(`Could not switch to ${trimmed}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotSwitchBranch', { name: trimmed }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -519,7 +547,13 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
     flatActions = []
 
     if (loading) {
-      listEl.append(h('div', 'sb-pop-empty', 'Loading branches…'))
+      listEl.append(h('div', 'sb-pop-empty', t('git.branches.loading')))
+      positionPopover()
+      return
+    }
+
+    if (loadError) {
+      listEl.append(h('div', 'sb-pop-empty', t('git.branches.loadErrorDetail', { error: loadError })))
       positionPopover()
       return
     }
@@ -534,8 +568,14 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
       btn.append(svgIcon('plus', 'ic'))
       const main = h('div', 'sb-pop-item-main')
       main.append(
-        h('span', 'sb-pop-item-name', candidate ? `Create & checkout "${candidate}"` : 'Type a new branch name…'),
-        h('span', 'sb-pop-item-sub', 'Press Enter to create from current HEAD, Esc to cancel')
+        h(
+          'span',
+          'sb-pop-item-name',
+          candidate
+            ? t('git.branchPopover.createAndCheckout', { name: candidate })
+            : t('git.branchPopover.typeNewBranchName')
+        ),
+        h('span', 'sb-pop-item-sub', t('git.branchPopover.createHint'))
       )
       btn.append(main)
       const run = (): void => {
@@ -564,8 +604,8 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
       createRow.append(svgIcon('plus', 'ic'))
       const main = h('div', 'sb-pop-item-main')
       main.append(
-        h('span', 'sb-pop-item-name', `Create branch "${q}"`),
-        h('span', 'sb-pop-item-sub', 'Checkout new branch from HEAD')
+        h('span', 'sb-pop-item-name', t('git.branchPopover.createBranchNamed', { name: q })),
+        h('span', 'sb-pop-item-sub', t('git.branchPopover.checkoutNewFromHead'))
       )
       createRow.append(main)
       const run = (): void => void doCheckout(q, true)
@@ -593,8 +633,8 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
         btn.append(main)
 
         const deltas: string[] = []
-        if (b.ahead > 0) deltas.push(`↑${b.ahead}`)
-        if (b.behind > 0) deltas.push(`↓${b.behind}`)
+        if (b.ahead > 0) deltas.push(`↑${formatNumber(b.ahead)}`)
+        if (b.behind > 0) deltas.push(`↓${formatNumber(b.behind)}`)
         if (deltas.length) {
           btn.append(h('span', 'sb-pop-item-delta', deltas.join(' ')))
         }
@@ -614,11 +654,11 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
       }
     }
 
-    appendGroup('Local Branches', locals)
-    appendGroup('Remote Branches', remotes)
+    appendGroup(t('git.branches.localFull'), locals)
+    appendGroup(t('git.branches.remoteFull'), remotes)
 
     if (!flatActions.length) {
-      listEl.append(h('div', 'sb-pop-empty', 'No matching branches.'))
+      listEl.append(h('div', 'sb-pop-empty', t('git.branches.noMatching')))
     } else {
       updateActiveRow(0)
     }
@@ -633,7 +673,7 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
       e.stopPropagation()
       if (creatingMode) {
         creatingMode = false
-        searchInput.placeholder = 'Filter or create branch…'
+        searchInput.placeholder = t('git.branchPopover.filterPlaceholder')
         searchInput.value = ''
         renderList()
       } else {
@@ -656,7 +696,7 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
   searchInput.addEventListener('input', () => renderList())
   createBtn.addEventListener('click', () => {
     creatingMode = true
-    searchInput.placeholder = 'New branch name (e.g. feat/topic)…'
+    searchInput.placeholder = t('git.branchPopover.newBranchPlaceholder')
     searchInput.focus()
     searchInput.select()
     renderList()
@@ -685,8 +725,8 @@ export function openBranchSwitcherPopover(opts: BranchSwitcherPopoverOptions): v
     .catch((err) => {
       if (closed) return
       loading = false
-      listEl.replaceChildren(h('div', 'sb-pop-empty', `Could not load branches: ${errorMessage(err)}`))
-      positionPopover()
+      loadError = errorMessage(err)
+      renderList()
     })
 }
 
@@ -721,6 +761,7 @@ export class GitPanel {
   private commitAmend = false
   private commitBusy = false
   private commitError: string | null = null
+  private commitErrorKind: 'empty' | 'no-staged' | 'custom' | null = null
   private commitErrorOfferStageAll = false
 
   // Remote sync busy states
@@ -768,13 +809,17 @@ export class GitPanel {
   private msgInputEl: HTMLTextAreaElement | null = null
   private msgCounterEl: HTMLSpanElement | null = null
   private amendCheckEl: HTMLInputElement | null = null
+  private amendLabelTextEl: HTMLSpanElement | null = null
   private commitSplitEl: HTMLDivElement | null = null
   private commitMainBtnEl: HTMLButtonElement | null = null
+  private commitChevBtnEl: HTMLButtonElement | null = null
   private commitErrorHost: HTMLDivElement | null = null
 
   // Filter DOM refs
+  private filterInputEl: HTMLInputElement | null = null
   private filterClearBtn: HTMLButtonElement | null = null
   private viewModeBtn: HTMLButtonElement | null = null
+  private offLocale: (() => void) | null = null
 
   private readonly onExternalGitMutated = (): void => {
     this.notifyMutated(false)
@@ -803,13 +848,44 @@ export class GitPanel {
     this.buildComposerDom()
     this.buildFilterDom()
     window.addEventListener('byndery:git-mutated', this.onExternalGitMutated)
+    this.offLocale = onUiLocaleChange(() => this.syncLocale())
     this.renderAll()
   }
 
   dispose(): void {
     window.clearTimeout(this.commitFilterTimer)
     window.removeEventListener('byndery:git-mutated', this.onExternalGitMutated)
+    this.offLocale?.()
+    this.offLocale = null
     closeBranchSwitcherPopover()
+  }
+
+  private syncLocale(): void {
+    if (this.msgInputEl) {
+      this.msgInputEl.placeholder = isMac ? t('git.composer.placeholderMac') : t('git.composer.placeholder')
+      this.msgInputEl.setAttribute('aria-label', t('git.composer.ariaLabel'))
+    }
+    if (this.amendLabelTextEl) {
+      this.amendLabelTextEl.textContent = t('git.composer.amend')
+    }
+    if (this.commitChevBtnEl) {
+      const more = t('git.composer.moreActions')
+      this.commitChevBtnEl.title = more
+      this.commitChevBtnEl.setAttribute('aria-label', more)
+    }
+    if (this.filterInputEl) {
+      this.filterInputEl.placeholder = t('git.filter.placeholder')
+      this.filterInputEl.setAttribute('aria-label', t('git.filter.ariaLabel'))
+    }
+    if (this.filterClearBtn) {
+      const clear = t('git.filter.clear')
+      this.filterClearBtn.title = clear
+      this.filterClearBtn.setAttribute('aria-label', clear)
+    }
+    if (this.viewModeBtn) {
+      this.viewModeBtn.setAttribute('aria-label', t('git.filter.toggleView'))
+    }
+    this.renderAll()
   }
 
   get changeCount(): number {
@@ -830,6 +906,7 @@ export class GitPanel {
     this.sessionChanges = []
     this.resetLazySections()
     this.commitError = null
+    this.commitErrorKind = null
     this.commitErrorOfferStageAll = false
     this.renderAll()
     this.emitCount()
@@ -1006,11 +1083,11 @@ export class GitPanel {
     const wrap = h('div', 'gp-composer')
     const box = h('div', 'gp-msg-box')
     const ta = h('textarea', 'gp-msg-input')
-    ta.placeholder = isMac ? 'Message (⌘Enter to commit)' : 'Message (Ctrl+Enter to commit)'
+    ta.placeholder = isMac ? t('git.composer.placeholderMac') : t('git.composer.placeholder')
     ta.rows = 2
     ta.spellcheck = true
     ta.dataset.ownKeys = ''
-    ta.setAttribute('aria-label', 'Commit message')
+    ta.setAttribute('aria-label', t('git.composer.ariaLabel'))
 
     const counter = h('span', 'gp-msg-counter', '0/50')
     box.append(ta, counter)
@@ -1020,17 +1097,19 @@ export class GitPanel {
     const amendLabel = h('label', 'gp-amend-toggle')
     const amendChk = h('input')
     amendChk.type = 'checkbox'
-    amendLabel.append(amendChk, h('span', '', 'Amend'))
+    const amendText = h('span', '', t('git.composer.amend'))
+    amendLabel.append(amendChk, amendText)
 
     const split = h('div', 'gp-commit-split')
     const mainBtn = h('button', 'gp-commit-main')
     mainBtn.type = 'button'
-    mainBtn.append(svgIcon('check', 'ic'), h('span', '', 'Commit'))
+    mainBtn.append(svgIcon('check', 'ic'), h('span', '', t('git.composer.commit')))
 
     const chevBtn = h('button', 'gp-commit-chev')
     chevBtn.type = 'button'
-    chevBtn.title = 'More commit actions'
-    chevBtn.setAttribute('aria-label', 'More commit actions')
+    const moreLabel = t('git.composer.moreActions')
+    chevBtn.title = moreLabel
+    chevBtn.setAttribute('aria-label', moreLabel)
     chevBtn.append(svgIcon('chevronDown', 'ic'))
 
     split.append(mainBtn, chevBtn)
@@ -1042,8 +1121,9 @@ export class GitPanel {
     ta.addEventListener('input', () => {
       this.commitMessage = ta.value
       this.updateSubjectCounter()
-      if (this.commitError) {
+      if (this.commitError || this.commitErrorKind) {
         this.commitError = null
+        this.commitErrorKind = null
         this.commitErrorOfferStageAll = false
         this.renderCommitError()
       }
@@ -1086,8 +1166,10 @@ export class GitPanel {
     this.msgInputEl = ta
     this.msgCounterEl = counter
     this.amendCheckEl = amendChk
+    this.amendLabelTextEl = amendText
     this.commitSplitEl = split
     this.commitMainBtnEl = mainBtn
+    this.commitChevBtnEl = chevBtn
     this.commitErrorHost = errHost
   }
 
@@ -1096,16 +1178,17 @@ export class GitPanel {
     const wrap = h('div', 'gp-filter-wrap')
     const input = h('input', 'gp-filter-input')
     input.type = 'text'
-    input.placeholder = 'Filter files…'
+    input.placeholder = t('git.filter.placeholder')
     input.spellcheck = false
     input.autocomplete = 'off'
     input.dataset.ownKeys = ''
-    input.setAttribute('aria-label', 'Filter changed files')
+    input.setAttribute('aria-label', t('git.filter.ariaLabel'))
 
     const clearBtn = h('button', 'gp-filter-clear')
     clearBtn.type = 'button'
-    clearBtn.title = 'Clear filter'
-    clearBtn.setAttribute('aria-label', 'Clear filter')
+    const clearLabel = t('git.filter.clear')
+    clearBtn.title = clearLabel
+    clearBtn.setAttribute('aria-label', clearLabel)
     clearBtn.hidden = true
     clearBtn.append(svgIcon('close', 'ic'))
 
@@ -1113,8 +1196,8 @@ export class GitPanel {
 
     const viewBtn = h('button', 'icon-btn gp-view-btn')
     viewBtn.type = 'button'
-    viewBtn.title = 'Switch to Tree View'
-    viewBtn.setAttribute('aria-label', 'Toggle list or tree view')
+    viewBtn.title = t('git.filter.switchToTree')
+    viewBtn.setAttribute('aria-label', t('git.filter.toggleView'))
     viewBtn.setAttribute('aria-pressed', 'false')
     viewBtn.append(miniIcon('tree', 'ic'))
 
@@ -1140,6 +1223,7 @@ export class GitPanel {
       this.renderSections()
     })
 
+    this.filterInputEl = input
     this.filterClearBtn = clearBtn
     this.viewModeBtn = viewBtn
     this.filterHost.replaceChildren(bar)
@@ -1157,7 +1241,11 @@ export class GitPanel {
     if (this.amendCheckEl) this.amendCheckEl.checked = this.commitAmend
     if (this.commitSplitEl) this.commitSplitEl.classList.toggle('is-busy', this.commitBusy)
     if (this.commitMainBtnEl) {
-      const label = this.commitBusy ? 'Committing…' : this.commitAmend ? 'Amend' : 'Commit'
+      const label = this.commitBusy
+        ? t('git.composer.committing')
+        : this.commitAmend
+          ? t('git.composer.amend')
+          : t('git.composer.commit')
       this.commitMainBtnEl.replaceChildren(svgIcon('check', 'ic'), h('span', '', label))
     }
     this.updateSubjectCounter()
@@ -1167,19 +1255,26 @@ export class GitPanel {
   private renderCommitError(): void {
     if (!this.commitErrorHost) return
     this.commitErrorHost.replaceChildren()
-    if (!this.commitError) return
+    const resolvedError =
+      this.commitErrorKind === 'empty'
+        ? t('git.composer.errorEmptyMessage')
+        : this.commitErrorKind === 'no-staged'
+          ? t('git.composer.errorNoStaged')
+          : this.commitError
+    if (!resolvedError) return
 
     const box = h('div', 'gp-commit-error')
     box.setAttribute('role', 'alert')
 
     const body = h('div', 'gp-commit-error-body')
-    body.append(h('span', '', this.commitError))
+    body.append(h('span', '', resolvedError))
 
     if (this.commitErrorOfferStageAll && this.gitState?.root) {
-      const link = h('button', 'gp-commit-error-link', 'Stage All Changes')
+      const link = h('button', 'gp-commit-error-link', t('git.action.stageAll'))
       link.type = 'button'
       link.addEventListener('click', () => {
         this.commitError = null
+        this.commitErrorKind = null
         this.commitErrorOfferStageAll = false
         this.renderCommitError()
         void this.stageAll()
@@ -1189,11 +1284,12 @@ export class GitPanel {
 
     const dismiss = h('button', 'gp-commit-error-dismiss')
     dismiss.type = 'button'
-    dismiss.title = 'Dismiss'
-    dismiss.setAttribute('aria-label', 'Dismiss commit error')
+    dismiss.title = t('common.dismiss')
+    dismiss.setAttribute('aria-label', t('git.composer.dismissError'))
     dismiss.append(svgIcon('close', 'ic'))
     dismiss.addEventListener('click', () => {
       this.commitError = null
+      this.commitErrorKind = null
       this.commitErrorOfferStageAll = false
       this.renderCommitError()
     })
@@ -1207,7 +1303,7 @@ export class GitPanel {
     if (this.viewModeBtn) {
       const isTree = this.viewMode === 'tree'
       this.viewModeBtn.setAttribute('aria-pressed', String(isTree))
-      this.viewModeBtn.title = isTree ? 'Switch to List View' : 'Switch to Tree View'
+      this.viewModeBtn.title = isTree ? t('git.filter.switchToList') : t('git.filter.switchToTree')
       this.viewModeBtn.replaceChildren(miniIcon(isTree ? 'list' : 'tree', 'ic'))
     }
   }
@@ -1248,10 +1344,10 @@ export class GitPanel {
     const branchLabel = st.branch
       ? st.branch
       : st.unborn
-        ? 'Unborn HEAD'
+        ? t('git.header.unbornHead')
         : st.headOid
-          ? `Detached @${st.headOid.slice(0, 7)}`
-          : 'Detached HEAD'
+          ? t('git.header.detachedAt', { sha: st.headOid.slice(0, 7) })
+          : t('git.header.detachedHead')
 
     const branchPill = h('button', 'gp-branch-pill')
     branchPill.type = 'button'
@@ -1277,15 +1373,17 @@ export class GitPanel {
 
     const refreshBtn = h('button', 'icon-btn')
     refreshBtn.type = 'button'
-    refreshBtn.title = 'Refresh Git status'
-    refreshBtn.setAttribute('aria-label', 'Refresh Git status')
+    const refreshLabel = t('git.header.refreshStatus')
+    refreshBtn.title = refreshLabel
+    refreshBtn.setAttribute('aria-label', refreshLabel)
     refreshBtn.append(svgIcon('refresh', 'ic'))
     refreshBtn.addEventListener('click', () => this.notifyMutated())
 
     const moreBtn = h('button', 'icon-btn')
     moreBtn.type = 'button'
-    moreBtn.title = 'More Git actions'
-    moreBtn.setAttribute('aria-label', 'More Git actions')
+    const moreLabel = t('git.header.moreActions')
+    moreBtn.title = moreLabel
+    moreBtn.setAttribute('aria-label', moreLabel)
     moreBtn.append(svgIcon('more', 'ic'))
     moreBtn.addEventListener('click', () => void this.openMoreMenu(moreBtn))
 
@@ -1298,10 +1396,10 @@ export class GitPanel {
     const fetchBtn = h('button', `gp-sync-btn${this.syncBusy === 'fetch' ? ' is-spinning' : ''}`)
     fetchBtn.type = 'button'
     fetchBtn.disabled = this.syncBusy !== null
-    fetchBtn.title = 'Fetch from remote'
+    fetchBtn.title = t('git.sync.fetchTitle')
     fetchBtn.append(
       this.syncBusy === 'fetch' ? svgIcon('refresh', 'ic') : miniIcon('fetch', 'ic'),
-      h('span', '', 'Fetch')
+      h('span', '', t('git.sync.fetch'))
     )
     fetchBtn.addEventListener('click', () => void this.runRemoteOp('fetch'))
 
@@ -1311,13 +1409,14 @@ export class GitPanel {
     )
     pullBtn.type = 'button'
     pullBtn.disabled = this.syncBusy !== null
-    pullBtn.title = st.behind > 0 ? `Pull ${st.behind} incoming commit${st.behind === 1 ? '' : 's'}` : 'Pull from remote'
+    pullBtn.title =
+      st.behind > 0 ? t('git.sync.pullIncomingTitle', { count: st.behind }) : t('git.sync.pullTitle')
     pullBtn.append(
       this.syncBusy === 'pull' ? svgIcon('refresh', 'ic') : svgIcon('download', 'ic'),
-      h('span', '', 'Pull')
+      h('span', '', t('git.sync.pull'))
     )
     if (st.behind > 0) {
-      pullBtn.append(h('span', 'gp-sync-count', `↓${st.behind}`))
+      pullBtn.append(h('span', 'gp-sync-count', `↓${formatNumber(st.behind)}`))
     }
     pullBtn.addEventListener('click', () => void this.runRemoteOp('pull'))
 
@@ -1327,13 +1426,14 @@ export class GitPanel {
     )
     pushBtn.type = 'button'
     pushBtn.disabled = this.syncBusy !== null
-    pushBtn.title = st.ahead > 0 ? `Push ${st.ahead} outgoing commit${st.ahead === 1 ? '' : 's'}` : 'Push to remote'
+    pushBtn.title =
+      st.ahead > 0 ? t('git.sync.pushOutgoingTitle', { count: st.ahead }) : t('git.sync.pushTitle')
     pushBtn.append(
       this.syncBusy === 'push' ? svgIcon('refresh', 'ic') : svgIcon('upload', 'ic'),
-      h('span', '', 'Push')
+      h('span', '', t('git.sync.push'))
     )
     if (st.ahead > 0) {
-      pushBtn.append(h('span', 'gp-sync-count', `↑${st.ahead}`))
+      pushBtn.append(h('span', 'gp-sync-count', `↑${formatNumber(st.ahead)}`))
     }
     pushBtn.addEventListener('click', () => void this.runRemoteOp('push'))
 
@@ -1351,10 +1451,10 @@ export class GitPanel {
       const errBanner = h('div', 'gp-error-banner')
       errBanner.setAttribute('role', 'alert')
       const head = h('div', 'gp-error-head')
-      head.append(svgIcon('alertCircle', 'ic'), h('span', '', 'Git unavailable'))
+      head.append(svgIcon('alertCircle', 'ic'), h('span', '', t('git.banner.unavailable')))
       const text = h('p', 'gp-error-text', st.error)
       const actions = h('div', 'gp-op-actions')
-      const retryBtn = h('button', 'gp-mini-btn', 'Retry')
+      const retryBtn = h('button', 'gp-mini-btn', t('common.retry'))
       retryBtn.type = 'button'
       retryBtn.addEventListener('click', () => this.notifyMutated())
       actions.append(retryBtn)
@@ -1368,15 +1468,15 @@ export class GitPanel {
       const card = h('div', 'gp-empty-repo')
       card.append(
         svgIcon('gitBranch', 'gp-empty-repo-ic'),
-        h('div', 'gp-empty-repo-title', 'This folder is not a Git repository.'),
-        h('div', 'gp-empty-repo-sub', 'Initialize Git to track commits, branches, stashes, and staged diffs.')
+        h('div', 'gp-empty-repo-title', t('git.emptyRepo.title')),
+        h('div', 'gp-empty-repo-sub', t('git.emptyRepo.subtitle'))
       )
       const initBtn = h('button', 'gp-primary-btn')
       initBtn.type = 'button'
       initBtn.disabled = this.initBusy || !this.root
       initBtn.append(
         svgIcon('plus', 'ic'),
-        h('span', '', this.initBusy ? 'Initializing…' : 'Initialize Repository')
+        h('span', '', this.initBusy ? t('git.emptyRepo.initializing') : t('git.emptyRepo.initButton'))
       )
       initBtn.addEventListener('click', () => void this.initRepository())
       card.append(initBtn)
@@ -1391,17 +1491,17 @@ export class GitPanel {
       const banner = h('div', `gp-op-banner${conflicts.length > 0 ? ' has-conflicts' : ''}`)
 
       const top = h('div', 'gp-op-top')
-      top.append(h('span', 'gp-op-badge', OPERATION_LABELS[op]))
+      top.append(h('span', 'gp-op-badge', t(OPERATION_LABEL_KEYS[op])))
       const desc =
         conflicts.length > 0
-          ? `${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'} remaining`
-          : 'Ready to continue'
+          ? t('git.op.conflictsRemaining', { count: conflicts.length })
+          : t('git.op.readyToContinue')
       top.append(h('span', 'gp-op-desc', desc))
 
       const btns = h('div', 'gp-op-actions')
 
       if (op !== 'bisecting') {
-        const contBtn = h('button', 'gp-mini-btn primary', 'Continue')
+        const contBtn = h('button', 'gp-mini-btn primary', t('git.op.continue'))
         contBtn.type = 'button'
         contBtn.disabled = this.opBusy
         contBtn.addEventListener('click', () => void this.runOperationAction('continue'))
@@ -1409,14 +1509,14 @@ export class GitPanel {
       }
 
       if (op === 'rebasing' || op === 'cherry-picking' || op === 'reverting') {
-        const skipBtn = h('button', 'gp-mini-btn', 'Skip')
+        const skipBtn = h('button', 'gp-mini-btn', t('git.op.skip'))
         skipBtn.type = 'button'
         skipBtn.disabled = this.opBusy
         skipBtn.addEventListener('click', () => void this.runOperationAction('skip'))
         btns.append(skipBtn)
       }
 
-      const abortBtn = h('button', 'gp-mini-btn danger', op === 'bisecting' ? 'Reset' : 'Abort')
+      const abortBtn = h('button', 'gp-mini-btn danger', op === 'bisecting' ? t('common.reset') : t('git.op.abort'))
       abortBtn.type = 'button'
       abortBtn.disabled = this.opBusy
       abortBtn.addEventListener('click', () => void this.runOperationAction('abort'))
@@ -1445,9 +1545,9 @@ export class GitPanel {
       // 1. Merge Conflicts (only shown when conflicts > 0)
       if (conflicts.length > 0) {
         frag.append(
-          this.buildAccordionSection('conflicts', 'Merge Conflicts', filteredConflicts.length, [], (body) => {
+          this.buildAccordionSection('conflicts', t('git.section.conflicts'), filteredConflicts.length, [], (body) => {
             if (!filteredConflicts.length) {
-              body.append(h('div', 'gp-section-empty', 'No matching conflict files.'))
+              body.append(h('div', 'gp-section-empty', t('git.empty.noMatchingConflicts')))
               return
             }
             this.renderFileListOrTree(body, filteredConflicts, 'conflict')
@@ -1457,11 +1557,11 @@ export class GitPanel {
 
       // 2. Staged Changes (shown when staged > 0)
       if (staged.length > 0) {
-        const unstageAllBtn = this.makeActionIconBtn('minus', 'Unstage All Changes', () => void this.unstageAll())
+        const unstageAllBtn = this.makeActionIconBtn('minus', t('git.action.unstageAll'), () => void this.unstageAll())
         frag.append(
-          this.buildAccordionSection('staged', 'Staged Changes', filteredStaged.length, [unstageAllBtn], (body) => {
+          this.buildAccordionSection('staged', t('git.section.staged'), filteredStaged.length, [unstageAllBtn], (body) => {
             if (!filteredStaged.length) {
-              body.append(h('div', 'gp-section-empty', 'No matching staged files.'))
+              body.append(h('div', 'gp-section-empty', t('git.empty.noMatchingStaged')))
               return
             }
             this.renderFileListOrTree(body, filteredStaged, 'staged')
@@ -1473,24 +1573,24 @@ export class GitPanel {
       const changeHeaderBtns: HTMLElement[] = []
       if (changes.length > 0) {
         changeHeaderBtns.push(
-          this.makeActionIconBtn('undo', 'Discard All Unstaged Changes…', () => void this.discardAll(), 'danger'),
-          this.makeActionIconBtn('plus', 'Stage All Changes', () => void this.stageAll(), 'ok')
+          this.makeActionIconBtn('undo', t('git.action.discardAllEllipsis'), () => void this.discardAll(), 'danger'),
+          this.makeActionIconBtn('plus', t('git.action.stageAll'), () => void this.stageAll(), 'ok')
         )
       }
       frag.append(
-        this.buildAccordionSection('changes', 'Changes', filteredChanges.length, changeHeaderBtns, (body) => {
+        this.buildAccordionSection('changes', t('git.section.changes'), filteredChanges.length, changeHeaderBtns, (body) => {
           if (!changes.length) {
             body.append(
               h(
                 'div',
                 'gp-section-empty',
-                staged.length > 0 ? 'All changes are staged.' : 'Working tree clean.'
+                staged.length > 0 ? t('git.empty.allStaged') : t('git.empty.workingTreeClean')
               )
             )
             return
           }
           if (!filteredChanges.length) {
-            body.append(h('div', 'gp-section-empty', 'No matching files.'))
+            body.append(h('div', 'gp-section-empty', t('git.empty.noMatchingFiles')))
             return
           }
           this.renderFileListOrTree(body, filteredChanges, 'unstaged')
@@ -1501,9 +1601,9 @@ export class GitPanel {
     // 4. Agent Session (shown in Git repos always or in non-Git whenever session changes exist)
     const filteredSession = this.sessionChanges.filter((sc) => matchesFilter(sc.relPath))
     if (inRepo || this.sessionChanges.length > 0) {
-      const resetBtn = h('button', 'gp-act-pill', 'Reset')
+      const resetBtn = h('button', 'gp-act-pill', t('common.reset'))
       resetBtn.type = 'button'
-      resetBtn.title = 'Reset Agent session baseline (mark current files as baseline)'
+      resetBtn.title = t('git.session.resetBaselineTitle')
       resetBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.resetBaseline()
@@ -1511,16 +1611,16 @@ export class GitPanel {
       frag.append(
         this.buildAccordionSection(
           'session',
-          'Agent Session',
+          t('git.section.session'),
           filteredSession.length,
           this.sessionChanges.length > 0 ? [resetBtn] : [],
           (body) => {
             if (!this.sessionChanges.length) {
-              body.append(h('div', 'gp-section-empty', 'No Agent session edits recorded yet.'))
+              body.append(h('div', 'gp-section-empty', t('git.session.empty')))
               return
             }
             if (!filteredSession.length) {
-              body.append(h('div', 'gp-section-empty', 'No matching session changes.'))
+              body.append(h('div', 'gp-section-empty', t('git.session.noMatching')))
               return
             }
             this.renderSessionListOrTree(body, filteredSession)
@@ -1532,14 +1632,14 @@ export class GitPanel {
 
     if (inRepo) {
       // 5. Commits (History & SVG Graph)
-      const refreshCommitsBtn = this.makeActionIconBtn('refresh', 'Reload commit history', () => {
+      const refreshCommitsBtn = this.makeActionIconBtn('refresh', t('git.commits.reload'), () => {
         this.sectionOpen.commits = true
         void this.loadCommits(false)
       })
       frag.append(
         this.buildAccordionSection(
           'commits',
-          'Commits',
+          t('git.section.commits'),
           this.commitsLoaded ? this.commits.length : null,
           [refreshCommitsBtn],
           (body) => this.renderCommitsBody(body)
@@ -1547,7 +1647,7 @@ export class GitPanel {
       )
 
       // 6. Branches
-      const newBranchBtn = this.makeActionIconBtn('plus', 'New Branch…', () => {
+      const newBranchBtn = this.makeActionIconBtn('plus', t('git.branches.newBranch'), () => {
         this.sectionOpen.branches = true
         this.showNewBranchForm = true
         if (!this.branchesLoaded && !this.branchesLoading) void this.loadBranches()
@@ -1559,7 +1659,7 @@ export class GitPanel {
       frag.append(
         this.buildAccordionSection(
           'branches',
-          'Branches',
+          t('git.section.branches'),
           this.branchesLoaded ? this.branches.filter((b) => !b.remote).length : null,
           [newBranchBtn],
           (body) => this.renderBranchesBody(body),
@@ -1568,7 +1668,7 @@ export class GitPanel {
       )
 
       // 7. Stashes
-      const newStashBtn = this.makeActionIconBtn('plus', 'Stash Changes…', () => {
+      const newStashBtn = this.makeActionIconBtn('plus', t('git.stashes.stashChanges'), () => {
         this.sectionOpen.stashes = true
         this.showNewStashForm = true
         if (!this.stashesLoaded && !this.stashesLoading) void this.loadStashes()
@@ -1580,7 +1680,7 @@ export class GitPanel {
       frag.append(
         this.buildAccordionSection(
           'stashes',
-          'Stashes',
+          t('git.section.stashes'),
           this.stashesLoaded ? this.stashes.length : null,
           [newStashBtn],
           (body) => this.renderStashesBody(body),
@@ -1635,7 +1735,7 @@ export class GitPanel {
     toggle.setAttribute('aria-expanded', String(isOpen))
     toggle.append(svgIcon('chevronRight', 'gp-section-chev'), h('span', 'gp-section-title', title))
     if (count !== null) {
-      toggle.append(h('span', 'gp-section-count', count > 999 ? '999+' : String(count)))
+      toggle.append(h('span', 'gp-section-count', count > 999 ? '999+' : formatNumber(count)))
     }
     toggle.addEventListener('click', () => this.toggleSection(key))
 
@@ -1786,17 +1886,17 @@ export class GitPanel {
     // Hover action buttons
     const actions = h('div', 'gp-row-actions')
     if (scope === 'conflict') {
-      const oursBtn = h('button', 'gp-act-pill', 'Ours')
+      const oursBtn = h('button', 'gp-act-pill', t('git.conflict.ours'))
       oursBtn.type = 'button'
-      oursBtn.title = 'Accept Ours (current branch)'
+      oursBtn.title = t('git.conflict.acceptOursTitle')
       oursBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.resolveConflict(entry, 'ours')
       })
 
-      const theirsBtn = h('button', 'gp-act-pill', 'Theirs')
+      const theirsBtn = h('button', 'gp-act-pill', t('git.conflict.theirs'))
       theirsBtn.type = 'button'
-      theirsBtn.title = 'Accept Theirs (incoming branch)'
+      theirsBtn.title = t('git.conflict.acceptTheirsTitle')
       theirsBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.resolveConflict(entry, 'theirs')
@@ -1805,23 +1905,23 @@ export class GitPanel {
       actions.append(
         oursBtn,
         theirsBtn,
-        this.makeActionIconBtn('diff', 'Open Diff', () => void this.openConflictDiff(entry))
+        this.makeActionIconBtn('diff', t('git.action.openDiff'), () => void this.openConflictDiff(entry))
       )
     } else if (scope === 'staged') {
       actions.append(
-        this.makeActionIconBtn('file', 'Open File', () => this.openWorkingFile(entry.path)),
-        this.makeActionIconBtn('minus', 'Unstage File', () => void this.unstageFile(entry))
+        this.makeActionIconBtn('file', t('git.action.openFile'), () => this.openWorkingFile(entry.path)),
+        this.makeActionIconBtn('minus', t('git.action.unstageFile'), () => void this.unstageFile(entry))
       )
     } else {
       actions.append(
-        this.makeActionIconBtn('file', 'Open File', () => this.openWorkingFile(entry.path)),
-        this.makeActionIconBtn('undo', 'Discard Changes', () => void this.discardEntry(entry), 'danger'),
-        this.makeActionIconBtn('plus', 'Stage File', () => void this.stageFile(entry), 'ok')
+        this.makeActionIconBtn('file', t('git.action.openFile'), () => this.openWorkingFile(entry.path)),
+        this.makeActionIconBtn('undo', t('git.action.discardChanges'), () => void this.discardEntry(entry), 'danger'),
+        this.makeActionIconBtn('plus', t('git.action.stageFile'), () => void this.stageFile(entry), 'ok')
       )
     }
 
     const codeBadge = h('span', `gp-status-code gp-status-${statusLetter}`, statusLetter)
-    if (entry.conflictKind) codeBadge.title = `Conflict (${entry.conflictKind})`
+    if (entry.conflictKind) codeBadge.title = t('git.conflict.kindTitle', { kind: entry.conflictKind })
 
     row.append(mainBtn)
     if (statsEl) row.append(statsEl)
@@ -1894,8 +1994,8 @@ export class GitPanel {
 
     const actions = h('div', 'gp-row-actions')
     actions.append(
-      this.makeActionIconBtn('file', 'Open File', () => this.openWorkingFile(item.path)),
-      this.makeActionIconBtn('undo', 'Revert to Agent Baseline', () => void this.revertSessionItem(item), 'danger')
+      this.makeActionIconBtn('file', t('git.action.openFile'), () => this.openWorkingFile(item.path)),
+      this.makeActionIconBtn('undo', t('git.session.revertToBaseline'), () => void this.revertSessionItem(item), 'danger')
     )
 
     row.append(mainBtn)
@@ -1933,7 +2033,7 @@ export class GitPanel {
       this.commitsHasMore = page.length >= COMMIT_PAGE_SIZE
     } catch (err) {
       if (seq !== this.commitSeq) return
-      showToast('Could not load commit history', 'error', { detail: errorMessage(err) })
+      showToast(t('git.commits.loadError'), 'error', { detail: errorMessage(err) })
     } finally {
       if (seq === this.commitSeq) {
         this.commitsLoading = false
@@ -1959,7 +2059,7 @@ export class GitPanel {
       const files = await api.git.commitFiles(gitRoot, commit.oid)
       this.commitFilesCache.set(commit.oid, files)
     } catch (err) {
-      showToast('Could not load commit files', 'error', { detail: errorMessage(err) })
+      showToast(t('git.commits.loadFilesError'), 'error', { detail: errorMessage(err) })
       this.commitFilesCache.set(commit.oid, [])
     } finally {
       this.commitFilesLoading.delete(commit.oid)
@@ -1973,17 +2073,17 @@ export class GitPanel {
     const inputWrap = h('div', 'gp-filter-wrap')
     const input = h('input', 'gp-filter-input')
     input.type = 'text'
-    input.placeholder = 'Filter history…'
+    input.placeholder = t('git.commits.filterPlaceholder')
     input.value = this.commitFilter
     input.spellcheck = false
     input.autocomplete = 'off'
     input.dataset.ownKeys = ''
     input.dataset.gpCommitFilter = '1'
-    input.setAttribute('aria-label', 'Filter commit history')
+    input.setAttribute('aria-label', t('git.commits.filterAriaLabel'))
 
     const clearBtn = h('button', 'gp-filter-clear')
     clearBtn.type = 'button'
-    clearBtn.title = 'Clear history filter'
+    clearBtn.title = t('git.commits.clearFilter')
     clearBtn.hidden = !this.commitFilter
     clearBtn.append(svgIcon('close', 'ic'))
 
@@ -2009,7 +2109,7 @@ export class GitPanel {
     body.append(filterWrap)
 
     if (this.commitsLoading && !this.commits.length) {
-      body.append(h('div', 'gp-section-empty', 'Loading commits…'))
+      body.append(h('div', 'gp-section-empty', t('git.commits.loading')))
       return
     }
 
@@ -2018,7 +2118,7 @@ export class GitPanel {
         h(
           'div',
           'gp-section-empty',
-          this.commitFilter.trim() ? 'No matching commits.' : 'No commits in this repository yet.'
+          this.commitFilter.trim() ? t('git.commits.noMatching') : t('git.commits.empty')
         )
       )
       return
@@ -2042,7 +2142,7 @@ export class GitPanel {
 
       const content = h('div', 'gp-commit-content')
       const topLine = h('div', 'gp-commit-top')
-      topLine.append(h('span', 'gp-commit-subject', c.subject || '(no message)'))
+      topLine.append(h('span', 'gp-commit-subject', c.subject || t('git.commits.noMessage')))
 
       content.append(topLine)
 
@@ -2059,7 +2159,7 @@ export class GitPanel {
 
       const metaLine = h('div', 'gp-commit-meta')
       metaLine.append(
-        h('span', 'gp-commit-author', c.author || 'Unknown'),
+        h('span', 'gp-commit-author', c.author || t('common.unknown')),
         h('span', 'gp-commit-time', formatRelativeTime(c.timestamp)),
         h('span', 'gp-commit-sha', c.shortOid)
       )
@@ -2077,7 +2177,7 @@ export class GitPanel {
     }
 
     if (this.commitsHasMore) {
-      const moreBtn = h('button', 'gp-load-more', this.commitsLoading ? 'Loading…' : 'Load more')
+      const moreBtn = h('button', 'gp-load-more', this.commitsLoading ? t('common.loading') : t('git.commits.loadMore'))
       moreBtn.type = 'button'
       moreBtn.disabled = this.commitsLoading
       moreBtn.addEventListener('click', () => void this.loadCommits(true))
@@ -2093,12 +2193,12 @@ export class GitPanel {
 
     const copyBtn = h('button', 'gp-mini-btn')
     copyBtn.type = 'button'
-    copyBtn.title = `Copy full SHA (${commit.oid})`
-    copyBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy SHA'))
+    copyBtn.title = t('git.commits.copyFullSha', { sha: commit.oid })
+    copyBtn.append(svgIcon('copy', 'ic'), h('span', '', t('git.commits.copySha')))
     copyBtn.addEventListener('click', (e) => {
       e.stopPropagation()
       api.clipboard.write(commit.oid)
-      showToast(`Copied commit ${commit.shortOid}`, 'info', { durationMs: 1800 })
+      showToast(t('git.commits.copiedCommit', { sha: commit.shortOid }), 'info', { durationMs: 1800 })
     })
     head.append(copyBtn)
     drawer.append(head)
@@ -2110,11 +2210,11 @@ export class GitPanel {
 
     const filesWrap = h('div', 'gp-commit-detail-files')
     if (this.commitFilesLoading.has(commit.oid)) {
-      filesWrap.append(h('div', 'gp-section-empty', 'Loading changed files…'))
+      filesWrap.append(h('div', 'gp-section-empty', t('git.commits.loadingFiles')))
     } else {
       const files = this.commitFilesCache.get(commit.oid) ?? []
       if (!files.length) {
-        filesWrap.append(h('div', 'gp-section-empty', 'No file changes recorded.'))
+        filesWrap.append(h('div', 'gp-section-empty', t('git.commits.noFileChanges')))
       } else {
         for (const f of files) {
           filesWrap.append(this.buildCommitFileRow(commit, f))
@@ -2163,7 +2263,7 @@ export class GitPanel {
       this.branches = await api.git.branches(gitRoot)
       this.branchesLoaded = true
     } catch (err) {
-      showToast('Could not load branches', 'error', { detail: errorMessage(err) })
+      showToast(t('git.branches.loadError'), 'error', { detail: errorMessage(err) })
     } finally {
       this.branchesLoading = false
       this.renderSections()
@@ -2175,16 +2275,16 @@ export class GitPanel {
       const form = h('div', 'gp-inline-form')
       const input = h('input', 'gp-inline-input gp-new-branch-input')
       input.type = 'text'
-      input.placeholder = 'New branch name (e.g. feat/topic)'
+      input.placeholder = t('git.branches.newNamePlaceholder')
       input.value = this.newBranchValue
       input.spellcheck = false
       input.dataset.ownKeys = ''
 
       const foot = h('div', 'gp-inline-form-foot')
       const btns = h('div', 'gp-inline-form-btns')
-      const cancelBtn = h('button', 'gp-mini-btn', 'Cancel')
+      const cancelBtn = h('button', 'gp-mini-btn', t('common.cancel'))
       cancelBtn.type = 'button'
-      const createBtn = h('button', 'gp-mini-btn primary', 'Create')
+      const createBtn = h('button', 'gp-mini-btn primary', t('git.branches.create'))
       createBtn.type = 'button'
 
       const cancel = (): void => {
@@ -2201,11 +2301,11 @@ export class GitPanel {
           await api.git.checkout(gitRoot, name, true)
           this.showNewBranchForm = false
           this.newBranchValue = ''
-          showToast(`Created & switched to ${name}`, 'success', { durationMs: 2200 })
+          showToast(t('git.toast.createdAndSwitchedBranch', { name }), 'success', { durationMs: 2200 })
           this.notifyMutated()
           void this.loadBranches()
         } catch (err) {
-          showToast(`Could not create branch ${name}`, 'error', { detail: errorMessage(err) })
+          showToast(t('git.branches.createError', { name }), 'error', { detail: errorMessage(err) })
         }
       }
 
@@ -2231,7 +2331,7 @@ export class GitPanel {
     }
 
     if (this.branchesLoading && !this.branches.length) {
-      body.append(h('div', 'gp-section-empty', 'Loading branches…'))
+      body.append(h('div', 'gp-section-empty', t('git.branches.loading')))
       return
     }
 
@@ -2239,7 +2339,7 @@ export class GitPanel {
     const remotes = this.branches.filter((b) => b.remote)
 
     if (!locals.length && !remotes.length) {
-      body.append(h('div', 'gp-section-empty', 'No branches found.'))
+      body.append(h('div', 'gp-section-empty', t('git.branches.empty')))
       return
     }
 
@@ -2256,18 +2356,27 @@ export class GitPanel {
         )
 
         const deltas: string[] = []
-        if (b.ahead > 0) deltas.push(`↑${b.ahead}`)
-        if (b.behind > 0) deltas.push(`↓${b.behind}`)
+        if (b.ahead > 0) deltas.push(`↑${formatNumber(b.ahead)}`)
+        if (b.behind > 0) deltas.push(`↓${formatNumber(b.behind)}`)
         if (deltas.length) row.append(h('span', 'gp-branch-delta', deltas.join(' ')))
 
         if (!isCur) {
           const actions = h('div', 'gp-row-actions')
           actions.append(
-            this.makeActionIconBtn('gitMerge', `Merge ${b.name} into current branch`, () => void this.mergeBranch(b))
+            this.makeActionIconBtn(
+              'gitMerge',
+              t('git.branches.mergeIntoCurrentTitle', { name: b.name }),
+              () => void this.mergeBranch(b)
+            )
           )
           if (!b.remote) {
             actions.append(
-              this.makeActionIconBtn('trash', `Delete branch ${b.name}`, () => void this.deleteBranch(b), 'danger')
+              this.makeActionIconBtn(
+                'trash',
+                t('git.branches.deleteTitle', { name: b.name }),
+                () => void this.deleteBranch(b),
+                'danger'
+              )
             )
           }
           row.append(actions)
@@ -2286,8 +2395,8 @@ export class GitPanel {
       }
     }
 
-    appendGroup('Local', locals)
-    appendGroup('Remote', remotes)
+    appendGroup(t('git.branches.local'), locals)
+    appendGroup(t('git.branches.remote'), remotes)
   }
 
   // ── Stashes Section ──────────────────────────────────────────────────────
@@ -2301,7 +2410,7 @@ export class GitPanel {
       this.stashes = await api.git.stashes(gitRoot)
       this.stashesLoaded = true
     } catch (err) {
-      showToast('Could not load stashes', 'error', { detail: errorMessage(err) })
+      showToast(t('git.stashes.loadError'), 'error', { detail: errorMessage(err) })
     } finally {
       this.stashesLoading = false
       this.renderSections()
@@ -2313,7 +2422,7 @@ export class GitPanel {
       const form = h('div', 'gp-inline-form')
       const input = h('input', 'gp-inline-input gp-new-stash-input')
       input.type = 'text'
-      input.placeholder = 'Optional stash message…'
+      input.placeholder = t('git.stashes.messagePlaceholder')
       input.value = this.newStashValue
       input.spellcheck = true
       input.dataset.ownKeys = ''
@@ -2326,12 +2435,12 @@ export class GitPanel {
       chk.addEventListener('change', () => {
         this.newStashIncludeUntracked = chk.checked
       })
-      chkLabel.append(chk, h('span', '', 'Untracked'))
+      chkLabel.append(chk, h('span', '', t('git.stashes.includeUntracked')))
 
       const btns = h('div', 'gp-inline-form-btns')
-      const cancelBtn = h('button', 'gp-mini-btn', 'Cancel')
+      const cancelBtn = h('button', 'gp-mini-btn', t('common.cancel'))
       cancelBtn.type = 'button'
-      const saveBtn = h('button', 'gp-mini-btn primary', 'Stash')
+      const saveBtn = h('button', 'gp-mini-btn primary', t('git.stashes.stashButton'))
       saveBtn.type = 'button'
 
       const cancel = (): void => {
@@ -2347,11 +2456,11 @@ export class GitPanel {
           await api.git.stashPush(gitRoot, input.value.trim() || undefined, this.newStashIncludeUntracked)
           this.showNewStashForm = false
           this.newStashValue = ''
-          showToast('Saved changes to stash', 'success', { durationMs: 2200 })
+          showToast(t('git.stashes.saved'), 'success', { durationMs: 2200 })
           this.notifyMutated()
           void this.loadStashes()
         } catch (err) {
-          showToast('Could not stash changes', 'error', { detail: errorMessage(err) })
+          showToast(t('git.stashes.saveError'), 'error', { detail: errorMessage(err) })
         }
       }
 
@@ -2377,12 +2486,12 @@ export class GitPanel {
     }
 
     if (this.stashesLoading && !this.stashes.length) {
-      body.append(h('div', 'gp-section-empty', 'Loading stashes…'))
+      body.append(h('div', 'gp-section-empty', t('git.stashes.loading')))
       return
     }
 
     if (!this.stashes.length) {
-      body.append(h('div', 'gp-section-empty', 'No stashes saved.'))
+      body.append(h('div', 'gp-section-empty', t('git.stashes.empty')))
       return
     }
 
@@ -2400,23 +2509,28 @@ export class GitPanel {
       text.append(meta)
 
       const actions = h('div', 'gp-row-actions')
-      const applyBtn = h('button', 'gp-act-pill', 'Apply')
+      const applyBtn = h('button', 'gp-act-pill', t('common.apply'))
       applyBtn.type = 'button'
-      applyBtn.title = `Apply ${s.refName} (keep stash)`
+      applyBtn.title = t('git.stashes.applyTitle', { ref: s.refName })
       applyBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.applyStash(s, false)
       })
 
-      const popBtn = h('button', 'gp-act-pill', 'Pop')
+      const popBtn = h('button', 'gp-act-pill', t('git.stashes.pop'))
       popBtn.type = 'button'
-      popBtn.title = `Pop ${s.refName} (apply & remove)`
+      popBtn.title = t('git.stashes.popTitle', { ref: s.refName })
       popBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         void this.applyStash(s, true)
       })
 
-      const dropBtn = this.makeActionIconBtn('trash', `Drop ${s.refName}`, () => void this.dropStash(s), 'danger')
+      const dropBtn = this.makeActionIconBtn(
+        'trash',
+        t('git.stashes.dropTitle', { ref: s.refName }),
+        () => void this.dropStash(s),
+        'danger'
+      )
       actions.append(applyBtn, popBtn, dropBtn)
 
       row.append(text, actions)
@@ -2428,9 +2542,9 @@ export class GitPanel {
 
   private async openCommitMenu(anchorEl: HTMLElement): Promise<void> {
     const items: RichMenuItem[] = [
-      { id: 'commit', label: 'Commit', icon: 'check', accel: isMac ? 'Cmd+Enter' : 'Ctrl+Enter' },
-      { id: 'commit-push', label: 'Commit & Push', icon: 'upload' },
-      { id: 'commit-amend', label: 'Commit (Amend)', icon: 'edit' }
+      { id: 'commit', label: t('git.composer.commit'), icon: 'check', accel: isMac ? 'Cmd+Enter' : 'Ctrl+Enter' },
+      { id: 'commit-push', label: t('git.composer.commitAndPush'), icon: 'upload' },
+      { id: 'commit-amend', label: t('git.composer.commitAmend'), icon: 'edit' }
     ]
     const picked = await popupMenu(items, anchorFromElement(anchorEl, { preferAbove: false, align: 'right' }))
     if (!picked) return
@@ -2443,26 +2557,26 @@ export class GitPanel {
     const inRepo = !!this.gitState?.root && !this.gitState?.error
     const { staged, changes } = this.partitionedEntries()
     const items: RichMenuItem[] = [
-      { id: 'fetch', label: 'Fetch', icon: 'refresh', enabled: inRepo },
-      { id: 'pull', label: 'Pull', icon: 'download', enabled: inRepo },
-      { id: 'pull-rebase', label: 'Pull (Rebase)', icon: 'download', enabled: inRepo },
-      { id: 'push', label: 'Push', icon: 'upload', enabled: inRepo },
+      { id: 'fetch', label: t('git.sync.fetch'), icon: 'refresh', enabled: inRepo },
+      { id: 'pull', label: t('git.sync.pull'), icon: 'download', enabled: inRepo },
+      { id: 'pull-rebase', label: t('git.sync.pullRebase'), icon: 'download', enabled: inRepo },
+      { id: 'push', label: t('git.sync.push'), icon: 'upload', enabled: inRepo },
       { separator: true },
-      { id: 'amend', label: 'Commit (Amend)', icon: 'edit', enabled: inRepo },
-      { id: 'undo-commit', label: 'Undo Last Commit', icon: 'undo', enabled: inRepo && !this.gitState?.unborn },
-      { id: 'stash', label: 'Stash Changes…', icon: 'gitStash', enabled: inRepo },
+      { id: 'amend', label: t('git.composer.commitAmend'), icon: 'edit', enabled: inRepo },
+      { id: 'undo-commit', label: t('git.action.undoLastCommit'), icon: 'undo', enabled: inRepo && !this.gitState?.unborn },
+      { id: 'stash', label: t('git.stashes.stashChanges'), icon: 'gitStash', enabled: inRepo },
       { separator: true },
-      { id: 'stage-all', label: 'Stage All Changes', icon: 'plus', enabled: inRepo && changes.length > 0 },
-      { id: 'unstage-all', label: 'Unstage All Changes', icon: 'rotateCcw', enabled: inRepo && staged.length > 0 },
+      { id: 'stage-all', label: t('git.action.stageAll'), icon: 'plus', enabled: inRepo && changes.length > 0 },
+      { id: 'unstage-all', label: t('git.action.unstageAll'), icon: 'rotateCcw', enabled: inRepo && staged.length > 0 },
       {
         id: 'discard-all',
-        label: 'Discard All Unstaged Changes…',
+        label: t('git.action.discardAllEllipsis'),
         icon: 'trash',
         danger: true,
         enabled: inRepo && changes.length > 0
       },
       { separator: true },
-      { id: 'init', label: 'Initialize Repository', icon: 'gitBranch', enabled: !inRepo && !!this.root }
+      { id: 'init', label: t('git.emptyRepo.initButton'), icon: 'gitBranch', enabled: !inRepo && !!this.root }
     ]
 
     const picked = await popupMenu(items, anchorFromElement(anchorEl, { preferAbove: false, align: 'right' }))
@@ -2527,22 +2641,22 @@ export class GitPanel {
     anchor: { x: number; y: number }
   ): Promise<void> {
     const items: RichMenuItem[] = [
-      { id: 'diff', label: 'Open Diff', icon: 'diff' },
-      { id: 'open', label: 'Open File', icon: 'file' },
+      { id: 'diff', label: t('git.action.openDiff'), icon: 'diff' },
+      { id: 'open', label: t('git.action.openFile'), icon: 'file' },
       { separator: true },
       ...(scope === 'conflict'
         ? [
-            { id: 'ours', label: 'Accept Ours', icon: 'check' },
-            { id: 'theirs', label: 'Accept Theirs', icon: 'check' }
+            { id: 'ours', label: t('git.conflict.acceptOurs'), icon: 'check' },
+            { id: 'theirs', label: t('git.conflict.acceptTheirs'), icon: 'check' }
           ]
         : scope === 'staged'
-          ? [{ id: 'unstage', label: 'Unstage File', icon: 'rotateCcw' }]
+          ? [{ id: 'unstage', label: t('git.action.unstageFile'), icon: 'rotateCcw' }]
           : [
-              { id: 'stage', label: 'Stage File', icon: 'plus' },
-              { id: 'discard', label: 'Discard Changes', icon: 'undo', danger: true }
+              { id: 'stage', label: t('git.action.stageFile'), icon: 'plus' },
+              { id: 'discard', label: t('git.action.discardChanges'), icon: 'undo', danger: true }
             ]),
       { separator: true },
-      { id: 'copy-rel', label: 'Copy Relative Path', icon: 'clipboard' },
+      { id: 'copy-rel', label: t('explorer.menu.copyRelativePath'), icon: 'clipboard' },
       { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' }
     ]
 
@@ -2574,7 +2688,7 @@ export class GitPanel {
         break
       case 'copy-rel':
         api.clipboard.write(entry.relPath)
-        showToast(`Copied relative path: ${entry.relPath}`, 'info', { durationMs: 1800 })
+        showToast(t('explorer.toast.copiedRelativePath', { path: entry.relPath }), 'info', { durationMs: 1800 })
         break
       case 'reveal':
         api.fs.reveal(entry.path)
@@ -2584,12 +2698,12 @@ export class GitPanel {
 
   private async openSessionContextMenu(item: SessionChange, anchor: { x: number; y: number }): Promise<void> {
     const items: RichMenuItem[] = [
-      { id: 'diff', label: 'Open Diff', icon: 'diff' },
-      { id: 'open', label: 'Open File', icon: 'file' },
+      { id: 'diff', label: t('git.action.openDiff'), icon: 'diff' },
+      { id: 'open', label: t('git.action.openFile'), icon: 'file' },
       { separator: true },
-      { id: 'revert', label: 'Revert to Agent Baseline', icon: 'undo', danger: true },
+      { id: 'revert', label: t('git.session.revertToBaseline'), icon: 'undo', danger: true },
       { separator: true },
-      { id: 'copy-rel', label: 'Copy Relative Path', icon: 'clipboard' },
+      { id: 'copy-rel', label: t('explorer.menu.copyRelativePath'), icon: 'clipboard' },
       { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' }
     ]
     const picked = await popupMenu(items, anchor)
@@ -2599,7 +2713,7 @@ export class GitPanel {
     else if (picked === 'revert') void this.revertSessionItem(item)
     else if (picked === 'copy-rel') {
       api.clipboard.write(item.relPath)
-      showToast(`Copied relative path: ${item.relPath}`, 'info', { durationMs: 1800 })
+      showToast(t('explorer.toast.copiedRelativePath', { path: item.relPath }), 'info', { durationMs: 1800 })
     } else if (picked === 'reveal') {
       api.fs.reveal(item.path)
     }
@@ -2611,15 +2725,15 @@ export class GitPanel {
     anchor: { x: number; y: number }
   ): Promise<void> {
     const items: RichMenuItem[] = [
-      { id: 'checkout', label: 'Checkout', icon: 'gitBranch', enabled: !isCurrent },
-      { id: 'merge', label: 'Merge into Current', icon: 'gitMerge', enabled: !isCurrent },
+      { id: 'checkout', label: t('git.branches.checkout'), icon: 'gitBranch', enabled: !isCurrent },
+      { id: 'merge', label: t('git.branches.mergeIntoCurrent'), icon: 'gitMerge', enabled: !isCurrent },
       { separator: true },
-      { id: 'copy', label: 'Copy Branch Name', icon: 'copy' },
+      { id: 'copy', label: t('git.branches.copyName'), icon: 'copy' },
       ...(!branch.remote && !isCurrent
         ? [
             { separator: true },
-            { id: 'delete', label: 'Delete Branch…', icon: 'trash', danger: true },
-            { id: 'force-delete', label: 'Force Delete Branch…', icon: 'trash', danger: true }
+            { id: 'delete', label: t('git.branches.deleteMenu'), icon: 'trash', danger: true },
+            { id: 'force-delete', label: t('git.branches.forceDeleteMenu'), icon: 'trash', danger: true }
           ]
         : [])
     ]
@@ -2629,7 +2743,7 @@ export class GitPanel {
     else if (picked === 'merge') void this.mergeBranch(branch)
     else if (picked === 'copy') {
       api.clipboard.write(branch.name)
-      showToast(`Copied branch ${branch.name}`, 'info', { durationMs: 1800 })
+      showToast(t('git.branches.copiedName', { name: branch.name }), 'info', { durationMs: 1800 })
     } else if (picked === 'delete') void this.deleteBranch(branch, false)
     else if (picked === 'force-delete') void this.deleteBranch(branch, true)
   }
@@ -2639,7 +2753,7 @@ export class GitPanel {
   private async confirmDiscardAction(title: string, detail: string): Promise<boolean> {
     if (this.opts.getConfirmDiscard?.() === false) return true
     if (this.opts.onConfirmDiscard) return this.opts.onConfirmDiscard(title, detail)
-    const choice = await api.confirm(title, detail, ['Discard', 'Cancel'])
+    const choice = await api.confirm(title, detail, [t('git.action.discard'), t('common.cancel')])
     return choice === 0
   }
 
@@ -2663,12 +2777,12 @@ export class GitPanel {
     const relPath = (gitRoot ? relative(gitRoot, norm) : relative(this.root, norm)) ?? basename(norm)
     const current = await api.fs.read(norm)
     if (current.text == null) {
-      showToast('Cannot open text diff for this file', 'warn', { detail: basename(norm) })
+      showToast(t('git.diff.cannotOpenText'), 'warn', { detail: basename(norm) })
       return
     }
     const headText = (await api.git.show(norm)) ?? ''
     this.opts.onOpenDiff?.({
-      tabName: `${relPath} (Working Tree)`,
+      tabName: t('git.diff.tabWorkingTree', { path: relPath }),
       filePath: norm,
       originalText: headText,
       proposedText: current.text,
@@ -2677,8 +2791,8 @@ export class GitPanel {
       staged: false,
       gitRoot: gitRoot ?? this.root,
       gitRelPath: relPath,
-      leftLabel: 'HEAD',
-      rightLabel: 'Working Tree'
+      leftLabel: t('git.diff.labelHead'),
+      rightLabel: t('git.diff.labelWorkingTree')
     })
   }
 
@@ -2698,13 +2812,13 @@ export class GitPanel {
           : Promise.resolve<string | null>(null)
       ])
       if ((expectsHead && headText == null) || (expectsIndex && indexText == null)) {
-        showToast('Cannot open text diff for binary or oversized file', 'warn', {
-          detail: `${name} is binary or exceeds the 8 MB text diff limit.`
+        showToast(t('git.diff.cannotOpenBinaryOrLarge'), 'warn', {
+          detail: t('git.diff.binaryOrLargeDetail', { name })
         })
         return
       }
       this.opts.onOpenDiff?.({
-        tabName: `${entry.relPath} (Staged)`,
+        tabName: t('git.diff.tabStaged', { path: entry.relPath }),
         filePath: entry.path,
         originalText: headText ?? '',
         proposedText: indexText ?? '',
@@ -2713,11 +2827,11 @@ export class GitPanel {
         staged: true,
         gitRoot,
         gitRelPath: entry.relPath,
-        leftLabel: 'HEAD',
-        rightLabel: 'Staged (Index)'
+        leftLabel: t('git.diff.labelHead'),
+        rightLabel: t('git.diff.labelStagedIndex')
       })
     } catch (err) {
-      showToast(`Could not open staged diff for ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.diff.couldNotOpenStaged', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2728,19 +2842,19 @@ export class GitPanel {
       const current = await api.fs.read(entry.path)
       if (current.text == null) {
         if (current.reason === 'binary') {
-          showToast('Cannot open diff for binary file', 'warn', {
-            detail: `${name} is a binary file and cannot be edited in text diff view.`
+          showToast(t('git.diff.cannotOpenBinary'), 'warn', {
+            detail: t('git.diff.binaryDetail', { name })
           })
           return
         }
         if (current.reason === 'too-large') {
-          showToast('File too large for diff view', 'warn', {
-            detail: `${name} exceeds the 8 MB text diff limit.`
+          showToast(t('git.diff.tooLarge'), 'warn', {
+            detail: t('git.diff.tooLargeDetail', { name })
           })
           return
         }
         if (entry.code !== 'D' && entry.worktreeStatus !== 'D') {
-          showToast('File is unavailable on disk', 'warn', { detail: name })
+          showToast(t('git.diff.unavailableOnDisk'), 'warn', { detail: name })
           return
         }
       }
@@ -2759,7 +2873,7 @@ export class GitPanel {
       }
 
       this.opts.onOpenDiff?.({
-        tabName: `${entry.relPath} (Working Tree)`,
+        tabName: t('git.diff.tabWorkingTree', { path: entry.relPath }),
         filePath: entry.path,
         originalText: originalText ?? '',
         proposedText: current.text ?? '',
@@ -2768,11 +2882,11 @@ export class GitPanel {
         staged: false,
         gitRoot: gitRoot ?? undefined,
         gitRelPath: entry.relPath,
-        leftLabel: entry.untracked ? 'New File' : 'Index',
-        rightLabel: 'Working Tree'
+        leftLabel: entry.untracked ? t('git.diff.labelNewFile') : t('git.diff.labelIndex'),
+        rightLabel: t('git.diff.labelWorkingTree')
       })
     } catch (err) {
-      showToast(`Could not load diff for ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.diff.couldNotLoad', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2782,7 +2896,7 @@ export class GitPanel {
     try {
       const current = await api.fs.read(entry.path)
       if (current.text == null) {
-        showToast('Cannot open text diff for conflict file', 'warn', { detail: name })
+        showToast(t('git.diff.cannotOpenConflict'), 'warn', { detail: name })
         return
       }
       const headText = gitRoot
@@ -2790,7 +2904,7 @@ export class GitPanel {
         : await api.git.show(entry.path).catch(() => null)
 
       this.opts.onOpenDiff?.({
-        tabName: `${entry.relPath} (Conflict)`,
+        tabName: t('git.diff.tabConflict', { path: entry.relPath }),
         filePath: entry.path,
         originalText: headText ?? '',
         proposedText: current.text,
@@ -2799,11 +2913,11 @@ export class GitPanel {
         staged: false,
         gitRoot: gitRoot ?? undefined,
         gitRelPath: entry.relPath,
-        leftLabel: 'HEAD',
-        rightLabel: 'Working Tree (Conflict)'
+        leftLabel: t('git.diff.labelHead'),
+        rightLabel: t('git.diff.labelWorkingTreeConflict')
       })
     } catch (err) {
-      showToast(`Could not load conflict diff for ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.diff.couldNotLoadConflict', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2812,22 +2926,22 @@ export class GitPanel {
     try {
       const current = await api.fs.read(item.path)
       if (current.text == null) {
-        showToast('Cannot open text diff for this file', 'warn', { detail: name })
+        showToast(t('git.diff.cannotOpenText'), 'warn', { detail: name })
         return
       }
       const baseline = (await api.fs.getBaseline(item.path).catch(() => null)) ?? ''
       this.opts.onOpenDiff?.({
-        tabName: `${item.relPath} (Agent Baseline)`,
+        tabName: t('git.diff.tabAgentBaseline', { path: item.relPath }),
         filePath: item.path,
         originalText: baseline,
         proposedText: current.text,
         source: 'session',
         editable: true,
-        leftLabel: 'Agent Baseline',
-        rightLabel: 'Working Tree'
+        leftLabel: t('git.diff.labelAgentBaseline'),
+        rightLabel: t('git.diff.labelWorkingTree')
       })
     } catch (err) {
-      showToast(`Could not load diff for ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.diff.couldNotLoad', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2846,8 +2960,8 @@ export class GitPanel {
           : Promise.resolve<string | null>(null)
       ])
       if ((expectsParent && parentText == null) || (expectsCommit && commitText == null)) {
-        showToast('Cannot open text diff for binary or oversized file', 'warn', {
-          detail: `${name} is binary or exceeds the 8 MB text diff limit.`
+        showToast(t('git.diff.cannotOpenBinaryOrLarge'), 'warn', {
+          detail: t('git.diff.binaryOrLargeDetail', { name })
         })
         return
       }
@@ -2861,11 +2975,11 @@ export class GitPanel {
         editable: false,
         gitRoot,
         gitRelPath: file.path,
-        leftLabel: commit.parents.length > 0 ? `${commit.shortOid}~1` : 'Empty',
+        leftLabel: commit.parents.length > 0 ? `${commit.shortOid}~1` : t('git.diff.labelEmpty'),
         rightLabel: commit.shortOid
       })
     } catch (err) {
-      showToast(`Could not load commit diff for ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.diff.couldNotLoadCommit', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2874,7 +2988,9 @@ export class GitPanel {
       await api.git.stageFile(entry.path)
       this.notifyMutated()
     } catch (err) {
-      showToast(`Could not stage ${basename(entry.path)}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotStageFile', { name: basename(entry.path) }), 'error', {
+        detail: errorMessage(err)
+      })
     }
   }
 
@@ -2883,7 +2999,9 @@ export class GitPanel {
       await api.git.unstageFile(entry.path)
       this.notifyMutated()
     } catch (err) {
-      showToast(`Could not unstage ${basename(entry.path)}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotUnstageFile', { name: basename(entry.path) }), 'error', {
+        detail: errorMessage(err)
+      })
     }
   }
 
@@ -2894,7 +3012,7 @@ export class GitPanel {
       await api.git.stageAll(gitRoot)
       this.notifyMutated()
     } catch (err) {
-      showToast('Could not stage all changes', 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotStageAll'), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2905,27 +3023,25 @@ export class GitPanel {
       await api.git.unstageAll(gitRoot)
       this.notifyMutated()
     } catch (err) {
-      showToast('Could not unstage all changes', 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotUnstageAll'), 'error', { detail: errorMessage(err) })
     }
   }
 
   private async discardEntry(entry: GitFileEntry): Promise<void> {
     const name = basename(entry.path)
     const ok = await this.confirmDiscardAction(
-      entry.untracked ? `Discard untracked file "${name}"?` : `Discard changes in "${name}"?`,
-      entry.untracked
-        ? 'This untracked file will be moved to the system trash.'
-        : 'Unstaged edits in this file will be permanently discarded.'
+      entry.untracked ? t('git.confirm.discardUntrackedTitle', { name }) : t('git.confirm.discardFileTitle', { name }),
+      entry.untracked ? t('git.confirm.discardUntrackedDetail') : t('git.confirm.discardFileDetail')
     )
     if (!ok) return
 
     try {
       if (entry.untracked) await api.fs.trash(entry.path)
       else await api.git.revertFile(entry.path)
-      showToast(`Discarded ${name}`, 'info', { durationMs: 2000 })
+      showToast(t('git.toast.discardedFile', { name }), 'info', { durationMs: 2000 })
       this.notifyMutated()
     } catch (err) {
-      showToast(`Could not discard ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotDiscardFile', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2936,57 +3052,60 @@ export class GitPanel {
     if (!changes.length) return
     const hasUntracked = changes.some((e) => e.untracked)
     const ok = await this.confirmDiscardAction(
-      `Discard all ${changes.length} unstaged change${changes.length === 1 ? '' : 's'}?`,
-      hasUntracked
-        ? 'Tracked modifications will be reverted and untracked files will be removed.'
-        : 'All unstaged modifications in the working tree will be reverted.'
+      t('git.confirm.discardAllTitle', { count: changes.length }),
+      hasUntracked ? t('git.confirm.discardAllWithUntrackedDetail') : t('git.confirm.discardAllTrackedDetail')
     )
     if (!ok) return
 
     try {
       await api.git.discardAll(gitRoot, hasUntracked)
-      showToast('Discarded all unstaged changes', 'info', { durationMs: 2200 })
+      showToast(t('git.toast.discardedAll'), 'info', { durationMs: 2200 })
       this.notifyMutated()
     } catch (err) {
-      showToast('Could not discard changes', 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotDiscard'), 'error', { detail: errorMessage(err) })
     }
   }
 
   private async resolveConflict(entry: GitFileEntry, side: 'ours' | 'theirs'): Promise<void> {
+    const name = basename(entry.path)
     try {
       await api.git.resolveConflict(entry.path, side)
-      showToast(`Resolved ${basename(entry.path)} (${side})`, 'success', { durationMs: 2000 })
+      showToast(
+        side === 'ours' ? t('git.toast.resolvedOurs', { name }) : t('git.toast.resolvedTheirs', { name }),
+        'success',
+        { durationMs: 2000 }
+      )
       this.notifyMutated()
     } catch (err) {
-      showToast(`Could not resolve ${basename(entry.path)}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotResolve', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
   private async revertSessionItem(item: SessionChange): Promise<void> {
     const name = basename(item.path)
     const ok = await this.confirmDiscardAction(
-      `Revert ${name} to Agent baseline?`,
-      'Current file contents will be replaced with the saved Agent session baseline.'
+      t('git.session.revertConfirmTitle', { name }),
+      t('git.session.revertConfirmDetail')
     )
     if (!ok) return
 
     try {
       const baseline = await api.fs.getBaseline(item.path)
       if (baseline == null) {
-        showToast('No baseline snapshot available', 'warn', { detail: name })
+        showToast(t('git.session.noBaseline'), 'warn', { detail: name })
         return
       }
       const cur = await api.fs.read(item.path).catch(() => null)
       if (cur?.reason === 'binary') {
-        showToast('Cannot revert binary file from text baseline', 'warn', { detail: name })
+        showToast(t('git.session.cannotRevertBinary'), 'warn', { detail: name })
         return
       }
       await api.fs.write(item.path, baseline, { bom: cur?.bom, eol: cur?.eol })
-      showToast(`Reverted ${name}`, 'info', { durationMs: 2000 })
+      showToast(t('git.session.revertedFile', { name }), 'info', { durationMs: 2000 })
       this.notifyMutated()
       await this.refreshSessionChanges()
     } catch (err) {
-      showToast(`Could not revert ${name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.session.couldNotRevertFile', { name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -2995,13 +3114,13 @@ export class GitPanel {
     try {
       await api.fs.resetBaselines(this.root)
       this.opts.onResetBaseline?.()
-      showToast('Agent baseline reset', 'info', {
-        detail: 'Current files are now the baseline for session changes.',
+      showToast(t('git.session.baselineReset'), 'info', {
+        detail: t('git.session.baselineResetDetail'),
         durationMs: 2200
       })
       await this.refreshSessionChanges()
     } catch (err) {
-      showToast('Could not reset baseline', 'error', { detail: errorMessage(err) })
+      showToast(t('git.session.couldNotResetBaseline'), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -3013,7 +3132,8 @@ export class GitPanel {
     const amend = !!opts.amend
 
     if (!msg) {
-      this.commitError = 'Enter a commit message before committing.'
+      this.commitError = null
+      this.commitErrorKind = 'empty'
       this.commitErrorOfferStageAll = false
       this.renderCommitError()
       this.msgInputEl?.focus()
@@ -3022,7 +3142,8 @@ export class GitPanel {
 
     const { staged, changes } = this.partitionedEntries()
     if (!amend && staged.length === 0) {
-      this.commitError = 'No staged changes to commit.'
+      this.commitError = null
+      this.commitErrorKind = 'no-staged'
       this.commitErrorOfferStageAll = changes.length > 0
       this.renderCommitError()
       return
@@ -3030,6 +3151,7 @@ export class GitPanel {
 
     this.commitBusy = true
     this.commitError = null
+    this.commitErrorKind = null
     this.commitErrorOfferStageAll = false
     this.syncComposerControls()
 
@@ -3038,7 +3160,8 @@ export class GitPanel {
       this.commitMessage = ''
       this.commitAmend = false
       if (this.msgInputEl) this.msgInputEl.value = ''
-      showToast(amend ? `Amended commit ${oid.slice(0, 7)}` : `Committed ${oid.slice(0, 7)}`, 'success', {
+      const sha = oid.slice(0, 7)
+      showToast(amend ? t('git.toast.amendedCommit', { sha }) : t('git.toast.committed', { sha }), 'success', {
         durationMs: 2400
       })
       this.notifyMutated()
@@ -3048,6 +3171,7 @@ export class GitPanel {
       }
     } catch (err) {
       this.commitError = errorMessage(err)
+      this.commitErrorKind = 'custom'
       this.commitErrorOfferStageAll = false
     } finally {
       this.commitBusy = false
@@ -3059,9 +3183,9 @@ export class GitPanel {
     const gitRoot = this.gitState?.root
     if (!gitRoot) return
     const choice = await api.confirm(
-      'Undo last commit?',
-      'Runs a soft reset to HEAD~1 and keeps your committed changes staged.',
-      ['Undo Commit', 'Cancel']
+      t('git.confirm.undoCommitTitle'),
+      t('git.confirm.undoCommitDetail'),
+      [t('git.confirm.undoCommitButton'), t('common.cancel')]
     )
     if (choice !== 0) return
 
@@ -3073,10 +3197,10 @@ export class GitPanel {
         if (this.msgInputEl) this.msgInputEl.value = this.commitMessage
         this.updateSubjectCounter()
       }
-      showToast('Undid last commit (changes kept staged)', 'info', { durationMs: 2400 })
+      showToast(t('git.toast.undidCommit'), 'info', { durationMs: 2400 })
       this.notifyMutated()
     } catch (err) {
-      showToast('Could not undo last commit', 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotUndoCommit'), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -3090,21 +3214,23 @@ export class GitPanel {
       let out = ''
       if (op === 'fetch') {
         out = await api.git.fetch(gitRoot)
-        showToast('Fetched remote updates', 'success', { detail: out.trim() || undefined, durationMs: 2200 })
+        showToast(t('git.sync.fetched'), 'success', { detail: out.trim() || undefined, durationMs: 2200 })
       } else if (op === 'pull') {
         out = await api.git.pull(gitRoot, rebase)
-        showToast(rebase ? 'Pulled (rebase)' : 'Pulled from remote', 'success', {
+        showToast(rebase ? t('git.sync.pulledRebase') : t('git.sync.pulled'), 'success', {
           detail: out.trim() || undefined,
           durationMs: 2400
         })
       } else {
         const setUpstream = !this.gitState?.upstream
         out = await api.git.push(gitRoot, setUpstream)
-        showToast('Pushed to remote', 'success', { detail: out.trim() || undefined, durationMs: 2400 })
+        showToast(t('git.sync.pushed'), 'success', { detail: out.trim() || undefined, durationMs: 2400 })
       }
       this.notifyMutated()
     } catch (err) {
-      showToast(`Git ${op} failed`, 'error', { detail: errorMessage(err) })
+      const failMsg =
+        op === 'fetch' ? t('git.sync.fetchFailed') : op === 'pull' ? t('git.sync.pullFailed') : t('git.sync.pushFailed')
+      showToast(failMsg, 'error', { detail: errorMessage(err) })
     } finally {
       this.syncBusy = null
       this.renderHeader()
@@ -3116,11 +3242,13 @@ export class GitPanel {
     if (!gitRoot || this.opBusy) return
 
     if (action === 'abort') {
-      const opName = this.gitState?.operation ?? 'operation'
+      const opName = this.gitState?.operation
+        ? t(OPERATION_NAME_KEYS[this.gitState.operation])
+        : t('git.op.name.operation')
       const choice = await api.confirm(
-        `Abort ${opName}?`,
-        'In-progress conflict resolution state will be discarded.',
-        ['Abort', 'Cancel']
+        t('git.op.abortConfirmTitle', { operation: opName }),
+        t('git.op.abortConfirmDetail'),
+        [t('git.op.abort'), t('common.cancel')]
       )
       if (choice !== 0) return
     }
@@ -3129,10 +3257,22 @@ export class GitPanel {
     this.renderBanners()
     try {
       await api.git.operationAction(gitRoot, action)
-      showToast(`Git ${action} completed`, 'success', { durationMs: 2200 })
+      const doneMsg =
+        action === 'continue'
+          ? t('git.op.continueDone')
+          : action === 'abort'
+            ? t('git.op.abortDone')
+            : t('git.op.skipDone')
+      showToast(doneMsg, 'success', { durationMs: 2200 })
       this.notifyMutated()
     } catch (err) {
-      showToast(`Could not ${action} operation`, 'error', { detail: errorMessage(err) })
+      const failMsg =
+        action === 'continue'
+          ? t('git.op.continueFailed')
+          : action === 'abort'
+            ? t('git.op.abortFailed')
+            : t('git.op.skipFailed')
+      showToast(failMsg, 'error', { detail: errorMessage(err) })
     } finally {
       this.opBusy = false
       this.renderBanners()
@@ -3145,10 +3285,10 @@ export class GitPanel {
     this.renderBanners()
     try {
       await api.git.init(this.root)
-      showToast('Initialized Git repository', 'success', { durationMs: 2200 })
+      showToast(t('git.toast.initializedRepo'), 'success', { durationMs: 2200 })
       this.notifyMutated()
     } catch (err) {
-      showToast('Could not initialize repository', 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotInitRepo'), 'error', { detail: errorMessage(err) })
     } finally {
       this.initBusy = false
       this.renderBanners()
@@ -3161,11 +3301,11 @@ export class GitPanel {
     const target = normalizeCheckoutTarget(branch)
     try {
       await api.git.checkout(gitRoot, target, false)
-      showToast(`Switched to ${target}`, 'success', { durationMs: 2200 })
+      showToast(t('git.toast.switchedBranch', { name: target }), 'success', { durationMs: 2200 })
       this.notifyMutated()
       void this.loadBranches()
     } catch (err) {
-      showToast(`Could not checkout ${target}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.couldNotCheckoutBranch', { name: target }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -3174,11 +3314,14 @@ export class GitPanel {
     if (!gitRoot) return
     try {
       const out = await api.git.mergeBranch(gitRoot, branch.name)
-      showToast(`Merged ${branch.name}`, 'success', { detail: out.trim() || undefined, durationMs: 2400 })
+      showToast(t('git.toast.mergedBranch', { name: branch.name }), 'success', {
+        detail: out.trim() || undefined,
+        durationMs: 2400
+      })
       this.notifyMutated()
       void this.loadBranches()
     } catch (err) {
-      showToast(`Merge ${branch.name} needs attention`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.toast.mergeNeedsAttention', { name: branch.name }), 'error', { detail: errorMessage(err) })
       this.notifyMutated()
     }
   }
@@ -3187,32 +3330,32 @@ export class GitPanel {
     const gitRoot = this.gitState?.root
     if (!gitRoot) return
     const choice = await api.confirm(
-      `${force ? 'Force delete' : 'Delete'} branch "${branch.name}"?`,
       force
-        ? 'Unmerged commits on this branch may become unreachable.'
-        : 'The local branch reference will be removed.',
-      [force ? 'Force Delete' : 'Delete', 'Cancel']
+        ? t('git.branches.forceDeleteConfirmTitle', { name: branch.name })
+        : t('git.branches.deleteConfirmTitle', { name: branch.name }),
+      force ? t('git.branches.forceDeleteConfirmDetail') : t('git.branches.deleteConfirmDetail'),
+      [force ? t('git.branches.forceDeleteButton') : t('common.delete'), t('common.cancel')]
     )
     if (choice !== 0) return
 
     try {
       await api.git.deleteBranch(gitRoot, branch.name, force)
-      showToast(`Deleted branch ${branch.name}`, 'info', { durationMs: 2000 })
+      showToast(t('git.branches.deleted', { name: branch.name }), 'info', { durationMs: 2000 })
       this.notifyMutated()
       void this.loadBranches()
     } catch (err) {
       if (!force) {
         const forceChoice = await api.confirm(
-          `Branch "${branch.name}" is not fully merged.`,
-          `${errorMessage(err)}\n\nForce delete anyway?`,
-          ['Force Delete', 'Cancel']
+          t('git.branches.notFullyMergedTitle', { name: branch.name }),
+          `${errorMessage(err)}\n\n${t('git.branches.forceDeleteAnyway')}`,
+          [t('git.branches.forceDeleteButton'), t('common.cancel')]
         )
         if (forceChoice === 0) {
           await this.deleteBranch(branch, true)
         }
         return
       }
-      showToast(`Could not delete branch ${branch.name}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.branches.deleteError', { name: branch.name }), 'error', { detail: errorMessage(err) })
     }
   }
 
@@ -3222,11 +3365,23 @@ export class GitPanel {
     try {
       if (pop) await api.git.stashPop(gitRoot, stash.refName)
       else await api.git.stashApply(gitRoot, stash.refName)
-      showToast(pop ? `Popped ${stash.refName}` : `Applied ${stash.refName}`, 'success', { durationMs: 2200 })
+      showToast(
+        pop
+          ? t('git.stashes.popped', { ref: stash.refName })
+          : t('git.stashes.applied', { ref: stash.refName }),
+        'success',
+        { durationMs: 2200 }
+      )
       this.notifyMutated()
       void this.loadStashes()
     } catch (err) {
-      showToast(`Could not ${pop ? 'pop' : 'apply'} ${stash.refName}`, 'error', { detail: errorMessage(err) })
+      showToast(
+        pop
+          ? t('git.stashes.popError', { ref: stash.refName })
+          : t('git.stashes.applyError', { ref: stash.refName }),
+        'error',
+        { detail: errorMessage(err) }
+      )
       this.notifyMutated()
     }
   }
@@ -3235,19 +3390,21 @@ export class GitPanel {
     const gitRoot = this.gitState?.root
     if (!gitRoot) return
     const choice = await api.confirm(
-      `Drop ${stash.refName}?`,
-      stash.message ? `"${stash.message}" will be permanently removed.` : 'This stash entry will be permanently removed.',
-      ['Delete', 'Cancel']
+      t('git.stashes.dropConfirmTitle', { ref: stash.refName }),
+      stash.message
+        ? t('git.stashes.dropConfirmDetailNamed', { message: stash.message })
+        : t('git.stashes.dropConfirmDetail'),
+      [t('common.delete'), t('common.cancel')]
     )
     if (choice !== 0) return
 
     try {
       await api.git.stashDrop(gitRoot, stash.refName)
-      showToast(`Dropped ${stash.refName}`, 'info', { durationMs: 2000 })
+      showToast(t('git.stashes.dropped', { ref: stash.refName }), 'info', { durationMs: 2000 })
       this.notifyMutated()
       void this.loadStashes()
     } catch (err) {
-      showToast(`Could not drop ${stash.refName}`, 'error', { detail: errorMessage(err) })
+      showToast(t('git.stashes.dropError', { ref: stash.refName }), 'error', { detail: errorMessage(err) })
     }
   }
 }

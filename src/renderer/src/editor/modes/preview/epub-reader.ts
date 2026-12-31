@@ -4,6 +4,7 @@
 // chapters with collapsible TOC rail, adjustable font size, and embedded image resolution.
 
 import DOMPurify from 'dompurify'
+import { t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -80,8 +81,9 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const prevBtn = h('button', 'ed-tb-btn ed-tb-icon')
     prevBtn.type = 'button'
-    prevBtn.title = 'Previous Chapter'
-    prevBtn.setAttribute('aria-label', 'Previous Chapter')
+    const prevChapterLabel = t('modes.preview.epub.previousChapter')
+    prevBtn.title = prevChapterLabel
+    prevBtn.setAttribute('aria-label', prevChapterLabel)
     prevBtn.disabled = !book || chapterIdx <= 0
     prevBtn.append(svgIcon('chevronLeft', 'ed-tb-ic'))
     prevBtn.addEventListener('click', () => {
@@ -93,8 +95,9 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const nextBtn = h('button', 'ed-tb-btn ed-tb-icon')
     nextBtn.type = 'button'
-    nextBtn.title = 'Next Chapter'
-    nextBtn.setAttribute('aria-label', 'Next Chapter')
+    const nextChapterLabel = t('modes.preview.epub.nextChapter')
+    nextBtn.title = nextChapterLabel
+    nextBtn.setAttribute('aria-label', nextChapterLabel)
     nextBtn.disabled = !book || chapterIdx >= book.chapters.length - 1
     nextBtn.append(svgIcon('chevronRight', 'ed-tb-ic'))
     nextBtn.addEventListener('click', () => {
@@ -106,8 +109,9 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const decBtn = h('button', 'ed-tb-btn', 'A-')
     decBtn.type = 'button'
-    decBtn.title = 'Decrease Font Size'
-    decBtn.setAttribute('aria-label', 'Decrease Font Size')
+    const decLabel = t('modes.preview.epub.decreaseFontSize')
+    decBtn.title = decLabel
+    decBtn.setAttribute('aria-label', decLabel)
     decBtn.addEventListener('click', () => {
       fontSize = Math.max(13, fontSize - 1)
       render()
@@ -115,8 +119,9 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const incBtn = h('button', 'ed-tb-btn', 'A+')
     incBtn.type = 'button'
-    incBtn.title = 'Increase Font Size'
-    incBtn.setAttribute('aria-label', 'Increase Font Size')
+    const incLabel = t('modes.preview.epub.increaseFontSize')
+    incBtn.title = incLabel
+    incBtn.setAttribute('aria-label', incLabel)
     incBtn.addEventListener('click', () => {
       fontSize = Math.min(26, fontSize + 1)
       render()
@@ -124,8 +129,8 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     const tocBtn = h('button', 'ed-tb-btn ed-tb-icon')
     tocBtn.type = 'button'
-    tocBtn.title = tocOpen ? 'Hide Table of Contents' : 'Show Table of Contents'
-    tocBtn.setAttribute('aria-label', 'Toggle Table of Contents')
+    tocBtn.title = tocOpen ? t('modes.preview.epub.hideToc') : t('modes.preview.epub.showToc')
+    tocBtn.setAttribute('aria-label', t('modes.preview.epub.toggleToc'))
     tocBtn.setAttribute('aria-pressed', String(tocOpen))
     tocBtn.append(svgIcon('outline', 'ed-tb-ic'))
     tocBtn.addEventListener('click', () => {
@@ -145,10 +150,21 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
     }
     const rail = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
-    head.append(h('div', 'pv-rail-title', book.title), h('span', 'pv-badge', `${book.chapters.length} ch.`))
+    head.append(
+      h('div', 'pv-rail-title', book.title),
+      h('span', 'pv-badge', t('modes.preview.epub.chaptersShort', { count: book.chapters.length }))
+    )
     const body = h('div', 'pv-rail-body')
     if (book.author) {
-      body.append(h('div', 'pv-eyedrop-hint', `By ${book.author}${book.publisher ? ` · ${book.publisher}` : ''}`))
+      body.append(
+        h(
+          'div',
+          'pv-eyedrop-hint',
+          book.publisher
+            ? t('modes.preview.epub.byAuthorPublisher', { author: book.author, publisher: book.publisher })
+            : t('modes.preview.epub.byAuthor', { author: book.author })
+        )
+      )
     }
     const list = h('div', 'code-outline-list')
     book.chapters.forEach((ch, idx) => {
@@ -176,7 +192,7 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
     const root = h('div', 'pv-root pv-epub-root')
 
     if (loading) {
-      root.append(h('div', 'pv-center-state', 'Opening EPUB book…'))
+      root.append(h('div', 'pv-center-state', t('modes.preview.epub.opening')))
       hostEl.replaceChildren(root)
       return
     }
@@ -185,8 +201,8 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('alertCircle'),
-        h('div', 'pv-center-title', 'Could not open EPUB'),
-        h('div', 'pv-center-sub', loadError ?? 'Unrecognized EPUB archive structure.')
+        h('div', 'pv-center-title', t('modes.preview.epub.openErrorTitle')),
+        h('div', 'pv-center-sub', loadError ?? t('modes.preview.epub.unrecognizedStructure'))
       )
       root.append(box)
       hostEl.replaceChildren(root)
@@ -197,8 +213,8 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('shield'),
-        h('div', 'pv-center-title', 'DRM-Protected EPUB'),
-        h('div', 'pv-center-sub', 'This book contains encrypted content (META-INF/encryption.xml) and cannot be decrypted locally.')
+        h('div', 'pv-center-title', t('modes.preview.epub.drmTitle')),
+        h('div', 'pv-center-sub', t('modes.preview.epub.drmDescription'))
       )
       root.append(box)
       hostEl.replaceChildren(root)
@@ -257,7 +273,7 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
 
     // Chapter navigation footer inside reading flow
     const navFooter = h('div', 'pv-epub-nav')
-    const pBtn = h('button', 'pv-btn', '← Previous Chapter')
+    const pBtn = h('button', 'pv-btn', t('modes.preview.epub.prevChapterBtn'))
     pBtn.type = 'button'
     pBtn.disabled = chapterIdx <= 0
     pBtn.addEventListener('click', () => {
@@ -266,7 +282,7 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
         render()
       }
     })
-    const nBtn = h('button', 'pv-btn pv-btn-primary', 'Next Chapter →')
+    const nBtn = h('button', 'pv-btn pv-btn-primary', t('modes.preview.epub.nextChapterBtn'))
     nBtn.type = 'button'
     nBtn.disabled = chapterIdx >= book.chapters.length - 1
     nBtn.addEventListener('click', () => {
@@ -275,7 +291,18 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
         render()
       }
     })
-    navFooter.append(pBtn, h('span', 'pv-badge', `${chapterIdx + 1} / ${book.chapters.length}`), nBtn)
+    navFooter.append(
+      pBtn,
+      h(
+        'span',
+        'pv-badge',
+        t('modes.preview.epub.chapterProgressShort', {
+          current: chapterIdx + 1,
+          total: book.chapters.length
+        })
+      ),
+      nBtn
+    )
 
     scroll.append(article, navFooter)
     root.append(scroll)
@@ -286,7 +313,14 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
     st.append(
       h('span', 'ed-status-item ed-status-lang', book.title),
       h('span', 'ed-status-item', chapter?.title ?? ''),
-      h('span', 'ed-status-item', `Chapter ${chapterIdx + 1} of ${book.chapters.length}`),
+      h(
+        'span',
+        'ed-status-item',
+        t('modes.preview.epub.chapterOfTotal', {
+          current: chapterIdx + 1,
+          total: book.chapters.length
+        })
+      ),
       h('span', 'ed-status-item', `${fontSize}px`)
     )
     slots.status.replaceChildren(st)
@@ -331,31 +365,40 @@ export function createEpubReaderMode(ctx: ModeHostContext): EditorModeInstance {
     focus: () => proseScrollEl?.focus(),
     goto: () => {},
     getSelectionRange: (): SelectionRangeInfo | null => null,
-    getCommands: (): ModeCommand[] => [
-      {
-        id: 'epub.nextChapter',
-        label: 'EPUB: Next Chapter',
-        category: 'Reader',
-        run: () => {
-          if (book && chapterIdx < book.chapters.length - 1) {
-            chapterIdx++
-            render()
+    getCommands: (): ModeCommand[] => {
+      const category = t('modes.preview.epub.commandCategory')
+      return [
+        {
+          id: 'epub.nextChapter',
+          label: t('modes.preview.epub.cmdNextChapter'),
+          category,
+          run: () => {
+            if (book && chapterIdx < book.chapters.length - 1) {
+              chapterIdx++
+              render()
+            }
+          }
+        },
+        {
+          id: 'epub.prevChapter',
+          label: t('modes.preview.epub.cmdPrevChapter'),
+          category,
+          run: () => {
+            if (chapterIdx > 0) {
+              chapterIdx--
+              render()
+            }
           }
         }
-      },
-      {
-        id: 'epub.prevChapter',
-        label: 'EPUB: Previous Chapter',
-        category: 'Reader',
-        run: () => {
-          if (chapterIdx > 0) {
-            chapterIdx--
-            render()
-          }
-        }
-      }
-    ],
+      ]
+    },
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      const prevScroll = proseScrollEl?.scrollTop ?? 0
+      render()
+      if (proseScrollEl && prevScroll > 0) proseScrollEl.scrollTop = prevScroll
+      if (slots) ctx.onCommandsChange()
+    },
     dispose(): void {
       disposed = true
       book = null

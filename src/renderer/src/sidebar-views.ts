@@ -7,15 +7,21 @@ import type {
   WorkspaceSearchResponse
 } from '../../shared/api'
 import {
-  formatByteSize,
   formatDurationMs,
-  formatRelativeTime,
   formatShellName,
   isImportedEntry,
   isValidTimestamp,
   type HistoryEntry,
   type HistoryScope
 } from '../../shared/history'
+import {
+  formatBytes,
+  formatDate,
+  formatNumber,
+  onUiLocaleChange,
+  t,
+  type MessageKey
+} from '../../shared/i18n/index.ts'
 import type { PackProgressEvent, PackStatus } from '../../shared/packs'
 import { basename, dirname } from '../../shared/paths'
 import type { SettingsState } from '../../shared/settings'
@@ -46,6 +52,7 @@ export class SearchSidebarView {
   private useRegex = false
   private collapsedFiles = new Set<string>()
   private lastResponse: WorkspaceSearchResponse | null = null
+  private isSearching = false
   private searchTimer = 0
   private searchSeq = 0
 
@@ -59,6 +66,8 @@ export class SearchSidebarView {
   private replaceAllBtn!: HTMLButtonElement
   private filterToggleBtn!: HTMLButtonElement
   private filtersBox!: HTMLDivElement
+  private incLabelEl!: HTMLLabelElement
+  private excLabelEl!: HTMLLabelElement
   private includeInput!: HTMLInputElement
   private excludeInput!: HTMLInputElement
   private summaryEl = h('div', 'sb-search-summary')
@@ -66,6 +75,7 @@ export class SearchSidebarView {
 
   constructor(private readonly cb: SearchViewCallbacks) {
     this.build()
+    onUiLocaleChange(() => this.syncLocale())
   }
 
   private build(): void {
@@ -74,8 +84,6 @@ export class SearchSidebarView {
     const mainRow = h('div', 'sb-search-main-row')
     this.replaceChevBtn = h('button', 'icon-btn sb-replace-chev')
     this.replaceChevBtn.type = 'button'
-    this.replaceChevBtn.title = 'Toggle Replace'
-    this.replaceChevBtn.setAttribute('aria-label', 'Toggle Replace')
     this.replaceChevBtn.setAttribute('aria-expanded', 'false')
     this.replaceChevBtn.append(svgIcon('chevronRight', 'ic'))
     this.replaceChevBtn.addEventListener('click', () => {
@@ -90,7 +98,6 @@ export class SearchSidebarView {
     const searchBox = h('div', 'vs-input-box')
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search'
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
     this.searchInput.addEventListener('input', () => this.scheduleSearch())
@@ -101,19 +108,19 @@ export class SearchSidebarView {
       }
     })
 
-    this.caseBtn = this.makeInlineToggle('caseSensitive', 'Match Case', () => {
+    this.caseBtn = this.makeInlineToggle('caseSensitive', t('explorer.search.matchCase'), () => {
       this.caseSensitive = !this.caseSensitive
       this.caseBtn.classList.toggle('active', this.caseSensitive)
       this.caseBtn.setAttribute('aria-pressed', String(this.caseSensitive))
       this.scheduleSearch(40)
     })
-    this.wordBtn = this.makeInlineToggle('wholeWord', 'Match Whole Word', () => {
+    this.wordBtn = this.makeInlineToggle('wholeWord', t('explorer.search.matchWholeWord'), () => {
       this.wholeWord = !this.wholeWord
       this.wordBtn.classList.toggle('active', this.wholeWord)
       this.wordBtn.setAttribute('aria-pressed', String(this.wholeWord))
       this.scheduleSearch(40)
     })
-    this.regexBtn = this.makeInlineToggle('regex', 'Use Regular Expression', () => {
+    this.regexBtn = this.makeInlineToggle('regex', t('explorer.search.useRegex'), () => {
       this.useRegex = !this.useRegex
       this.regexBtn.classList.toggle('active', this.useRegex)
       this.regexBtn.setAttribute('aria-pressed', String(this.useRegex))
@@ -127,7 +134,6 @@ export class SearchSidebarView {
     const replaceBox = h('div', 'vs-input-box')
     this.replaceInput = h('input', 'vs-input-inner')
     this.replaceInput.type = 'text'
-    this.replaceInput.placeholder = 'Replace'
     this.replaceInput.spellcheck = false
     this.replaceInput.dataset.ownKeys = ''
     this.replaceInput.addEventListener('keydown', (e) => {
@@ -140,8 +146,6 @@ export class SearchSidebarView {
 
     this.replaceAllBtn = h('button', 'icon-btn sb-replace-all-btn')
     this.replaceAllBtn.type = 'button'
-    this.replaceAllBtn.title = 'Replace All'
-    this.replaceAllBtn.setAttribute('aria-label', 'Replace All')
     this.replaceAllBtn.disabled = true
     this.replaceAllBtn.append(svgIcon('replaceAll', 'ic'))
     this.replaceAllBtn.addEventListener('click', () => void this.runReplaceAll())
@@ -154,8 +158,6 @@ export class SearchSidebarView {
     this.summaryEl.textContent = ''
     this.filterToggleBtn = h('button', 'icon-btn sb-glob-toggle')
     this.filterToggleBtn.type = 'button'
-    this.filterToggleBtn.title = 'Toggle Search Details (Include / Exclude Files)'
-    this.filterToggleBtn.setAttribute('aria-label', 'Toggle Search Details')
     this.filterToggleBtn.setAttribute('aria-pressed', 'false')
     this.filterToggleBtn.append(svgIcon('more', 'ic'))
     this.filterToggleBtn.addEventListener('click', () => {
@@ -169,29 +171,64 @@ export class SearchSidebarView {
     this.filtersBox.hidden = true
 
     const incWrap = h('div', 'sb-glob-field')
-    incWrap.append(h('label', 'sb-glob-label', 'Files to include'))
+    this.incLabelEl = h('label', 'sb-glob-label')
     this.includeInput = h('input', 'vs-input')
     this.includeInput.type = 'text'
-    this.includeInput.placeholder = 'e.g. *.ts, src/**'
     this.includeInput.spellcheck = false
     this.includeInput.dataset.ownKeys = ''
     this.includeInput.addEventListener('input', () => this.scheduleSearch(220))
-    incWrap.append(this.includeInput)
+    incWrap.append(this.incLabelEl, this.includeInput)
 
     const excWrap = h('div', 'sb-glob-field')
-    excWrap.append(h('label', 'sb-glob-label', 'Files to exclude'))
+    this.excLabelEl = h('label', 'sb-glob-label')
     this.excludeInput = h('input', 'vs-input')
     this.excludeInput.type = 'text'
-    this.excludeInput.placeholder = 'e.g. dist/**, *.lock'
     this.excludeInput.spellcheck = false
     this.excludeInput.dataset.ownKeys = ''
     this.excludeInput.addEventListener('input', () => this.scheduleSearch(220))
-    excWrap.append(this.excludeInput)
+    excWrap.append(this.excLabelEl, this.excludeInput)
 
     this.filtersBox.append(incWrap, excWrap)
 
     form.append(mainRow, this.filtersBox, filterMetaRow)
     this.el.append(form, this.resultsEl)
+    this.syncLocale()
+  }
+
+  private syncLocale(): void {
+    const toggleReplace = t('explorer.search.toggleReplace')
+    this.replaceChevBtn.title = toggleReplace
+    this.replaceChevBtn.setAttribute('aria-label', toggleReplace)
+
+    this.searchInput.placeholder = t('common.search')
+    const matchCase = t('explorer.search.matchCase')
+    this.caseBtn.title = matchCase
+    this.caseBtn.setAttribute('aria-label', matchCase)
+    const matchWord = t('explorer.search.matchWholeWord')
+    this.wordBtn.title = matchWord
+    this.wordBtn.setAttribute('aria-label', matchWord)
+    const useRegex = t('explorer.search.useRegex')
+    this.regexBtn.title = useRegex
+    this.regexBtn.setAttribute('aria-label', useRegex)
+
+    this.replaceInput.placeholder = t('explorer.search.replace')
+    const replaceAll = t('explorer.search.replaceAll')
+    this.replaceAllBtn.title = replaceAll
+    this.replaceAllBtn.setAttribute('aria-label', replaceAll)
+
+    this.filterToggleBtn.title = t('explorer.search.toggleDetailsTitle')
+    this.filterToggleBtn.setAttribute('aria-label', t('explorer.search.toggleDetails'))
+
+    this.incLabelEl.textContent = t('explorer.search.filesToInclude')
+    this.includeInput.placeholder = t('explorer.search.includePlaceholder')
+    this.excLabelEl.textContent = t('explorer.search.filesToExclude')
+    this.excludeInput.placeholder = t('explorer.search.excludePlaceholder')
+
+    if (this.isSearching) {
+      this.summaryEl.textContent = t('explorer.search.searching')
+    } else if (this.lastResponse) {
+      this.renderResults()
+    }
   }
 
   private makeInlineToggle(icon: IconName, title: string, onClick: () => void): HTMLButtonElement {
@@ -226,6 +263,7 @@ export class SearchSidebarView {
     this.searchInput.value = ''
     this.replaceInput.value = ''
     this.lastResponse = null
+    this.isSearching = false
     this.collapsedFiles.clear()
     this.summaryEl.textContent = ''
     this.replaceAllBtn.disabled = true
@@ -258,6 +296,7 @@ export class SearchSidebarView {
     const root = this.cb.getRoot()
     if (!query || !root) {
       this.lastResponse = null
+      this.isSearching = false
       this.summaryEl.textContent = ''
       this.replaceAllBtn.disabled = true
       this.resultsEl.replaceChildren()
@@ -265,7 +304,8 @@ export class SearchSidebarView {
     }
 
     const seq = ++this.searchSeq
-    this.summaryEl.textContent = 'Searching…'
+    this.isSearching = true
+    this.summaryEl.textContent = t('explorer.search.searching')
     try {
       const res = await api.symbols.searchText(root, query, {
         caseSensitive: this.caseSensitive,
@@ -276,11 +316,13 @@ export class SearchSidebarView {
         limit: 2000
       })
       if (seq !== this.searchSeq) return
+      this.isSearching = false
       this.lastResponse = res
       this.replaceAllBtn.disabled = res.totalMatches === 0
       this.renderResults()
     } catch (err) {
       if (seq !== this.searchSeq) return
+      this.isSearching = false
       this.lastResponse = null
       this.replaceAllBtn.disabled = true
       this.summaryEl.textContent = String(err).replace(/^Error:\s*/i, '')
@@ -296,9 +338,12 @@ export class SearchSidebarView {
     const replacement = this.replaceInput.value
 
     const choice = await api.confirm(
-      `Replace ${res.totalMatches} occurrence${res.totalMatches === 1 ? '' : 's'} across ${res.totalFiles} file${res.totalFiles === 1 ? '' : 's'}?`,
-      `Replace "${query}" with "${replacement}".`,
-      ['Replace', 'Cancel']
+      t('explorer.search.replaceConfirmTitle', {
+        matches: t('explorer.search.occurrenceCount', { count: res.totalMatches }),
+        files: t('explorer.search.fileCount', { count: res.totalFiles })
+      }),
+      t('explorer.search.replaceConfirmDetail', { query, replacement }),
+      [t('explorer.search.replace'), t('common.cancel')]
     )
     if (choice !== 0) return
 
@@ -311,13 +356,16 @@ export class SearchSidebarView {
         excludeGlob: this.excludeInput.value.trim() || undefined
       })
       showToast(
-        `Replaced ${out.replacements} occurrence${out.replacements === 1 ? '' : 's'} in ${out.filesChanged} file${out.filesChanged === 1 ? '' : 's'}.`,
+        t('explorer.search.replaceDone', {
+          matches: t('explorer.search.occurrenceCount', { count: out.replacements }),
+          files: t('explorer.search.fileCount', { count: out.filesChanged })
+        }),
         'success'
       )
       this.cb.onFilesMutated()
       await this.runSearch()
     } catch (err) {
-      showToast('Replace failed', 'error', { detail: String(err) })
+      showToast(t('explorer.search.replaceFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -327,12 +375,17 @@ export class SearchSidebarView {
     if (!res) return
 
     if (res.totalMatches === 0) {
-      this.summaryEl.textContent = 'No results found'
+      this.summaryEl.textContent = t('explorer.search.noResults')
       return
     }
 
-    const plus = res.truncated ? '+' : ''
-    this.summaryEl.textContent = `${res.totalMatches}${plus} result${res.totalMatches === 1 ? '' : 's'} in ${res.totalFiles} file${res.totalFiles === 1 ? '' : 's'}`
+    const resultsLabel = res.truncated
+      ? t('explorer.search.resultCountTruncated', { count: res.totalMatches })
+      : t('explorer.search.resultCount', { count: res.totalMatches })
+    this.summaryEl.textContent = t('explorer.search.resultsSummary', {
+      results: resultsLabel,
+      files: t('explorer.search.fileCount', { count: res.totalFiles })
+    })
 
     const frag = document.createDocumentFragment()
     for (const file of res.files) {
@@ -355,7 +408,7 @@ export class SearchSidebarView {
     const ic = svgIcon(icName, `ic sb-search-file-ic ic-${icName} ${fileIconToneClass(icName)}`)
     const nameEl = h('span', 'sb-search-file-name', name)
     const dirEl = h('span', 'sb-search-file-dir', dir && dir !== '.' ? dir : '')
-    const countEl = h('span', 'vs-count-badge', String(file.matches.length))
+    const countEl = h('span', 'vs-count-badge', formatNumber(file.matches.length))
     header.append(chev, ic, nameEl, dirEl, countEl)
     header.title = file.relPath || file.path
 
@@ -422,7 +475,31 @@ export class SearchSidebarView {
 // 2. Command History Sidebar View (Mod+K / Activity Bar)
 // ============================================================================
 
-type HistoryDateBucket = 'Today' | 'Yesterday' | 'Earlier' | 'Imported'
+type HistoryDateBucket = 'today' | 'yesterday' | 'earlier' | 'imported'
+
+const HISTORY_BUCKET_KEYS: Record<HistoryDateBucket, MessageKey> = {
+  today: 'explorer.history.bucketToday',
+  yesterday: 'explorer.history.bucketYesterday',
+  earlier: 'explorer.history.bucketEarlier',
+  imported: 'explorer.history.bucketImported'
+}
+
+const HISTORY_SCOPE_OPTIONS: [HistoryScope, MessageKey][] = [
+  ['all', 'explorer.history.scopeAllFolders'],
+  ['workspace', 'explorer.history.scopeWorkspace'],
+  ['folder', 'explorer.history.scopeFolder'],
+  ['session', 'explorer.history.scopeTerminal']
+]
+
+function formatHistoryRelativeTime(ts: number | null | undefined): string {
+  if (!isValidTimestamp(ts)) return ''
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (sec < 45) return t('explorer.history.justNow')
+  if (sec < 3600) return t('common.minutesAgo', { count: Math.floor(sec / 60) })
+  if (sec < 86400) return t('common.hoursAgo', { count: Math.floor(sec / 3600) })
+  if (sec < 86400 * 14) return t('common.daysAgo', { count: Math.floor(sec / 86400) })
+  return formatDate(ts, { month: 'short', day: 'numeric' })
+}
 
 function historyDateBucket(
   entry: HistoryEntry,
@@ -430,11 +507,11 @@ function historyDateBucket(
   startOfYesterday: number
 ): HistoryDateBucket {
   if (!isValidTimestamp(entry.startedAt)) {
-    return isImportedEntry(entry) ? 'Imported' : 'Earlier'
+    return isImportedEntry(entry) ? 'imported' : 'earlier'
   }
-  if (entry.startedAt >= startOfToday) return 'Today'
-  if (entry.startedAt >= startOfYesterday) return 'Yesterday'
-  return 'Earlier'
+  if (entry.startedAt >= startOfToday) return 'today'
+  if (entry.startedAt >= startOfYesterday) return 'yesterday'
+  return 'earlier'
 }
 
 export interface HistoryViewCallbacks {
@@ -453,6 +530,7 @@ export class HistorySidebarView {
   private recordedOnly = false
   private failedOnly = false
   private selectedId: number | null = null
+  private loadFailed = false
   private sessionProvider: (() => string | undefined) | null = null
   private seq = 0
   private timer = 0
@@ -469,6 +547,7 @@ export class HistorySidebarView {
     window.addEventListener('byndery:history-changed', () => {
       void this.refresh()
     })
+    onUiLocaleChange(() => this.syncLocale())
   }
 
   /** Optional live terminal session provider wired by main.ts for the "Terminal" scope. */
@@ -488,7 +567,6 @@ export class HistorySidebarView {
 
     this.filterInput = h('input', 'vs-input-inner')
     this.filterInput.type = 'text'
-    this.filterInput.placeholder = 'Filter commands…'
     this.filterInput.spellcheck = false
     this.filterInput.dataset.ownKeys = ''
     this.filterInput.addEventListener('input', () => {
@@ -511,8 +589,6 @@ export class HistorySidebarView {
     this.clearSearchBtn = h('button', 'vs-inline-toggle')
     this.clearSearchBtn.type = 'button'
     this.clearSearchBtn.hidden = true
-    this.clearSearchBtn.title = 'Clear filter'
-    this.clearSearchBtn.setAttribute('aria-label', 'Clear filter')
     this.clearSearchBtn.append(svgIcon('close', 'ic'))
     this.clearSearchBtn.addEventListener('click', () => {
       this.filterInput.value = ''
@@ -527,25 +603,13 @@ export class HistorySidebarView {
     const filterBar = h('div', 'sb-hist-filter-bar')
 
     this.scopeSelect = h('select', 'vs-select sb-history-scope-sel')
-    this.scopeSelect.setAttribute('aria-label', 'History scope')
-    for (const [val, label] of [
-      ['all', 'All Folders'],
-      ['workspace', 'Workspace'],
-      ['folder', 'Folder'],
-      ['session', 'Terminal']
-    ] as [HistoryScope, string][]) {
-      const opt = h('option', '', label)
-      opt.value = val
-      this.scopeSelect.append(opt)
-    }
     this.scopeSelect.addEventListener('change', () => {
       this.scope = this.scopeSelect.value as HistoryScope
       void this.refresh()
     })
 
-    this.recordedChip = h('button', 'sb-filter-chip', 'Recorded')
+    this.recordedChip = h('button', 'sb-filter-chip')
     this.recordedChip.type = 'button'
-    this.recordedChip.title = 'Recorded commands only'
     this.recordedChip.setAttribute('aria-pressed', 'false')
     this.recordedChip.addEventListener('click', () => {
       this.recordedOnly = !this.recordedOnly
@@ -554,9 +618,8 @@ export class HistorySidebarView {
       void this.refresh()
     })
 
-    this.failedChip = h('button', 'sb-filter-chip is-danger-chip', 'Failed')
+    this.failedChip = h('button', 'sb-filter-chip is-danger-chip')
     this.failedChip.type = 'button'
-    this.failedChip.title = 'Non-zero exit codes only'
     this.failedChip.setAttribute('aria-pressed', 'false')
     this.failedChip.addEventListener('click', () => {
       this.failedOnly = !this.failedOnly
@@ -569,8 +632,36 @@ export class HistorySidebarView {
     bar.append(box, filterBar)
 
     this.listEl.setAttribute('role', 'listbox')
-    this.listEl.setAttribute('aria-label', 'Command history')
     this.el.append(bar, this.listEl)
+    this.syncLocale()
+  }
+
+  private syncLocale(): void {
+    this.filterInput.placeholder = t('explorer.history.filterPlaceholder')
+    const clearLabel = t('explorer.history.clearFilter')
+    this.clearSearchBtn.title = clearLabel
+    this.clearSearchBtn.setAttribute('aria-label', clearLabel)
+
+    this.scopeSelect.setAttribute('aria-label', t('explorer.history.scopeLabel'))
+    this.scopeSelect.replaceChildren()
+    for (const [val, labelKey] of HISTORY_SCOPE_OPTIONS) {
+      const opt = h('option', '', t(labelKey))
+      opt.value = val
+      this.scopeSelect.append(opt)
+    }
+    this.scopeSelect.value = this.scope
+
+    this.recordedChip.textContent = t('explorer.history.recorded')
+    this.recordedChip.title = t('explorer.history.recordedTitle')
+    this.failedChip.textContent = t('explorer.history.failed')
+    this.failedChip.title = t('explorer.history.failedTitle')
+    this.listEl.setAttribute('aria-label', t('explorer.history.listLabel'))
+
+    if (this.loadFailed) {
+      this.listEl.replaceChildren(h('div', 'sb-empty-msg', t('explorer.history.loadError')))
+    } else if (this.entries.length > 0 || this.listEl.childNodes.length > 0) {
+      this.render()
+    }
   }
 
   focus(): void {
@@ -581,14 +672,14 @@ export class HistorySidebarView {
 
   async clearHistory(): Promise<void> {
     const res = await api.confirm(
-      'Clear command history?',
-      'All recorded commands and captured outputs will be deleted.',
-      ['Clear History', 'Cancel']
+      t('explorer.history.clearConfirmTitle'),
+      t('explorer.history.clearConfirmDetail'),
+      [t('explorer.history.clearConfirmButton'), t('common.cancel')]
     )
     if (res !== 0) return
     await api.history.clear()
     await this.refresh()
-    showToast('Command history cleared.', 'info')
+    showToast(t('explorer.history.cleared'), 'info')
   }
 
   async refresh(): Promise<void> {
@@ -605,11 +696,13 @@ export class HistorySidebarView {
         limit: 180
       })
       if (seq !== this.seq) return
+      this.loadFailed = false
       this.entries = rows
       this.render()
     } catch {
       if (seq !== this.seq) return
-      this.listEl.replaceChildren(h('div', 'sb-empty-msg', 'Could not load command history.'))
+      this.loadFailed = true
+      this.listEl.replaceChildren(h('div', 'sb-empty-msg', t('explorer.history.loadError')))
     }
   }
 
@@ -637,12 +730,12 @@ export class HistorySidebarView {
     this.listEl.replaceChildren()
     if (!this.entries.length) {
       const emptyMsg = this.failedOnly
-        ? 'No failed commands.'
+        ? t('explorer.history.emptyFailed')
         : this.recordedOnly
-          ? 'No recorded commands.'
+          ? t('explorer.history.emptyRecorded')
           : this.filterInput.value.trim()
-            ? 'No matching commands.'
-            : 'No commands recorded.'
+            ? t('explorer.history.emptyMatching')
+            : t('explorer.history.emptyDefault')
       this.listEl.append(h('div', 'sb-empty-msg', emptyMsg))
       return
     }
@@ -658,7 +751,7 @@ export class HistorySidebarView {
       const bucket = historyDateBucket(entry, startOfToday, startOfYesterday)
       if (bucket !== currentBucket) {
         currentBucket = bucket
-        const head = h('div', 'sb-hist-group-head', bucket)
+        const head = h('div', 'sb-hist-group-head', t(HISTORY_BUCKET_KEYS[bucket]))
         head.setAttribute('role', 'presentation')
         frag.append(head)
       }
@@ -684,18 +777,19 @@ export class HistorySidebarView {
       topLine.append(cmdEl)
 
       if (failed) {
-        const exitTag = h('span', 'sb-hist-exit-tag', `exit ${entry.exit}`)
-        exitTag.title = `Exit code ${entry.exit}`
+        const exitCode = String(entry.exit)
+        const exitTag = h('span', 'sb-hist-exit-tag', t('explorer.history.exitTag', { code: exitCode }))
+        exitTag.title = t('explorer.history.exitCodeTitle', { code: exitCode })
         topLine.append(exitTag)
       }
 
       // Line 2: sparse high-signal metadata (folder basename · duration >= 100ms · relative time)
       const metaEl = h('div', 'sb-hist-meta')
       const parts: HTMLElement[] = []
-      const relTime = formatRelativeTime(entry.startedAt)
+      const relTime = formatHistoryRelativeTime(entry.startedAt)
 
       if (imported) {
-        parts.push(h('span', 'sb-hist-meta-label', 'imported'))
+        parts.push(h('span', 'sb-hist-meta-label', t('explorer.history.importedTag')))
         const shellName = formatShellName(entry.shell)
         if (shellName) parts.push(h('span', 'sb-hist-meta-label', shellName))
         if (relTime) parts.push(h('span', 'sb-hist-meta-time', relTime))
@@ -726,8 +820,8 @@ export class HistorySidebarView {
 
       const runBtn = h('button', 'icon-btn sb-hist-act-run')
       runBtn.type = 'button'
-      runBtn.title = 'Run'
-      runBtn.setAttribute('aria-label', 'Run command')
+      runBtn.title = t('explorer.history.run')
+      runBtn.setAttribute('aria-label', t('explorer.history.runCommand'))
       runBtn.append(svgIcon('play', 'ic'))
       runBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -736,19 +830,19 @@ export class HistorySidebarView {
 
       const copyBtn = h('button', 'icon-btn')
       copyBtn.type = 'button'
-      copyBtn.title = 'Copy'
-      copyBtn.setAttribute('aria-label', 'Copy command')
+      copyBtn.title = t('common.copy')
+      copyBtn.setAttribute('aria-label', t('explorer.history.copyCommand'))
       copyBtn.append(svgIcon('copy', 'ic'))
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         api.clipboard.write(entry.command)
-        showToast('Copied command', 'info', { durationMs: 1400 })
+        showToast(t('explorer.history.copiedCommand'), 'info', { durationMs: 1400 })
       })
 
       const inspectBtn = h('button', 'icon-btn')
       inspectBtn.type = 'button'
-      inspectBtn.title = 'Inspect'
-      inspectBtn.setAttribute('aria-label', 'Inspect command output')
+      inspectBtn.title = t('explorer.history.inspect')
+      inspectBtn.setAttribute('aria-label', t('explorer.history.inspectOutput'))
       inspectBtn.append(svgIcon('eye', 'ic'))
       inspectBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -760,9 +854,11 @@ export class HistorySidebarView {
       row.append(main, actions)
 
       const tipParts = [entry.command]
-      if (failed) tipParts.push(`Exit ${entry.exit}`)
+      if (failed) tipParts.push(t('explorer.history.exitTooltip', { code: String(entry.exit) }))
       if (entry.cwd) tipParts.push(toOsPath(entry.cwd))
-      if (isValidTimestamp(entry.startedAt)) tipParts.push(new Date(entry.startedAt).toLocaleString())
+      if (isValidTimestamp(entry.startedAt)) {
+        tipParts.push(formatDate(entry.startedAt, { dateStyle: 'short', timeStyle: 'medium' }))
+      }
       row.title = tipParts.join('\n')
 
       row.addEventListener('click', (e) => {
@@ -814,14 +910,16 @@ export class HistorySidebarView {
   private async openRowContextMenu(entry: HistoryEntry, anchor: { x: number; y: number }): Promise<void> {
     const hasOutput = entry.outputBytes > 0
     const items: RichMenuItem[] = [
-      { id: 'run', label: 'Run in Terminal', icon: 'play' },
-      { id: 'paste', label: 'Paste to Terminal', icon: 'terminal' },
+      { id: 'run', label: t('explorer.history.runInTerminal'), icon: 'play' },
+      { id: 'paste', label: t('explorer.history.pasteToTerminal'), icon: 'terminal' },
       { separator: true },
-      { id: 'copy-cmd', label: 'Copy Command', icon: 'copy' },
-      ...(hasOutput ? [{ id: 'copy-out', label: 'Copy Output', icon: 'clipboard' } satisfies RichMenuItem] : []),
-      { id: 'details', label: 'Open Details', icon: 'eye' },
+      { id: 'copy-cmd', label: t('explorer.history.copyCommandTitle'), icon: 'copy' },
+      ...(hasOutput
+        ? [{ id: 'copy-out', label: t('explorer.history.copyOutputTitle'), icon: 'clipboard' } satisfies RichMenuItem]
+        : []),
+      { id: 'details', label: t('explorer.history.openDetails'), icon: 'eye' },
       { separator: true },
-      { id: 'delete', label: 'Delete', icon: 'trash', danger: true }
+      { id: 'delete', label: t('common.delete'), icon: 'trash', danger: true }
     ]
 
     const picked = await popupMenu(items, anchor)
@@ -832,14 +930,14 @@ export class HistorySidebarView {
       this.cb.onPasteToTerminal(entry.command, false)
     } else if (picked === 'copy-cmd') {
       api.clipboard.write(entry.command)
-      showToast('Copied command', 'info', { durationMs: 1500 })
+      showToast(t('explorer.history.copiedCommand'), 'info', { durationMs: 1500 })
     } else if (picked === 'copy-out') {
       const out = await api.history.output(entry.id).catch(() => null)
       if (out?.text) {
         api.clipboard.write(out.text)
-        showToast('Copied output', 'success', { durationMs: 1500 })
+        showToast(t('explorer.history.copiedOutput'), 'success', { durationMs: 1500 })
       } else {
-        showToast('No captured output available', 'info', { durationMs: 1500 })
+        showToast(t('explorer.history.noOutputAvailable'), 'info', { durationMs: 1500 })
       }
     } else if (picked === 'details') {
       this.cb.onOpenHistoryEntry(entry, true)
@@ -853,9 +951,9 @@ export class HistorySidebarView {
       await api.history.remove(entry.id)
       if (this.selectedId === entry.id) this.selectedId = null
       await this.refresh()
-      showToast('Deleted command from history', 'info', { durationMs: 1500 })
+      showToast(t('explorer.history.deleted'), 'info', { durationMs: 1500 })
     } catch (err) {
-      showToast('Could not delete command', 'error', { detail: String(err) })
+      showToast(t('explorer.history.deleteFailed'), 'error', { detail: String(err) })
     }
   }
 }
@@ -866,13 +964,13 @@ export class HistorySidebarView {
 
 type ExtCategoryFilter = 'all' | 'languages' | 'office' | 'shells' | 'fonts' | 'tools'
 
-const EXT_CATEGORY_PILLS: { id: ExtCategoryFilter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'languages', label: 'Languages' },
-  { id: 'office', label: 'Office' },
-  { id: 'shells', label: 'Shells' },
-  { id: 'fonts', label: 'Fonts' },
-  { id: 'tools', label: 'Tools' }
+const EXT_CATEGORY_PILLS: { id: ExtCategoryFilter; labelKey: MessageKey }[] = [
+  { id: 'all', labelKey: 'explorer.extensions.categoryAll' },
+  { id: 'languages', labelKey: 'explorer.extensions.categoryLanguages' },
+  { id: 'office', labelKey: 'explorer.extensions.categoryOffice' },
+  { id: 'shells', labelKey: 'explorer.extensions.categoryShells' },
+  { id: 'fonts', labelKey: 'explorer.extensions.categoryFonts' },
+  { id: 'tools', labelKey: 'explorer.extensions.categoryTools' }
 ]
 
 export interface ExtensionsViewCallbacks {
@@ -901,6 +999,7 @@ export class ExtensionsSidebarView {
 
   constructor(private readonly cb: ExtensionsViewCallbacks) {
     this.build()
+    onUiLocaleChange(() => this.syncLocale())
   }
 
   private build(): void {
@@ -911,15 +1010,12 @@ export class ExtensionsSidebarView {
 
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search extensions…'
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
 
     this.clearBtn = h('button', 'vs-inline-toggle')
     this.clearBtn.type = 'button'
     this.clearBtn.hidden = true
-    this.clearBtn.title = 'Clear search'
-    this.clearBtn.setAttribute('aria-label', 'Clear search')
     this.clearBtn.append(svgIcon('close', 'ic'))
     this.clearBtn.addEventListener('click', () => {
       this.searchInput.value = ''
@@ -937,15 +1033,26 @@ export class ExtensionsSidebarView {
 
     box.append(this.searchInput, this.clearBtn)
 
-    this.renderCategoryPills()
     bar.append(box, this.pillsEl)
     this.el.append(bar, this.listEl)
+    this.syncLocale()
+  }
+
+  private syncLocale(): void {
+    this.searchInput.placeholder = t('explorer.extensions.searchPlaceholder')
+    const clearLabel = t('explorer.extensions.clearSearch')
+    this.clearBtn.title = clearLabel
+    this.clearBtn.setAttribute('aria-label', clearLabel)
+    this.renderCategoryPills()
+    if (this.packs.length > 0 || this.listEl.childNodes.length > 0) {
+      this.render()
+    }
   }
 
   private renderCategoryPills(): void {
     this.pillsEl.replaceChildren()
     for (const cat of EXT_CATEGORY_PILLS) {
-      const btn = h('button', `sb-filter-chip${this.category === cat.id ? ' is-active' : ''}`, cat.label)
+      const btn = h('button', `sb-filter-chip${this.category === cat.id ? ' is-active' : ''}`, t(cat.labelKey))
       btn.type = 'button'
       btn.setAttribute('aria-pressed', String(this.category === cat.id))
       btn.addEventListener('click', () => {
@@ -994,9 +1101,9 @@ export class ExtensionsSidebarView {
       const actionable = list.filter((p) => p.installed && (!p.healthy || p.updateAvailable)).length
       this.cb.onBadgeChange?.(actionable)
       this.render()
-      if (userInitiated) showToast('Extensions refreshed.', 'info', { durationMs: 1600 })
+      if (userInitiated) showToast(t('explorer.extensions.refreshed'), 'info', { durationMs: 1600 })
     } catch (err) {
-      if (userInitiated) showToast('Could not refresh extensions.', 'error', { detail: String(err) })
+      if (userInitiated) showToast(t('explorer.extensions.refreshFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -1054,45 +1161,44 @@ export class ExtensionsSidebarView {
     const m = status.manifest
     const p = m.provides
     const bytes = status.installedSizeBytes || status.downloadSizeBytes || estimateManifestBytes(status)
-    const sizeStr = bytes > 0 ? formatByteSize(bytes) : ''
+    const sizeStr = bytes > 0 ? formatBytes(bytes) : ''
     const bits: string[] = []
 
     if (p.lsp?.length) {
-      bits.push('LSP')
+      bits.push(t('explorer.extensions.metaLsp'))
       const exts = [...new Set(p.lsp.flatMap((l) => l.extensions))].slice(0, 3)
       if (exts.length) bits.push(exts.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(' '))
       if (status.installed) {
-        if (lspState === 'running') bits.push('Running')
-        else if (lspState === 'ready') bits.push('Ready')
-        else if (lspState === 'missing') bits.push('Binary needed')
+        if (lspState === 'running') bits.push(t('explorer.extensions.metaRunning'))
+        else if (lspState === 'ready') bits.push(t('explorer.extensions.metaReady'))
+        else if (lspState === 'missing') bits.push(t('explorer.extensions.metaBinaryNeeded'))
       } else {
-        bits.push('Instant')
+        bits.push(t('explorer.extensions.metaInstant'))
       }
     } else if (p.grammars?.length) {
-      bits.push('Grammars')
-      bits.push(`${p.grammars.length} langs`)
-      bits.push('Offline')
+      bits.push(t('explorer.extensions.metaGrammars'))
+      bits.push(t('explorer.extensions.metaLangs', { count: p.grammars.length }))
+      bits.push(t('explorer.extensions.metaOffline'))
     } else if (p.editorEngine) {
-      bits.push('Office')
+      bits.push(t('explorer.extensions.categoryOffice'))
       const exts = p.editorEngine.extensions.slice(0, 3)
       if (exts.length) bits.push(exts.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(' '))
       if (sizeStr) bits.push(sizeStr)
     } else if (p.bins?.length && m.kind === 'cli-tools') {
-      bits.push('CLI')
+      bits.push(t('explorer.extensions.metaCli'))
       bits.push(p.bins.slice(0, 3).join(' '))
       if (sizeStr) bits.push(sizeStr)
     } else if (p.fonts?.length) {
-      bits.push('Font')
-      const n = p.fonts.length
-      bits.push(n > 1 ? `${n} weights` : '1 face')
+      bits.push(t('explorer.extensions.metaFont'))
+      bits.push(t('explorer.extensions.metaFontWeights', { count: p.fonts.length }))
       if (sizeStr) bits.push(sizeStr)
     } else if (m.kind === 'prompt') {
-      bits.push('Prompt')
+      bits.push(t('explorer.extensions.metaPrompt'))
       if (p.prompt === 'p10k') bits.push('Powerlevel10k')
       else if (p.prompt === 'starship') bits.push('Starship')
       if (sizeStr) bits.push(sizeStr)
     } else if (m.kind === 'shell-env') {
-      bits.push('Shell')
+      bits.push(t('explorer.extensions.metaShell'))
       if (p.profiles?.length) bits.push(p.profiles.join(', '))
       if (sizeStr) bits.push(sizeStr)
     } else {
@@ -1100,7 +1206,7 @@ export class ExtensionsSidebarView {
       if (sizeStr) bits.push(sizeStr)
     }
 
-    if (!m.official) bits.push('Third-Party')
+    if (!m.official) bits.push(t('explorer.extensions.metaThirdParty'))
     return bits.join(' · ')
   }
 
@@ -1111,10 +1217,10 @@ export class ExtensionsSidebarView {
     const available = filtered.filter((p) => !p.installed)
 
     this.listEl.append(
-      this.buildAccordionSection('Installed', installed, this.installedOpen, (next) => {
+      this.buildAccordionSection(t('explorer.extensions.installed'), installed, this.installedOpen, (next) => {
         this.installedOpen = next
       }),
-      this.buildAccordionSection('Available', available, this.availableOpen, (next) => {
+      this.buildAccordionSection(t('explorer.extensions.available'), available, this.availableOpen, (next) => {
         this.availableOpen = next
       })
     )
@@ -1133,7 +1239,7 @@ export class ExtensionsSidebarView {
     head.append(
       svgIcon('chevronRight', 'sb-accordion-chev'),
       h('span', 'sb-accordion-title', title),
-      h('span', 'sb-ext-acc-count', String(items.length))
+      h('span', 'sb-ext-acc-count', formatNumber(items.length))
     )
 
     const body = h('div', 'sb-accordion-body')
@@ -1148,7 +1254,15 @@ export class ExtensionsSidebarView {
     })
 
     if (!items.length) {
-      body.append(h('div', 'sb-empty-msg', this.query || this.category !== 'all' ? 'No matching extensions.' : 'None.'))
+      body.append(
+        h(
+          'div',
+          'sb-empty-msg',
+          this.query || this.category !== 'all'
+            ? t('explorer.extensions.emptyMatching')
+            : t('explorer.extensions.emptyNone')
+        )
+      )
     } else {
       for (const p of items) {
         body.append(this.buildExtensionRow(p))
@@ -1190,11 +1304,11 @@ export class ExtensionsSidebarView {
     const actSlot = h('div', 'sb-ext-act')
     if (busy && job) {
       const pct = Math.max(0, Math.min(100, Math.round((job.fraction || 0) * 100)))
-      actSlot.append(h('span', 'sb-ext-prog', `${pct}%`))
+      actSlot.append(h('span', 'sb-ext-prog', `${formatNumber(pct)}%`))
     } else if (!status.supported) {
-      actSlot.append(h('span', 'sb-ext-badge-muted', 'Other OS'))
+      actSlot.append(h('span', 'sb-ext-badge-muted', t('explorer.extensions.otherOs')))
     } else if (!status.installed) {
-      const btn = h('button', 'sb-ext-install-btn', 'Install')
+      const btn = h('button', 'sb-ext-install-btn', t('common.install'))
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1202,7 +1316,7 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (!status.healthy) {
-      const btn = h('button', 'sb-ext-act-btn is-warn', 'Repair')
+      const btn = h('button', 'sb-ext-act-btn is-warn', t('common.repair'))
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1210,7 +1324,7 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (status.updateAvailable) {
-      const btn = h('button', 'sb-ext-act-btn is-primary', 'Update')
+      const btn = h('button', 'sb-ext-act-btn is-primary', t('explorer.extensions.update'))
       btn.type = 'button'
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1218,9 +1332,9 @@ export class ExtensionsSidebarView {
       })
       actSlot.append(btn)
     } else if (lspMissing) {
-      const btn = h('button', 'sb-ext-act-btn is-warn', 'Setup')
+      const btn = h('button', 'sb-ext-act-btn is-warn', t('explorer.extensions.setup'))
       btn.type = 'button'
-      btn.title = 'Language server binary not found on PATH'
+      btn.title = t('explorer.extensions.lspMissingTitle')
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
         this.selectedPackId = m.id
@@ -1230,8 +1344,8 @@ export class ExtensionsSidebarView {
     } else {
       const gearBtn = h('button', 'icon-btn sb-ext-gear')
       gearBtn.type = 'button'
-      gearBtn.title = 'Manage extension'
-      gearBtn.setAttribute('aria-label', `Manage ${m.name}`)
+      gearBtn.title = t('explorer.extensions.manage')
+      gearBtn.setAttribute('aria-label', t('explorer.extensions.manageNamed', { name: m.name }))
       gearBtn.append(svgIcon('gear', 'ic'))
       gearBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1285,19 +1399,25 @@ export class ExtensionsSidebarView {
   private async openPackContextMenu(status: PackStatus, anchor: HTMLElement): Promise<void> {
     const m = status.manifest
     const items: RichMenuItem[] = [
-      { id: 'open', label: 'Open Extension Details', icon: 'extensions' }
+      { id: 'open', label: t('explorer.extensions.openDetails'), icon: 'extensions' }
     ]
     if (!status.installed && status.supported) {
-      items.push({ id: 'install', label: 'Install', icon: 'download' })
+      items.push({ id: 'install', label: t('common.install'), icon: 'download' })
     } else if (status.installed) {
-      if (status.updateAvailable) items.push({ id: 'update', label: `Update to v${m.version}`, icon: 'download' })
+      if (status.updateAvailable) {
+        items.push({
+          id: 'update',
+          label: t('explorer.extensions.updateToVersion', { version: m.version }),
+          icon: 'download'
+        })
+      }
       items.push(
-        { id: 'repair', label: 'Repair', icon: 'refresh' },
+        { id: 'repair', label: t('common.repair'), icon: 'refresh' },
         { separator: true },
-        { id: 'uninstall', label: 'Uninstall', icon: 'trash', danger: true }
+        { id: 'uninstall', label: t('common.uninstall'), icon: 'trash', danger: true }
       )
     }
-    items.push({ separator: true }, { id: 'copy-id', label: 'Copy Extension ID', icon: 'copy' })
+    items.push({ separator: true }, { id: 'copy-id', label: t('explorer.extensions.copyId'), icon: 'copy' })
 
     const picked = await popupMenu(items, anchorFromElement(anchor, { align: 'left' }))
     if (!picked) return
@@ -1306,23 +1426,23 @@ export class ExtensionsSidebarView {
     else if (picked === 'repair') await this.installOrRepair(status, true)
     else if (picked === 'uninstall') {
       const choice = await api.confirm(
-        `Uninstall "${m.name}"?`,
-        'Installed extension files will be removed from disk.',
-        ['Uninstall', 'Cancel']
+        t('explorer.extensions.uninstallConfirmTitle', { name: m.name }),
+        t('explorer.extensions.uninstallConfirmDetail'),
+        [t('common.uninstall'), t('common.cancel')]
       )
       if (choice === 0) {
         try {
           await api.packs.uninstall(m.id)
           await this.load(false)
           this.cb.onPacksChanged()
-          showToast(`Uninstalled "${m.name}".`, 'info')
+          showToast(t('explorer.extensions.uninstalled', { name: m.name }), 'info')
         } catch (err) {
-          showToast('Uninstall failed', 'error', { detail: String(err) })
+          showToast(t('explorer.extensions.uninstallFailed'), 'error', { detail: String(err) })
         }
       }
     } else if (picked === 'copy-id') {
       api.clipboard.write(m.id)
-      showToast(`Copied extension ID: ${m.id}`, 'info', { durationMs: 1600 })
+      showToast(t('explorer.extensions.copiedId', { id: m.id }), 'info', { durationMs: 1600 })
     }
   }
 
@@ -1335,13 +1455,12 @@ export class ExtensionsSidebarView {
       const notice = m.provides.editorEngine?.licenseNotice?.trim()
       const isCopyleft = /\bA?GPL\b/i.test(m.license ?? '')
       if (notice || isCopyleft) {
-        const detail =
-          notice ||
-          `${m.name} is distributed under ${m.license}. It installs as an optional standalone extension in your local data directory.`
+        const license = m.license || t('explorer.extensions.thirdPartyLicense')
+        const detail = notice || t('explorer.extensions.licenseConfirmDetail', { name: m.name, license })
         const choice = await api.confirm(
-          `Install ${m.name} (${m.license || 'Third-Party License'})?`,
+          t('explorer.extensions.licenseConfirmTitle', { name: m.name, license }),
           detail,
-          ['Accept & Install', 'Cancel']
+          [t('explorer.extensions.acceptAndInstall'), t('common.cancel')]
         )
         if (choice !== 0) return
       }
@@ -1361,12 +1480,17 @@ export class ExtensionsSidebarView {
       await this.load(false)
       this.cb.onPacksChanged()
       window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-      showToast(`${isRepair ? 'Repaired' : 'Installed'} "${status.manifest.name}".`, 'success')
+      showToast(
+        isRepair
+          ? t('explorer.extensions.repaired', { name: status.manifest.name })
+          : t('explorer.extensions.installedToast', { name: status.manifest.name }),
+        'success'
+      )
     } catch (err) {
       this.activeJobs.delete(id)
       this.render()
       if (!/cancel/i.test(String(err))) {
-        showToast('Extension operation failed', 'error', { detail: String(err) })
+        showToast(t('explorer.extensions.operationFailed'), 'error', { detail: String(err) })
       }
     }
   }
@@ -1485,6 +1609,7 @@ export class IntegrationsSidebarView {
 
   constructor(private readonly cb: IntegrationsViewCallbacks) {
     this.render()
+    onUiLocaleChange(() => this.render())
   }
 
   setStatus(status: IntegrationStatus | null, ides?: DetectedIde[]): void {
@@ -1512,9 +1637,9 @@ export class IntegrationsSidebarView {
       this.snippets = snips
       this.lspStatuses = lsps
       this.render()
-      if (userInitiated) showToast('Integrations refreshed.', 'info', { durationMs: 1500 })
+      if (userInitiated) showToast(t('explorer.integrations.refreshed'), 'info', { durationMs: 1500 })
     } catch (err) {
-      if (userInitiated) showToast('Could not refresh integrations', 'error', { detail: String(err) })
+      if (userInitiated) showToast(t('explorer.integrations.refreshFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -1542,40 +1667,43 @@ export class IntegrationsSidebarView {
 
     // 1. Agent Bridges
     const bridgeSec = h('section', 'sb-int-section')
-    bridgeSec.append(this.makeSectionHead('Agent Bridges'))
+    bridgeSec.append(this.makeSectionHead(t('explorer.integrations.agentBridges')))
 
     const claudeLive = Boolean(it.claudeIdeBridge && st?.claudeBridgePort)
     const claudeEndpoint = !it.claudeIdeBridge
-      ? 'off'
+      ? t('explorer.integrations.statusOff')
       : st?.claudeBridgePort
         ? st.claudeClients > 0
-          ? `:${st.claudeBridgePort} · ${st.claudeClients}`
+          ? `:${st.claudeBridgePort} · ${formatNumber(st.claudeClients)}`
           : `:${st.claudeBridgePort}`
-        : 'starting'
+        : t('explorer.integrations.statusStarting')
     const claudeTip = claudeLive
-      ? `127.0.0.1:${st!.claudeBridgePort} (${st!.claudeClients} connected)`
-      : 'Claude Code IDE bridge'
+      ? t('explorer.integrations.claudeLiveTip', {
+          port: String(st!.claudeBridgePort),
+          count: st!.claudeClients
+        })
+      : t('explorer.integrations.claudeBridgeTip')
 
     bridgeSec.append(
       this.makeBridgeRow({
-        name: 'Claude Code IDE',
+        name: t('explorer.integrations.claudeCodeIde'),
         endpoint: claudeEndpoint,
         tooltip: claudeTip,
         live: claudeLive,
         checked: !!it.claudeIdeBridge,
         copyValue: claudeLive ? `127.0.0.1:${st!.claudeBridgePort}` : null,
-        copyLabel: 'Copy endpoint',
-        copyToast: 'Copied Claude bridge endpoint',
+        copyLabel: t('explorer.integrations.copyEndpoint'),
+        copyToast: t('explorer.integrations.copiedClaudeEndpoint'),
         onToggle: (v) => void api.settings.set(['integrations', 'claudeIdeBridge'], v)
       })
     )
 
     const mcpLive = Boolean(it.mcpServer && st?.mcpServerPort)
     const mcpEndpoint = !it.mcpServer
-      ? 'off'
+      ? t('explorer.integrations.statusOff')
       : st?.mcpServerPort
         ? `:${st.mcpServerPort}`
-        : 'starting'
+        : t('explorer.integrations.statusStarting')
     const mcpUrl = mcpLive ? `http://127.0.0.1:${st!.mcpServerPort}/mcp` : ''
     const mcpCopyPayload = mcpLive
       ? st?.mcpToken
@@ -1585,21 +1713,25 @@ export class IntegrationsSidebarView {
 
     bridgeSec.append(
       this.makeBridgeRow({
-        name: 'MCP Server',
+        name: t('explorer.integrations.mcpServer'),
         endpoint: mcpEndpoint,
-        tooltip: mcpLive ? mcpUrl : 'Local Streamable HTTP MCP server',
+        tooltip: mcpLive ? mcpUrl : t('explorer.integrations.mcpServerTip'),
         live: mcpLive,
         checked: !!it.mcpServer,
         copyValue: mcpCopyPayload,
-        copyLabel: st?.mcpToken ? 'Copy endpoint & token' : 'Copy endpoint',
-        copyToast: st?.mcpToken ? 'Copied MCP endpoint and token' : 'Copied MCP endpoint',
+        copyLabel: st?.mcpToken
+          ? t('explorer.integrations.copyEndpointAndToken')
+          : t('explorer.integrations.copyEndpoint'),
+        copyToast: st?.mcpToken
+          ? t('explorer.integrations.copiedMcpEndpointAndToken')
+          : t('explorer.integrations.copiedMcpEndpoint'),
         onToggle: (v) => void api.settings.set(['integrations', 'mcpServer'], v)
       })
     )
 
     // 2. Client Configs
     const configSec = h('section', 'sb-int-section')
-    configSec.append(this.makeSectionHead('Client Configs'))
+    configSec.append(this.makeSectionHead(t('explorer.integrations.clientConfigs')))
 
     const configs = normalizeClientConfigs(this.snippets)
     if (configs.length > 0) {
@@ -1608,22 +1740,32 @@ export class IntegrationsSidebarView {
       }
     } else {
       configSec.append(
-        h('div', 'sb-int-empty-row', it.mcpServer ? 'Waiting for MCP endpoint…' : 'Enable MCP Server to copy configs.')
+        h(
+          'div',
+          'sb-int-empty-row',
+          it.mcpServer
+            ? t('explorer.integrations.waitingForMcp')
+            : t('explorer.integrations.enableMcpForConfigs')
+        )
       )
     }
 
     // 3. System Integration
     const sysSec = h('section', 'sb-int-section')
-    sysSec.append(this.makeSectionHead('System Integration'))
+    sysSec.append(this.makeSectionHead(t('explorer.integrations.systemIntegration')))
 
     // CLI on PATH status row
     const cliReady = Boolean(st?.cliOnPath || st?.appPaths)
     sysSec.append(
       this.makeStatusRow(
-        'CLI on PATH',
-        st == null ? '…' : cliReady ? 'byndery-cli' : 'not found',
+        t('explorer.integrations.cliOnPath'),
+        st == null ? '…' : cliReady ? 'byndery-cli' : t('explorer.integrations.notFound'),
         cliReady ? 'live' : 'off',
-        st == null ? 'Checking CLI status' : cliReady ? 'byndery-cli is registered on PATH' : 'byndery-cli is not on PATH'
+        st == null
+          ? t('explorer.integrations.checkingCli')
+          : cliReady
+            ? t('explorer.integrations.cliRegistered')
+            : t('explorer.integrations.cliNotOnPath')
       )
     )
 
@@ -1631,36 +1773,36 @@ export class IntegrationsSidebarView {
     if (api.platform === 'win32') {
       sysSec.append(
         this.makeSwitchRow(
-          'Explorer Context Menu',
+          t('explorer.integrations.explorerContextMenu'),
           !!it.explorerMenu,
-          'Register folder menu in File Explorer',
+          t('explorer.integrations.explorerContextMenuTip'),
           (v) => void api.settings.set(['integrations', 'explorerMenu'], v)
         ),
         this.makeSwitchRow(
-          'Explorer File Menu',
+          t('explorer.integrations.explorerFileMenu'),
           it.explorerFileMenu !== false,
-          'Register file menu in File Explorer',
+          t('explorer.integrations.explorerFileMenuTip'),
           (v) => void api.settings.set(['integrations', 'explorerFileMenu'], v)
         ),
         this.makeSwitchRow(
-          'Git Bash for Claude',
+          t('explorer.integrations.gitBashForClaude'),
           !!it.gitBashForApps,
-          st?.gitBashPath ? toOsPath(st.gitBashPath) : 'Export CLAUDE_CODE_GIT_BASH_PATH',
+          st?.gitBashPath ? toOsPath(st.gitBashPath) : t('explorer.integrations.gitBashForClaudeTip'),
           (v) => void api.settings.set(['integrations', 'gitBashForApps'], v)
         ),
         this.makeSwitchRow(
-          'Binaries on User PATH',
+          t('explorer.integrations.binariesOnUserPath'),
           !!it.toolsOnPath,
-          'Add extension binaries to Windows User PATH',
+          t('explorer.integrations.binariesOnUserPathTip'),
           (v) => void api.settings.set(['integrations', 'toolsOnPath'], v)
         )
       )
     } else {
       sysSec.append(
         this.makeSwitchRow(
-          'Binaries on Terminal PATH',
+          t('explorer.integrations.binariesOnTerminalPath'),
           !!state.effective.packs.addBinsToPath,
-          'Add extension binaries to integrated terminal PATH',
+          t('explorer.integrations.binariesOnTerminalPathTip'),
           (v) => void api.settings.set(['packs', 'addBinsToPath'], v)
         )
       )
@@ -1675,19 +1817,19 @@ export class IntegrationsSidebarView {
     const availCount = uniqueLsps.filter((s) => s.available).length
     const lspSummary =
       runningCount > 0
-        ? `${runningCount} active`
+        ? t('explorer.integrations.lspActiveCount', { count: runningCount })
         : availCount > 0
-          ? `${availCount} ready`
+          ? t('explorer.integrations.lspReadyCount', { count: availCount })
           : uniqueLsps.length > 0
-            ? `${uniqueLsps.length} missing`
-            : '0 active'
+            ? t('explorer.integrations.lspMissingCount', { count: uniqueLsps.length })
+            : t('explorer.integrations.lspActiveCount', { count: 0 })
 
     sysSec.append(
       this.makeStatusRow(
-        'Language Servers',
+        t('explorer.integrations.languageServers'),
         lspSummary,
         runningCount > 0 ? 'live' : availCount > 0 ? 'ready' : 'off',
-        `${runningCount} active, ${availCount} available`
+        t('explorer.integrations.lspSummaryTip', { active: runningCount, available: availCount })
       )
     )
 
@@ -1698,7 +1840,11 @@ export class IntegrationsSidebarView {
         const dotCls = lsp.running ? 'is-live' : lsp.available ? 'is-ready' : 'is-warn'
         const dot = h('span', `sb-status-dot ${dotCls}`)
         const cmd = h('span', 'sb-int-lsp-cmd', lsp.command)
-        const stateText = lsp.running ? 'active' : lsp.available ? 'ready' : 'missing'
+        const stateText = lsp.running
+          ? t('explorer.integrations.lspStateActive')
+          : lsp.available
+            ? t('explorer.integrations.lspStateReady')
+            : t('explorer.integrations.lspStateMissing')
         const lang = h('span', 'sb-int-lsp-meta', `${lsp.languageId} · ${stateText}`)
         row.append(dot, cmd, lang)
         row.title = lsp.resolvedPath
@@ -1787,7 +1933,7 @@ export class IntegrationsSidebarView {
 
   private makeClientConfigRow(cfg: ClientConfigRowSpec): HTMLElement {
     const row = h('div', 'sb-int-row sb-int-cfg-row')
-    row.title = `${cfg.name} — ${cfg.targetPath || 'Copy configuration'}`
+    row.title = `${cfg.name} — ${cfg.targetPath || t('explorer.integrations.copyConfiguration')}`
 
     const ic = svgIcon(cfg.icon, 'ic sb-int-row-ic')
     const nameEl = h('span', 'sb-int-name', cfg.name)
@@ -1795,13 +1941,14 @@ export class IntegrationsSidebarView {
 
     const copyBtn = h('button', 'icon-btn sb-int-icon-btn')
     copyBtn.type = 'button'
-    copyBtn.title = `Copy ${cfg.name} config`
-    copyBtn.setAttribute('aria-label', `Copy ${cfg.name} config`)
+    const copyLabel = t('explorer.integrations.copyClientConfig', { name: cfg.name })
+    copyBtn.title = copyLabel
+    copyBtn.setAttribute('aria-label', copyLabel)
     copyBtn.append(svgIcon('copy', 'ic'))
     copyBtn.addEventListener('click', (e) => {
       e.stopPropagation()
       api.clipboard.write(cfg.snippet)
-      showToast(`Copied ${cfg.name} config`, 'info', { durationMs: 1500 })
+      showToast(t('explorer.integrations.copiedClientConfig', { name: cfg.name }), 'info', { durationMs: 1500 })
     })
 
     row.append(ic, nameEl, pathEl, copyBtn)
@@ -1838,22 +1985,33 @@ export class IntegrationsSidebarView {
   private makeExternalIdeRow(currentIde: string): HTMLElement {
     const row = h('div', 'sb-int-row sb-int-ide-row')
 
-    const label = h('span', 'sb-int-name', 'External IDE')
+    const ideLabel = t('explorer.integrations.externalIde')
+    const label = h('span', 'sb-int-name', ideLabel)
     const controls = h('div', 'sb-int-ide-controls')
 
     const ideSel = h('select', 'vs-select sb-int-select')
-    ideSel.setAttribute('aria-label', 'External IDE')
+    ideSel.setAttribute('aria-label', ideLabel)
     const availIdes = this.ides.filter((i) => i.available)
     const firstAvail = availIdes[0]
-    const autoOpt = h('option', '', firstAvail ? `Auto (${firstAvail.name})` : 'Auto')
+    const autoOpt = h(
+      'option',
+      '',
+      firstAvail
+        ? t('explorer.integrations.ideAutoNamed', { name: firstAvail.name })
+        : t('explorer.integrations.ideAuto')
+    )
     autoOpt.value = 'auto'
     ideSel.append(autoOpt)
     for (const ide of this.ides) {
-      const opt = h('option', '', ide.available ? ide.name : `${ide.name} (missing)`)
+      const opt = h(
+        'option',
+        '',
+        ide.available ? ide.name : t('explorer.integrations.ideMissing', { name: ide.name })
+      )
       opt.value = ide.id
       ideSel.append(opt)
     }
-    const customOpt = h('option', '', 'Custom')
+    const customOpt = h('option', '', t('explorer.integrations.ideCustom'))
     customOpt.value = 'custom'
     ideSel.append(customOpt)
     ideSel.value = currentIde
@@ -1863,8 +2021,9 @@ export class IntegrationsSidebarView {
 
     const openBtn = h('button', 'icon-btn sb-int-icon-btn')
     openBtn.type = 'button'
-    openBtn.title = 'Open active file in external IDE'
-    openBtn.setAttribute('aria-label', 'Open active file in external IDE')
+    const openLabel = t('explorer.integrations.openInExternalIde')
+    openBtn.title = openLabel
+    openBtn.setAttribute('aria-label', openLabel)
     openBtn.append(svgIcon('externalLink', 'ic'))
     openBtn.addEventListener('click', () => this.cb.onOpenInExternalIde())
 

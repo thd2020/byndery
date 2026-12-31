@@ -15,6 +15,7 @@ import {
   type DecorationSet,
   type ViewUpdate
 } from '@codemirror/view'
+import { t, uiLocale } from '../../../../../shared/i18n/index.ts'
 import { dirname, isWindowsPath, join } from '../../../../../shared/paths'
 import { h } from '../../../bridge'
 import { svgIcon, type IconName } from '../../../icons'
@@ -31,6 +32,7 @@ import {
   MermaidSplitPreviewWidget,
   detectFrontmatter,
   findInlineMathSpans,
+  localizeCalloutType,
   type FrontmatterBlock,
   type MermaidViewMode
 } from './rich-blocks'
@@ -56,6 +58,7 @@ export const setTableRawEffect = StateEffect.define<{ line: number; raw: boolean
 export const setBlockRawEffect = StateEffect.define<{ line: number; raw: boolean }>()
 export const setMdViewportToEffect = StateEffect.define<number>()
 export const setMdDocPathEffect = StateEffect.define<string>()
+export const setMdLocaleEffect = StateEffect.define<string>()
 
 export interface MdUiState {
   focused: boolean
@@ -72,6 +75,7 @@ export interface MdUiState {
   rawBlocks: Set<number>
   viewportTo: number
   docPath: string
+  locale: string
 }
 
 function remapLineSet(set: Set<number>, prevDoc: Text, nextDoc: Text, mapPos: (p: number) => number): Set<number> {
@@ -121,7 +125,8 @@ export function createMdUiStateField(
       rawTables: new Set(),
       rawBlocks: new Set(),
       viewportTo: 0,
-      docPath: initialDocPath
+      docPath: initialDocPath,
+      locale: uiLocale()
     }),
     update(val, tr) {
       let next = val
@@ -189,6 +194,8 @@ export function createMdUiStateField(
           if (eff.value > next.viewportTo) ensureClone().viewportTo = eff.value
         } else if (eff.is(setMdDocPathEffect)) {
           if (eff.value !== next.docPath) ensureClone().docPath = eff.value
+        } else if (eff.is(setMdLocaleEffect)) {
+          if (eff.value !== next.locale) ensureClone().locale = eff.value
         }
       }
       return next
@@ -207,6 +214,7 @@ export interface CalloutInfo {
   endLine: number
   rawType: string
   kind: CalloutSemanticKind
+  customTitle: string
   title: string
   foldChar: '+' | '-' | null
   defaultFolded: boolean
@@ -460,6 +468,7 @@ function buildDocIndex(doc: Text): DocIndex {
         endLine,
         rawType,
         kind: classifyCalloutKind(rawType),
+        customTitle,
         title: customTitle || defaultTitle,
         foldChar,
         defaultFolded: foldChar === '-'
@@ -538,19 +547,23 @@ class BulletWidget extends WidgetType {
 class TaskCheckboxWidget extends WidgetType {
   constructor(
     readonly checked: boolean,
-    readonly pos: number
+    readonly pos: number,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: TaskCheckboxWidget): boolean {
-    return other.checked === this.checked && other.pos === this.pos
+    return other.checked === this.checked && other.pos === this.pos && other.locale === this.locale
   }
   toDOM(view: EditorView): HTMLElement {
     const box = document.createElement('input')
     box.type = 'checkbox'
     box.className = 'md-check'
     box.checked = this.checked
-    box.setAttribute('aria-label', this.checked ? 'Completed task' : 'Incomplete task')
+    box.setAttribute(
+      'aria-label',
+      this.checked ? t('modes.markdown.task.completed') : t('modes.markdown.task.incomplete')
+    )
     box.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -586,28 +599,32 @@ class EmptyInlineWidget extends WidgetType {
 class CalloutHeaderWidget extends WidgetType {
   constructor(
     readonly info: CalloutInfo,
-    readonly folded: boolean
+    readonly folded: boolean,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: CalloutHeaderWidget): boolean {
     return (
       other.info.kind === this.info.kind &&
-      other.info.title === this.info.title &&
+      other.info.rawType === this.info.rawType &&
+      other.info.customTitle === this.info.customTitle &&
       other.info.foldChar === this.info.foldChar &&
       other.info.startLine === this.info.startLine &&
-      other.folded === this.folded
+      other.folded === this.folded &&
+      other.locale === this.locale
     )
   }
   toDOM(view: EditorView): HTMLElement {
     const wrap = h('span', `md-callout-head md-callout-head-${this.info.kind}`)
     wrap.append(svgIcon(calloutIconName(this.info.kind), 'ic-xs md-callout-icon'))
-    wrap.append(h('span', 'md-callout-title', this.info.title))
+    const heading = this.info.customTitle || localizeCalloutType(this.info.rawType)
+    wrap.append(h('span', 'md-callout-title', heading))
 
     if (this.info.foldChar !== null || this.info.endLine > this.info.startLine) {
       const btn = h('button', 'md-callout-fold-btn')
       btn.type = 'button'
-      btn.title = this.folded ? 'Expand callout' : 'Collapse callout'
+      btn.title = this.folded ? t('modes.markdown.callout.expand') : t('modes.markdown.callout.collapse')
       btn.append(svgIcon(this.folded ? 'chevronRight' : 'chevronDown', 'ic-xs'))
       btn.addEventListener('mousedown', (e) => {
         e.preventDefault()
@@ -626,15 +643,24 @@ class CalloutHeaderWidget extends WidgetType {
 class CollapsedCalloutBodyWidget extends WidgetType {
   constructor(
     readonly hiddenLines: number,
-    readonly startLine: number
+    readonly startLine: number,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: CollapsedCalloutBodyWidget): boolean {
-    return other.hiddenLines === this.hiddenLines && other.startLine === this.startLine
+    return (
+      other.hiddenLines === this.hiddenLines &&
+      other.startLine === this.startLine &&
+      other.locale === this.locale
+    )
   }
   toDOM(view: EditorView): HTMLElement {
-    const btn = h('button', 'md-callout-collapsed-pill', `${this.hiddenLines} collapsed ${this.hiddenLines === 1 ? 'line' : 'lines'}`)
+    const btn = h(
+      'button',
+      'md-callout-collapsed-pill',
+      t('modes.markdown.callout.collapsedLines', { count: this.hiddenLines })
+    )
     btn.type = 'button'
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -682,7 +708,10 @@ let footnoteTooltipEl: HTMLElement | null = null
 function showFootnoteTooltip(anchor: HTMLElement, label: string, text: string): void {
   hideFootnoteTooltip()
   const tip = h('div', 'md-fn-tooltip')
-  tip.append(h('span', 'md-fn-tooltip-id', `[^${label}]`), h('span', 'md-fn-tooltip-body', text || 'No definition found'))
+  tip.append(
+    h('span', 'md-fn-tooltip-id', `[^${label}]`),
+    h('span', 'md-fn-tooltip-body', text || t('modes.markdown.footnote.noDefinition'))
+  )
   document.body.append(tip)
   const r = anchor.getBoundingClientRect()
   const maxW = 340
@@ -786,7 +815,7 @@ function buildBlockDecorations(
         Decoration.widget({
           block: true,
           side: -1,
-          widget: new ExitRawBlockPillWidget('Properties Card', (view) => {
+          widget: new ExitRawBlockPillWidget(t('modes.markdown.rawExit.propertiesCard'), (view) => {
             view.dispatch({ effects: setFrontmatterRawEffect.of(false) })
           })
         }).range(0)
@@ -798,7 +827,7 @@ function buildBlockDecorations(
         priority: 100,
         deco: Decoration.replace({
           block: true,
-          widget: new FrontmatterWidgetWithView(fm, ui.frontmatterCollapsed)
+          widget: new FrontmatterWidgetWithView(fm, ui.frontmatterCollapsed, ui.locale)
         })
       })
     }
@@ -819,7 +848,7 @@ function buildBlockDecorations(
       priority: 90,
       deco: Decoration.replace({
         block: true,
-        widget: new CollapsedCalloutBodyWidget(info.endLine - info.startLine, info.startLine)
+        widget: new CollapsedCalloutBodyWidget(info.endLine - info.startLine, info.startLine, ui.locale)
       })
     })
   }
@@ -834,7 +863,7 @@ function buildBlockDecorations(
           Decoration.widget({
             block: true,
             side: -1,
-            widget: new ExitRawBlockPillWidget('Render Equation', (view) => {
+            widget: new ExitRawBlockPillWidget(t('modes.markdown.rawExit.renderEquation'), (view) => {
               view.dispatch({ effects: setBlockRawEffect.of({ line: m.startLine, raw: false }) })
             })
           }).range(m.from)
@@ -848,7 +877,7 @@ function buildBlockDecorations(
       priority: 80,
       deco: Decoration.replace({
         block: true,
-        widget: new BlockMathWidgetWithView(m.tex, m.from, m.to, m.startLine, m.style)
+        widget: new BlockMathWidgetWithView(m.tex, m.from, m.to, m.startLine, m.style, ui.locale)
       })
     })
   }
@@ -863,7 +892,7 @@ function buildBlockDecorations(
           Decoration.widget({
             block: true,
             side: -1,
-            widget: new ExitRawBlockPillWidget('Render Details', (view) => {
+            widget: new ExitRawBlockPillWidget(t('modes.markdown.rawExit.renderDetails'), (view) => {
               view.dispatch({ effects: setBlockRawEffect.of({ line: d.startLine, raw: false }) })
             })
           }).range(d.from)
@@ -877,9 +906,14 @@ function buildBlockDecorations(
       priority: 75,
       deco: Decoration.replace({
         block: true,
-        widget: new DetailsBlockWidgetWithView(d.rawHtml, d.startLine, (href) => {
-          handleHrefNavigation(href, state, opts)
-        })
+        widget: new DetailsBlockWidgetWithView(
+          d.rawHtml,
+          d.startLine,
+          (href) => {
+            handleHrefNavigation(href, state, opts)
+          },
+          ui.locale
+        )
       })
     })
   }
@@ -903,7 +937,7 @@ function buildBlockDecorations(
             Decoration.widget({
               block: true,
               side: -1,
-              widget: new ExitRawBlockPillWidget('Interactive Table', (view) => {
+              widget: new ExitRawBlockPillWidget(t('modes.markdown.rawExit.interactiveTable'), (view) => {
                 view.dispatch({ effects: setTableRawEffect.of({ line: startLine, raw: false }) })
               })
             }).range(n.from)
@@ -917,9 +951,16 @@ function buildBlockDecorations(
             priority: 70,
             deco: Decoration.replace({
               block: true,
-              widget: new TableWidgetWithView(rawText, n.from, n.to, startLine, (href) => {
-                handleHrefNavigation(href, state, opts)
-              })
+              widget: new TableWidgetWithView(
+                rawText,
+                n.from,
+                n.to,
+                startLine,
+                (href) => {
+                  handleHrefNavigation(href, state, opts)
+                },
+                ui.locale
+              )
             })
           })
         }
@@ -958,7 +999,7 @@ function buildBlockDecorations(
               priority: 72,
               deco: Decoration.replace({
                 block: true,
-                widget: new MermaidWidgetWithView(codeText, ui.dark, 'preview', startLine)
+                widget: new MermaidWidgetWithView(codeText, ui.dark, 'preview', startLine, ui.locale)
               })
             })
           } else {
@@ -966,7 +1007,7 @@ function buildBlockDecorations(
               Decoration.widget({
                 block: true,
                 side: -1,
-                widget: new MermaidWidgetWithView(codeText, ui.dark, mode, startLine)
+                widget: new MermaidWidgetWithView(codeText, ui.dark, mode, startLine, ui.locale)
               }).range(n.from)
             )
             if (mode === 'split') {
@@ -974,7 +1015,7 @@ function buildBlockDecorations(
                 Decoration.widget({
                   block: true,
                   side: 1,
-                  widget: new MermaidSplitPreviewWidget(codeText, ui.dark)
+                  widget: new MermaidSplitPreviewWidget(codeText, ui.dark, ui.locale)
                 }).range(n.to)
               )
             }
@@ -1000,7 +1041,8 @@ function buildBlockDecorations(
               collapsed,
               startLine,
               infoFrom,
-              infoTo
+              infoTo,
+              ui.locale
             )
           }).range(n.from)
         )
@@ -1012,7 +1054,7 @@ function buildBlockDecorations(
             priority: 65,
             deco: Decoration.replace({
               block: true,
-              widget: new CollapsedCodePlaceholderWidgetWithView(codeLineCount, startLine)
+              widget: new CollapsedCodePlaceholderWidgetWithView(codeLineCount, startLine, ui.locale)
             })
           })
         }
@@ -1047,7 +1089,8 @@ function buildBlockDecorations(
 class FrontmatterWidgetWithView extends WidgetType {
   constructor(
     readonly fm: FrontmatterBlock,
-    readonly collapsed: boolean
+    readonly collapsed: boolean,
+    readonly locale: string
   ) {
     super()
   }
@@ -1056,7 +1099,8 @@ class FrontmatterWidgetWithView extends WidgetType {
       other.fm.rawBody === this.fm.rawBody &&
       other.fm.format === this.fm.format &&
       other.fm.to === this.fm.to &&
-      other.collapsed === this.collapsed
+      other.collapsed === this.collapsed &&
+      other.locale === this.locale
     )
   }
   toDOM(view: EditorView): HTMLElement {
@@ -1069,7 +1113,8 @@ class FrontmatterWidgetWithView extends WidgetType {
       this.collapsed,
       () => {
         if (view.dom.isConnected) view.dispatch({ effects: toggleFrontmatterCollapseEffect.of() })
-      }
+      },
+      this.locale
     )
     return inner.toDOM(view)
   }
@@ -1084,19 +1129,34 @@ class BlockMathWidgetWithView extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly startLine: number,
-    readonly style: 'dollar' | 'fence'
+    readonly style: 'dollar' | 'fence',
+    readonly locale: string
   ) {
     super()
   }
   eq(other: BlockMathWidgetWithView): boolean {
-    return other.tex === this.tex && other.from === this.from && other.to === this.to && other.style === this.style
+    return (
+      other.tex === this.tex &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.style === this.style &&
+      other.locale === this.locale
+    )
   }
   toDOM(view: EditorView): HTMLElement {
-    const inner = new BlockMathWidget(this.tex, this.from, this.to, this.startLine, this.style, (line) => {
-      const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
-      view.dispatch({ effects: setBlockRawEffect.of({ line, raw: true }), selection: { anchor: pos } })
-      view.focus()
-    })
+    const inner = new BlockMathWidget(
+      this.tex,
+      this.from,
+      this.to,
+      this.startLine,
+      this.style,
+      (line) => {
+        const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
+        view.dispatch({ effects: setBlockRawEffect.of({ line, raw: true }), selection: { anchor: pos } })
+        view.focus()
+      },
+      this.locale
+    )
     return inner.toDOM(view)
   }
   ignoreEvent(): boolean {
@@ -1108,12 +1168,13 @@ class DetailsBlockWidgetWithView extends WidgetType {
   constructor(
     readonly rawHtml: string,
     readonly startLine: number,
-    readonly onOpenLink: (href: string) => void
+    readonly onOpenLink: (href: string) => void,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: DetailsBlockWidgetWithView): boolean {
-    return other.rawHtml === this.rawHtml && other.startLine === this.startLine
+    return other.rawHtml === this.rawHtml && other.startLine === this.startLine && other.locale === this.locale
   }
   toDOM(view: EditorView): HTMLElement {
     const inner = new DetailsBlockWidget(
@@ -1124,7 +1185,8 @@ class DetailsBlockWidgetWithView extends WidgetType {
         view.dispatch({ effects: setBlockRawEffect.of({ line, raw: true }), selection: { anchor: pos } })
         view.focus()
       },
-      this.onOpenLink
+      this.onOpenLink,
+      this.locale
     )
     return inner.toDOM()
   }
@@ -1140,23 +1202,36 @@ class TableWidgetWithView extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly startLine: number,
-    readonly onOpenLink: (href: string) => void
+    readonly onOpenLink: (href: string) => void,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: TableWidgetWithView): boolean {
-    return other.rawText === this.rawText && other.from === this.from && other.to === this.to
+    return (
+      other.rawText === this.rawText &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.locale === this.locale
+    )
   }
   private getInner(view: EditorView): MarkdownTableWidget {
     if (!this.inner) {
-      this.inner = new MarkdownTableWidget(this.rawText, this.from, this.to, this.startLine, {
-        onEditRaw: (line) => {
-          const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
-          view.dispatch({ effects: setTableRawEffect.of({ line, raw: true }), selection: { anchor: pos } })
-          view.focus()
+      this.inner = new MarkdownTableWidget(
+        this.rawText,
+        this.from,
+        this.to,
+        this.startLine,
+        {
+          onEditRaw: (line) => {
+            const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
+            view.dispatch({ effects: setTableRawEffect.of({ line, raw: true }), selection: { anchor: pos } })
+            view.focus()
+          },
+          onOpenLink: this.onOpenLink
         },
-        onOpenLink: this.onOpenLink
-      })
+        this.locale
+      )
     }
     return this.inner
   }
@@ -1176,7 +1251,8 @@ class MermaidWidgetWithView extends WidgetType {
     readonly code: string,
     readonly dark: boolean,
     readonly mode: MermaidViewMode,
-    readonly startLine: number
+    readonly startLine: number,
+    readonly locale: string
   ) {
     super()
   }
@@ -1185,13 +1261,21 @@ class MermaidWidgetWithView extends WidgetType {
       other.code === this.code &&
       other.dark === this.dark &&
       other.mode === this.mode &&
-      other.startLine === this.startLine
+      other.startLine === this.startLine &&
+      other.locale === this.locale
     )
   }
   toDOM(view: EditorView): HTMLElement {
-    const inner = new MermaidBlockWidget(this.code, this.dark, this.mode, this.startLine, (line, nextMode) => {
-      view.dispatch({ effects: setMermaidViewEffect.of({ line, mode: nextMode }) })
-    })
+    const inner = new MermaidBlockWidget(
+      this.code,
+      this.dark,
+      this.mode,
+      this.startLine,
+      (line, nextMode) => {
+        view.dispatch({ effects: setMermaidViewEffect.of({ line, mode: nextMode }) })
+      },
+      this.locale
+    )
     return inner.toDOM()
   }
   ignoreEvent(): boolean {
@@ -1207,7 +1291,8 @@ class CodeBlockHeaderWidgetWithView extends WidgetType {
     readonly collapsed: boolean,
     readonly startLine: number,
     readonly infoFrom: number,
-    readonly infoTo: number
+    readonly infoTo: number,
+    readonly locale: string
   ) {
     super()
   }
@@ -1219,7 +1304,8 @@ class CodeBlockHeaderWidgetWithView extends WidgetType {
       other.collapsed === this.collapsed &&
       other.startLine === this.startLine &&
       other.infoFrom === this.infoFrom &&
-      other.infoTo === this.infoTo
+      other.infoTo === this.infoTo &&
+      other.locale === this.locale
     )
   }
   toDOM(view: EditorView): HTMLElement {
@@ -1233,7 +1319,8 @@ class CodeBlockHeaderWidgetWithView extends WidgetType {
       this.infoTo,
       (line) => {
         view.dispatch({ effects: toggleCodeCollapseEffect.of(line) })
-      }
+      },
+      this.locale
     )
     return inner.toDOM(view)
   }
@@ -1245,17 +1332,27 @@ class CodeBlockHeaderWidgetWithView extends WidgetType {
 class CollapsedCodePlaceholderWidgetWithView extends WidgetType {
   constructor(
     readonly hiddenLines: number,
-    readonly startLine: number
+    readonly startLine: number,
+    readonly locale: string
   ) {
     super()
   }
   eq(other: CollapsedCodePlaceholderWidgetWithView): boolean {
-    return other.hiddenLines === this.hiddenLines && other.startLine === this.startLine
+    return (
+      other.hiddenLines === this.hiddenLines &&
+      other.startLine === this.startLine &&
+      other.locale === this.locale
+    )
   }
   toDOM(view: EditorView): HTMLElement {
-    const inner = new CollapsedCodePlaceholderWidget(this.hiddenLines, this.startLine, (line) => {
-      view.dispatch({ effects: toggleCodeCollapseEffect.of(line) })
-    })
+    const inner = new CollapsedCodePlaceholderWidget(
+      this.hiddenLines,
+      this.startLine,
+      (line) => {
+        view.dispatch({ effects: toggleCodeCollapseEffect.of(line) })
+      },
+      this.locale
+    )
     return inner.toDOM()
   }
   ignoreEvent(): boolean {
@@ -1546,7 +1643,10 @@ function buildInlineDecorations(
                 decos.push(
                   markDeco('md-link', {
                     'data-href': target,
-                    title: `${target} (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+Click to open)`
+                    title: t('modes.markdown.link.openHint', {
+                      target,
+                      mod: navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'
+                    })
                   }).range(textFrom, textTo)
                 )
               }
@@ -1639,7 +1739,7 @@ function buildInlineDecorations(
                 n.from,
                 n.to,
                 Decoration.replace({
-                  widget: new MarkdownImageWidget(src, alt, null, activeDocPath, n.from, n.to, false)
+                  widget: new MarkdownImageWidget(src, alt, null, activeDocPath, n.from, n.to, false, ui.locale)
                 })
               )
             }
@@ -1677,7 +1777,11 @@ function buildInlineDecorations(
           case 'TaskMarker': {
             const checked = /x/i.test(doc.sliceString(n.from, n.to))
             if (!touchesRange(state, ui, n.from, n.to) && sameLine(n.from, n.to)) {
-              pushReplace(n.from, n.to, Decoration.replace({ widget: new TaskCheckboxWidget(checked, n.from) }))
+              pushReplace(
+                n.from,
+                n.to,
+                Decoration.replace({ widget: new TaskCheckboxWidget(checked, n.from, ui.locale) })
+              )
             } else {
               decos.push(markDeco('md-syntax').range(n.from, n.to))
             }
@@ -1727,7 +1831,7 @@ function buildInlineDecorations(
                       l.from,
                       l.to,
                       Decoration.replace({
-                        widget: new CalloutHeaderWidget(callout, folded)
+                        widget: new CalloutHeaderWidget(callout, folded, ui.locale)
                       })
                     )
                     excludedInlineLines.add(ln)
@@ -1840,7 +1944,7 @@ function buildInlineDecorations(
             absFrom,
             absTo,
             Decoration.replace({
-              widget: new MarkdownImageWidget(src, altM?.[1] ?? '', widthVal, activeDocPath, absFrom, absTo, true)
+              widget: new MarkdownImageWidget(src, altM?.[1] ?? '', widthVal, activeDocPath, absFrom, absTo, true, ui.locale)
             })
           )
         }
@@ -1927,7 +2031,7 @@ function buildInlineDecorations(
               absFrom,
               absTo,
               Decoration.replace({
-                widget: new InlineMathWidget(ms.tex, absFrom, absTo)
+                widget: new InlineMathWidget(ms.tex, absFrom, absTo, ui.locale)
               })
             )
           } else {

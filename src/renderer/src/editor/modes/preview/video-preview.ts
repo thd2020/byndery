@@ -2,6 +2,7 @@
 // Streams local videos via HTTP Range-capable byndery-file:// URLs with
 // Fit/Actual toggle, playback rate, loop, codec fallback notice, and clean pause on unmount.
 
+import { formatBytes, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -25,12 +26,9 @@ interface StashedVideoState {
   loop: boolean
 }
 
-function formatBytes(bytes: number | undefined): string {
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  return formatBytes(bytes)
 }
 
 function formatDuration(sec: number): string {
@@ -63,6 +61,7 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
   let videoWidth = 0
   let videoHeight = 0
   let duration = 0
+  let hasLoadError = false
 
   let slots: ModeChromeSlots | null = null
   let rootEl: HTMLDivElement | null = null
@@ -78,7 +77,7 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
   function formatLabel(): string {
     if (doc.probe?.magicLabel) return doc.probe.magicLabel
     const ext = extensionOf(doc.path).toUpperCase()
-    return ext || 'Video'
+    return ext || t('modes.preview.video.fallbackLabel')
   }
 
   function applyScale(): void {
@@ -105,8 +104,28 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
     if (loopBtnEl) loopBtnEl.setAttribute('aria-pressed', String(loop))
   }
 
+  function renderError(): void {
+    if (!errorEl) return
+    if (!hasLoadError) {
+      errorEl.hidden = true
+      return
+    }
+    errorEl.hidden = false
+    errorEl.replaceChildren(
+      svgIcon('alertCircle'),
+      h('div', 'pv-center-title', t('modes.preview.video.unsupportedCodecTitle')),
+      h('div', 'pv-center-sub', t('modes.preview.video.unsupportedCodecDetail', { name: basename(doc.path) }))
+    )
+    const openBtn = h('button', 'pv-btn pv-btn-primary')
+    openBtn.type = 'button'
+    openBtn.append(svgIcon('external', 'pv-ic'), h('span', '', t('modes.preview.video.openExternally')))
+    openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
+    errorEl.append(openBtn)
+  }
+
   function loadVideo(): void {
     if (!videoEl || !errorEl) return
+    hasLoadError = false
     errorEl.hidden = true
     videoEl.hidden = false
     videoEl.src = mediaUrl(doc.path, doc.mtime, reloadNonce)
@@ -118,22 +137,23 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const fit = h('button', 'ed-tb-btn', 'Fit')
+    const fit = h('button', 'ed-tb-btn', t('modes.preview.video.fit'))
     fit.type = 'button'
-    fit.title = 'Fit video to pane'
+    fit.title = t('modes.preview.video.fitTooltip')
     fit.setAttribute('aria-pressed', String(scaleMode === 'fit'))
     fit.addEventListener('click', () => setScale('fit'))
     fitBtnEl = fit
 
-    const actual = h('button', 'ed-tb-btn', '1:1')
+    const actual = h('button', 'ed-tb-btn', t('modes.preview.video.actual'))
     actual.type = 'button'
-    actual.title = 'Actual video resolution'
+    actual.title = t('modes.preview.video.actualTooltip')
     actual.setAttribute('aria-pressed', String(scaleMode === 'actual'))
     actual.addEventListener('click', () => setScale('actual'))
     actualBtnEl = actual
 
     const rateSel = h('select', 'pv-tb-select')
-    rateSel.title = 'Playback speed'
+    rateSel.title = t('modes.preview.video.playbackSpeed')
+    rateSel.setAttribute('aria-label', t('modes.preview.video.playbackSpeed'))
     rateSel.setAttribute('data-own-keys', '1')
     for (const r of RATES) {
       const opt = document.createElement('option')
@@ -147,8 +167,8 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const lp = h('button', 'ed-tb-btn ed-tb-icon')
     lp.type = 'button'
-    lp.title = 'Loop video'
-    lp.setAttribute('aria-label', 'Loop video')
+    lp.title = t('modes.preview.video.loopVideo')
+    lp.setAttribute('aria-label', t('modes.preview.video.loopVideo'))
     lp.setAttribute('aria-pressed', String(loop))
     lp.append(svgIcon('refresh', 'ed-tb-ic'))
     lp.addEventListener('click', () => toggleLoop())
@@ -156,8 +176,8 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open in External Player'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.video.openExternalPlayer')
+    extBtn.setAttribute('aria-label', t('modes.preview.video.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -177,7 +197,7 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
       items.append(h('span', 'ed-status-item', `${playbackRate}×`))
     }
     items.append(
-      h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size)),
+      h('span', 'ed-status-item', fmtBytes(doc.size ?? doc.probe?.size)),
       h('span', 'ed-status-item ed-status-lang', formatLabel())
     )
     slots.status.replaceChildren(items)
@@ -229,21 +249,8 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
       }
       const onError = (): void => {
         video.hidden = true
-        err.hidden = false
-        err.replaceChildren(
-          svgIcon('alertCircle'),
-          h('div', 'pv-center-title', 'Unsupported video codec'),
-          h(
-            'div',
-            'pv-center-sub',
-            `${basename(doc.path)} uses a container or codec that this platform WebView cannot decode inline.`
-          )
-        )
-        const openBtn = h('button', 'pv-btn pv-btn-primary')
-        openBtn.type = 'button'
-        openBtn.append(svgIcon('external', 'pv-ic'), h('span', '', 'Open Externally'))
-        openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
-        err.append(openBtn)
+        hasLoadError = true
+        renderError()
       }
       const onRateChange = (): void => {
         playbackRate = video.playbackRate
@@ -353,15 +360,24 @@ export function createVideoPreviewMode(ctx: ModeHostContext): EditorModeInstance
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.video.category')
       return [
-        { id: 'video.fit', label: 'Video: Fit to Pane', category: 'Preview', run: () => setScale('fit') },
-        { id: 'video.actual', label: 'Video: Actual Size (1:1)', category: 'Preview', run: () => setScale('actual') },
-        { id: 'video.toggleLoop', label: 'Video: Toggle Loop', category: 'Preview', run: () => toggleLoop() },
-        { id: 'video.openExternal', label: 'Video: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'video.fit', label: t('modes.preview.video.cmdFit'), category, run: () => setScale('fit') },
+        { id: 'video.actual', label: t('modes.preview.video.cmdActual'), category, run: () => setScale('actual') },
+        { id: 'video.toggleLoop', label: t('modes.preview.video.cmdToggleLoop'), category, run: () => toggleLoop() },
+        { id: 'video.openExternal', label: t('modes.preview.video.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {},
+
+    refreshLocale(): void {
+      if (!slots) return
+      renderToolbar(slots.toolbar)
+      renderError()
+      updateStatus()
+      ctx.onCommandsChange()
+    },
 
     dispose(): void {
       if (disposed) return

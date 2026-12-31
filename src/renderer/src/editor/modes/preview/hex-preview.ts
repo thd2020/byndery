@@ -5,6 +5,7 @@
 // SHA-256 digest, and filterable Strings tab.
 
 import type { BinaryStructure, HexSlice } from '../../../../../shared/api'
+import { formatBytes, formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
@@ -44,12 +45,9 @@ const CTRL_NAMES: Record<number, string> = {
   0x7f: 'DEL'
 }
 
-function formatBytes(bytes: number | undefined): string {
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  return formatBytes(bytes)
 }
 
 function hex8(n: number): string {
@@ -88,15 +86,15 @@ function decodeUtf8At(bytes: number[], idx: number): string {
   if ((b0 & 0xe0) === 0xc0) expectedLen = 2
   else if ((b0 & 0xf0) === 0xe0) expectedLen = 3
   else if ((b0 & 0xf8) === 0xf0) expectedLen = 4
-  if (expectedLen === 0 || slice.length < expectedLen) return `Invalid (0x${hex8(b0)})`
+  if (expectedLen === 0 || slice.length < expectedLen) return t('modes.preview.hex.invalidByte', { hex: hex8(b0) })
   try {
     const dec = new TextDecoder('utf-8', { fatal: true })
     const ch = dec.decode(slice.subarray(0, expectedLen))
     const cp = ch.codePointAt(0)
-    if (cp == null) return 'Invalid'
+    if (cp == null) return t('modes.preview.hex.invalid')
     return `'${ch}' (U+${cp.toString(16).toUpperCase().padStart(4, '0')})`
   } catch {
-    return `Invalid (0x${hex8(b0)})`
+    return t('modes.preview.hex.invalidByte', { hex: hex8(b0) })
   }
 }
 
@@ -123,12 +121,16 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
   let slice: HexSlice | null = null
   let cachedSha256: string | null = null
-  let cachedMagic = doc.probe?.magicLabel || 'Binary Data'
+  let cachedMagic: string | null = doc.probe?.magicLabel || null
   let cachedStructure: BinaryStructure | null = null
   let cachedStrings: string[] = []
   let hasLoadedMeta = false
   let loading = false
   let loadError: string | null = null
+
+  function magicLabel(): string {
+    return cachedMagic || t('modes.preview.hex.fallbackLabel')
+  }
 
   // Mounted DOM
   let slots: ModeChromeSlots | null = null
@@ -254,14 +256,23 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     for (const [tab, btn] of tabBtns) {
       btn.setAttribute('aria-pressed', String(tab === activeTab))
     }
+    const hexBtn = tabBtns.get('hex')
+    if (hexBtn) hexBtn.textContent = t('modes.preview.hex.tabHex')
     const structBtn = tabBtns.get('structure')
     if (structBtn) {
-      structBtn.textContent = cachedStructure ? `Structure (${cachedStructure.format.split(' ')[0]})` : 'Structure'
+      structBtn.textContent = cachedStructure
+        ? t('modes.preview.hex.tabStructureFormat', { format: cachedStructure.format.split(' ')[0] })
+        : t('modes.preview.hex.tabStructure')
     }
     const strBtn = tabBtns.get('strings')
     if (strBtn) {
-      strBtn.textContent = cachedStrings.length > 0 ? `Strings (${cachedStrings.length})` : 'Strings'
+      strBtn.textContent =
+        cachedStrings.length > 0
+          ? t('modes.preview.hex.tabStringsCount', { count: cachedStrings.length })
+          : t('modes.preview.hex.tabStrings')
     }
+    const textBtn = tabBtns.get('text')
+    if (textBtn) textBtn.textContent = t('modes.preview.hex.tabText')
   }
 
   function renderActiveTab(): void {
@@ -273,14 +284,14 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     stringsInputEl = null
 
     if (loading && !slice) {
-      bodyHostEl.replaceChildren(h('div', 'pv-center-state', 'Reading binary data…'))
+      bodyHostEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.hex.loading')))
       return
     }
     if (loadError) {
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('alertCircle'),
-        h('div', 'pv-center-title', 'Could not inspect binary file'),
+        h('div', 'pv-center-title', t('modes.preview.hex.inspectError')),
         h('div', 'pv-center-sub', loadError)
       )
       bodyHostEl.replaceChildren(box)
@@ -322,22 +333,30 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       decoded = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes)
     }
 
-    const copyBtn = h('button', 'pv-btn', 'Copy Decoded')
+    const copyBtn = h('button', 'pv-btn', t('modes.preview.hex.copyDecoded'))
     copyBtn.type = 'button'
     copyBtn.addEventListener('click', () => {
       api.clipboard.write(decoded)
-      ctx.notify('Copied decoded page text', 'success')
+      ctx.notify(t('modes.preview.hex.copiedDecoded'), 'success')
     })
 
     bar.append(
-      h('span', 'pv-badge', `Encoding`),
+      h('span', 'pv-badge', t('modes.preview.hex.encoding')),
       encSel,
-      h('span', 'pv-badge', `Page ${currentPage() + 1} / ${totalPages()} (${rawBytes.length} B)`),
+      h(
+        'span',
+        'pv-badge',
+        t('modes.preview.hex.decodedPageBadge', {
+          page: currentPage() + 1,
+          total: totalPages(),
+          bytes: rawBytes.length
+        })
+      ),
       h('span', 'pv-bar-spacer'),
       copyBtn
     )
 
-    const pre = h('pre', 'pv-raw-source', decoded || '(No bytes on current page)')
+    const pre = h('pre', 'pv-raw-source', decoded || t('modes.preview.hex.noBytesOnPage'))
     frag.append(bar, pre)
     host.replaceChildren(frag)
   }
@@ -353,7 +372,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         h('span', 'pv-badge pv-badge-accent', cachedStructure.format),
         h('span', 'pv-hex-banner-summary', cachedStructure.summary)
       )
-      const btn = h('button', 'pv-btn', 'Inspect Structure')
+      const btn = h('button', 'pv-btn', t('modes.preview.hex.inspectStructure'))
       btn.type = 'button'
       btn.addEventListener('click', () => setTab('structure'))
       banner.append(info, btn)
@@ -366,14 +385,14 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     jumpWrap.style.width = '180px'
     const jumpInp = document.createElement('input')
     jumpInp.type = 'text'
-    jumpInp.placeholder = 'Jump offset (0x0 / dec)…'
+    jumpInp.placeholder = t('modes.preview.hex.jumpPlaceholder')
     jumpInp.setAttribute('data-own-keys', '1')
     jumpInp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault()
         const parsed = parseOffsetInput(jumpInp.value)
         if (parsed == null) {
-          ctx.notify('Enter a valid hex (0x100) or decimal offset', 'warn')
+          ctx.notify(t('modes.preview.hex.invalidOffset'), 'warn')
           return
         }
         jumpToAbsoluteOffset(parsed)
@@ -387,30 +406,30 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const rangeBadge = h(
       'span',
       'pv-badge',
-      bytes.length > 0 ? `0x${hexOff(offset)}–0x${hexOff(endOff)}` : 'Empty file (0 B)'
+      bytes.length > 0 ? `0x${hexOff(offset)}–0x${hexOff(endOff)}` : t('modes.preview.hex.emptyFileBadge')
     )
 
     const pCur = currentPage()
     const pTot = totalPages()
 
-    const firstBtn = h('button', 'pv-btn', 'First')
+    const firstBtn = h('button', 'pv-btn', t('modes.preview.hex.pageFirst'))
     firstBtn.type = 'button'
     firstBtn.disabled = pCur <= 0
     firstBtn.addEventListener('click', () => void loadPage(0, false, 0))
 
-    const prevBtn = h('button', 'pv-btn', 'Prev')
+    const prevBtn = h('button', 'pv-btn', t('modes.preview.hex.pagePrev'))
     prevBtn.type = 'button'
     prevBtn.disabled = pCur <= 0
     prevBtn.addEventListener('click', () => void loadPage(Math.max(0, offset - PAGE_SIZE), false, 0))
 
-    const pageLbl = h('span', 'pv-badge', `Page ${pCur + 1} / ${pTot}`)
+    const pageLbl = h('span', 'pv-badge', t('modes.preview.hex.pageOf', { page: pCur + 1, total: pTot }))
 
-    const nextBtn = h('button', 'pv-btn', 'Next')
+    const nextBtn = h('button', 'pv-btn', t('common.next'))
     nextBtn.type = 'button'
     nextBtn.disabled = pCur >= pTot - 1
     nextBtn.addEventListener('click', () => void loadPage(offset + PAGE_SIZE, false, 0))
 
-    const lastBtn = h('button', 'pv-btn', 'Last')
+    const lastBtn = h('button', 'pv-btn', t('modes.preview.hex.pageLast'))
     lastBtn.type = 'button'
     lastBtn.disabled = pCur >= pTot - 1
     lastBtn.addEventListener('click', () => void loadPage((pTot - 1) * PAGE_SIZE, false, 0))
@@ -424,11 +443,11 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     hexScrollEl = scroll
 
     if (bytes.length === 0) {
-      scroll.append(h('div', 'pv-center-state', 'File is empty (0 bytes).'))
+      scroll.append(h('div', 'pv-center-state', t('modes.preview.hex.emptyFile')))
     } else {
       // Column header
       const head = h('div', 'pv-hex-head')
-      head.append(h('span', '', 'OFFSET'))
+      head.append(h('span', '', t('modes.preview.hex.colOffset')))
       const hBytes = h('span', 'pv-hex-bytes')
       for (let i = 0; i < BYTES_PER_ROW; i++) {
         if (i === 8) hBytes.append(h('span', 'pv-hex-gap'))
@@ -436,7 +455,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         b.style.cursor = 'default'
         hBytes.append(b)
       }
-      head.append(hBytes, h('span', 'pv-hex-ascii-col', 'ASCII'))
+      head.append(hBytes, h('span', 'pv-hex-ascii-col', t('modes.preview.hex.colAscii')))
       scroll.append(head)
 
       const gridFrag = document.createDocumentFragment()
@@ -525,8 +544,8 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const overviewCard = h('div', 'pv-struct-card')
     const head = h('div', 'pv-font-card-head')
     head.append(
-      h('span', '', cachedStructure?.format ?? cachedMagic),
-      h('span', 'pv-badge', formatBytes(totalSize()))
+      h('span', '', cachedStructure?.format ?? magicLabel()),
+      h('span', 'pv-badge', fmtBytes(totalSize()))
     )
     overviewCard.append(head)
     if (cachedStructure?.summary) {
@@ -537,11 +556,11 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const shaRow = h('div', 'pv-kv-row')
       shaRow.append(h('span', 'pv-kv-key', 'SHA-256'))
       const val = h('span', 'pv-kv-val pv-kv-copyable', cachedSha256)
-      val.title = 'Click to copy SHA-256'
+      val.title = t('modes.preview.hex.copySha256Tooltip')
       val.addEventListener('click', () => {
         if (!cachedSha256) return
         api.clipboard.write(cachedSha256)
-        ctx.notify('Copied SHA-256 digest', 'info')
+        ctx.notify(t('modes.preview.hex.copiedSha256'), 'info')
       })
       shaRow.append(val)
       overviewCard.append(shaRow)
@@ -556,19 +575,17 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       }
       overviewCard.append(grid)
     } else if (!cachedStructure) {
-      overviewCard.append(
-        h(
-          'div',
-          'pv-eyedrop-hint',
-          'No structured container header (ELF, PE, Mach-O, WASM, PNG, PDF, SQLite, ZIP) detected for this file.'
-        )
-      )
+      overviewCard.append(h('div', 'pv-eyedrop-hint', t('modes.preview.hex.noStructureHint')))
     }
     scroll.append(overviewCard)
 
     // Sections Table
     if (cachedStructure?.sections && cachedStructure.sections.length > 0) {
-      const secTitle = h('div', 'pv-font-section-label', `Sections (${cachedStructure.sections.length})`)
+      const secTitle = h(
+        'div',
+        'pv-font-section-label',
+        t('modes.preview.hex.sectionsHeading', { count: cachedStructure.sections.length })
+      )
       scroll.append(secTitle)
 
       const tblWrap = h('div', 'pv-table-wrap')
@@ -578,7 +595,14 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const tbl = h('table', 'pv-table')
       const thead = document.createElement('thead')
       const htr = document.createElement('tr')
-      for (const col of ['Name', 'Offset', 'Size', 'Flags', 'Detail']) {
+      const secCols = [
+        t('modes.preview.hex.secColName'),
+        t('modes.preview.hex.secColOffset'),
+        t('modes.preview.hex.secColSize'),
+        t('modes.preview.hex.secColFlags'),
+        t('modes.preview.hex.secColDetail')
+      ]
+      for (const col of secCols) {
         htr.append(h('th', '', col))
       }
       thead.append(htr)
@@ -588,7 +612,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         const tr = h('tr', 'pv-archive-row')
         const parsedOff = parseOffsetInput(sec.offset)
         if (parsedOff != null) {
-          tr.title = `Click to jump to ${sec.offset} in Hex view`
+          tr.title = t('modes.preview.hex.jumpSectionTooltip', { offset: sec.offset })
           tr.addEventListener('click', () => jumpToAbsoluteOffset(parsedOff))
         }
         tr.append(
@@ -617,7 +641,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     searchWrap.style.maxWidth = '380px'
     const inp = document.createElement('input')
     inp.type = 'search'
-    inp.placeholder = 'Filter extracted strings…'
+    inp.placeholder = t('modes.preview.hex.filterStringsPlaceholder')
     inp.value = stringsFilter
     inp.setAttribute('data-own-keys', '1')
     stringsInputEl = inp
@@ -626,7 +650,7 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const countBadge = h('span', 'pv-badge', '')
     const copyAllBtn = h('button', 'pv-btn')
     copyAllBtn.type = 'button'
-    copyAllBtn.append(svgIcon('copy', 'pv-ic-xs'), h('span', '', 'Copy Matching'))
+    copyAllBtn.append(svgIcon('copy', 'pv-ic-xs'), h('span', '', t('modes.preview.hex.copyMatching')))
 
     bar.append(searchWrap, countBadge, h('span', 'pv-bar-spacer'), copyAllBtn)
     frag.append(bar)
@@ -636,17 +660,23 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const q = stringsFilter.trim().toLowerCase()
       const matched = q ? cachedStrings.filter((s) => s.toLowerCase().includes(q)) : cachedStrings
       countBadge.textContent = q
-        ? `${matched.length.toLocaleString()} / ${cachedStrings.length.toLocaleString()}`
-        : `${cachedStrings.length.toLocaleString()} strings`
+        ? t('modes.preview.hex.filteredStringsCount', { filtered: matched.length, total: cachedStrings.length })
+        : t('modes.preview.hex.stringsCount', { count: cachedStrings.length })
       copyAllBtn.disabled = matched.length === 0
       copyAllBtn.onclick = () => {
         api.clipboard.write(matched.join('\n'))
-        ctx.notify(`Copied ${matched.length.toLocaleString()} strings`, 'info')
+        ctx.notify(t('modes.preview.hex.copiedStrings', { count: matched.length }), 'info')
       }
 
       if (matched.length === 0) {
         list.replaceChildren(
-          h('div', 'pv-center-state', cachedStrings.length === 0 ? 'No printable strings extracted.' : 'No strings match your filter.')
+          h(
+            'div',
+            'pv-center-state',
+            cachedStrings.length === 0
+              ? t('modes.preview.hex.noStringsExtracted')
+              : t('modes.preview.hex.noMatchingStrings')
+          )
         )
         return
       }
@@ -657,16 +687,20 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         const s = matched[i]
         const row = h('button', 'pv-string-row')
         row.type = 'button'
-        row.title = 'Click to copy string'
+        row.title = t('modes.preview.hex.copyStringTooltip')
         row.append(h('span', 'pv-string-text', s), svgIcon('copy', 'pv-ic-xs'))
         row.addEventListener('click', () => {
           api.clipboard.write(s)
-          ctx.notify('Copied string', 'info')
+          ctx.notify(t('modes.preview.hex.copiedString'), 'info')
         })
         listFrag.append(row)
       }
       if (matched.length > cap) {
-        const note = h('div', 'pv-eyedrop-hint', `Showing first ${cap.toLocaleString()} of ${matched.length.toLocaleString()} matching strings. Narrow filter to view more.`)
+        const note = h(
+          'div',
+          'pv-eyedrop-hint',
+          t('modes.preview.hex.stringsTruncated', { shown: cap, total: matched.length })
+        )
         note.style.padding = '8px'
         listFrag.append(note)
       }
@@ -697,10 +731,11 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const panel = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
     const title = h('div', 'pv-rail-title')
-    title.append(svgIcon('fileBinary', 'pv-ic'), h('span', '', 'Data Inspector'))
+    title.append(svgIcon('fileBinary', 'pv-ic'), h('span', '', t('modes.preview.hex.dataInspector')))
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Data Inspector'
+    closeBtn.title = t('modes.preview.hex.hideDataInspector')
+    closeBtn.setAttribute('aria-label', t('modes.preview.hex.hideDataInspector'))
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleRail())
     head.append(title, closeBtn)
@@ -717,35 +752,39 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const dv = new DataView(buf)
 
       const posSec = h('div', 'pv-rail-section')
-      posSec.append(h('div', 'pv-rail-section-title', 'Selected Offset'))
+      posSec.append(h('div', 'pv-rail-section-title', t('modes.preview.hex.selectedOffset')))
       const kv = h('div', 'pv-kv-list')
       const addCopyKv = (k: string, v: string): void => {
         const r = h('div', 'pv-kv-row')
         r.append(h('span', 'pv-kv-key', k))
         const ve = h('span', 'pv-kv-val pv-kv-copyable', v)
-        ve.title = 'Click to copy'
+        ve.title = t('modes.preview.hex.clickToCopy')
         ve.addEventListener('click', () => {
           api.clipboard.write(v)
-          ctx.notify(`Copied ${v}`, 'info')
+          ctx.notify(t('modes.preview.hex.copiedValue', { value: v }), 'info')
         })
         r.append(ve)
         kv.append(r)
       }
-      addCopyKv('Hex Offset', `0x${hexOff(absOff)}`)
-      addCopyKv('Decimal', absOff.toLocaleString())
-      addCopyKv('Bytes', Array.from(u8.subarray(0, avail), hex8).join(' '))
-      addCopyKv('Binary (8b)', u8[0].toString(2).padStart(8, '0'))
-      addCopyKv('UTF-8 Char', decodeUtf8At(bytes, selectedRel))
+      addCopyKv(t('modes.preview.hex.hexOffset'), `0x${hexOff(absOff)}`)
+      addCopyKv(t('modes.preview.hex.decimal'), formatNumber(absOff))
+      addCopyKv(t('modes.preview.hex.bytes'), Array.from(u8.subarray(0, avail), hex8).join(' '))
+      addCopyKv(t('modes.preview.hex.binary8b'), u8[0].toString(2).padStart(8, '0'))
+      addCopyKv(t('modes.preview.hex.utf8Char'), decodeUtf8At(bytes, selectedRel))
       posSec.append(kv)
       body.append(posSec)
 
       // LE / BE decoded scalar table
       const decSec = h('div', 'pv-rail-section')
-      decSec.append(h('div', 'pv-rail-section-title', 'Decoded Values (LE / BE)'))
+      decSec.append(h('div', 'pv-rail-section-title', t('modes.preview.hex.decodedValues')))
       const tbl = h('table', 'pv-inspector-table')
       const thead = document.createElement('thead')
       const htr = document.createElement('tr')
-      htr.append(h('th', '', 'Type'), h('th', '', 'LE'), h('th', '', 'BE'))
+      htr.append(
+        h('th', '', t('modes.preview.hex.colType')),
+        h('th', '', t('modes.preview.hex.colLe')),
+        h('th', '', t('modes.preview.hex.colBe'))
+      )
       thead.append(htr)
       const tbody = document.createElement('tbody')
 
@@ -755,10 +794,10 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         for (const val of [le, be]) {
           const td = h('td', val !== '—' ? 'pv-inspector-val' : '', val)
           if (val !== '—') {
-            td.title = 'Click to copy'
+            td.title = t('modes.preview.hex.clickToCopy')
             td.addEventListener('click', () => {
               api.clipboard.write(val)
-              ctx.notify(`Copied ${val}`, 'info')
+              ctx.notify(t('modes.preview.hex.copiedValue', { value: val }), 'info')
             })
           }
           tr.append(td)
@@ -781,27 +820,30 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       decSec.append(tbl)
       body.append(decSec)
     } else {
-      body.append(h('div', 'pv-eyedrop-hint', 'Select any byte in the Hex grid to decode Little-Endian and Big-Endian values.'))
+      body.append(h('div', 'pv-eyedrop-hint', t('modes.preview.hex.selectByteHint')))
     }
 
     // File Signature & SHA-256
     const metaSec = h('div', 'pv-rail-section')
-    metaSec.append(h('div', 'pv-rail-section-title', 'File Identity'))
+    metaSec.append(h('div', 'pv-rail-section-title', t('modes.preview.hex.fileIdentity')))
     const mkv = h('div', 'pv-kv-list')
     const rMagic = h('div', 'pv-kv-row')
-    rMagic.append(h('span', 'pv-kv-key', 'Magic'), h('span', 'pv-kv-val', cachedMagic))
+    rMagic.append(h('span', 'pv-kv-key', t('modes.preview.hex.magic')), h('span', 'pv-kv-val', magicLabel()))
     const rSize = h('div', 'pv-kv-row')
-    rSize.append(h('span', 'pv-kv-key', 'Size'), h('span', 'pv-kv-val', `${totalSize().toLocaleString()} B`))
+    rSize.append(
+      h('span', 'pv-kv-key', t('modes.preview.hex.size')),
+      h('span', 'pv-kv-val', t('modes.preview.hex.sizeBytes', { count: totalSize() }))
+    )
     mkv.append(rMagic, rSize)
     if (cachedSha256) {
       const rSha = h('div', 'pv-kv-row')
       rSha.append(h('span', 'pv-kv-key', 'SHA-256'))
       const shaEl = h('span', 'pv-kv-val pv-kv-copyable', `${cachedSha256.slice(0, 16)}…`)
-      shaEl.title = `${cachedSha256}\n(Click to copy full SHA-256)`
+      shaEl.title = t('modes.preview.hex.sha256FullTooltip', { hash: cachedSha256 })
       shaEl.addEventListener('click', () => {
         if (!cachedSha256) return
         api.clipboard.write(cachedSha256)
-        ctx.notify('Copied SHA-256 digest', 'info')
+        ctx.notify(t('modes.preview.hex.copiedSha256'), 'info')
       })
       rSha.append(shaEl)
       mkv.append(rSha)
@@ -825,10 +867,10 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const seg = h('div', 'pv-seg')
     const defs: { id: HexTab; label: string }[] = [
-      { id: 'hex', label: 'Hex' },
-      { id: 'structure', label: 'Struct' },
-      { id: 'strings', label: 'Strings' },
-      { id: 'text', label: 'Text' }
+      { id: 'hex', label: t('modes.preview.hex.tabHex') },
+      { id: 'structure', label: t('modes.preview.hex.tabStructure') },
+      { id: 'strings', label: t('modes.preview.hex.tabStrings') },
+      { id: 'text', label: t('modes.preview.hex.tabText') }
     ]
     for (const d of defs) {
       const b = h('button', 'pv-seg-btn', d.label)
@@ -841,8 +883,8 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const inspBtn = h('button', 'ed-tb-btn ed-tb-icon')
     inspBtn.type = 'button'
-    inspBtn.title = 'Toggle Data Inspector Rail'
-    inspBtn.setAttribute('aria-label', 'Toggle Data Inspector')
+    inspBtn.title = t('modes.preview.hex.toggleInspectorTooltip')
+    inspBtn.setAttribute('aria-label', t('modes.preview.hex.toggleInspector'))
     inspBtn.setAttribute('aria-pressed', String(railOpen))
     inspBtn.append(svgIcon('sidebar', 'ed-tb-ic'))
     inspBtn.addEventListener('click', () => toggleRail())
@@ -850,8 +892,8 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open Externally'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.hex.openExternally')
+    extBtn.setAttribute('aria-label', t('modes.preview.hex.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -862,15 +904,22 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
   function updateStatus(): void {
     if (!slots) return
     const items = h('div', 'ed-status-items')
-    items.append(h('span', 'ed-status-item ed-status-lang', cachedMagic))
+    items.append(h('span', 'ed-status-item ed-status-lang', magicLabel()))
     if (slice && slice.bytes.length > 0 && selectedRel < slice.bytes.length) {
       items.append(
-        h('span', 'ed-status-item', `Offset 0x${hexOff(offset + selectedRel)} (0x${hex8(slice.bytes[selectedRel])})`)
+        h(
+          'span',
+          'ed-status-item',
+          t('modes.preview.hex.statusOffset', {
+            offset: hexOff(offset + selectedRel),
+            byte: hex8(slice.bytes[selectedRel])
+          })
+        )
       )
     }
     items.append(
-      h('span', 'ed-status-item', `Page ${currentPage() + 1}/${totalPages()}`),
-      h('span', 'ed-status-item', formatBytes(totalSize()))
+      h('span', 'ed-status-item', t('modes.preview.hex.statusPage', { page: currentPage() + 1, total: totalPages() })),
+      h('span', 'ed-status-item', fmtBytes(totalSize()))
     )
     slots.status.replaceChildren(items)
   }
@@ -995,15 +1044,16 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.hex.category')
       return [
-        { id: 'hex.tabHex', label: 'Hex Inspector: Show Hex View', category: 'Preview', run: () => setTab('hex') },
-        { id: 'hex.tabStructure', label: 'Hex Inspector: Show Structure & Headers', category: 'Preview', run: () => setTab('structure') },
-        { id: 'hex.tabStrings', label: 'Hex Inspector: Show Extracted Strings', category: 'Preview', run: () => setTab('strings') },
-        { id: 'hex.toggleRail', label: 'Hex Inspector: Toggle Data Inspector Rail', category: 'Preview', run: () => toggleRail() },
+        { id: 'hex.tabHex', label: t('modes.preview.hex.cmdTabHex'), category, run: () => setTab('hex') },
+        { id: 'hex.tabStructure', label: t('modes.preview.hex.cmdTabStructure'), category, run: () => setTab('structure') },
+        { id: 'hex.tabStrings', label: t('modes.preview.hex.cmdTabStrings'), category, run: () => setTab('strings') },
+        { id: 'hex.toggleRail', label: t('modes.preview.hex.cmdToggleRail'), category, run: () => toggleRail() },
         {
           id: 'hex.jumpOffset',
-          label: 'Hex Inspector: Jump to Offset',
-          category: 'Preview',
+          label: t('modes.preview.hex.cmdJumpOffset'),
+          category,
           run: () => {
             if (activeTab !== 'hex') setTab('hex')
             jumpInputEl?.focus()
@@ -1012,14 +1062,14 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'hex.copySha',
-          label: 'Hex Inspector: Copy SHA-256 Digest',
-          category: 'Preview',
+          label: t('modes.preview.hex.cmdCopySha'),
+          category,
           run: () => {
             if (cachedSha256) {
               api.clipboard.write(cachedSha256)
-              ctx.notify('Copied SHA-256 digest', 'info')
+              ctx.notify(t('modes.preview.hex.copiedSha256'), 'info')
             } else {
-              ctx.notify('SHA-256 digest not available', 'warn')
+              ctx.notify(t('modes.preview.hex.sha256Unavailable'), 'warn')
             }
           }
         }
@@ -1042,6 +1092,17 @@ export function createHexPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         }
       }
       return false
+    },
+
+    refreshLocale(): void {
+      if (!slots) return
+      const prevJump = jumpInputEl?.value ?? ''
+      renderToolbar(slots.toolbar)
+      renderActiveTab()
+      if (jumpInputEl && prevJump) jumpInputEl.value = prevJump
+      renderRail()
+      updateStatus()
+      ctx.onCommandsChange()
     },
 
     dispose(): void {

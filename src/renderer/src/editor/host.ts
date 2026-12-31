@@ -11,6 +11,7 @@ import type {
   OpenEditorInfo,
   SelectionSnapshot
 } from '../../../shared/api'
+import { onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import { basename, dirname, normalize, relative, relativeFrom } from '../../../shared/paths'
 import type { Settings, SettingsState } from '../../../shared/settings'
 import { api, Emitter, h } from '../bridge'
@@ -40,6 +41,7 @@ import { isSelfOrDescendantPath, parseUriListPaths } from '../tree-dnd-model'
 import {
   EditorModeRegistry,
   extensionOf,
+  modeDisplayLabel,
   resolveTabDirtyChange,
   type EditorDocument,
   type EditorModeContribution,
@@ -60,22 +62,22 @@ export interface TextEncodingSpec {
 }
 
 export const TEXT_ENCODINGS: readonly TextEncodingSpec[] = [
-  { id: 'utf-8', label: 'UTF-8', shortLabel: 'UTF-8', description: 'Unicode (Universal Default)', bom: false, aliases: ['utf8'] },
-  { id: 'utf-8-bom', label: 'UTF-8 with BOM', shortLabel: 'UTF-8 BOM', description: 'Unicode with Byte Order Mark', bom: true, aliases: ['utf8bom'] },
-  { id: 'utf-16le', label: 'UTF-16 LE', shortLabel: 'UTF-16 LE', description: 'Unicode Little-Endian (with BOM)', bom: true, aliases: ['utf16le', 'ucs2'] },
-  { id: 'utf-16le-nobom', label: 'UTF-16 LE (No BOM)', shortLabel: 'UTF-16 LE (No BOM)', description: 'Unicode Little-Endian without BOM', bom: false, aliases: ['utf16le'] },
-  { id: 'utf-16be', label: 'UTF-16 BE', shortLabel: 'UTF-16 BE', description: 'Unicode Big-Endian (with BOM)', bom: true, aliases: ['utf16be'] },
-  { id: 'utf-16be-nobom', label: 'UTF-16 BE (No BOM)', shortLabel: 'UTF-16 BE (No BOM)', description: 'Unicode Big-Endian without BOM', bom: false, aliases: ['utf16be'] },
-  { id: 'gb18030', label: 'GB18030', shortLabel: 'GB18030', description: 'Simplified Chinese (GB18030)', bom: false, aliases: ['chinese', 'zh', 'cn'] },
-  { id: 'gbk', label: 'GBK', shortLabel: 'GBK', description: 'Simplified Chinese (CP936 / GB2312)', bom: false, aliases: ['cp936', 'gb2312', 'chinese', 'zh'] },
-  { id: 'big5', label: 'Big5', shortLabel: 'Big5', description: 'Traditional Chinese (CP950)', bom: false, aliases: ['cp950', 'chinese', 'zh-tw'] },
-  { id: 'shift-jis', label: 'Shift-JIS', shortLabel: 'Shift-JIS', description: 'Japanese (CP932 / SJIS)', bom: false, aliases: ['sjis', 'cp932', 'japanese', 'ja'] },
-  { id: 'euc-jp', label: 'EUC-JP', shortLabel: 'EUC-JP', description: 'Japanese (EUC-JP)', bom: false, aliases: ['japanese', 'ja'] },
-  { id: 'euc-kr', label: 'EUC-KR', shortLabel: 'EUC-KR', description: 'Korean (CP949)', bom: false, aliases: ['cp949', 'korean', 'ko'] },
-  { id: 'windows-1252', label: 'Windows-1252', shortLabel: 'Windows-1252', description: 'Western European (CP1252 / ANSI)', bom: false, aliases: ['cp1252', 'ansi', 'western'] },
-  { id: 'windows-1251', label: 'Windows-1251', shortLabel: 'Windows-1251', description: 'Cyrillic (CP1251)', bom: false, aliases: ['cp1251', 'cyrillic'] },
-  { id: 'iso-8859-1', label: 'ISO-8859-1', shortLabel: 'ISO-8859-1', description: 'Western European (Latin-1)', bom: false, aliases: ['latin1'] },
-  { id: 'iso-8859-2', label: 'ISO-8859-2', shortLabel: 'ISO-8859-2', description: 'Central European (Latin-2)', bom: false, aliases: ['latin2'] }
+  { id: 'utf-8', label: 'UTF-8', shortLabel: 'UTF-8', get description() { return t('editor.encoding.desc.utf8') }, bom: false, aliases: ['utf8'] },
+  { id: 'utf-8-bom', get label() { return t('editor.encoding.utf8Bom') }, shortLabel: 'UTF-8 BOM', get description() { return t('editor.encoding.desc.utf8Bom') }, bom: true, aliases: ['utf8bom'] },
+  { id: 'utf-16le', label: 'UTF-16 LE', shortLabel: 'UTF-16 LE', get description() { return t('editor.encoding.desc.utf16le') }, bom: true, aliases: ['utf16le', 'ucs2'] },
+  { id: 'utf-16le-nobom', get label() { return t('editor.encoding.utf16leNoBom') }, get shortLabel() { return t('editor.encoding.utf16leNoBom') }, get description() { return t('editor.encoding.desc.utf16leNoBom') }, bom: false, aliases: ['utf16le'] },
+  { id: 'utf-16be', label: 'UTF-16 BE', shortLabel: 'UTF-16 BE', get description() { return t('editor.encoding.desc.utf16be') }, bom: true, aliases: ['utf16be'] },
+  { id: 'utf-16be-nobom', get label() { return t('editor.encoding.utf16beNoBom') }, get shortLabel() { return t('editor.encoding.utf16beNoBom') }, get description() { return t('editor.encoding.desc.utf16beNoBom') }, bom: false, aliases: ['utf16be'] },
+  { id: 'gb18030', label: 'GB18030', shortLabel: 'GB18030', get description() { return t('editor.encoding.desc.gb18030') }, bom: false, aliases: ['chinese', 'zh', 'cn'] },
+  { id: 'gbk', label: 'GBK', shortLabel: 'GBK', get description() { return t('editor.encoding.desc.gbk') }, bom: false, aliases: ['cp936', 'gb2312', 'chinese', 'zh'] },
+  { id: 'big5', label: 'Big5', shortLabel: 'Big5', get description() { return t('editor.encoding.desc.big5') }, bom: false, aliases: ['cp950', 'chinese', 'zh-tw'] },
+  { id: 'shift-jis', label: 'Shift-JIS', shortLabel: 'Shift-JIS', get description() { return t('editor.encoding.desc.shiftJis') }, bom: false, aliases: ['sjis', 'cp932', 'japanese', 'ja'] },
+  { id: 'euc-jp', label: 'EUC-JP', shortLabel: 'EUC-JP', get description() { return t('editor.encoding.desc.eucJp') }, bom: false, aliases: ['japanese', 'ja'] },
+  { id: 'euc-kr', label: 'EUC-KR', shortLabel: 'EUC-KR', get description() { return t('editor.encoding.desc.eucKr') }, bom: false, aliases: ['cp949', 'korean', 'ko'] },
+  { id: 'windows-1252', label: 'Windows-1252', shortLabel: 'Windows-1252', get description() { return t('editor.encoding.desc.windows1252') }, bom: false, aliases: ['cp1252', 'ansi', 'western'] },
+  { id: 'windows-1251', label: 'Windows-1251', shortLabel: 'Windows-1251', get description() { return t('editor.encoding.desc.windows1251') }, bom: false, aliases: ['cp1251', 'cyrillic'] },
+  { id: 'iso-8859-1', label: 'ISO-8859-1', shortLabel: 'ISO-8859-1', get description() { return t('editor.encoding.desc.iso88591') }, bom: false, aliases: ['latin1'] },
+  { id: 'iso-8859-2', label: 'ISO-8859-2', shortLabel: 'ISO-8859-2', get description() { return t('editor.encoding.desc.iso88592') }, bom: false, aliases: ['latin2'] }
 ]
 
 const ENCODING_ALIAS_MAP: Record<string, string> = {
@@ -237,6 +239,7 @@ interface EditorTab {
   closed: boolean
   virtualUri?: string
   customTitle?: string
+  customTitleSpec?: { kind: 'extension'; name: string } | { kind: 'history'; command: string }
   pendingSection?: string
   el: HTMLDivElement
   waitIds: Set<string>
@@ -315,8 +318,8 @@ function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[
     case 'xls':
     case 'ods':
       return [
-        { name: 'Excel Workbook', extensions: ['xlsx'] },
-        { name: 'Excel Macro-Enabled Workbook', extensions: ['xlsm'] },
+        { name: t('editor.filter.excelWorkbook'), extensions: ['xlsx'] },
+        { name: t('editor.filter.excelMacroWorkbook'), extensions: ['xlsm'] },
         { name: 'CSV', extensions: ['csv'] }
       ]
     case 'docx':
@@ -327,9 +330,9 @@ function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[
     case 'odt':
     case 'rtf':
       return [
-        { name: 'Word Document', extensions: ['docx'] },
-        { name: 'Rich Text Format', extensions: ['rtf'] },
-        { name: 'Markdown', extensions: ['md'] },
+        { name: t('editor.filter.wordDocument'), extensions: ['docx'] },
+        { name: t('editor.filter.rtf'), extensions: ['rtf'] },
+        { name: t('editor.mode.markdown'), extensions: ['md'] },
         { name: 'HTML', extensions: ['html'] }
       ]
     case 'pptx':
@@ -338,9 +341,9 @@ function saveFiltersForExt(ext: string): { name: string; extensions: string[] }[
     case 'potx':
     case 'ppt':
     case 'odp':
-      return [{ name: 'PowerPoint Presentation', extensions: ['pptx'] }]
+      return [{ name: t('editor.filter.powerpointPresentation'), extensions: ['pptx'] }]
     case 'pdf':
-      return [{ name: 'PDF Document', extensions: ['pdf'] }]
+      return [{ name: t('editor.filter.pdfDocument'), extensions: ['pdf'] }]
     default:
       return undefined
   }
@@ -459,6 +462,7 @@ export class EditorArea {
   private verticalTabs = false
 
   private readonly unsubTheme: () => void
+  private readonly unsubLocale: () => void
   private readonly onBeforeUnload: () => void
   private readonly onKeyUpResetMru: (e: KeyboardEvent) => void
   private readonly onTreePathsDeleted: (e: Event) => void
@@ -479,7 +483,7 @@ export class EditorArea {
     this.registerBuiltinModes()
 
     this.tabsEl.setAttribute('role', 'tablist')
-    this.tabsEl.setAttribute('aria-label', 'Open editors')
+    this.tabsEl.setAttribute('aria-label', t('editor.tabs.openEditors'))
     this.tabsEl.addEventListener('keydown', (e) => this.handleTablistKeydown(e))
 
     // Horizontal mouse-wheel scrolling on #editor-tabs (only in horizontal tab layout)
@@ -508,8 +512,8 @@ export class EditorArea {
     // Open-editors overflow menu button (only shown when horizontal tabs overflow)
     this.overflowBtn = h('button', 'icon-btn ed-tabs-overflow-btn')
     this.overflowBtn.type = 'button'
-    this.overflowBtn.title = 'Show Open Editors'
-    this.overflowBtn.setAttribute('aria-label', 'Show Open Editors')
+    this.overflowBtn.title = t('editor.tabs.showOpenEditors')
+    this.overflowBtn.setAttribute('aria-label', t('editor.tabs.showOpenEditors'))
     this.overflowBtn.hidden = true
     this.overflowBtn.append(svgIcon('chevronDown', 'ic'))
     this.overflowBtn.addEventListener('click', () => void this.openOverflowMenu())
@@ -543,8 +547,8 @@ export class EditorArea {
     this.modeSwitcherEl.hidden = true
     this.moreBtn = h('button', 'icon-btn ed-more-btn')
     this.moreBtn.type = 'button'
-    this.moreBtn.title = 'More Editor Actions'
-    this.moreBtn.setAttribute('aria-label', 'More Editor Actions')
+    this.moreBtn.title = t('editor.host.moreActions')
+    this.moreBtn.setAttribute('aria-label', t('editor.host.moreActions'))
     this.moreBtn.setAttribute('aria-haspopup', 'menu')
     this.moreBtn.hidden = true
     this.moreBtn.append(svgIcon('more', 'ic'))
@@ -565,6 +569,7 @@ export class EditorArea {
     })
 
     this.unsubTheme = onThemeChange(() => this.applySettings())
+    this.unsubLocale = onUiLocaleChange(() => this.refreshLocale())
 
     this.onBeforeUnload = () => {
       for (const tab of this.tabs) {
@@ -654,6 +659,7 @@ export class EditorArea {
     const workbenchDescriptor: EditorModeContribution = {
       id: 'workbench-view',
       label: 'Workbench View',
+      getLabel: () => t('editor.mode.workbenchView'),
       kind: 'text',
       priority: 300,
       matches: (path) => isVirtualUri(path),
@@ -663,6 +669,7 @@ export class EditorArea {
     const diffDescriptor: EditorModeContribution = {
       id: 'diff',
       label: 'Diff Review',
+      getLabel: () => t('editor.mode.diff'),
       kind: 'text',
       priority: 200,
       matches: (_path, _ext, doc) => !!doc?.diff,
@@ -672,6 +679,7 @@ export class EditorArea {
     const cloudShortcutDescriptor: EditorModeContribution = {
       id: 'cloud-shortcut',
       label: 'Cloud Shortcut',
+      getLabel: () => t('editor.mode.cloudShortcut'),
       kind: 'text',
       priority: 120,
       matches: (_path, ext, doc) =>
@@ -683,6 +691,7 @@ export class EditorArea {
     const delimitedDescriptor: EditorModeContribution = {
       id: 'delimited',
       label: 'Delimited Table',
+      getLabel: () => t('editor.mode.delimited'),
       kind: 'text',
       priority: 120,
       matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(csv|tsv|psv|tab)$/i.test(ext),
@@ -692,6 +701,7 @@ export class EditorArea {
     const workbookDescriptor: EditorModeContribution = {
       id: 'workbook',
       label: 'Workbook',
+      getLabel: () => t('editor.mode.workbook'),
       kind: 'binary',
       priority: 120,
       matches: (_path, ext) => /^(xlsx|xlsm|xlsb|xls|ods)$/i.test(ext),
@@ -701,6 +711,7 @@ export class EditorArea {
     const documentDescriptor: EditorModeContribution = {
       id: 'document',
       label: 'Document',
+      getLabel: () => t('editor.mode.document'),
       kind: 'binary',
       priority: 120,
       matches: (_path, ext) => /^(docx|docm|dotx|dotm|doc|odt|rtf)$/i.test(ext),
@@ -711,6 +722,7 @@ export class EditorArea {
     const presentationDescriptor: EditorModeContribution = {
       id: 'presentation',
       label: 'Presentation',
+      getLabel: () => t('editor.mode.presentation'),
       kind: 'binary',
       priority: 120,
       matches: (_path, ext) => /^(pptx|pptm|ppsx|potx|ppt|odp)$/i.test(ext),
@@ -720,6 +732,7 @@ export class EditorArea {
     const pdfDescriptor: EditorModeContribution = {
       id: 'pdf',
       label: 'PDF',
+      getLabel: () => t('editor.mode.pdf'),
       kind: 'binary',
       priority: 120,
       matches: (_path, ext) => ext.toLowerCase() === 'pdf',
@@ -729,6 +742,7 @@ export class EditorArea {
     const notebookDescriptor: EditorModeContribution = {
       id: 'notebook',
       label: 'Jupyter Notebook',
+      getLabel: () => t('editor.mode.notebook'),
       kind: 'text',
       priority: 115,
       matches: (_path, ext, doc) => !doc?.diff && doc?.kind !== 'binary' && ext.toLowerCase() === 'ipynb',
@@ -738,6 +752,7 @@ export class EditorArea {
     const vectorDiagramDescriptor: EditorModeContribution = {
       id: 'vector-diagram',
       label: 'SVG & Mermaid Studio',
+      getLabel: () => t('editor.mode.vectorDiagram'),
       kind: 'text',
       priority: 110,
       matches: (_path, ext, doc) =>
@@ -748,6 +763,7 @@ export class EditorArea {
     const markdownDescriptor: EditorModeContribution = {
       id: 'markdown',
       label: 'Markdown',
+      getLabel: () => t('editor.mode.markdown'),
       kind: 'text',
       priority: 100,
       matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(md|markdown|mdx)$/i.test(ext),
@@ -757,6 +773,7 @@ export class EditorArea {
     const codeDescriptor: EditorModeContribution = {
       id: 'code',
       label: 'Source Code',
+      getLabel: () => t('editor.mode.code'),
       kind: 'text',
       priority: 0,
       matches: (_path, _ext, doc) => doc?.kind !== 'binary',
@@ -849,7 +866,7 @@ export class EditorArea {
         onImportWindowsTerminal: async () => {
           const res = await api.settings.importWindowsTerminal()
           if (!res || !res.schemes.length) {
-            showToast('No Windows Terminal schemes found.', 'info')
+            showToast(t('editor.host.noWtSchemes'), 'info')
             return
           }
           const cur = { ...(bridge.getSettingsState().effective.schemes ?? {}) }
@@ -857,7 +874,7 @@ export class EditorArea {
             cur[`${s.id}-wt`] = { ...s, id: `${s.id}-wt`, builtIn: false }
           }
           await api.settings.set(['schemes'], cur)
-          showToast(`Imported ${res.schemes.length} Windows Terminal scheme(s).`, 'success')
+          showToast(t('editor.host.importedWtSchemes', { count: res.schemes.length }), 'success')
         }
       })
       rootEl = view.el
@@ -876,7 +893,7 @@ export class EditorArea {
           },
         onTitleResolved: (name) => {
           if (tab) {
-            tab.customTitle = `Extension: ${name}`
+            tab.customTitleSpec = { kind: 'extension', name }
             this.renderTab(tab)
             this.emitTabs()
           }
@@ -895,7 +912,7 @@ export class EditorArea {
         entryId,
         (shortCmd) => {
           if (tab) {
-            tab.customTitle = `Output: ${shortCmd}`
+            tab.customTitleSpec = { kind: 'history', command: shortCmd }
             this.renderTab(tab)
             this.emitTabs()
           }
@@ -1001,9 +1018,9 @@ export class EditorArea {
 
     if (this.isTabDirty(tab)) {
       const choice = await api.confirm(
-        `Reopen ${this.titleOf(tab)} with ${targetLabel}?`,
-        'Your unsaved changes will be lost if you reload the file from disk with a different encoding.',
-        ['Reopen', 'Cancel']
+        t('editor.encoding.reopenConfirmTitle', { title: this.titleOf(tab), encoding: targetLabel }),
+        t('editor.encoding.reopenConfirmBody'),
+        [t('editor.encoding.reopenAction'), t('common.cancel')]
       )
       if (choice !== 0) return false
     }
@@ -1012,8 +1029,8 @@ export class EditorArea {
     try {
       const r = await api.fs.read(tab.doc.path, { encoding: targetId, allowLarge: true })
       if (r.text == null) {
-        showToast(`Could not decode ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
-          detail: r.reason ? `Reason: ${r.reason}` : undefined
+        showToast(t('editor.encoding.decodeError', { title: this.titleOf(tab), encoding: targetLabel }), 'error', {
+          detail: r.reason ? t('editor.encoding.reasonDetail', { reason: r.reason }) : undefined
         })
         return false
       }
@@ -1055,10 +1072,10 @@ export class EditorArea {
       this.renderChrome()
       this.emitTabs()
       this.emitFormat()
-      showToast(`Reopened ${this.titleOf(tab)} as ${targetLabel}`, 'success', { durationMs: 2400 })
+      showToast(t('editor.encoding.reopenedToast', { title: this.titleOf(tab), encoding: targetLabel }), 'success', { durationMs: 2400 })
       return true
     } catch (err) {
-      showToast(`Could not reopen ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
+      showToast(t('editor.encoding.reopenError', { title: this.titleOf(tab), encoding: targetLabel }), 'error', {
         detail: String(err)
       })
       return false
@@ -1114,10 +1131,10 @@ export class EditorArea {
       this.renderChrome()
       this.emitTabs()
       this.emitFormat()
-      showToast(`Saved ${this.titleOf(tab)} as ${targetLabel}`, 'success', { durationMs: 2400 })
+      showToast(t('editor.encoding.savedToast', { title: this.titleOf(tab), encoding: targetLabel }), 'success', { durationMs: 2400 })
       return true
     } catch (err) {
-      showToast(`Could not save ${this.titleOf(tab)} as ${targetLabel}`, 'error', {
+      showToast(t('editor.encoding.saveError', { title: this.titleOf(tab), encoding: targetLabel }), 'error', {
         detail: String(err)
       })
       return false
@@ -1132,7 +1149,7 @@ export class EditorArea {
     const label = nextEol === '\r\n' ? 'CRLF' : 'LF'
     if (tab.doc.eol === nextEol) {
       this.emitFormat()
-      showToast(`Line endings already ${label}`, 'info', { durationMs: 1600 })
+      showToast(t('editor.eol.alreadyToast', { eol: label }), 'info', { durationMs: 1600 })
       return true
     }
 
@@ -1151,7 +1168,7 @@ export class EditorArea {
     this.renderTab(tab)
     this.emitTabs()
     this.emitFormat()
-    showToast(`Line endings set to ${label}`, 'info', { durationMs: 1800 })
+    showToast(t('editor.eol.setToast', { eol: label }), 'info', { durationMs: 1800 })
     return true
   }
 
@@ -1588,7 +1605,7 @@ export class EditorArea {
         const text = tab.instance?.getText() ?? tab.doc.text ?? ''
         await this.resolveDiffTab(tab, 'accept', text)
       } else {
-        showToast('No edits to apply in diff', 'info', { durationMs: 1800 })
+        showToast(t('editor.host.noDiffEdits'), 'info', { durationMs: 1800 })
       }
       return
     }
@@ -1608,7 +1625,7 @@ export class EditorArea {
         return
       }
       if (!tab.instance?.saveToPath && !tab.instance?.serializeBytes) {
-        showToast('Use Save As to export a copy of this file', 'info', { durationMs: 2200 })
+        showToast(t('editor.host.useSaveAsExport'), 'info', { durationMs: 2200 })
         return
       }
 
@@ -1633,7 +1650,7 @@ export class EditorArea {
           }
         } else {
           if (!tab.instance.serializeBytes) {
-            showToast('Use Save As to export a copy of this file', 'info', { durationMs: 2200 })
+            showToast(t('editor.host.useSaveAsExport'), 'info', { durationMs: 2200 })
             return
           }
           outBytes = await tab.instance.serializeBytes(curExt)
@@ -1661,9 +1678,9 @@ export class EditorArea {
       } catch (err) {
         const msg = String(err)
         const isLocked = /locked|being used by another process|os error 32|os error 33/i.test(msg)
-        showToast(`Could not save ${this.titleOf(tab)}`, 'error', {
+        showToast(t('editor.host.couldNotSave', { title: this.titleOf(tab) }), 'error', {
           detail: msg,
-          ...(isLocked ? { action: { label: 'Save Copy As…', run: () => void this.saveAs() } } : {})
+          ...(isLocked ? { action: { label: t('editor.host.saveCopyAs'), run: () => void this.saveAs() } } : {})
         })
       }
       return
@@ -1712,7 +1729,7 @@ export class EditorArea {
       this.renderChrome()
       this.emitTabs()
     } catch (err) {
-      showToast(`Could not save ${this.titleOf(tab)}`, 'error', { detail: String(err) })
+      showToast(t('editor.host.couldNotSave', { title: this.titleOf(tab) }), 'error', { detail: String(err) })
     }
   }
 
@@ -1742,7 +1759,7 @@ export class EditorArea {
 
     if (nextKind === 'binary') {
       if (!tab.instance?.saveToPath && !tab.instance?.serializeBytes && !tab.doc.bytes) {
-        showToast('Could not convert document to binary format', 'error')
+        showToast(t('editor.host.cannotConvertBinary'), 'error')
         return
       }
       tab.reloadSeq++
@@ -1821,9 +1838,9 @@ export class EditorArea {
         this.renderChrome()
         this.emitTabs()
         this.emitSelection()
-        showToast(`Saved ${basename(normDest)}`, 'success', { durationMs: 2000 })
+        showToast(t('editor.host.savedFile', { name: basename(normDest) }), 'success', { durationMs: 2000 })
       } catch (err) {
-        showToast('Could not save file', 'error', { detail: String(err) })
+        showToast(t('editor.host.couldNotSaveFile'), 'error', { detail: String(err) })
       }
       return
     }
@@ -1895,7 +1912,7 @@ export class EditorArea {
       this.emitTabs()
       this.emitSelection()
     } catch (err) {
-      showToast('Could not save file', 'error', { detail: String(err) })
+      showToast(t('editor.host.couldNotSaveFile'), 'error', { detail: String(err) })
     }
   }
 
@@ -2002,11 +2019,11 @@ export class EditorArea {
     if (!opts?.force && tab.doc.diff && !tab.diffResolved && this.isTabDirty(tab)) {
       if (this.active !== tab) await this.activate(tab)
       const isAgent = tab.doc.diff.source === 'claude' || tab.doc.diff.source === 'mcp'
-      const applyLabel = isAgent ? 'Accept' : 'Apply'
+      const applyLabel = isAgent ? t('editor.host.accept') : t('common.apply')
       const choice = await api.confirm(
-        `Discard edits in ${this.titleOf(tab)}?`,
-        'You edited this diff. Closing without applying will discard your edits.',
-        [applyLabel, 'Discard', 'Cancel']
+        t('editor.host.discardDiffTitle', { title: this.titleOf(tab) }),
+        t('editor.host.discardDiffBody'),
+        [applyLabel, t('editor.host.discard'), t('common.cancel')]
       )
       if (choice === 2) return false
       if (choice === 0) {
@@ -2017,9 +2034,9 @@ export class EditorArea {
     } else if (!opts?.force && !tab.doc.diff && this.isTabDirty(tab)) {
       if (this.active !== tab) await this.activate(tab)
       const choice = await api.confirm(
-        `Save changes to ${this.titleOf(tab)}?`,
-        'Your changes will be lost if you close without saving.',
-        ['Save', "Don't Save", 'Cancel']
+        t('editor.host.saveChangesTitle', { title: this.titleOf(tab) }),
+        t('editor.host.saveChangesBody'),
+        [t('common.save'), t('editor.host.dontSave'), t('common.cancel')]
       )
       if (choice === 2) return false
       if (choice === 0) {
@@ -2564,6 +2581,30 @@ export class EditorArea {
     }
   }
 
+  private refreshLocale(): void {
+    this.tabsEl.setAttribute('aria-label', t('editor.tabs.openEditors'))
+    const showOpenLabel = t('editor.tabs.showOpenEditors')
+    this.overflowBtn.title = showOpenLabel
+    this.overflowBtn.setAttribute('aria-label', showOpenLabel)
+    const moreLabel = t('editor.host.moreActions')
+    this.moreBtn.title = moreLabel
+    this.moreBtn.setAttribute('aria-label', moreLabel)
+
+    for (const tab of this.tabs) {
+      if (tab.instance && tab.mounted) {
+        tab.instance.refreshLocale?.()
+      }
+    }
+    this.renderAllTabs()
+    if (this.active) {
+      this.renderChrome()
+    } else {
+      this.renderEmptyState()
+    }
+    this.emitTabs()
+    this.emitFormat()
+  }
+
   getCommands(): ModeCommand[] {
     const cmds: ModeCommand[] = []
     const tab = this.active
@@ -2573,8 +2614,8 @@ export class EditorArea {
       if (!tab.doc.diff) {
         cmds.push({
           id: 'editor.toggleVerticalTabs',
-          label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
-          category: 'View',
+          label: this.verticalTabs ? t('editor.tabs.switchHorizontal') : t('editor.tabs.switchVertical'),
+          category: t('editor.category.view'),
           run: () => this.setVerticalTabs(!this.verticalTabs)
         })
 
@@ -2583,8 +2624,8 @@ export class EditorArea {
           if (m.id === tab.modeId) continue
           cmds.push({
             id: `editor.reopenWith.${m.id}`,
-            label: `Reopen With ${m.label}`,
-            category: 'Editor',
+            label: t('editor.tabs.reopenWith', { mode: modeDisplayLabel(m) }),
+            category: t('editor.category.editor'),
             run: () => void this.switchTabMode(tab, m.id)
           })
         }
@@ -2592,14 +2633,14 @@ export class EditorArea {
         if (!tab.doc.untitled && tab.doc.kind === 'text') {
           cmds.push({
             id: 'editor.compareGitHead',
-            label: 'Compare Active File with Git HEAD',
-            category: 'Diff',
+            label: t('editor.host.compareGitHead'),
+            category: t('editor.category.diff'),
             run: () => void this.openGitHeadDiff(tab)
           })
           cmds.push({
             id: 'editor.compareBaseline',
-            label: 'Compare Active File with Agent Baseline',
-            category: 'Diff',
+            label: t('editor.host.compareBaseline'),
+            category: t('editor.category.diff'),
             run: () => void this.openBaselineDiff(tab)
           })
         }
@@ -2607,16 +2648,16 @@ export class EditorArea {
         if (!tab.instance?.readOnly) {
           cmds.push({
             id: 'editor.saveAs',
-            label: 'Save File As…',
-            category: 'File',
+            label: t('editor.host.saveFileAs'),
+            category: t('editor.category.file'),
             run: () => void this.saveAs()
           })
         }
         if (tab.doc.kind === 'binary' && !tab.doc.untitled) {
           cmds.push({
             id: 'editor.openExternally',
-            label: 'Open File Externally',
-            category: 'File',
+            label: t('editor.host.openFileExternally'),
+            category: t('editor.category.file'),
             run: () => api.fs.openExternal(tab.doc.path)
           })
         }
@@ -2674,6 +2715,7 @@ export class EditorArea {
 
   dispose(): void {
     this.unsubTheme()
+    this.unsubLocale()
     window.removeEventListener('beforeunload', this.onBeforeUnload)
     window.removeEventListener('keyup', this.onKeyUpResetMru)
     window.removeEventListener('byndery:paths-deleted', this.onTreePathsDeleted)
@@ -2878,17 +2920,17 @@ export class EditorArea {
 
   private async openOverflowMenu(): Promise<void> {
     if (!this.tabs.length) return
-    const items: MenuItem[] = this.tabs.map((t) => ({
-      id: `tab:${t.id}`,
-      label: `${this.isTabDirty(t) ? '● ' : ''}${this.titleOf(t)}`,
-      icon: this.iconOf(t),
-      checked: t === this.active,
-      hint: t.pinned ? 'Pinned' : t.preview ? 'Preview' : undefined
+    const items: MenuItem[] = this.tabs.map((tab) => ({
+      id: `tab:${tab.id}`,
+      label: `${this.isTabDirty(tab) ? '● ' : ''}${this.titleOf(tab)}`,
+      icon: this.iconOf(tab),
+      checked: tab === this.active,
+      hint: tab.pinned ? t('editor.tabs.pinned') : tab.preview ? t('editor.tabs.preview') : undefined
     }))
     items.push(
       { separator: true },
-      { id: 'close-saved', label: 'Close Saved', icon: 'close' },
-      { id: 'close-all', label: 'Close All', icon: 'close' }
+      { id: 'close-saved', label: t('editor.tabs.closeSaved'), icon: 'close' },
+      { id: 'close-all', label: t('editor.tabs.closeAll'), icon: 'close' }
     )
     const picked = await api.menu(items, anchorFromElement(this.overflowBtn, { align: 'right' }))
     if (!picked) return
@@ -3020,7 +3062,7 @@ export class EditorArea {
           factory = await desc.load()
         } catch (err) {
           if (seq !== this.activateSeq || this.active !== tab || tab.closed) return
-          showToast(`Could not load ${desc.label} mode`, 'error', { detail: String(err) })
+          showToast(t('editor.mode.loadError', { mode: modeDisplayLabel(desc) }), 'error', { detail: String(err) })
           const fallbackId = tab.doc.kind === 'binary' ? 'hex-preview' : 'code'
           if (desc.id !== fallbackId) {
             tab.modeId = fallbackId
@@ -3081,10 +3123,11 @@ export class EditorArea {
     if (tab.doc.kind === 'text' && descKind === 'binary') return
 
     if ((tab.doc.kind === 'binary' || !!tab.instance?.serializeBytes) && this.isTabDirty(tab)) {
+      // Save changes to ${this.titleOf(tab)} before switching mode?
       const choice = await api.confirm(
-        `Save changes to ${this.titleOf(tab)} before switching mode?`,
-        'Switching modes will discard unsaved changes unless you save first.',
-        ['Save', 'Discard', 'Cancel']
+        t('editor.mode.switchDirtyTitle', { title: this.titleOf(tab) }),
+        t('editor.mode.switchDirtyBody'),
+        [t('common.save'), t('editor.host.discard'), t('common.cancel')]
       )
       if (choice === 2) return
       if (choice === 0) {
@@ -3112,7 +3155,7 @@ export class EditorArea {
           tab.lastSavedSig = byteSignature(tab.doc.bytes)
         }
       } catch (err) {
-        showToast(`Could not load binary file: ${String(err)}`, 'error')
+        showToast(t('editor.host.loadBinaryError', { error: String(err) }), 'error')
         return
       }
     }
@@ -3169,7 +3212,7 @@ export class EditorArea {
             this.settings().editor.markdownAssetDir
           )
         } catch (err) {
-          showToast('Could not save image asset', 'error', { detail: String(err) })
+          showToast(t('editor.host.saveAssetError'), 'error', { detail: String(err) })
           return null
         }
       },
@@ -3177,10 +3220,10 @@ export class EditorArea {
         try {
           const baseDir = tab.doc.untitled ? this.root() : dirname(tab.doc.path)
           const saved = await api.fs.exportFile(`${baseDir}/${suggestedName}`, html)
-          if (saved) showToast(`Exported ${basename(saved)}`, 'success')
+          if (saved) showToast(t('editor.host.exportedFile', { name: basename(saved) }), 'success')
           return saved
         } catch (err) {
-          showToast('Export failed', 'error', { detail: String(err) })
+          showToast(t('editor.host.exportFailed'), 'error', { detail: String(err) })
           return null
         }
       },
@@ -3192,10 +3235,10 @@ export class EditorArea {
               ? suggestedName
               : `${baseDir}/${suggestedName}`
           const saved = await api.fs.exportBytes(defaultPath, bytes, filters)
-          if (saved) showToast(`Exported ${basename(saved)}`, 'success')
+          if (saved) showToast(t('editor.host.exportedFile', { name: basename(saved) }), 'success')
           return saved
         } catch (err) {
-          showToast('Export failed', 'error', { detail: String(err) })
+          showToast(t('editor.host.exportFailed'), 'error', { detail: String(err) })
           return null
         }
       },
@@ -3300,10 +3343,10 @@ export class EditorArea {
         )
       } catch (err) {
         tab.diffResolved = false
-        showToast('Could not send diff decision to Claude Code', 'error', { detail: String(err) })
+        showToast(t('editor.host.diffClaudeError'), 'error', { detail: String(err) })
         return
       }
-      showToast(decision === 'accept' ? 'Accepted changes' : 'Rejected changes', 'info')
+      showToast(decision === 'accept' ? t('editor.host.diffAccepted') : t('editor.host.diffRejected'), 'info')
       await this.closeTab(tab, { force: true })
       return
     }
@@ -3321,7 +3364,7 @@ export class EditorArea {
         return
       }
       await this.syncOpenFileTabFromDisk(diff.filePath)
-      showToast(`Loaded disk version of ${name}`, 'info')
+      showToast(t('editor.host.loadedDiskVersion', { name }), 'info')
       await this.closeTab(tab, { force: true })
       return
     }
@@ -3370,9 +3413,13 @@ export class EditorArea {
     const name = basename(diff.filePath)
     const detail =
       diff.source === 'git'
-        ? 'Local changes will be replaced with Git HEAD.'
-        : 'Local changes will be replaced with the session snapshot.'
-    const choice = await api.confirm(`Revert ${name}?`, detail, ['Revert', 'Cancel'])
+        ? t('editor.host.revertGitDetail')
+        : t('editor.host.revertSessionDetail')
+    const choice = await api.confirm(
+      t('editor.host.revertTitle', { name }),
+      detail,
+      [t('editor.host.revert'), t('common.cancel')]
+    )
     if (choice !== 0) {
       tab.diffResolved = false
       return
@@ -3393,11 +3440,11 @@ export class EditorArea {
         await api.fs.write(diff.filePath, diff.originalText, format)
       }
       await this.syncOpenFileTabFromDisk(diff.filePath)
-      showToast(`Reverted ${name}`, 'info')
+      showToast(t('editor.host.revertedToast', { name }), 'info')
       await this.closeTab(tab, { force: true })
     } catch (err) {
       tab.diffResolved = false
-      showToast(`Could not revert ${name}`, 'error', { detail: String(err) })
+      showToast(t('editor.host.revertError', { name }), 'error', { detail: String(err) })
     }
   }
 
@@ -3424,10 +3471,10 @@ export class EditorArea {
         if (this.active === openTab) this.renderChrome()
         this.emitTabs()
       }
-      showToast(`Applied changes to ${basename(filePath)}`, 'success')
+      showToast(t('editor.host.appliedChanges', { name: basename(filePath) }), 'success')
       return true
     } catch (err) {
-      showToast(`Could not write ${basename(filePath)}`, 'error', { detail: String(err) })
+      showToast(t('editor.host.writeError', { name: basename(filePath) }), 'error', { detail: String(err) })
       return false
     }
   }
@@ -3464,7 +3511,7 @@ export class EditorArea {
     if (tab.doc.kind === 'binary') return
     const head = await api.git.show(tab.doc.path)
     if (head == null) {
-      showToast(`No Git HEAD version found for ${this.titleOf(tab)}`, 'info')
+      showToast(t('editor.host.noGitHead', { title: this.titleOf(tab) }), 'info')
       return
     }
     const current =
@@ -3476,8 +3523,8 @@ export class EditorArea {
       proposedText: current,
       source: 'git',
       editable: true,
-      leftLabel: 'HEAD',
-      rightLabel: 'Working Tree'
+      leftLabel: t('editor.host.gitHeadLabel'),
+      rightLabel: t('editor.host.workingTreeLabel')
     })
   }
 
@@ -3485,7 +3532,7 @@ export class EditorArea {
     if (tab.doc.kind === 'binary') return
     const base = (await api.fs.getBaseline(tab.doc.path)) ?? tab.prevDiskText
     if (base == null) {
-      showToast(`No baseline snapshot recorded for ${this.titleOf(tab)}`, 'info')
+      showToast(t('editor.host.noBaseline', { title: this.titleOf(tab) }), 'info')
       return
     }
     const current =
@@ -3497,8 +3544,8 @@ export class EditorArea {
       proposedText: current,
       source: 'session',
       editable: true,
-      leftLabel: 'Session Baseline',
-      rightLabel: 'Working Tree'
+      leftLabel: t('editor.host.sessionBaselineLabel'),
+      rightLabel: t('editor.host.workingTreeLabel')
     })
   }
 
@@ -3517,17 +3564,22 @@ export class EditorArea {
   }
 
   private titleOf(tab: EditorTab): string {
+    if (tab.customTitleSpec) {
+      return tab.customTitleSpec.kind === 'extension'
+        ? t('editor.tabs.extensionTitle', { name: tab.customTitleSpec.name })
+        : t('editor.tabs.outputTitle', { command: tab.customTitleSpec.command })
+    }
     if (tab.customTitle) return tab.customTitle
     if (tab.virtualUri) {
       const low = tab.virtualUri.toLowerCase()
-      if (low === 'byndery://settings') return 'Settings'
-      if (low === 'byndery://keybindings') return 'Keyboard Shortcuts'
-      if (low === 'byndery://schemes') return 'Color Schemes'
+      if (low === 'byndery://settings') return t('editor.tabs.settings')
+      if (low === 'byndery://keybindings') return t('editor.tabs.keybindings')
+      if (low === 'byndery://schemes') return t('editor.tabs.schemes')
       if (low.startsWith('byndery://extension/')) {
-        return `Extension: ${tab.virtualUri.slice('byndery://extension/'.length)}`
+        return t('editor.tabs.extensionTitle', { name: tab.virtualUri.slice('byndery://extension/'.length) })
       }
       if (low.startsWith('byndery://history/')) {
-        return `Output #${tab.virtualUri.slice('byndery://history/'.length)}`
+        return t('editor.tabs.outputId', { id: tab.virtualUri.slice('byndery://history/'.length) })
       }
     }
     if (tab.doc.diff) return basename(tab.doc.diff.filePath || tab.doc.diff.tabName)
@@ -3652,7 +3704,9 @@ export class EditorArea {
       : tab.doc.diff
         ? `${tab.doc.diff.filePath} (${tab.doc.diff.source})`
         : tab.doc.untitled ?? (relative(this.root(), tab.doc.path) || tab.doc.path)
-    tab.el.title = tab.deletedOnDisk ? `${tooltipPath} (removed from disk)` : tooltipPath
+    tab.el.title = tab.deletedOnDisk
+      ? t('editor.tabs.removedFromDiskTooltip', { path: tooltipPath })
+      : tooltipPath
 
     const iconName = this.iconOf(tab)
     const iconBadge = h('span', `tab-ic-badge ic-${iconName} ${fileIconToneClass(iconName)}`)
@@ -3692,7 +3746,7 @@ export class EditorArea {
     const parts: Element[] = [iconBadge, textWrap]
 
     if (isDiff) {
-      const tag = tab.doc.diff!.source === 'claude' ? 'Claude' : 'Diff'
+      const tag = tab.doc.diff!.source === 'claude' ? 'Claude' : t('editor.tabs.diffBadge')
       parts.push(h('span', 'tab-badge', tag))
     } else if (dup) {
       const rel = relative(this.root(), tab.doc.path) ?? tab.doc.path
@@ -3704,16 +3758,17 @@ export class EditorArea {
     actionBtn.type = 'button'
     actionBtn.tabIndex = -1
     if (tab.pinned) {
-      actionBtn.title = `Unpin ${title}`
-      actionBtn.setAttribute('aria-label', `Unpin ${title}`)
+      const unpinLabel = t('editor.tabs.unpinTitle', { title })
+      actionBtn.title = unpinLabel
+      actionBtn.setAttribute('aria-label', unpinLabel)
       actionBtn.append(svgIcon('pinned'))
       actionBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         this.unpinEditor(tab)
       })
     } else {
-      actionBtn.title = 'Close'
-      actionBtn.setAttribute('aria-label', `Close ${title}`)
+      actionBtn.title = t('common.close')
+      actionBtn.setAttribute('aria-label', t('editor.tabs.closeTitle', { title }))
       actionBtn.append(svgIcon('close'))
       actionBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -3752,9 +3807,12 @@ export class EditorArea {
       this.moreBtn.hidden = true
       return
     }
-    const modeHasOwnMore = !!this.modeToolbarSlot.querySelector(
-      '[data-editor-more], button[aria-label*="More" i]'
-    )
+    const moreText = t('common.more').toLowerCase()
+    const modeHasOwnMore =
+      !!this.modeToolbarSlot.querySelector('[data-editor-more], button[aria-label*="More" i]') ||
+      Array.from(this.modeToolbarSlot.querySelectorAll('button[aria-label]')).some((b) =>
+        (b.getAttribute('aria-label') || '').toLowerCase().includes(moreText)
+      )
     this.moreBtn.hidden = modeHasOwnMore
   }
 
@@ -3805,14 +3863,14 @@ export class EditorArea {
       if (items.length > 0) items.push({ separator: true })
       items.push({
         id: 'change-encoding',
-        label: 'Change File Encoding…',
+        label: t('editor.encoding.changeEncoding'),
         icon: 'encoding',
         hint: fmtInfo.encodingLabel
       })
       if (fmtInfo.canChangeEol) {
         items.push({
           id: 'change-eol',
-          label: 'Change End of Line Sequence…',
+          label: t('editor.eol.changeEol'),
           hint: fmtInfo.eol === '\r\n' ? 'CRLF' : 'LF'
         })
       }
@@ -3821,18 +3879,18 @@ export class EditorArea {
     if (items.length > 0) items.push({ separator: true })
     items.push({
       id: 'toggle-vertical-tabs',
-      label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
+      label: this.verticalTabs ? t('editor.tabs.switchHorizontal') : t('editor.tabs.switchVertical'),
       icon: this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical'
     })
 
     if (modes.length > 1) {
       items.push({
         id: 'reopen-with',
-        label: 'Reopen Editor With',
+        label: t('editor.tabs.reopenEditorWith'),
         icon: 'layers',
         submenu: modes.map((m) => ({
           id: `mode:${m.id}`,
-          label: m.label,
+          label: modeDisplayLabel(m),
           icon: modeIconFor(m.id),
           checked: m.id === tab.modeId,
           enabled: m.id !== tab.modeId
@@ -3843,9 +3901,9 @@ export class EditorArea {
     if (!tab.doc.untitled) {
       items.push({ separator: true })
       if (tab.doc.kind === 'text') {
-        items.push({ id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' })
+        items.push({ id: 'diff-git', label: t('editor.host.compareWithGitHead'), icon: 'diff' })
       }
-      items.push({ id: 'open-ide', label: 'Open in External IDE', icon: 'externalLink' })
+      items.push({ id: 'open-ide', label: t('editor.host.openInExternalIde'), icon: 'externalLink' })
     }
 
     const picked = await api.menu(items, anchorFromElement(this.moreBtn, { preferAbove: false, align: 'right' }))
@@ -3891,14 +3949,17 @@ export class EditorArea {
     if (modes.length === 2) {
       const seg = h('div', 'ed-mode-seg')
       seg.setAttribute('role', 'group')
-      seg.setAttribute('aria-label', 'Editor view mode')
+      seg.setAttribute('aria-label', t('editor.mode.viewModeGroup'))
       for (const m of modes) {
         const isCurrent = m.id === tab.modeId
+        const mLabel = modeDisplayLabel(m)
         const b = h('button', 'ed-mode-seg-btn')
         b.type = 'button'
         b.setAttribute('aria-pressed', String(isCurrent))
-        b.title = isCurrent ? `${m.label} (active)` : `Switch to ${m.label}`
-        b.setAttribute('aria-label', m.label)
+        b.title = isCurrent
+          ? t('editor.mode.activeTooltip', { mode: mLabel })
+          : t('editor.mode.switchToTooltip', { mode: mLabel })
+        b.setAttribute('aria-label', mLabel)
         b.append(svgIcon(modeIconFor(m.id), 'ic'))
         if (!isCurrent) {
           b.addEventListener('click', () => void this.switchTabMode(tab, m.id))
@@ -3912,11 +3973,11 @@ export class EditorArea {
 
     // Compact icon + caret trigger when 3+ views exist (zero wide text pill crowding tabs)
     const activeDesc = this.registry.get(tab.modeId)
-    const label = activeDesc?.label ?? tab.modeId
+    const label = activeDesc ? modeDisplayLabel(activeDesc) : tab.modeId
     const btn = h('button', 'ed-mode-btn')
     btn.type = 'button'
-    btn.title = `View: ${label} — Switch editor mode`
-    btn.setAttribute('aria-label', `Switch editor view (${label})`)
+    btn.title = t('editor.mode.viewSwitchTooltip', { mode: label })
+    btn.setAttribute('aria-label', t('editor.mode.switchViewAria', { mode: label }))
     btn.setAttribute('aria-haspopup', 'menu')
     btn.append(
       svgIcon(modeIconFor(tab.modeId), 'ed-tb-ic'),
@@ -3926,7 +3987,7 @@ export class EditorArea {
       const chosen = await api.menu(
         modes.map((m) => ({
           id: m.id,
-          label: m.label,
+          label: modeDisplayLabel(m),
           icon: modeIconFor(m.id),
           checked: m.id === tab.modeId,
           enabled: m.id !== tab.modeId
@@ -3953,17 +4014,17 @@ export class EditorArea {
     if (tab.deletedOnDisk) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
-      const msg = h('span', 'ed-notice-msg', 'This file was removed from disk. Save to recreate it or Save As elsewhere.')
+      const msg = h('span', 'ed-notice-msg', t('editor.notice.deletedOnDisk'))
 
-      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Save')
+      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', t('common.save'))
       saveBtn.type = 'button'
       saveBtn.addEventListener('click', () => void this.save())
 
-      const saveAsBtn = h('button', 'ed-notice-btn', 'Save As…')
+      const saveAsBtn = h('button', 'ed-notice-btn', t('editor.host.saveAsEllipsis'))
       saveAsBtn.type = 'button'
       saveAsBtn.addEventListener('click', () => void this.saveAs())
 
-      const closeBtn = h('button', 'ed-notice-btn', 'Close Tab')
+      const closeBtn = h('button', 'ed-notice-btn', t('editor.tabs.closeTab'))
       closeBtn.type = 'button'
       closeBtn.addEventListener('click', () => void this.closeTab(tab, { force: true }))
 
@@ -3977,25 +4038,25 @@ export class EditorArea {
       const ic = svgIcon('warning', 'ed-notice-ic')
       const kindLabel =
         tab.unreadableOnDisk === 'binary'
-          ? 'a binary file'
+          ? t('editor.notice.kindBinary')
           : tab.unreadableOnDisk === 'too-large'
-            ? 'larger than 8 MB'
+            ? t('editor.notice.kindTooLarge')
             : tab.unreadableOnDisk === 'permission'
-              ? 'unreadable (permission denied)'
+              ? t('editor.notice.kindPermission')
               : tab.unreadableOnDisk === 'directory'
-                ? 'a directory'
-                : 'unreadable'
+                ? t('editor.notice.kindDirectory')
+                : t('editor.notice.kindUnreadable')
       const msg = h(
         'span',
         'ed-notice-msg',
-        `${this.titleOf(tab)} became ${kindLabel} on disk while you have unsaved edits.`
+        t('editor.notice.becameUnreadable', { title: this.titleOf(tab), kind: kindLabel })
       )
 
-      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Save (Overwrite)')
+      const saveBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', t('editor.notice.saveOverwrite'))
       saveBtn.type = 'button'
       saveBtn.addEventListener('click', () => void this.save())
 
-      const saveAsBtn = h('button', 'ed-notice-btn', 'Save As…')
+      const saveAsBtn = h('button', 'ed-notice-btn', t('editor.host.saveAsEllipsis'))
       saveAsBtn.type = 'button'
       saveAsBtn.addEventListener('click', () => void this.saveAs())
 
@@ -4007,9 +4068,9 @@ export class EditorArea {
     if (tab.doc.conflict != null) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
-      const msg = h('span', 'ed-notice-msg', `${this.titleOf(tab)} changed on disk while you have unsaved edits.`)
+      const msg = h('span', 'ed-notice-msg', t('editor.notice.changedConflict', { title: this.titleOf(tab) }))
 
-      const diffBtn = h('button', 'ed-notice-btn', 'View Diff')
+      const diffBtn = h('button', 'ed-notice-btn', t('editor.notice.viewDiff'))
       diffBtn.type = 'button'
       diffBtn.addEventListener('click', () => {
         const current = tab.instance?.getText() ?? tab.doc.text ?? ''
@@ -4023,7 +4084,7 @@ export class EditorArea {
         })
       })
 
-      const reloadBtn = h('button', 'ed-notice-btn', 'Use Disk Version')
+      const reloadBtn = h('button', 'ed-notice-btn', t('editor.notice.useDiskVersion'))
       reloadBtn.type = 'button'
       reloadBtn.addEventListener('click', () => {
         tab.reloadSeq++
@@ -4045,7 +4106,7 @@ export class EditorArea {
         this.emitTabs()
       })
 
-      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Keep Mine')
+      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', t('editor.notice.keepMine'))
       keepBtn.type = 'button'
       keepBtn.addEventListener('click', () => {
         if (tab.conflictMeta) {
@@ -4070,9 +4131,9 @@ export class EditorArea {
     if (tab.doc.binaryConflict != null) {
       this.noticeEl.className = 'ed-notice conflict'
       const ic = svgIcon('warning', 'ed-notice-ic')
-      const msg = h('span', 'ed-notice-msg', `${this.titleOf(tab)} changed on disk while you have unsaved edits.`)
+      const msg = h('span', 'ed-notice-msg', t('editor.notice.changedConflict', { title: this.titleOf(tab) }))
 
-      const reloadBtn = h('button', 'ed-notice-btn', 'Use Disk Version')
+      const reloadBtn = h('button', 'ed-notice-btn', t('editor.notice.useDiskVersion'))
       reloadBtn.type = 'button'
       reloadBtn.addEventListener('click', () => {
         void (async () => {
@@ -4092,16 +4153,16 @@ export class EditorArea {
             this.renderNoticeBar()
             this.emitTabs()
           } catch (err) {
-            showToast('Could not reload file from disk', 'error', { detail: String(err) })
+            showToast(t('editor.notice.reloadError'), 'error', { detail: String(err) })
           }
         })()
       })
 
-      const saveCopyBtn = h('button', 'ed-notice-btn', 'Save Copy As…')
+      const saveCopyBtn = h('button', 'ed-notice-btn', t('editor.host.saveCopyAs'))
       saveCopyBtn.type = 'button'
       saveCopyBtn.addEventListener('click', () => void this.saveAs())
 
-      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', 'Keep Mine')
+      const keepBtn = h('button', 'ed-notice-btn ed-notice-btn-primary', t('editor.notice.keepMine'))
       keepBtn.type = 'button'
       keepBtn.addEventListener('click', () => {
         tab.doc.binaryConflict = undefined
@@ -4119,15 +4180,15 @@ export class EditorArea {
     if (tab.doc.kind === 'binary' && (tab.doc.writeLocked || tab.doc.lockedBy)) {
       this.noticeEl.className = 'ed-notice external'
       const ic = svgIcon('info', 'ed-notice-ic')
-      const owner = tab.doc.lockedBy ? ` (${tab.doc.lockedBy})` : ''
-      const msg = h(
-        'span',
-        'ed-notice-msg',
-        tab.doc.writeLocked
-          ? `Open in another application${owner}. Close it there before saving, or save a copy.`
-          : `Lock file detected${owner}. Another app may have this document open.`
-      )
-      const saveCopyBtn = h('button', 'ed-notice-link', 'Save Copy As…')
+      const lockText = tab.doc.writeLocked
+        ? tab.doc.lockedBy
+          ? t('editor.notice.writeLockedBy', { owner: tab.doc.lockedBy })
+          : t('editor.notice.writeLocked')
+        : tab.doc.lockedBy
+          ? t('editor.notice.lockDetectedBy', { owner: tab.doc.lockedBy })
+          : t('editor.notice.lockDetected')
+      const msg = h('span', 'ed-notice-msg', lockText)
+      const saveCopyBtn = h('button', 'ed-notice-link', t('editor.host.saveCopyAs'))
       saveCopyBtn.type = 'button'
       saveCopyBtn.addEventListener('click', () => void this.saveAs())
 
@@ -4139,10 +4200,10 @@ export class EditorArea {
     if (tab.externalNoticeVisible) {
       this.noticeEl.className = 'ed-notice external'
       const dot = h('span', 'ed-notice-dot')
-      const msg = h('span', 'ed-notice-msg', 'Updated externally')
+      const msg = h('span', 'ed-notice-msg', t('editor.notice.updatedExternally'))
       const children: HTMLElement[] = [dot, msg]
       if (tab.doc.kind === 'text') {
-        const viewDiffBtn = h('button', 'ed-notice-link', 'View Diff')
+        const viewDiffBtn = h('button', 'ed-notice-link', t('editor.notice.viewDiff'))
         viewDiffBtn.type = 'button'
         viewDiffBtn.addEventListener('click', () => {
           this.clearExternalNotice(tab)
@@ -4153,7 +4214,7 @@ export class EditorArea {
       }
       const dismissBtn = h('button', 'ed-notice-dismiss')
       dismissBtn.type = 'button'
-      dismissBtn.setAttribute('aria-label', 'Dismiss')
+      dismissBtn.setAttribute('aria-label', t('common.dismiss'))
       dismissBtn.append(svgIcon('close'))
       dismissBtn.addEventListener('click', () => {
         this.clearExternalNotice(tab)
@@ -4178,27 +4239,27 @@ export class EditorArea {
     this.emitFormat()
 
     const card = h('div', 'ed-empty-card')
-    const title = h('div', 'ed-empty-title', 'No editor open')
+    const title = h('div', 'ed-empty-title', t('editor.empty.title'))
     const actions = h('div', 'ed-empty-actions')
 
     const newNoteBtn = h('button', 'ed-empty-btn ed-empty-btn-primary')
     newNoteBtn.type = 'button'
-    newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', 'New File'))
+    newNoteBtn.append(svgIcon('fileMd', 'ed-empty-ic'), h('span', '', t('editor.empty.newFile')))
     newNoteBtn.addEventListener('click', () => void this.newUntitled())
 
     const newSheetBtn = h('button', 'ed-empty-btn')
     newSheetBtn.type = 'button'
-    newSheetBtn.append(svgIcon('fileSheet', 'ed-empty-ic'), h('span', '', 'New Workbook'))
+    newSheetBtn.append(svgIcon('fileSheet', 'ed-empty-ic'), h('span', '', t('editor.empty.newWorkbook')))
     newSheetBtn.addEventListener('click', () => void this.newOfficeUntitled('xlsx'))
 
     const newDocBtn = h('button', 'ed-empty-btn')
     newDocBtn.type = 'button'
-    newDocBtn.append(svgIcon('fileDoc', 'ed-empty-ic'), h('span', '', 'New Document'))
+    newDocBtn.append(svgIcon('fileDoc', 'ed-empty-ic'), h('span', '', t('editor.empty.newDocument')))
     newDocBtn.addEventListener('click', () => void this.newOfficeUntitled('docx'))
 
     const openFileBtn = h('button', 'ed-empty-btn')
     openFileBtn.type = 'button'
-    openFileBtn.append(svgIcon('folderOpen', 'ed-empty-ic'), h('span', '', 'Open File…'))
+    openFileBtn.append(svgIcon('folderOpen', 'ed-empty-ic'), h('span', '', t('editor.empty.openFile')))
     openFileBtn.addEventListener('click', async () => {
       const picked = await api.workspace.pickFile()
       if (picked) await this.open(picked, { pin: true })
@@ -4222,30 +4283,30 @@ export class EditorArea {
           : 'file'
     const heading =
       reason === 'binary'
-        ? 'Binary file'
+        ? t('editor.unreadable.binaryTitle')
         : reason === 'too-large'
-          ? `File exceeds ${tab.doc.kind === 'binary' ? '200 MB' : '8 MB'} limit`
+          ? t('editor.unreadable.tooLargeTitle', { limit: tab.doc.kind === 'binary' ? '200 MB' : '8 MB' })
           : reason === 'permission'
-            ? 'Permission denied'
+            ? t('editor.unreadable.permissionTitle')
             : reason === 'directory'
-              ? 'Path is a directory'
+              ? t('editor.unreadable.directoryTitle')
               : reason === 'error'
-                ? 'Could not read file'
-                : 'File was removed from disk'
+                ? t('editor.unreadable.errorTitle')
+                : t('editor.unreadable.missingTitle')
     const subtitle =
       reason === 'binary'
-        ? 'Open this file in its default application to view or edit it.'
+        ? t('editor.unreadable.binarySubtitle')
         : reason === 'too-large'
           ? tab.doc.kind === 'binary'
-            ? 'Open this file in an external application to view it.'
-            : 'Large files are not loaded into the text editor.'
+            ? t('editor.unreadable.tooLargeBinarySubtitle')
+            : t('editor.unreadable.tooLargeTextSubtitle')
           : reason === 'permission'
-            ? 'You do not have permission to read this file.'
+            ? t('editor.unreadable.permissionSubtitle')
             : reason === 'directory'
-              ? 'Open this folder in the explorer sidebar instead.'
+              ? t('editor.unreadable.directorySubtitle')
               : reason === 'error'
-                ? 'An I/O error occurred while reading this file from disk.'
-                : 'The file is no longer at its original location.'
+                ? t('editor.unreadable.errorSubtitle')
+                : t('editor.unreadable.missingSubtitle')
 
     card.append(
       svgIcon(iconName, 'ed-unreadable-ic'),
@@ -4257,7 +4318,7 @@ export class EditorArea {
     if (reason !== 'missing') {
       const openExt = h('button', 'ed-empty-btn ed-empty-btn-primary')
       openExt.type = 'button'
-      openExt.append(svgIcon('external', 'ed-empty-ic'), h('span', '', 'Open Externally'))
+      openExt.append(svgIcon('external', 'ed-empty-ic'), h('span', '', t('editor.host.openExternally')))
       openExt.addEventListener('click', () => api.fs.openExternal(tab.doc.path))
 
       const revealBtn = h('button', 'ed-empty-btn')
@@ -4268,7 +4329,7 @@ export class EditorArea {
     } else {
       const closeBtn = h('button', 'ed-empty-btn')
       closeBtn.type = 'button'
-      closeBtn.append(svgIcon('close', 'ed-empty-ic'), h('span', '', 'Close Tab'))
+      closeBtn.append(svgIcon('close', 'ed-empty-ic'), h('span', '', t('editor.tabs.closeTab')))
       closeBtn.addEventListener('click', () => void this.closeTab(tab, { force: true }))
       actions.append(closeBtn)
     }
@@ -4288,31 +4349,31 @@ export class EditorArea {
         : []
     const revealLabel =
       api.platform === 'darwin'
-        ? 'Reveal in Finder'
+        ? t('editor.tabs.revealFinder')
         : api.platform === 'win32'
-          ? 'Reveal in File Explorer'
-          : 'Show in File Manager'
+          ? t('editor.tabs.revealExplorer')
+          : t('editor.tabs.revealFileManager')
 
-    const hasOthers = selectTabsForBatchClose(this.tabs, 'others', tab, (t) => this.isTabDirty(t)).length > 0
-    const hasRight = selectTabsForBatchClose(this.tabs, 'right', tab, (t) => this.isTabDirty(t)).length > 0
-    const hasLeft = selectTabsForBatchClose(this.tabs, 'left', tab, (t) => this.isTabDirty(t)).length > 0
-    const hasSaved = selectTabsForBatchClose(this.tabs, 'saved', tab, (t) => this.isTabDirty(t)).length > 0
-    const hasUnpinned = selectTabsForBatchClose(this.tabs, 'all', tab, (t) => this.isTabDirty(t)).length > 0
+    const hasOthers = selectTabsForBatchClose(this.tabs, 'others', tab, (item) => this.isTabDirty(item)).length > 0
+    const hasRight = selectTabsForBatchClose(this.tabs, 'right', tab, (item) => this.isTabDirty(item)).length > 0
+    const hasLeft = selectTabsForBatchClose(this.tabs, 'left', tab, (item) => this.isTabDirty(item)).length > 0
+    const hasSaved = selectTabsForBatchClose(this.tabs, 'saved', tab, (item) => this.isTabDirty(item)).length > 0
+    const hasUnpinned = selectTabsForBatchClose(this.tabs, 'all', tab, (item) => this.isTabDirty(item)).length > 0
 
     const items: MenuItem[] = [
-      { id: 'close', label: 'Close', accel: 'Mod+W', icon: 'close' },
-      { id: 'others', label: 'Close Others', enabled: hasOthers },
-      { id: 'right', label: 'Close to the Right', enabled: hasRight },
-      { id: 'left', label: 'Close to the Left', enabled: hasLeft },
-      { id: 'saved', label: 'Close Saved', accel: 'Mod+K U', enabled: hasSaved },
-      { id: 'all', label: 'Close All', accel: 'Mod+K Mod+W', enabled: hasUnpinned },
+      { id: 'close', label: t('common.close'), accel: 'Mod+W', icon: 'close' },
+      { id: 'others', label: t('editor.tabs.closeOthers'), enabled: hasOthers },
+      { id: 'right', label: t('editor.tabs.closeToRight'), enabled: hasRight },
+      { id: 'left', label: t('editor.tabs.closeToLeft'), enabled: hasLeft },
+      { id: 'saved', label: t('editor.tabs.closeSaved'), accel: 'Mod+K U', enabled: hasSaved },
+      { id: 'all', label: t('editor.tabs.closeAll'), accel: 'Mod+K Mod+W', enabled: hasUnpinned },
       { separator: true },
-      ...(tab.preview ? [{ id: 'keep-open', label: 'Keep Open', accel: 'Mod+K Enter', icon: 'check' }] : []),
+      ...(tab.preview ? [{ id: 'keep-open', label: t('editor.tabs.keepOpen'), accel: 'Mod+K Enter', icon: 'check' }] : []),
       ...(!tab.doc.diff
         ? [
             {
               id: tab.pinned ? 'unpin' : 'pin',
-              label: tab.pinned ? 'Unpin' : 'Pin',
+              label: tab.pinned ? t('editor.tabs.unpin') : t('editor.tabs.pin'),
               accel: 'Mod+K Shift+Enter',
               icon: tab.pinned ? 'pinned' : 'pin'
             }
@@ -4320,13 +4381,13 @@ export class EditorArea {
         : []),
       {
         id: 'reopen-closed',
-        label: 'Reopen Closed Editor',
+        label: t('editor.tabs.reopenClosed'),
         accel: 'Mod+Shift+T',
         enabled: !this.closedEditorsStack.isEmpty
       },
       {
         id: 'toggle-vertical-tabs',
-        label: this.verticalTabs ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
+        label: this.verticalTabs ? t('editor.tabs.switchHorizontal') : t('editor.tabs.switchVertical'),
         icon: this.verticalTabs ? 'viewTabsHorizontal' : 'viewTabsVertical'
       },
       ...(modes.length > 1
@@ -4336,7 +4397,7 @@ export class EditorArea {
               .filter((m) => m.id !== tab.modeId)
               .map((m) => ({
                 id: `mode:${m.id}`,
-                label: `Reopen With ${m.label}`,
+                label: t('editor.tabs.reopenWith', { mode: modeDisplayLabel(m) }),
                 icon: 'code'
               }))
           ]
@@ -4344,21 +4405,21 @@ export class EditorArea {
       ...(isRealFile
         ? [
             { separator: true },
-            { id: 'copy', label: 'Copy Path', accel: 'Mod+Shift+C', icon: 'copy' },
-            { id: 'copy-rel', label: 'Copy Relative Path', icon: 'clipboard' },
+            { id: 'copy', label: t('editor.tabs.copyPath'), accel: 'Mod+Shift+C', icon: 'copy' },
+            { id: 'copy-rel', label: t('editor.tabs.copyRelativePath'), icon: 'clipboard' },
             {
               id: 'reveal-tree',
-              label: 'Reveal in Explorer View',
+              label: t('editor.tabs.revealInExplorerView'),
               icon: 'files',
               enabled: relative(this.root(), tab.doc.path) != null
             },
             { id: 'reveal', label: revealLabel, icon: 'folderOpen' },
             ...(isBinary
-              ? [{ id: 'open-external', label: 'Open Externally', icon: 'external' }]
+              ? [{ id: 'open-external', label: t('editor.host.openExternally'), icon: 'external' }]
               : [
                   { separator: true },
-                  { id: 'ide', label: 'Open in External IDE', icon: 'external' },
-                  { id: 'diff-git', label: 'Compare with Git HEAD', icon: 'diff' }
+                  { id: 'ide', label: t('editor.host.openInExternalIde'), icon: 'external' },
+                  { id: 'diff-git', label: t('editor.host.compareWithGitHead'), icon: 'diff' }
                 ])
           ]
         : [])
@@ -4419,13 +4480,13 @@ export class EditorArea {
       case 'copy': {
         const nativePath = toOsPath(tab.doc.path)
         api.clipboard.write(nativePath)
-        showToast(`Copied path: ${nativePath}`, 'info', { durationMs: 1800 })
+        showToast(t('editor.tabs.copiedPath', { path: nativePath }), 'info', { durationMs: 1800 })
         break
       }
       case 'copy-rel': {
         const rel = relative(this.root(), tab.doc.path) || basename(tab.doc.path)
         api.clipboard.write(rel)
-        showToast(`Copied relative path: ${rel}`, 'info', { durationMs: 1800 })
+        showToast(t('editor.tabs.copiedRelativePath', { path: rel }), 'info', { durationMs: 1800 })
         break
       }
       case 'reveal-tree':

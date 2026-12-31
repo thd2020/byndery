@@ -2,6 +2,7 @@
 // Reuses Byndery's already-installed `marked`, `katex`, `mermaid`, and `dompurify`
 // (zero new npm dependencies).
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import { dirname, isWindowsPath, join } from '../../../../../shared/paths'
 import { api, h } from '../../../bridge'
 import {
@@ -184,7 +185,7 @@ export async function renderMarkdownCellInto(
 ): Promise<void> {
   const source = cell.source
   if (!source.trim()) {
-    container.replaceChildren(h('div', 'nb-md-empty', 'Empty Markdown cell — double-click to edit'))
+    container.replaceChildren(h('div', 'nb-md-empty', t('modes.notebook.emptyMarkdownPrompt')))
     return
   }
 
@@ -355,7 +356,9 @@ export function renderJsonTree(value: unknown, depth = 0, keyLabel?: string): HT
   if (keyLabel !== undefined) {
     sum.append(h('span', 'nb-json-key', `${keyLabel}: `))
   }
-  const summaryLabel = isArr ? `Array(${entries.length})` : `{ ${entries.length} ${entries.length === 1 ? 'key' : 'keys'} }`
+  const summaryLabel = isArr
+    ? t('modes.notebook.jsonArraySummary', { count: entries.length })
+    : t('modes.notebook.jsonObjectSummary', { count: entries.length })
   sum.append(h('span', 'nb-json-meta', summaryLabel))
   det.append(sum)
 
@@ -366,7 +369,7 @@ export function renderJsonTree(value: unknown, depth = 0, keyLabel?: string): HT
     body.append(renderJsonTree(v, depth + 1, isArr ? `[${k}]` : k))
   }
   if (entries.length > cap) {
-    body.append(h('div', 'nb-json-meta', `… ${entries.length - cap} more items`))
+    body.append(h('div', 'nb-json-meta', t('modes.notebook.jsonMoreItems', { count: entries.length - cap })))
   }
   det.append(body)
   return det

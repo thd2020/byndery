@@ -27,6 +27,7 @@ import {
   lineNumbers,
   rectangularSelection
 } from '@codemirror/view'
+import { t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
@@ -95,6 +96,27 @@ interface StashedNotebookState {
   scrollTop: number
 }
 
+function formatParseError(raw: string): string {
+  if (raw === 'Notebook root must be a JSON object.') return t('modes.notebook.errRootObject')
+  if (raw === 'Notebook JSON is missing a valid "cells" array.') return t('modes.notebook.errMissingCells')
+  if (raw.startsWith('Invalid notebook JSON: ')) {
+    return t('modes.notebook.errInvalidJson', { detail: raw.slice('Invalid notebook JSON: '.length) })
+  }
+  return raw
+}
+
+function cellTypeLabel(cellType: NotebookCellType): string {
+  if (cellType === 'code') return t('modes.notebook.cellTypeCode')
+  if (cellType === 'markdown') return t('modes.notebook.cellTypeMarkdown')
+  return t('modes.notebook.cellTypeRaw')
+}
+
+function formatOutputBarLabel(count: number, execCount: number | null | undefined): string {
+  return execCount != null
+    ? t('modes.notebook.outputCountExec', { count, exec: String(execCount) })
+    : t('modes.notebook.outputCount', { count })
+}
+
 function outputPlainSummary(outputs: NotebookOutput[]): string {
   const chunks: string[] = []
   for (const out of outputs) {
@@ -102,7 +124,7 @@ function outputPlainSummary(outputs: NotebookOutput[]): string {
       chunks.push(stripAnsi(joinNotebookLines(out.text)))
     } else if (out.output_type === 'error') {
       const tb = Array.isArray(out.traceback) ? out.traceback.map(stripAnsi).join('\n') : ''
-      chunks.push(tb || `${out.ename ?? 'Error'}: ${out.evalue ?? ''}`)
+      chunks.push(tb || `${out.ename ?? t('modes.notebook.errorFallback')}: ${out.evalue ?? ''}`)
     } else if (out.data && 'text/plain' in out.data) {
       chunks.push(stripAnsi(readMimeString(out.data, 'text/plain')))
     }
@@ -457,7 +479,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     syncRawFromModel()
     renderNotebookCells()
     updateStatus()
-    ctx.notify('Cleared all cell outputs', 'info')
+    ctx.notify(t('modes.notebook.clearedAllOutputs'), 'info')
   }
 
   function toggleAllOutputsCollapsed(): void {
@@ -482,7 +504,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       if (!parsed.ok) {
         parseError = parsed.error
         renderParseErrorBanner()
-        ctx.notify('Fix JSON syntax errors before switching to Notebook view', 'warn')
+        ctx.notify(t('modes.notebook.fixJsonSyntaxWarn'), 'warn')
         return
       }
       parseError = null
@@ -522,7 +544,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       return
     }
     parseErrorEl.hidden = false
-    parseErrorEl.replaceChildren(svgIcon('alertCircle', 'pv-ic'), h('span', '', parseError))
+    parseErrorEl.replaceChildren(svgIcon('alertCircle', 'pv-ic'), h('span', '', formatParseError(parseError)))
   }
 
   // ── Rendering: Topbar, Outputs, Cells, Raw JSON, Outline, Status ───────────
@@ -532,12 +554,16 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     topbarEl.hidden = viewMode !== 'notebook'
     if (viewMode !== 'notebook') return
 
+    const hadSearchFocus = searchInputEl !== null && document.activeElement === searchInputEl
+    const selStart = hadSearchFocus ? searchInputEl!.selectionStart : null
+    const selEnd = hadSearchFocus ? searchInputEl!.selectionEnd : null
+
     topbarEl.replaceChildren()
 
     const addCodeBtn = h('button', 'pv-btn')
     addCodeBtn.type = 'button'
-    addCodeBtn.title = 'Insert Code cell below active cell'
-    addCodeBtn.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', 'Code'))
+    addCodeBtn.title = t('modes.notebook.insertCodeCellTip')
+    addCodeBtn.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', t('modes.notebook.cellTypeCode')))
     addCodeBtn.addEventListener('click', () => {
       const idx = cellIndexOf(activeCellUid)
       handleAddCell(idx >= 0 ? idx + 1 : nbDoc.cells.length, 'code')
@@ -545,27 +571,27 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     const addMdBtn = h('button', 'pv-btn')
     addMdBtn.type = 'button'
-    addMdBtn.title = 'Insert Markdown cell below active cell'
-    addMdBtn.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', 'Markdown'))
+    addMdBtn.title = t('modes.notebook.insertMarkdownCellTip')
+    addMdBtn.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', t('modes.notebook.cellTypeMarkdown')))
     addMdBtn.addEventListener('click', () => {
       const idx = cellIndexOf(activeCellUid)
       handleAddCell(idx >= 0 ? idx + 1 : nbDoc.cells.length, 'markdown')
     })
 
-    const clearOutBtn = h('button', 'pv-btn pv-btn-ghost', 'Clear Outputs')
+    const clearOutBtn = h('button', 'pv-btn pv-btn-ghost', t('modes.notebook.clearOutputs'))
     clearOutBtn.type = 'button'
-    clearOutBtn.title = 'Clear outputs across all code cells'
+    clearOutBtn.title = t('modes.notebook.clearOutputsTip')
     clearOutBtn.addEventListener('click', () => handleClearAllOutputs())
 
-    const toggleOutBtn = h('button', 'pv-btn pv-btn-ghost', 'Collapse Outputs')
+    const toggleOutBtn = h('button', 'pv-btn pv-btn-ghost', t('modes.notebook.collapseOutputs'))
     toggleOutBtn.type = 'button'
-    toggleOutBtn.title = 'Collapse or expand all cell outputs'
+    toggleOutBtn.title = t('modes.notebook.collapseOutputsTip')
     toggleOutBtn.addEventListener('click', () => toggleAllOutputsCollapsed())
 
     const searchWrap = h('div', 'nb-search-wrap')
     const searchInp = document.createElement('input')
     searchInp.type = 'search'
-    searchInp.placeholder = 'Filter cells…'
+    searchInp.placeholder = t('modes.notebook.filterCellsPlaceholder')
     searchInp.value = searchQuery
     searchInp.setAttribute('data-own-keys', '1')
     searchInp.addEventListener('input', () => {
@@ -576,7 +602,11 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     searchWrap.append(svgIcon('search', 'pv-ic-xs'), searchInp)
 
     const kernelBadge = h('span', 'pv-badge pv-badge-accent', notebookKernelLabel(nbDoc))
-    const fmtBadge = h('span', 'pv-badge', `nbformat v${nbDoc.nbformat}.${nbDoc.nbformat_minor}`)
+    const fmtBadge = h(
+      'span',
+      'pv-badge',
+      t('modes.notebook.nbformatBadge', { major: String(nbDoc.nbformat), minor: String(nbDoc.nbformat_minor) })
+    )
 
     topbarEl.append(
       addCodeBtn,
@@ -588,6 +618,13 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       kernelBadge,
       fmtBadge
     )
+
+    if (hadSearchFocus) {
+      searchInp.focus({ preventScroll: true })
+      if (selStart !== null && selEnd !== null) {
+        searchInp.setSelectionRange(selStart, selEnd)
+      }
+    }
   }
 
   function applySearchDimming(): void {
@@ -624,7 +661,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       const head = h(
         'div',
         'nb-out-error-head',
-        `${out.ename ?? 'Error'}${out.evalue ? `: ${stripAnsi(out.evalue)}` : ''}`
+        `${out.ename ?? t('modes.notebook.errorFallback')}${out.evalue ? `: ${stripAnsi(out.evalue)}` : ''}`
       )
       box.append(head)
       if (Array.isArray(out.traceback) && out.traceback.length > 0) {
@@ -640,7 +677,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     const data = out.data
     const mime = selectPreferredMime(data)
     if (!data || !mime) {
-      item.append(h('pre', 'nb-out-pre', '(Empty output)'))
+      item.append(h('pre', 'nb-out-pre', t('modes.notebook.emptyOutput')))
       return item
     }
 
@@ -648,7 +685,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       const b64 = readMimeString(data, mime).replace(/\s+/g, '')
       const img = document.createElement('img')
       img.className = 'nb-out-img'
-      img.alt = `${mime} output`
+      img.alt = t('modes.notebook.mimeOutputAlt', { mime })
       img.src = `data:${mime};base64,${b64}`
       item.append(img)
       return item
@@ -656,7 +693,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (mime === 'image/svg+xml') {
       const rawSvg = readMimeString(data, mime)
-      const placeholder = h('div', 'nb-out-pre', 'Rendering SVG output…')
+      const placeholder = h('div', 'nb-out-pre', t('modes.notebook.renderingSvgOutput'))
       item.append(placeholder)
       void renderSanitizedSvgOutput(rawSvg).then((box) => {
         if (disposed || gen !== renderGen) return
@@ -667,7 +704,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (mime === 'text/html') {
       const rawHtml = readMimeString(data, mime)
-      const placeholder = h('div', 'nb-out-pre', 'Rendering HTML output…')
+      const placeholder = h('div', 'nb-out-pre', t('modes.notebook.renderingHtmlOutput'))
       item.append(placeholder)
       void renderSanitizedHtmlOutput(rawHtml).then((box) => {
         if (disposed || gen !== renderGen) return
@@ -727,11 +764,16 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     return item
   }
 
-  function renderNotebookCells(): void {
+  function renderNotebookCells(preserveActiveEditor = false): void {
     if (!canvasEl || viewMode !== 'notebook') return
     const gen = ++renderGen
-    const editingUidToRestore = activeCellViewUid
-    destroyActiveCellEditor()
+    const keptView = preserveActiveEditor ? activeCellView : null
+    const keptUid = preserveActiveEditor ? activeCellViewUid : null
+    const prevScroll = preserveActiveEditor && scrollEl ? scrollEl.scrollTop : 0
+    const editingUidToRestore = preserveActiveEditor ? null : activeCellViewUid
+    if (!preserveActiveEditor) {
+      destroyActiveCellEditor()
+    }
     cellElements.clear()
     canvasEl.replaceChildren()
 
@@ -770,13 +812,18 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       }
 
       const typeSel = h('select', 'nb-cell-type-sel')
-      typeSel.title = 'Change cell type'
+      typeSel.title = t('modes.notebook.changeCellType')
       typeSel.setAttribute('data-own-keys', '1')
-      for (const t of ['code', 'markdown', 'raw'] as NotebookCellType[]) {
+      for (const ct of ['code', 'markdown', 'raw'] as NotebookCellType[]) {
         const opt = document.createElement('option')
-        opt.value = t
-        opt.textContent = t === 'code' ? `Code (${codeLangId})` : t === 'markdown' ? 'Markdown' : 'Raw'
-        if (t === cell.cell_type) opt.selected = true
+        opt.value = ct
+        opt.textContent =
+          ct === 'code'
+            ? t('modes.notebook.cellTypeCodeWithLang', { lang: codeLangId })
+            : ct === 'markdown'
+              ? t('modes.notebook.cellTypeMarkdown')
+              : t('modes.notebook.cellTypeRaw')
+        if (ct === cell.cell_type) opt.selected = true
         typeSel.append(opt)
       }
       typeSel.addEventListener('change', () => {
@@ -788,9 +835,9 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       const acts = h('div', 'nb-cell-actions')
 
       if (cell.cell_type === 'markdown') {
-        const editBtn = h('button', 'nb-cell-btn', isMdEditing ? 'Render' : 'Edit')
+        const editBtn = h('button', 'nb-cell-btn', isMdEditing ? t('modes.notebook.render') : t('modes.notebook.edit'))
         editBtn.type = 'button'
-        editBtn.title = isMdEditing ? 'Render Markdown (Shift+Enter)' : 'Edit Markdown source'
+        editBtn.title = isMdEditing ? t('modes.notebook.renderMarkdownTip') : t('modes.notebook.editMarkdownTip')
         editBtn.addEventListener('click', (e) => {
           e.stopPropagation()
           if (isMdEditing) {
@@ -806,7 +853,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
       const upBtn = h('button', 'nb-cell-btn')
       upBtn.type = 'button'
-      upBtn.title = 'Move cell up'
+      upBtn.title = t('modes.notebook.moveCellUp')
       upBtn.disabled = i === 0
       upBtn.append(svgIcon('chevronUp'))
       upBtn.addEventListener('click', (e) => {
@@ -816,7 +863,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
       const downBtn = h('button', 'nb-cell-btn')
       downBtn.type = 'button'
-      downBtn.title = 'Move cell down'
+      downBtn.title = t('modes.notebook.moveCellDown')
       downBtn.disabled = i === nbDoc.cells.length - 1
       downBtn.append(svgIcon('chevronDown'))
       downBtn.addEventListener('click', (e) => {
@@ -826,7 +873,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
       const addBelowBtn = h('button', 'nb-cell-btn')
       addBelowBtn.type = 'button'
-      addBelowBtn.title = 'Add cell below'
+      addBelowBtn.title = t('modes.notebook.addCellBelow')
       addBelowBtn.append(svgIcon('plus'))
       addBelowBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -836,9 +883,9 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       acts.append(upBtn, downBtn, addBelowBtn)
 
       if (cell.cell_type === 'code' && (cell.outputs?.length ?? 0) > 0) {
-        const clrBtn = h('button', 'nb-cell-btn', 'Clear Out')
+        const clrBtn = h('button', 'nb-cell-btn', t('modes.notebook.clearOutShort'))
         clrBtn.type = 'button'
-        clrBtn.title = 'Clear this cell output'
+        clrBtn.title = t('modes.notebook.clearCellOutputTip')
         clrBtn.addEventListener('click', (e) => {
           e.stopPropagation()
           handleClearCellOutputs(cell.uid)
@@ -848,7 +895,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
       const delBtn = h('button', 'nb-cell-btn is-danger')
       delBtn.type = 'button'
-      delBtn.title = 'Delete cell'
+      delBtn.title = t('modes.notebook.deleteCell')
       delBtn.append(svgIcon('trash'))
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -862,7 +909,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       // Cell body
       if (cell.cell_type === 'markdown' && !isMdEditing) {
         const mdHost = h('div', 'nb-md-host')
-        mdHost.title = 'Double-click to edit Markdown'
+        mdHost.title = t('modes.notebook.dblClickEditMarkdown')
         mdHost.addEventListener('dblclick', () => setActiveCell(cell.uid, { editCell: true }))
         card.append(mdHost)
         void renderMarkdownCellInto(mdHost, cell, {
@@ -872,17 +919,24 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
         })
       } else {
         const edWrap = h('div', 'nb-cell-editor-wrap')
-        const pre = h(
-          'pre',
-          cell.source ? 'nb-code-static' : 'nb-code-static is-empty',
-          cell.source || (cell.cell_type === 'code' ? `Click to write ${codeLangId} code…` : 'Click to edit…')
-        )
-        pre.addEventListener('click', () => {
-          activeCellUid = cell.uid
-          if (cell.cell_type === 'markdown') editingMarkdownUid = cell.uid
-          mountCellEditor(cell.uid)
-        })
-        edWrap.append(pre)
+        if (preserveActiveEditor && keptView && cell.uid === keptUid) {
+          edWrap.append(keptView.dom)
+        } else {
+          const pre = h(
+            'pre',
+            cell.source ? 'nb-code-static' : 'nb-code-static is-empty',
+            cell.source ||
+              (cell.cell_type === 'code'
+                ? t('modes.notebook.clickToWriteCode', { lang: codeLangId })
+                : t('modes.notebook.clickToEdit'))
+          )
+          pre.addEventListener('click', () => {
+            activeCellUid = cell.uid
+            if (cell.cell_type === 'markdown') editingMarkdownUid = cell.uid
+            mountCellEditor(cell.uid)
+          })
+          edWrap.append(pre)
+        }
         card.append(edWrap)
       }
 
@@ -896,11 +950,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
         toggleBtn.type = 'button'
         toggleBtn.append(
           svgIcon(isCollapsed ? 'chevronRight' : 'chevronDown'),
-          h(
-            'span',
-            '',
-            `Output (${cell.outputs.length}${cell.execution_count != null ? ` · Out[${cell.execution_count}]` : ''})`
-          )
+          h('span', '', formatOutputBarLabel(cell.outputs.length, cell.execution_count))
         )
         toggleBtn.addEventListener('click', () => {
           if (collapsedOutputs.has(cell.uid)) collapsedOutputs.delete(cell.uid)
@@ -908,27 +958,23 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
           outSec.classList.toggle('is-collapsed', collapsedOutputs.has(cell.uid))
           toggleBtn.replaceChildren(
             svgIcon(collapsedOutputs.has(cell.uid) ? 'chevronRight' : 'chevronDown'),
-            h(
-              'span',
-              '',
-              `Output (${cell.outputs?.length ?? 0}${cell.execution_count != null ? ` · Out[${cell.execution_count}]` : ''})`
-            )
+            h('span', '', formatOutputBarLabel(cell.outputs?.length ?? 0, cell.execution_count))
           )
         })
 
         const copyBtn = h('button', 'nb-cell-btn')
         copyBtn.type = 'button'
-        copyBtn.title = 'Copy plain text output'
+        copyBtn.title = t('modes.notebook.copyPlainOutputTip')
         copyBtn.style.marginLeft = 'auto'
-        copyBtn.append(svgIcon('copy'), h('span', '', 'Copy'))
+        copyBtn.append(svgIcon('copy'), h('span', '', t('common.copy')))
         copyBtn.addEventListener('click', () => {
           const txt = outputPlainSummary(cell.outputs ?? [])
           if (!txt) {
-            ctx.notify('No plain text in cell output', 'info')
+            ctx.notify(t('modes.notebook.noPlainTextOutput'), 'info')
             return
           }
           api.clipboard.write(txt)
-          ctx.notify('Copied cell output', 'info')
+          ctx.notify(t('modes.notebook.copiedCellOutput'), 'info')
         })
 
         outBar.append(toggleBtn, copyBtn)
@@ -948,12 +994,12 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     const footer = h('div', 'nb-add-footer')
     const addCode = h('button', 'pv-btn')
     addCode.type = 'button'
-    addCode.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', 'Add Code Cell'))
+    addCode.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', t('modes.notebook.addCodeCell')))
     addCode.addEventListener('click', () => handleAddCell(nbDoc.cells.length, 'code'))
 
     const addMd = h('button', 'pv-btn')
     addMd.type = 'button'
-    addMd.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', 'Add Markdown Cell'))
+    addMd.append(svgIcon('plus', 'pv-ic-xs'), h('span', '', t('modes.notebook.addMarkdownCell')))
     addMd.addEventListener('click', () => handleAddCell(nbDoc.cells.length, 'markdown'))
 
     footer.append(addCode, addMd)
@@ -962,7 +1008,10 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     canvasEl.replaceChildren(frag)
     applySearchDimming()
 
-    if (editingUidToRestore && nbDoc.cells.some((c) => c.uid === editingUidToRestore)) {
+    if (preserveActiveEditor) {
+      if (scrollEl) scrollEl.scrollTop = prevScroll
+      keptView?.requestMeasure()
+    } else if (editingUidToRestore && nbDoc.cells.some((c) => c.uid === editingUidToRestore)) {
       const target = nbDoc.cells.find((c) => c.uid === editingUidToRestore)
       if (target && (target.cell_type !== 'markdown' || editingMarkdownUid === editingUidToRestore)) {
         mountCellEditor(editingUidToRestore)
@@ -1082,16 +1131,20 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     rail.replaceChildren()
 
     const panel = h('aside', 'nb-outline')
-    panel.setAttribute('aria-label', 'Notebook Outline')
+    panel.setAttribute('aria-label', t('modes.notebook.outlineAria'))
 
     const head = h('div', 'nb-outline-head')
     const title = h('div', 'nb-outline-title')
-    title.append(svgIcon('outline', 'pv-ic'), h('span', '', 'Outline'))
+    title.append(svgIcon('outline', 'pv-ic'), h('span', '', t('modes.notebook.outline')))
 
     const acts = h('div', 'nb-cell-actions')
-    const filterBtn = h('button', 'nb-cell-btn', outlineHeadingsOnly ? 'Headings' : 'All Cells')
+    const filterBtn = h(
+      'button',
+      'nb-cell-btn',
+      outlineHeadingsOnly ? t('modes.notebook.outlineHeadings') : t('modes.notebook.outlineAllCells')
+    )
     filterBtn.type = 'button'
-    filterBtn.title = 'Toggle between Markdown headings only and all cells'
+    filterBtn.title = t('modes.notebook.outlineFilterTip')
     filterBtn.addEventListener('click', () => {
       outlineHeadingsOnly = !outlineHeadingsOnly
       renderOutlineRail()
@@ -1099,7 +1152,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Outline'
+    closeBtn.title = t('modes.notebook.hideOutline')
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleOutline())
     acts.append(filterBtn, closeBtn)
@@ -1111,7 +1164,13 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     )
 
     if (items.length === 0) {
-      list.append(h('div', 'nb-md-empty', outlineHeadingsOnly ? 'No Markdown headings' : 'No cells'))
+      list.append(
+        h(
+          'div',
+          'nb-md-empty',
+          outlineHeadingsOnly ? t('modes.notebook.noMarkdownHeadings') : t('modes.notebook.noCells')
+        )
+      )
     } else {
       for (const it of items) {
         const btn = h('button', 'nb-outline-item')
@@ -1119,7 +1178,20 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
         if (it.cellUid === activeCellUid) btn.classList.add('is-active')
         const depth = it.kind === 'heading' ? Math.max(0, Math.min(3, it.level - 1)) : 0
         btn.style.setProperty('--nb-depth', String(depth))
-        btn.title = `Cell #${it.cellIndex + 1} (${it.cellType}): ${it.label}`
+        const cellForItem = nbDoc.cells[it.cellIndex]
+        const displayLabel =
+          it.kind === 'cell' && cellForItem && !cellForItem.source.trim()
+            ? it.cellType === 'markdown'
+              ? t('modes.notebook.emptyMarkdownCellLabel')
+              : it.cellType === 'code'
+                ? t('modes.notebook.emptyCodeCellLabel')
+                : t('modes.notebook.emptyRawCellLabel')
+            : it.label
+        btn.title = t('modes.notebook.outlineItemTip', {
+          index: String(it.cellIndex + 1),
+          type: cellTypeLabel(it.cellType),
+          label: displayLabel
+        })
         const tag =
           it.kind === 'heading'
             ? `H${it.level}`
@@ -1128,7 +1200,7 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
               : it.cellType === 'markdown'
                 ? 'MD'
                 : 'RAW'
-        btn.append(h('span', 'nb-outline-tag', tag), h('span', 'nb-outline-label', it.label))
+        btn.append(h('span', 'nb-outline-tag', tag), h('span', 'nb-outline-label', displayLabel))
         btn.addEventListener('click', () => setActiveCell(it.cellUid, { scroll: true }))
         list.append(btn)
       }
@@ -1150,8 +1222,8 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     const seg = h('div', 'pv-seg')
     const defs: Array<{ id: NotebookViewMode; label: string; icon: 'fileNotebook' | 'code'; tip: string }> = [
-      { id: 'notebook', label: 'Notebook', icon: 'fileNotebook', tip: 'Notebook view (Ctrl+E)' },
-      { id: 'json', label: 'JSON', icon: 'code', tip: 'Raw JSON source (Ctrl+E)' }
+      { id: 'notebook', label: t('modes.notebook.viewNotebook'), icon: 'fileNotebook', tip: t('modes.notebook.viewNotebookTip') },
+      { id: 'json', label: t('modes.notebook.viewJson'), icon: 'code', tip: t('modes.notebook.viewJsonTip') }
     ]
     for (const d of defs) {
       const b = h('button', 'pv-seg-btn')
@@ -1167,8 +1239,8 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
 
     const outBtn = h('button', 'ed-tb-btn ed-tb-icon')
     outBtn.type = 'button'
-    outBtn.title = 'Toggle Notebook Outline'
-    outBtn.setAttribute('aria-label', 'Toggle Notebook Outline')
+    outBtn.title = t('modes.notebook.toggleOutline')
+    outBtn.setAttribute('aria-label', t('modes.notebook.toggleOutline'))
     outBtn.setAttribute('aria-pressed', String(outlineOpen))
     outBtn.append(svgIcon('outline', 'ed-tb-ic'))
     outBtn.addEventListener('click', () => toggleOutline())
@@ -1183,20 +1255,38 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     if (viewMode === 'json' && jsonView) {
       const head = jsonView.state.selection.main.head
       const line = jsonView.state.doc.lineAt(head)
-      items.append(h('span', 'ed-status-item', `Ln ${line.number}, Col ${head - line.from + 1}`))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          t('modes.notebook.statusLnCol', { line: String(line.number), col: String(head - line.from + 1) })
+        )
+      )
     } else {
       const idx = cellIndexOf(activeCellUid)
       const codeCount = nbDoc.cells.filter((c) => c.cell_type === 'code').length
       const mdCount = nbDoc.cells.filter((c) => c.cell_type === 'markdown').length
       if (idx >= 0) {
-        items.append(h('span', 'ed-status-item', `Cell ${idx + 1} / ${nbDoc.cells.length}`))
+        items.append(
+          h(
+            'span',
+            'ed-status-item',
+            t('modes.notebook.statusCellPos', { current: String(idx + 1), total: String(nbDoc.cells.length) })
+          )
+        )
       }
       items.append(
-        h('span', 'ed-status-item', `${codeCount} code · ${mdCount} md`),
+        h('span', 'ed-status-item', t('modes.notebook.statusCellCounts', { code: codeCount, markdown: mdCount })),
         h('span', 'ed-status-item', notebookKernelLabel(nbDoc))
       )
     }
-    items.append(h('span', 'ed-status-item ed-status-lang', viewMode === 'json' ? 'Notebook JSON' : 'Jupyter Notebook'))
+    items.append(
+      h(
+        'span',
+        'ed-status-item ed-status-lang',
+        viewMode === 'json' ? t('modes.notebook.statusModeJson') : t('modes.notebook.modeLabel')
+      )
+    )
     slots.status.replaceChildren(items)
   }
 
@@ -1420,13 +1510,14 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const cat = t('modes.notebook.commandCategory')
       return [
-        { id: 'notebook.viewNotebook', label: 'Notebook: Notebook View', category: 'Notebook', run: () => setViewMode('notebook') },
-        { id: 'notebook.viewJson', label: 'Notebook: Raw JSON View', category: 'Notebook', run: () => setViewMode('json') },
+        { id: 'notebook.viewNotebook', label: t('modes.notebook.cmdViewNotebook'), category: cat, run: () => setViewMode('notebook') },
+        { id: 'notebook.viewJson', label: t('modes.notebook.cmdViewJson'), category: cat, run: () => setViewMode('json') },
         {
           id: 'notebook.addCodeCell',
-          label: 'Notebook: Add Code Cell',
-          category: 'Notebook',
+          label: t('modes.notebook.cmdAddCodeCell'),
+          category: cat,
           run: () => {
             if (viewMode !== 'notebook') setViewMode('notebook')
             const idx = cellIndexOf(activeCellUid)
@@ -1435,17 +1526,17 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'notebook.addMarkdownCell',
-          label: 'Notebook: Add Markdown Cell',
-          category: 'Notebook',
+          label: t('modes.notebook.cmdAddMarkdownCell'),
+          category: cat,
           run: () => {
             if (viewMode !== 'notebook') setViewMode('notebook')
             const idx = cellIndexOf(activeCellUid)
             handleAddCell(idx >= 0 ? idx + 1 : nbDoc.cells.length, 'markdown')
           }
         },
-        { id: 'notebook.clearAllOutputs', label: 'Notebook: Clear All Outputs', category: 'Notebook', run: () => handleClearAllOutputs() },
-        { id: 'notebook.toggleOutputs', label: 'Notebook: Collapse/Expand All Outputs', category: 'Notebook', run: () => toggleAllOutputsCollapsed() },
-        { id: 'notebook.toggleOutline', label: 'Notebook: Toggle Outline Rail', category: 'Notebook', run: () => toggleOutline() }
+        { id: 'notebook.clearAllOutputs', label: t('modes.notebook.cmdClearAllOutputs'), category: cat, run: () => handleClearAllOutputs() },
+        { id: 'notebook.toggleOutputs', label: t('modes.notebook.cmdToggleOutputs'), category: cat, run: () => toggleAllOutputsCollapsed() },
+        { id: 'notebook.toggleOutline', label: t('modes.notebook.cmdToggleOutline'), category: cat, run: () => toggleOutline() }
       ]
     },
 
@@ -1527,6 +1618,21 @@ export function createNotebookMode(ctx: ModeHostContext): EditorModeInstance {
       return false
     },
 
+    refreshLocale(): void {
+      if (disposed) return
+      if (slots) {
+        renderToolbar(slots.toolbar)
+      }
+      renderTopbar()
+      renderParseErrorBanner()
+      if (viewMode === 'notebook') {
+        renderNotebookCells(true)
+      }
+      renderOutlineRail()
+      updateStatus()
+      ctx.onCommandsChange()
+    },
+
     dispose(): void {
       if (disposed) return
       disposed = true
@@ -1541,6 +1647,7 @@ export function createNotebookModeDescriptor(): EditorModeContribution {
   return {
     id: 'notebook',
     label: 'Jupyter Notebook',
+    getLabel: () => t('modes.notebook.modeLabel'),
     kind: 'text',
     priority: 115,
     matches: (_path, ext, doc) =>

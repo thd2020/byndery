@@ -147,12 +147,16 @@ export interface EditorModeInstance {
   configure(settings: EditorSettings, dark: boolean): void
   /** Optional hook for editor-scoped shortcuts like Ctrl+E (toggle visual/source). */
   handleAction?(actionId: string): boolean
+  /** Optional hook called when the UI locale changes live so chrome refreshes without losing edits. */
+  refreshLocale?(): void
   dispose(): void
 }
 
 export interface EditorModeContribution {
   id: string
   label: string
+  /** Optional dynamic localized label resolver (overrides static `label` when present). */
+  getLabel?(): string
   kind: FileKind | 'any'
   priority: number
   matches(path: string, ext: string, doc?: EditorDocument): boolean
@@ -214,6 +218,10 @@ export class EditorModeRegistry {
       return m.matches(path, ext, doc)
     })
   }
+}
+
+export function modeDisplayLabel(mode: EditorModeContribution): string {
+  return mode.getLabel ? mode.getLabel() : mode.label
 }
 
 export function extensionOf(path: string): string {

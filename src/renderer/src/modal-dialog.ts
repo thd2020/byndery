@@ -3,6 +3,7 @@
 // match the active Light/Dark theme, support full keyboard navigation & focus
 // trapping, and allow selecting/copying detail text.
 
+import { t } from '../../shared/i18n/index.ts'
 import { h } from './bridge'
 import { svgIcon } from './icons'
 
@@ -26,15 +27,42 @@ function confirmKey(message: string, detail: string, buttons: string[]): string 
   return `${message}\u0000${detail}\u0000${buttons.join('\u0001')}`
 }
 
+function isCancelLabel(label: string): boolean {
+  const s = label.trim()
+  if (!s) return false
+  if (CANCEL_RE.test(s)) return true
+  const lower = s.toLowerCase()
+  return (
+    lower === t('common.cancel').toLowerCase() ||
+    lower === t('common.close').toLowerCase() ||
+    lower === t('common.no').toLowerCase() ||
+    lower === t('common.dismiss').toLowerCase()
+  )
+}
+
 function isDestructiveLabel(label: string): boolean {
   const s = label.trim()
-  if (!s || CANCEL_RE.test(s)) return false
-  return DESTRUCTIVE_RE.test(s)
+  if (!s || isCancelLabel(s)) return false
+  if (DESTRUCTIVE_RE.test(s)) return true
+  const lower = s.toLowerCase()
+  const localizedDanger = [
+    t('common.delete'),
+    t('common.remove'),
+    t('common.uninstall'),
+    t('common.reset'),
+    t('common.clear'),
+    t('common.clearAll'),
+    t('workbench.closeAnyway')
+  ]
+  return localizedDanger.some((w) => {
+    const lw = w.trim().toLowerCase()
+    return lw.length >= 2 && (lower === lw || lower.includes(lw))
+  })
 }
 
 function findCancelIndex(buttons: string[]): number {
   for (let i = buttons.length - 1; i >= 0; i--) {
-    if (CANCEL_RE.test(buttons[i].trim())) return i
+    if (isCancelLabel(buttons[i])) return i
   }
   return buttons.length - 1
 }
@@ -46,7 +74,7 @@ function pumpQueue(): void {
 }
 
 function mountDialog(req: PendingConfirm): void {
-  const buttons = req.buttons.length > 0 ? req.buttons : ['OK', 'Cancel']
+  const buttons = req.buttons.length > 0 ? req.buttons : [t('common.ok'), t('common.cancel')]
   const cancelIdx = findCancelIndex(buttons)
   const primaryDanger = isDestructiveLabel(buttons[0])
   const restoreFocusEl = document.activeElement as HTMLElement | null

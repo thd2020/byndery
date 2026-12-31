@@ -2,6 +2,7 @@
 // Pure-TS unified diff parser rendering collapsible per-file diff cards with
 // +/- stats, hunk headers, file jump rail, and a `Patch View | Raw Source` toggle.
 
+import { formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -33,20 +34,21 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
     const seg = h('div', 'pv-seg')
     const pBtn = h('button', 'pv-seg-btn')
     pBtn.type = 'button'
-    pBtn.title = 'Patch View'
-    pBtn.setAttribute('aria-label', 'Patch View')
+    const patchViewLabel = t('modes.preview.patch.patchView')
+    pBtn.title = patchViewLabel
+    pBtn.setAttribute('aria-label', patchViewLabel)
     pBtn.setAttribute('aria-pressed', String(viewMode === 'patch'))
-    pBtn.append(svgIcon('diff', 'pv-ic-xs'), h('span', '', 'Patch'))
+    pBtn.append(svgIcon('diff', 'pv-ic-xs'), h('span', '', t('modes.preview.patch.patchTab')))
     pBtn.addEventListener('click', () => {
       viewMode = 'patch'
       render()
     })
     const rBtn = h('button', 'pv-seg-btn')
     rBtn.type = 'button'
-    rBtn.title = 'Raw Source (Ctrl+E)'
-    rBtn.setAttribute('aria-label', 'Raw Source')
+    rBtn.title = t('modes.preview.patch.rawSourceTooltip')
+    rBtn.setAttribute('aria-label', t('modes.preview.patch.rawSourceLabel'))
     rBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
-    rBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
+    rBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', t('modes.preview.patch.sourceTab')))
     rBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
@@ -77,7 +79,7 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
       slots.rail.hidden = true
       slots.rail.replaceChildren()
       const box = h('div', 'pv-center-state')
-      box.append(svgIcon('diff'), h('div', 'pv-center-title', 'No unified diff hunks found'))
+      box.append(svgIcon('diff'), h('div', 'pv-center-title', t('modes.preview.patch.noHunks')))
       root.append(box)
       hostEl.replaceChildren(root)
       return
@@ -86,15 +88,18 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
     // File jump rail
     const rail = h('div', 'pv-rail')
     const rHead = h('div', 'pv-rail-head')
-    rHead.append(h('div', 'pv-rail-title', 'Changed Files'), h('span', 'pv-badge', String(files.length)))
+    rHead.append(
+      h('div', 'pv-rail-title', t('modes.preview.patch.changedFiles')),
+      h('span', 'pv-badge', formatNumber(files.length))
+    )
     const rBody = h('div', 'pv-rail-body')
     files.forEach((f, idx) => {
       const btn = h('button', 'code-outline-item')
       btn.type = 'button'
       btn.append(
         h('span', 'code-outline-text', f.displayPath),
-        h('span', 'pv-patch-stat-add', `+${f.added}`),
-        h('span', 'pv-patch-stat-del', `-${f.removed}`)
+        h('span', 'pv-patch-stat-add', `+${formatNumber(f.added)}`),
+        h('span', 'pv-patch-stat-del', `-${formatNumber(f.removed)}`)
       )
       btn.addEventListener('click', () => {
         collapsed.delete(idx)
@@ -117,8 +122,8 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
       head.append(
         h('span', 'pv-cfg-toggle', isClosed ? '▸' : '▾'),
         h('span', 'pv-patch-file', f.displayPath),
-        h('span', 'pv-patch-stat-add', `+${f.added}`),
-        h('span', 'pv-patch-stat-del', `-${f.removed}`)
+        h('span', 'pv-patch-stat-add', `+${formatNumber(f.added)}`),
+        h('span', 'pv-patch-stat-del', `-${formatNumber(f.removed)}`)
       )
       head.addEventListener('click', () => {
         if (collapsed.has(idx)) collapsed.delete(idx)
@@ -149,10 +154,10 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const st = h('div', 'ed-status-items')
     st.append(
-      h('span', 'ed-status-item ed-status-lang', 'Unified Patch'),
-      h('span', 'ed-status-item', `${files.length} file${files.length === 1 ? '' : 's'}`),
-      h('span', 'ed-status-item pv-patch-stat-add', `+${totalAdd}`),
-      h('span', 'ed-status-item pv-patch-stat-del', `-${totalDel}`)
+      h('span', 'ed-status-item ed-status-lang', t('modes.preview.patch.statusLabel')),
+      h('span', 'ed-status-item', t('modes.preview.patch.filesCount', { count: files.length })),
+      h('span', 'ed-status-item pv-patch-stat-add', `+${formatNumber(totalAdd)}`),
+      h('span', 'ed-status-item pv-patch-stat-del', `-${formatNumber(totalDel)}`)
     )
     slots.status.replaceChildren(st)
   }
@@ -196,8 +201,8 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
     getCommands: (): ModeCommand[] => [
       {
         id: 'patch.toggleRaw',
-        label: 'Patch: Toggle Raw Source',
-        category: 'Preview',
+        label: t('modes.preview.patch.cmdToggleRaw'),
+        category: t('modes.preview.patch.commandCategory'),
         shortcut: 'Mod+E',
         run: () => {
           viewMode = viewMode === 'patch' ? 'raw' : 'patch'
@@ -206,6 +211,10 @@ export function createPatchPreviewMode(ctx: ModeHostContext): EditorModeInstance
       }
     ],
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      render()
+      if (slots) ctx.onCommandsChange()
+    },
     handleAction(actionId: string): boolean {
       if (actionId === 'editor.toggleView') {
         viewMode = viewMode === 'patch' ? 'raw' : 'patch'

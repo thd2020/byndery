@@ -18,6 +18,7 @@ import {
   lineNumbers,
   rectangularSelection
 } from '@codemirror/view'
+import { formatNumber, formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
@@ -47,7 +48,7 @@ import {
   buildStandaloneSheetHtml,
   computeColumnInspectorStats,
   computeSelectionAggregation,
-  formatMetricNumber,
+  formatCellDisplay,
   formatRangeAsDelimited,
   formatRangeAsJson,
   formatRangeAsMarkdownTable,
@@ -135,17 +136,54 @@ const SWATCH_COLORS: readonly string[] = [
   '#FEE2E2', '#FEF3C7', '#D1FAE5', '#DBEAFE', '#EDE9FE', '#FCE7F3'
 ]
 
-const TAB_COLORS: ReadonlyArray<{ id: string; label: string; hex?: string }> = [
-  { id: 'none', label: 'No Tab Color', hex: undefined },
-  { id: 'mint', label: 'Mint Green', hex: '#1D9470' },
-  { id: 'blue', label: 'Ocean Blue', hex: '#3B82F6' },
-  { id: 'amber', label: 'Warm Amber', hex: '#E69F24' },
-  { id: 'purple', label: 'Royal Violet', hex: '#8B5CF6' },
-  { id: 'rose', label: 'Coral Rose', hex: '#EC4899' },
-  { id: 'slate', label: 'Slate Gray', hex: '#64748B' }
-]
+const TAB_COLORS = [
+  { id: 'none', labelKey: 'modes.delimited.tabColorNone', hex: undefined },
+  { id: 'mint', labelKey: 'modes.delimited.tabColorMint', hex: '#1D9470' },
+  { id: 'blue', labelKey: 'modes.delimited.tabColorBlue', hex: '#3B82F6' },
+  { id: 'amber', labelKey: 'modes.delimited.tabColorAmber', hex: '#E69F24' },
+  { id: 'purple', labelKey: 'modes.delimited.tabColorPurple', hex: '#8B5CF6' },
+  { id: 'rose', labelKey: 'modes.delimited.tabColorRose', hex: '#EC4899' },
+  { id: 'slate', labelKey: 'modes.delimited.tabColorSlate', hex: '#64748B' }
+] as const
 
 let sharedInternalClipboard: InternalClipboardPayload | null = null
+
+function fmtMetric(n: number): string {
+  if (!Number.isFinite(n)) return formatNumber(0)
+  const rounded = Math.round(n * 100) / 100
+  return formatNumber(rounded, { maximumFractionDigits: 2 })
+}
+
+function numFmtPresetLabel(id: string, fallback: string): string {
+  switch (id) {
+    case 'general':
+      return t('modes.delimited.numFmtGeneral')
+    case 'number':
+      return t('modes.delimited.numFmtNumber')
+    case 'integer':
+      return t('modes.delimited.numFmtInteger')
+    case 'currency':
+      return t('modes.delimited.numFmtCurrency')
+    case 'currency-cny':
+      return t('modes.delimited.numFmtCurrencyCny')
+    case 'percent':
+      return t('modes.delimited.numFmtPercent')
+    case 'percent-int':
+      return t('modes.delimited.numFmtPercentInt')
+    case 'date':
+      return t('modes.delimited.numFmtDateIso')
+    case 'scientific':
+      return t('modes.delimited.numFmtScientific')
+    case 'text':
+      return t('modes.delimited.numFmtPlainText')
+    default:
+      return fallback
+  }
+}
+
+function numFmtPresetSample(id: string, fallback: string): string {
+  return id === 'general' ? t('modes.delimited.numFmtSampleAuto') : fallback
+}
 
 function sheetStemFromPath(filePath: string): string {
   const base = basename(filePath) || 'Sheet1'
@@ -167,7 +205,7 @@ function formatBadgeLabel(model: WorkbookModel): string {
     return `${model.format.toUpperCase()} (${dLabel})`
   }
   if (model.isLegacyFormat) {
-    return `${model.format.toUpperCase()} · Read/Convert`
+    return t('modes.delimited.legacyBadge', { format: model.format.toUpperCase() })
   }
   return model.format.toUpperCase()
 }
@@ -235,6 +273,8 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
   let slots: ModeChromeSlots | null = null
   let rootEl: HTMLDivElement | null = null
   let legacyBannerEl: HTMLDivElement | null = null
+  let legacyMsgEl: HTMLSpanElement | null = null
+  let legacySaveBtn: HTMLButtonElement | null = null
   let formulaStripEl: HTMLDivElement | null = null
   let nameBoxEl: HTMLInputElement | null = null
   let fxBadgeBtn: HTMLButtonElement | null = null
@@ -244,18 +284,27 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
   let sheetTabsEl: HTMLDivElement | null = null
   let railRootEl: HTMLDivElement | null = null
 
-  // Quick-format buttons for active-state reflection
+  // Quick-format buttons for active-state reflection & locale refresh
   let boldBtn: HTMLButtonElement | null = null
   let italicBtn: HTMLButtonElement | null = null
+  let numFmtBtnEl: HTMLButtonElement | null = null
   let numFmtLabelEl: HTMLSpanElement | null = null
+  let incDecBtnEl: HTMLButtonElement | null = null
+  let decDecBtnEl: HTMLButtonElement | null = null
+  let textColBtnEl: HTMLButtonElement | null = null
   let textColorBarEl: HTMLSpanElement | null = null
+  let fillColBtnEl: HTMLButtonElement | null = null
   let fillColorBarEl: HTMLSpanElement | null = null
+  let borderBtnEl: HTMLButtonElement | null = null
   let mergeBtn: HTMLButtonElement | null = null
   let alignLeftBtn: HTMLButtonElement | null = null
   let alignCenterBtn: HTMLButtonElement | null = null
   let alignRightBtn: HTMLButtonElement | null = null
   let wrapBtn: HTMLButtonElement | null = null
+  let sortAscBtnEl: HTMLButtonElement | null = null
+  let sortDescBtnEl: HTMLButtonElement | null = null
   let filterToggleBtn: HTMLButtonElement | null = null
+  let freezeBtnEl: HTMLButtonElement | null = null
 
   let currentTextColor = '#1D9470'
   let currentFillColor = '#D1FAE5'
@@ -275,9 +324,17 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
   // Find & Replace Bar state
   let findBarEl: HTMLDivElement | null = null
+  let findToggleReplaceBtn: HTMLButtonElement | null = null
   let findInputEl: HTMLInputElement | null = null
+  let findScopeSheetBtn: HTMLButtonElement | null = null
+  let findScopeWbBtn: HTMLButtonElement | null = null
+  let findPrevBtn: HTMLButtonElement | null = null
+  let findNextBtn: HTMLButtonElement | null = null
+  let findCloseBtn: HTMLButtonElement | null = null
   let replaceRowEl: HTMLDivElement | null = null
   let replaceInputEl: HTMLInputElement | null = null
+  let replaceOneBtn: HTMLButtonElement | null = null
+  let replaceAllBtn: HTMLButtonElement | null = null
   let findCountEl: HTMLSpanElement | null = null
   let findScope: 'sheet' | 'workbook' = 'sheet'
   let findMatches: WorkbookSearchMatch[] = []
@@ -647,7 +704,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     sharedInternalClipboard = payload
     api.clipboard.write(payload.tsvText)
     if (isCut) {
-      ctx.notify(`Cut ${formatRangeA1(gridView.range)}`, 'info')
+      ctx.notify(t('modes.delimited.cutRange', { range: formatRangeA1(gridView.range) }), 'info')
     }
   }
 
@@ -693,13 +750,64 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
   // ── Formula & Quick-Format Bar Builder ─────────────────────────────────────
 
+  function applyFormulaStripLocale(): void {
+    if (nameBoxEl) nameBoxEl.title = t('modes.delimited.nameBoxTitle')
+    if (fxBadgeBtn) fxBadgeBtn.title = t('modes.delimited.insertFormula')
+    if (formulaInputEl) formulaInputEl.placeholder = t('modes.delimited.formulaPlaceholder')
+    if (boldBtn) boldBtn.title = t('modes.delimited.boldTip')
+    if (italicBtn) italicBtn.title = t('modes.delimited.italicTip')
+    if (numFmtBtnEl) numFmtBtnEl.title = t('modes.delimited.numberFormat')
+    if (incDecBtnEl) incDecBtnEl.title = t('modes.delimited.increaseDecimals')
+    if (decDecBtnEl) decDecBtnEl.title = t('modes.delimited.decreaseDecimals')
+    if (textColBtnEl) textColBtnEl.title = t('modes.delimited.textColor')
+    if (fillColBtnEl) fillColBtnEl.title = t('modes.delimited.cellFillColor')
+    if (borderBtnEl) borderBtnEl.title = t('modes.delimited.cellBorders')
+    if (mergeBtn) mergeBtn.title = t('modes.delimited.mergeAndCenter')
+    if (alignLeftBtn) alignLeftBtn.title = t('modes.delimited.alignLeft')
+    if (alignCenterBtn) alignCenterBtn.title = t('modes.delimited.alignCenter')
+    if (alignRightBtn) alignRightBtn.title = t('modes.delimited.alignRight')
+    if (wrapBtn) wrapBtn.title = t('modes.delimited.wrapText')
+    if (sortAscBtnEl) sortAscBtnEl.title = t('modes.delimited.sortAscending')
+    if (sortDescBtnEl) sortDescBtnEl.title = t('modes.delimited.sortDescending')
+    if (filterToggleBtn) filterToggleBtn.title = t('modes.delimited.toggleAutoFilter')
+    if (freezeBtnEl) freezeBtnEl.title = t('modes.delimited.freezePanes')
+  }
+
+  function applyLegacyBannerLocale(): void {
+    const legExt = model.format === 'xlsb' ? '.xlsb' : '.xls'
+    if (legacyMsgEl) legacyMsgEl.textContent = t('modes.delimited.legacyBannerMsg', { ext: legExt })
+    if (legacySaveBtn) legacySaveBtn.textContent = t('modes.delimited.saveAsXlsx')
+  }
+
+  function applyFindBarLocale(): void {
+    if (findToggleReplaceBtn) findToggleReplaceBtn.title = t('modes.delimited.toggleReplace')
+    if (findInputEl) findInputEl.placeholder = t('modes.delimited.findPlaceholder')
+    if (findScopeSheetBtn) {
+      findScopeSheetBtn.textContent = t('modes.delimited.scopeSheet')
+      findScopeSheetBtn.title = t('modes.delimited.scopeSheetTip')
+    }
+    if (findScopeWbBtn) {
+      findScopeWbBtn.textContent = t('modes.delimited.scopeAll')
+      findScopeWbBtn.title = t('modes.delimited.scopeAllTip')
+    }
+    if (findPrevBtn) findPrevBtn.title = t('modes.delimited.prevMatchTip')
+    if (findNextBtn) findNextBtn.title = t('modes.delimited.nextMatchTip')
+    if (findCloseBtn) findCloseBtn.title = t('modes.delimited.closeTip')
+    if (replaceInputEl) replaceInputEl.placeholder = t('modes.delimited.replacePlaceholder')
+    if (replaceOneBtn) replaceOneBtn.textContent = t('modes.delimited.replace')
+    if (replaceAllBtn) {
+      replaceAllBtn.textContent = t('modes.delimited.replaceAllShort')
+      replaceAllBtn.title = t('modes.delimited.replaceAllTip')
+    }
+  }
+
   function buildFormulaAndFormatStrip(): HTMLDivElement {
     const strip = h('div', 'wb-formula-strip')
     strip.hidden = !formulaBarOpen || (isTextDoc && viewMode === 'source')
 
     const nameBox = h('input', 'wb-name-box')
     nameBox.type = 'text'
-    nameBox.title = 'Cell or Range Address — type B14 or B2:F20 + Enter to jump'
+    nameBox.title = t('modes.delimited.nameBoxTitle')
     nameBox.spellcheck = false
     nameBox.dataset.ownKeys = '1'
     nameBox.addEventListener('focus', () => nameBox.select())
@@ -720,7 +828,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
           gridView?.selectRange(target.range, { r: target.range.startRow, c: target.range.startCol }, true)
           gridView?.focus()
         } else {
-          ctx.notify(`Invalid cell or range reference: ${nameBox.value}`, 'warn')
+          ctx.notify(t('modes.delimited.invalidReference', { value: nameBox.value }), 'warn')
           syncFormulaBarDisplay()
         }
       } else if (e.key === 'Escape') {
@@ -733,7 +841,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const fxBtn = h('button', 'wb-fx-badge')
     fxBtn.type = 'button'
-    fxBtn.title = 'Insert Formula (=)'
+    fxBtn.title = t('modes.delimited.insertFormula')
     fxBtn.append(svgIcon('fx', 'ic'))
     fxBtn.addEventListener('click', () => {
       if (!formulaInputEl || !gridView) return
@@ -752,7 +860,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const fWrap = h('div', 'wb-formula-input-wrap')
     const fInput = h('input', 'wb-formula-input')
     fInput.type = 'text'
-    fInput.placeholder = 'Value or =FORMULA (F4 toggles $A$1, click cells to reference)'
+    fInput.placeholder = t('modes.delimited.formulaPlaceholder')
     fInput.spellcheck = false
     fInput.dataset.ownKeys = '1'
     formulaInputEl = fInput
@@ -774,51 +882,57 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       return b
     }
 
-    boldBtn = makeIconTool('bold', 'Bold (Ctrl+B)', () => toggleStyleFlag('bold'))
-    italicBtn = makeIconTool('italic', 'Italic (Ctrl+I)', () => toggleStyleFlag('italic'))
+    boldBtn = makeIconTool('bold', t('modes.delimited.boldTip'), () => toggleStyleFlag('bold'))
+    italicBtn = makeIconTool('italic', t('modes.delimited.italicTip'), () => toggleStyleFlag('italic'))
 
     // Number Format Picker + Decimal Step Buttons
     const numFmtBtn = h('button', 'wb-fmt-btn wb-fmt-num-btn')
     numFmtBtn.type = 'button'
-    numFmtBtn.title = 'Number Format'
-    numFmtLabelEl = h('span', 'wb-fmt-num-label', 'General')
+    numFmtBtn.title = t('modes.delimited.numberFormat')
+    numFmtLabelEl = h('span', 'wb-fmt-num-label', t('modes.delimited.numFmtGeneral'))
     numFmtBtn.append(numFmtLabelEl, svgIcon('chevronDown', 'ic'))
     numFmtBtn.addEventListener('click', () => void openNumberFormatMenu(numFmtBtn))
+    numFmtBtnEl = numFmtBtn
 
     const incDecBtn = h('button', 'wb-fmt-btn')
     incDecBtn.type = 'button'
-    incDecBtn.title = 'Increase Decimals'
+    incDecBtn.title = t('modes.delimited.increaseDecimals')
     incDecBtn.append(h('span', 'wb-fmt-text-glyph', '+.0'))
     incDecBtn.addEventListener('click', () => stepDecimals(1))
+    incDecBtnEl = incDecBtn
 
     const decDecBtn = h('button', 'wb-fmt-btn')
     decDecBtn.type = 'button'
-    decDecBtn.title = 'Decrease Decimals'
+    decDecBtn.title = t('modes.delimited.decreaseDecimals')
     decDecBtn.append(h('span', 'wb-fmt-text-glyph', '-.0'))
     decDecBtn.addEventListener('click', () => stepDecimals(-1))
+    decDecBtnEl = decDecBtn
 
     // Text & Fill Color Swatch Buttons
     const textColBtn = h('button', 'wb-fmt-btn')
     textColBtn.type = 'button'
-    textColBtn.title = 'Text Color'
+    textColBtn.title = t('modes.delimited.textColor')
     textColorBarEl = h('span', 'wb-color-bar')
     textColorBarEl.style.background = currentTextColor
     textColBtn.append(svgIcon('font', 'ic'), textColorBarEl)
     textColBtn.addEventListener('click', () => openColorSwatchPopover('textColor', textColBtn))
+    textColBtnEl = textColBtn
 
     const fillColBtn = h('button', 'wb-fmt-btn')
     fillColBtn.type = 'button'
-    fillColBtn.title = 'Cell Fill Color'
+    fillColBtn.title = t('modes.delimited.cellFillColor')
     fillColorBarEl = h('span', 'wb-color-bar')
     fillColorBarEl.style.background = currentFillColor
     fillColBtn.append(svgIcon('highlighter', 'ic'), fillColorBarEl)
     fillColBtn.addEventListener('click', () => openColorSwatchPopover('fillColor', fillColBtn))
+    fillColBtnEl = fillColBtn
 
     // Borders Menu
-    const borderBtn = makeIconTool('table', 'Cell Borders', (btn) => void openBordersMenu(btn))
+    const borderBtn = makeIconTool('table', t('modes.delimited.cellBorders'), (btn) => void openBordersMenu(btn))
+    borderBtnEl = borderBtn
 
     // Merge & Center
-    mergeBtn = makeIconTool('columns', 'Merge & Center', () => {
+    mergeBtn = makeIconTool('columns', t('modes.delimited.mergeAndCenter'), () => {
       if (!gridView) return
       if (gridView.isEditing) gridView.commitEdit()
       const sel = currentSelectionSnapshot()
@@ -828,20 +942,20 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     })
 
     // Alignments & Wrap
-    alignLeftBtn = makeIconTool('alignLeft', 'Align Left', () => setHorizontalAlign('left'))
-    alignCenterBtn = makeIconTool('alignCenter', 'Align Center', () => setHorizontalAlign('center'))
-    alignRightBtn = makeIconTool('alignRight', 'Align Right', () => setHorizontalAlign('right'))
+    alignLeftBtn = makeIconTool('alignLeft', t('modes.delimited.alignLeft'), () => setHorizontalAlign('left'))
+    alignCenterBtn = makeIconTool('alignCenter', t('modes.delimited.alignCenter'), () => setHorizontalAlign('center'))
+    alignRightBtn = makeIconTool('alignRight', t('modes.delimited.alignRight'), () => setHorizontalAlign('right'))
 
     wrapBtn = h('button', 'wb-fmt-btn')
     wrapBtn.type = 'button'
-    wrapBtn.title = 'Wrap Text'
+    wrapBtn.title = t('modes.delimited.wrapText')
     wrapBtn.append(h('span', 'wb-fmt-text-glyph', '↵'))
     wrapBtn.addEventListener('click', () => toggleStyleFlag('wrap'))
 
     // Sort A->Z / Z->A
     const sortAscBtn = h('button', 'wb-fmt-btn')
     sortAscBtn.type = 'button'
-    sortAscBtn.title = 'Sort Ascending (A → Z)'
+    sortAscBtn.title = t('modes.delimited.sortAscending')
     sortAscBtn.append(h('span', 'wb-fmt-text-glyph', 'A↓Z'))
     sortAscBtn.addEventListener('click', () => {
       if (!gridView) return
@@ -851,10 +965,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       gridView.render()
       markEditedFromGrid()
     })
+    sortAscBtnEl = sortAscBtn
 
     const sortDescBtn = h('button', 'wb-fmt-btn')
     sortDescBtn.type = 'button'
-    sortDescBtn.title = 'Sort Descending (Z → A)'
+    sortDescBtn.title = t('modes.delimited.sortDescending')
     sortDescBtn.append(h('span', 'wb-fmt-text-glyph', 'Z↓A'))
     sortDescBtn.addEventListener('click', () => {
       if (!gridView) return
@@ -864,10 +979,12 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       gridView.render()
       markEditedFromGrid()
     })
+    sortDescBtnEl = sortDescBtn
 
     // Auto-Filter, Freeze Panes
-    filterToggleBtn = makeIconTool('filter', 'Toggle Auto-Filter Dropdowns', () => toggleAutoFilter())
-    const freezeBtn = makeIconTool('freeze', 'Freeze Panes', (btn) => void openFreezeMenu(btn))
+    filterToggleBtn = makeIconTool('filter', t('modes.delimited.toggleAutoFilter'), () => toggleAutoFilter())
+    const freezeBtn = makeIconTool('freeze', t('modes.delimited.freezePanes'), (btn) => void openFreezeMenu(btn))
+    freezeBtnEl = freezeBtn
 
     tools.append(
       boldBtn,
@@ -915,14 +1032,14 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const items: RichMenuItem[] = NUMBER_FORMAT_PRESETS.map((p) => ({
       id: p.id,
-      label: p.label,
-      hint: p.sample,
+      label: numFmtPresetLabel(p.id, p.label),
+      hint: numFmtPresetSample(p.id, p.sample),
       checked: (p.numFmt ?? undefined) === (curFmt ?? undefined)
     }))
     items.push(
       { separator: true },
-      { id: 'inc-dec', label: 'Increase Decimals (+.0)' },
-      { id: 'dec-dec', label: 'Decrease Decimals (-.0)' }
+      { id: 'inc-dec', label: t('modes.delimited.increaseDecimalsMenu') },
+      { id: 'dec-dec', label: t('modes.delimited.decreaseDecimalsMenu') }
     )
 
     const picked = await showContextMenu(items, anchorFromElement(btn))
@@ -941,15 +1058,15 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
   async function openBordersMenu(btn: HTMLElement): Promise<void> {
     const items: RichMenuItem[] = [
-      { id: 'all', label: 'All Borders', icon: 'table' },
-      { id: 'outside', label: 'Outside Borders' },
-      { id: 'thick-box', label: 'Thick Box Border' },
+      { id: 'all', label: t('modes.delimited.borderAll'), icon: 'table' },
+      { id: 'outside', label: t('modes.delimited.borderOutside') },
+      { id: 'thick-box', label: t('modes.delimited.borderThickBox') },
       { separator: true },
-      { id: 'top', label: 'Top Border' },
-      { id: 'bottom', label: 'Bottom Border' },
-      { id: 'top-double-bottom', label: 'Top & Double Bottom Border' },
+      { id: 'top', label: t('modes.delimited.borderTop') },
+      { id: 'bottom', label: t('modes.delimited.borderBottom') },
+      { id: 'top-double-bottom', label: t('modes.delimited.borderTopDoubleBottom') },
       { separator: true },
-      { id: 'none', label: 'Clear Borders', icon: 'close' }
+      { id: 'none', label: t('modes.delimited.borderClear'), icon: 'close' }
     ]
     const picked = await showContextMenu(items, anchorFromElement(btn))
     if (!picked || !gridView) return
@@ -967,24 +1084,24 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const items: RichMenuItem[] = [
       {
         id: 'top-row',
-        label: 'Freeze Top Row',
+        label: t('modes.delimited.freezeTopRow'),
         checked: sheet.freezeRow === 1 && sheet.freezeCol === 0
       },
       {
         id: 'first-col',
-        label: 'Freeze First Column',
+        label: t('modes.delimited.freezeFirstCol'),
         checked: sheet.freezeRow === 0 && sheet.freezeCol === 1
       },
       {
         id: 'up-to-cell',
-        label: `Freeze Up to Active Cell (${cellLbl})`,
+        label: t('modes.delimited.freezeUpToCell', { cell: cellLbl }),
         enabled: act.r > 0 || act.c > 0,
         checked: (act.r > 0 || act.c > 0) && sheet.freezeRow === act.r && sheet.freezeCol === act.c
       },
       { separator: true },
       {
         id: 'unfreeze',
-        label: 'Unfreeze Panes',
+        label: t('modes.delimited.unfreezePanes'),
         enabled: sheet.freezeRow > 0 || sheet.freezeCol > 0
       }
     ]
@@ -1015,7 +1132,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     closeAnyPopover()
     const pop = h('div', 'wb-popover wb-color-popover')
     pop.dataset.ownKeys = '1'
-    pop.append(h('div', 'wb-pop-label', kind === 'textColor' ? 'Text Color' : 'Fill Color'))
+    pop.append(h('div', 'wb-pop-label', kind === 'textColor' ? t('modes.delimited.textColor') : t('modes.delimited.fillColor')))
 
     const grid = h('div', 'wb-swatch-grid')
     for (const hex of SWATCH_COLORS) {
@@ -1044,7 +1161,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         }
       }
     })
-    const clearBtn = h('button', 'wb-mini-btn', 'Clear')
+    const clearBtn = h('button', 'wb-mini-btn', t('common.clear'))
     clearBtn.type = 'button'
     clearBtn.addEventListener('click', () => {
       closeAnyPopover()
@@ -1085,16 +1202,16 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const pop = h('div', 'wb-popover wb-aa-popover')
     pop.setAttribute('role', 'dialog')
-    pop.setAttribute('aria-label', 'Workbook Display & Export')
+    pop.setAttribute('aria-label', t('modes.delimited.displayAndExport'))
     pop.dataset.ownKeys = '1'
 
     // 1. Grid Theme (`Adaptive` vs `Paper White`)
     const themeGroup = h('div', 'wb-pop-group')
-    themeGroup.append(h('div', 'wb-pop-label', 'Grid Surface'))
+    themeGroup.append(h('div', 'wb-pop-label', t('modes.delimited.gridSurface')))
     const themeSeg = h('div', 'wb-pop-seg')
     for (const [id, lbl] of [
-      ['adaptive', 'Adaptive'],
-      ['paper', 'Paper White']
+      ['adaptive', t('modes.delimited.themeAdaptive')],
+      ['paper', t('modes.delimited.themePaper')]
     ] as const) {
       const b = h('button', `wb-pop-seg-btn${gridTheme === id ? ' is-active' : ''}`, lbl)
       b.type = 'button'
@@ -1110,12 +1227,12 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     // 2. Row Density (`Compact 22px` / `Default 26px` / `Relaxed 32px`)
     const densGroup = h('div', 'wb-pop-group')
-    densGroup.append(h('div', 'wb-pop-label', 'Row Density'))
+    densGroup.append(h('div', 'wb-pop-label', t('modes.delimited.rowDensity')))
     const densSeg = h('div', 'wb-pop-seg')
     for (const [id, lbl] of [
-      ['compact', 'Compact'],
-      ['default', 'Default'],
-      ['relaxed', 'Relaxed']
+      ['compact', t('modes.delimited.densityCompact')],
+      ['default', t('modes.delimited.densityDefault')],
+      ['relaxed', t('modes.delimited.densityRelaxed')]
     ] as const) {
       const b = h('button', `wb-pop-seg-btn${density === id ? ' is-active' : ''}`, lbl)
       b.type = 'button'
@@ -1134,13 +1251,13 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     let delimGroup: HTMLElement | null = null
     if (isTextDoc) {
       delimGroup = h('div', 'wb-pop-group')
-      delimGroup.append(h('div', 'wb-pop-label', 'Field Delimiter'))
+      delimGroup.append(h('div', 'wb-pop-label', t('modes.delimited.fieldDelimiter')))
       const dSeg = h('div', 'wb-pop-seg')
       const delims: Array<[DelimiterChar, string]> = [
-        [',', 'Comma ,'],
-        ['\t', 'Tab ⇥'],
-        ['|', 'Pipe |'],
-        [';', 'Semi ;']
+        [',', t('modes.delimited.delimiterComma')],
+        ['\t', t('modes.delimited.delimiterTab')],
+        ['|', t('modes.delimited.delimiterPipe')],
+        [';', t('modes.delimited.delimiterSemi')]
       ]
       for (const [d, lbl] of delims) {
         const b = h('button', `wb-pop-seg-btn${model.delimiter === d ? ' is-active' : ''}`, lbl)
@@ -1173,11 +1290,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const toggles = h('div', 'wb-pop-group')
     toggles.style.gap = '7px'
     toggles.append(
-      makeSwitch('Show formulas', showFormulas, (next) => {
+      makeSwitch(t('modes.delimited.showFormulas'), showFormulas, (next) => {
         showFormulas = next
         gridView?.render()
       }),
-      makeSwitch('Show gridlines', showGridlines, (next) => {
+      makeSwitch(t('modes.delimited.showGridlines'), showGridlines, (next) => {
         showGridlines = next
         applyRootAttributes()
       })
@@ -1196,11 +1313,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       actions.append(b)
     }
 
-    addAct('Export Active Sheet CSV…', 'download', () => void runExportCsv())
-    addAct('Export Markdown Table…', 'fileMd', () => void runExportMarkdown())
-    addAct('Export JSON…', 'fileJson', () => void runExportJson())
-    addAct('Export HTML…', 'export', () => void runExportHtml())
-    addAct('Print / Save PDF…', 'printer', () => runPrintPdf())
+    addAct(t('modes.delimited.exportActiveCsv'), 'download', () => void runExportCsv())
+    addAct(t('modes.delimited.exportMarkdownTable'), 'fileMd', () => void runExportMarkdown())
+    addAct(t('modes.delimited.exportJson'), 'fileJson', () => void runExportJson())
+    addAct(t('modes.delimited.exportHtml'), 'export', () => void runExportHtml())
+    addAct(t('modes.delimited.printSavePdf'), 'printer', () => runPrintPdf())
 
     pop.append(
       themeGroup,
@@ -1249,7 +1366,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     if (gridView?.isEditing) gridView.commitEdit()
     const csv = formatRangeAsDelimited(activeSheet(), undefined, ',')
     await ctx.exportBytes(`${docStem()}-${activeSheet().name}.csv`, new TextEncoder().encode(csv), [
-      { name: 'CSV', extensions: ['csv'] }
+      { name: t('modes.delimited.filterCsv'), extensions: ['csv'] }
     ])
   }
 
@@ -1262,7 +1379,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         : undefined
     const md = formatRangeAsMarkdownTable(sheet, range, { showFormulas })
     await ctx.exportBytes(`${docStem()}-${sheet.name}.md`, new TextEncoder().encode(md + '\n'), [
-      { name: 'Markdown', extensions: ['md'] }
+      { name: t('modes.delimited.filterMarkdown'), extensions: ['md'] }
     ])
   }
 
@@ -1275,7 +1392,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         : undefined
     const json = formatRangeAsJson(sheet, range)
     await ctx.exportBytes(`${docStem()}-${sheet.name}.json`, new TextEncoder().encode(json + '\n'), [
-      { name: 'JSON', extensions: ['json'] }
+      { name: t('modes.delimited.filterJson'), extensions: ['json'] }
     ])
   }
 
@@ -1325,47 +1442,47 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const activeNote = sheet.cells.get(cellKey(gridView.active.r, gridView.active.c))?.note
 
     const items: RichMenuItem[] = [
-      { id: 'cut', label: 'Cut', icon: 'scissors', accel: 'Mod+X' },
-      { id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C' },
-      { id: 'paste', label: 'Paste', icon: 'clipboard', accel: 'Mod+V' },
-      { id: 'paste-values', label: 'Paste Values Only', icon: 'clipboard', accel: 'Mod+Shift+V' },
+      { id: 'cut', label: t('common.cut'), icon: 'scissors', accel: 'Mod+X' },
+      { id: 'copy', label: t('common.copy'), icon: 'copy', accel: 'Mod+C' },
+      { id: 'paste', label: t('common.paste'), icon: 'clipboard', accel: 'Mod+V' },
+      { id: 'paste-values', label: t('modes.delimited.pasteValuesOnly'), icon: 'clipboard', accel: 'Mod+Shift+V' },
       { separator: true },
-      { id: 'ins-row-above', label: 'Insert Row Above', icon: 'plus' },
-      { id: 'ins-row-below', label: 'Insert Row Below', icon: 'plus' },
-      { id: 'ins-col-left', label: 'Insert Column Left', icon: 'plus' },
-      { id: 'ins-col-right', label: 'Insert Column Right', icon: 'plus' },
+      { id: 'ins-row-above', label: t('modes.delimited.insertRowAbove'), icon: 'plus' },
+      { id: 'ins-row-below', label: t('modes.delimited.insertRowBelow'), icon: 'plus' },
+      { id: 'ins-col-left', label: t('modes.delimited.insertColLeft'), icon: 'plus' },
+      { id: 'ins-col-right', label: t('modes.delimited.insertColRight'), icon: 'plus' },
       {
         id: 'del-rows',
-        label: rowSpan > 1 ? `Delete ${rowSpan} Rows` : 'Delete Row',
+        label: t('modes.delimited.deleteRows', { count: rowSpan }),
         icon: 'trash',
         danger: true
       },
       {
         id: 'del-cols',
-        label: colSpan > 1 ? `Delete ${colSpan} Columns` : 'Delete Column',
+        label: t('modes.delimited.deleteCols', { count: colSpan }),
         icon: 'trash',
         danger: true
       },
       { separator: true },
-      { id: 'clear-contents', label: 'Clear Contents', accel: 'Delete' },
-      { id: 'clear-formats', label: 'Clear Formatting' },
+      { id: 'clear-contents', label: t('modes.delimited.clearContents'), accel: 'Delete' },
+      { id: 'clear-formats', label: t('modes.delimited.clearFormatting') },
       {
         id: 'note',
-        label: activeNote ? 'Edit Cell Note…' : 'Add Cell Note…',
+        label: activeNote ? t('modes.delimited.editCellNote') : t('modes.delimited.addCellNote'),
         icon: 'comment'
       },
       { separator: true },
-      { id: 'sort-asc', label: 'Sort Ascending (A → Z)' },
-      { id: 'sort-desc', label: 'Sort Descending (Z → A)' },
+      { id: 'sort-asc', label: t('modes.delimited.sortAscending') },
+      { id: 'sort-desc', label: t('modes.delimited.sortDescending') },
       { separator: true },
-      { id: 'copy-md', label: 'Copy as Markdown Table', icon: 'fileMd' },
-      { id: 'copy-json', label: 'Copy as JSON Array', icon: 'fileJson' },
-      { id: 'copy-csv', label: 'Copy as CSV', icon: 'fileSheet' },
-      { id: 'copy-tsv', label: 'Copy as TSV', icon: 'table' },
+      { id: 'copy-md', label: t('modes.delimited.copyAsMarkdown'), icon: 'fileMd' },
+      { id: 'copy-json', label: t('modes.delimited.copyAsJsonArray'), icon: 'fileJson' },
+      { id: 'copy-csv', label: t('modes.delimited.copyAsCsv'), icon: 'fileSheet' },
+      { id: 'copy-tsv', label: t('modes.delimited.copyAsTsv'), icon: 'table' },
       { separator: true },
       {
         id: 'send-agent',
-        label: 'Send Range to Claude / Terminal',
+        label: t('modes.delimited.sendRangeToTerminal'),
         icon: 'terminal',
         accel: 'Mod+L',
         enabled: !ctx.doc.untitled
@@ -1460,25 +1577,25 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       case 'copy-md': {
         const md = formatRangeAsMarkdownTable(sheet, gridView.range, { showFormulas })
         api.clipboard.write(md)
-        ctx.notify(`Copied ${formatRangeA1(gridView.range)} as Markdown table`, 'success')
+        ctx.notify(t('modes.delimited.copiedAsMarkdown', { range: formatRangeA1(gridView.range) }), 'success')
         break
       }
       case 'copy-json': {
         const json = formatRangeAsJson(sheet, gridView.range)
         api.clipboard.write(json)
-        ctx.notify(`Copied ${formatRangeA1(gridView.range)} as JSON`, 'success')
+        ctx.notify(t('modes.delimited.copiedAsJson', { range: formatRangeA1(gridView.range) }), 'success')
         break
       }
       case 'copy-csv': {
         const csv = formatRangeAsDelimited(sheet, gridView.range, ',')
         api.clipboard.write(csv)
-        ctx.notify(`Copied ${formatRangeA1(gridView.range)} as CSV`, 'success')
+        ctx.notify(t('modes.delimited.copiedAsCsv', { range: formatRangeA1(gridView.range) }), 'success')
         break
       }
       case 'copy-tsv': {
         const tsv = formatRangeAsDelimited(sheet, gridView.range, '\t')
         api.clipboard.write(tsv)
-        ctx.notify(`Copied ${formatRangeA1(gridView.range)} as TSV`, 'success')
+        ctx.notify(t('modes.delimited.copiedAsTsv', { range: formatRangeA1(gridView.range) }), 'success')
         break
       }
       case 'send-agent':
@@ -1607,44 +1724,44 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       .filter((x) => x.s.hidden)
 
     const items: RichMenuItem[] = [
-      { id: 'rename', label: 'Rename Sheet…', icon: 'edit' },
+      { id: 'rename', label: t('modes.delimited.renameSheet'), icon: 'edit' },
       {
         id: 'duplicate',
-        label: 'Duplicate Sheet',
+        label: t('modes.delimited.duplicateSheet'),
         icon: 'copy',
         enabled: !isTextDoc
       },
       {
         id: 'move-left',
-        label: 'Move Left',
+        label: t('modes.delimited.moveLeft'),
         icon: 'arrowLeft',
         enabled: sheetIndex > 0
       },
       {
         id: 'move-right',
-        label: 'Move Right',
+        label: t('modes.delimited.moveRight'),
         icon: 'arrowRight',
         enabled: sheetIndex < model.sheets.length - 1
       },
       {
-        label: 'Tab Color',
+        label: t('modes.delimited.tabColor'),
         icon: 'palette',
         submenu: TAB_COLORS.map((tc) => ({
           id: `color:${tc.id}`,
-          label: tc.label,
+          label: t(tc.labelKey),
           checked: (sh.tabColor ?? undefined) === tc.hex
         }))
       },
       { separator: true },
       {
         id: 'hide',
-        label: 'Hide Sheet',
+        label: t('modes.delimited.hideSheet'),
         enabled: visibleCount > 1 && !isTextDoc
       },
       ...(hiddenSheets.length > 0
         ? [
             {
-              label: `Unhide Sheet (${hiddenSheets.length})`,
+              label: t('modes.delimited.unhideSheetCount', { count: hiddenSheets.length }),
               submenu: hiddenSheets.map((hItem) => ({
                 id: `unhide:${hItem.idx}`,
                 label: hItem.s.name
@@ -1655,7 +1772,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       { separator: true },
       {
         id: 'delete',
-        label: 'Delete Sheet',
+        label: t('modes.delimited.deleteSheet'),
         icon: 'trash',
         danger: true,
         enabled: visibleCount > 1 && !isTextDoc
@@ -1682,7 +1799,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       markEditedFromGrid()
     } else if (picked.startsWith('color:')) {
       const cId = picked.slice(6)
-      const entry = TAB_COLORS.find((t) => t.id === cId)
+      const entry = TAB_COLORS.find((tc) => tc.id === cId)
       runStructuralTransaction(model, history, 'Tab Color', sel, () => {
         sh.tabColor = entry?.hex
       })
@@ -1726,21 +1843,24 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const row1 = h('div', 'wb-find-row')
     const toggleReplaceBtn = h('button', 'wb-icon-btn')
     toggleReplaceBtn.type = 'button'
-    toggleReplaceBtn.title = 'Toggle Replace'
+    toggleReplaceBtn.title = t('modes.delimited.toggleReplace')
     toggleReplaceBtn.append(svgIcon('chevronRight', 'ic-xs'))
+    findToggleReplaceBtn = toggleReplaceBtn
 
     const fInput = h('input', 'wb-find-input')
     fInput.type = 'text'
-    fInput.placeholder = 'Find in cells…'
+    fInput.placeholder = t('modes.delimited.findPlaceholder')
     findInputEl = fInput
 
     const scopeSeg = h('div', 'wb-seg')
-    const sheetBtn = h('button', 'wb-seg-btn is-active', 'Sheet')
+    const sheetBtn = h('button', 'wb-seg-btn is-active', t('modes.delimited.scopeSheet'))
     sheetBtn.type = 'button'
-    sheetBtn.title = 'Search active sheet'
-    const wbBtn = h('button', 'wb-seg-btn', 'All')
+    sheetBtn.title = t('modes.delimited.scopeSheetTip')
+    findScopeSheetBtn = sheetBtn
+    const wbBtn = h('button', 'wb-seg-btn', t('modes.delimited.scopeAll'))
     wbBtn.type = 'button'
-    wbBtn.title = 'Search entire workbook'
+    wbBtn.title = t('modes.delimited.scopeAllTip')
+    findScopeWbBtn = wbBtn
 
     sheetBtn.addEventListener('click', () => {
       findScope = 'sheet'
@@ -1760,21 +1880,24 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const prevBtn = h('button', 'wb-icon-btn')
     prevBtn.type = 'button'
-    prevBtn.title = 'Previous Match (Shift+Enter)'
+    prevBtn.title = t('modes.delimited.prevMatchTip')
     prevBtn.append(svgIcon('chevronUp', 'ic-xs'))
     prevBtn.addEventListener('click', () => stepFindMatch(-1))
+    findPrevBtn = prevBtn
 
     const nextBtn = h('button', 'wb-icon-btn')
     nextBtn.type = 'button'
-    nextBtn.title = 'Next Match (Enter)'
+    nextBtn.title = t('modes.delimited.nextMatchTip')
     nextBtn.append(svgIcon('chevronDown', 'ic-xs'))
     nextBtn.addEventListener('click', () => stepFindMatch(1))
+    findNextBtn = nextBtn
 
     const closeBtn = h('button', 'wb-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Close (Esc)'
+    closeBtn.title = t('modes.delimited.closeTip')
     closeBtn.append(svgIcon('close', 'ic-xs'))
     closeBtn.addEventListener('click', () => closeFindBar())
+    findCloseBtn = closeBtn
 
     row1.append(toggleReplaceBtn, fInput, scopeSeg, findCountEl, prevBtn, nextBtn, closeBtn)
 
@@ -1784,17 +1907,19 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const rInput = h('input', 'wb-find-input')
     rInput.type = 'text'
-    rInput.placeholder = 'Replace with…'
+    rInput.placeholder = t('modes.delimited.replacePlaceholder')
     replaceInputEl = rInput
 
-    const repOneBtn = h('button', 'wb-mini-btn', 'Replace')
+    const repOneBtn = h('button', 'wb-mini-btn', t('modes.delimited.replace'))
     repOneBtn.type = 'button'
     repOneBtn.addEventListener('click', () => runReplace(false))
+    replaceOneBtn = repOneBtn
 
-    const repAllBtn = h('button', 'wb-mini-btn', 'All')
+    const repAllBtn = h('button', 'wb-mini-btn', t('modes.delimited.replaceAllShort'))
     repAllBtn.type = 'button'
-    repAllBtn.title = 'Replace All Matches'
+    repAllBtn.title = t('modes.delimited.replaceAllTip')
     repAllBtn.addEventListener('click', () => runReplace(true))
+    replaceAllBtn = repAllBtn
 
     row2.append(rInput, repOneBtn, repAllBtn)
 
@@ -1930,7 +2055,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     if (replaced > 0) {
       markEditedFromGrid()
       recomputeSearchMatches(true)
-      if (all) ctx.notify(`Replaced ${replaced} occurrence${replaced === 1 ? '' : 's'}`, 'info')
+      if (all) ctx.notify(t('modes.delimited.replacedOccurrences', { count: replaced }), 'info')
     }
   }
 
@@ -1943,11 +2068,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     if (isTextDoc) {
       const seg = h('div', 'wb-seg')
       seg.setAttribute('role', 'group')
-      seg.setAttribute('aria-label', 'CSV view mode')
+      seg.setAttribute('aria-label', t('modes.delimited.viewModeAria'))
       for (const [id, label, tip] of [
-        ['grid', 'Grid', 'Spreadsheet Grid view (Ctrl+E)'],
-        ['split', 'Split', 'Side-by-side Source & Grid (Ctrl+\\)'],
-        ['source', 'Source', 'Raw text Source view (Ctrl+E)']
+        ['grid', t('modes.delimited.viewGrid'), t('modes.delimited.viewGridTip')],
+        ['split', t('modes.delimited.viewSplit'), t('modes.delimited.viewSplitTip')],
+        ['source', t('modes.delimited.viewSource'), t('modes.delimited.viewSourceTip')]
       ] as const) {
         const b = h('button', `wb-seg-btn${viewMode === id ? ' is-active' : ''}`, label)
         b.type = 'button'
@@ -1962,8 +2087,8 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const fxBtn = h('button', 'ed-tb-btn ed-tb-icon')
     fxBtn.type = 'button'
-    fxBtn.title = 'Toggle Formula & Quick-Format Bar'
-    fxBtn.setAttribute('aria-label', 'Toggle Formula Bar')
+    fxBtn.title = t('modes.delimited.toggleFormulaBarTip')
+    fxBtn.setAttribute('aria-label', t('modes.delimited.toggleFormulaBarAria'))
     fxBtn.setAttribute('aria-pressed', String(formulaBarOpen))
     fxBtn.append(svgIcon('fx', 'ed-tb-ic'))
     fxBtn.addEventListener('click', () => {
@@ -1978,8 +2103,8 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const railBtn = h('button', 'ed-tb-btn ed-tb-icon')
     railBtn.type = 'button'
-    railBtn.title = 'Toggle Sheets & Column Stats Inspector'
-    railBtn.setAttribute('aria-label', 'Toggle Column Inspector')
+    railBtn.title = t('modes.delimited.toggleInspectorTip')
+    railBtn.setAttribute('aria-label', t('modes.delimited.toggleInspectorAria'))
     railBtn.setAttribute('aria-pressed', String(railOpen))
     railBtn.append(svgIcon('table', 'ed-tb-ic'))
     railBtn.addEventListener('click', () => {
@@ -1990,7 +2115,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     const aaBtn = h('button', 'ed-tb-btn wb-aa-btn', 'Aa')
     aaBtn.type = 'button'
-    aaBtn.title = 'Grid appearance, density, formulas & export'
+    aaBtn.title = t('modes.delimited.displayOptionsTip')
     aaBtn.setAttribute('aria-haspopup', 'dialog')
     aaBtn.setAttribute('aria-expanded', 'false')
     aaBtn.addEventListener('click', () => toggleAaPopover())
@@ -2007,11 +2132,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     statusLeftBtn = h('button', 'wb-status-agg', '')
     statusLeftBtn.type = 'button'
-    statusLeftBtn.title = 'Click to copy summary statistics'
+    statusLeftBtn.title = t('modes.delimited.copySummaryTip')
     statusLeftBtn.addEventListener('click', () => {
       if (lastAggregationCopyText) {
         api.clipboard.write(lastAggregationCopyText)
-        ctx.notify(`Copied: ${lastAggregationCopyText}`, 'info')
+        ctx.notify(t('modes.delimited.copiedValue', { value: lastAggregationCopyText }), 'info')
       }
     })
     left.append(statusLeftBtn)
@@ -2046,11 +2171,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     // Section 1: Sheets List
     const sheetsSec = h('div', 'wb-rail-sec')
     const sHead = h('div', 'wb-rail-head')
-    sHead.append(h('span', 'wb-rail-title', `Sheets (${model.sheets.length})`))
+    sHead.append(h('span', 'wb-rail-title', t('modes.delimited.railSheetsTitle', { count: model.sheets.length })))
     if (!isTextDoc) {
       const addBtn = h('button', 'wb-icon-btn')
       addBtn.type = 'button'
-      addBtn.title = 'Add Worksheet'
+      addBtn.title = t('modes.delimited.addWorksheet')
       addBtn.append(svgIcon('plus', 'ic-xs'))
       addBtn.addEventListener('click', () => {
         applySelectionSnapshot(addWorksheetOp(model, history, currentSelectionSnapshot()))
@@ -2070,12 +2195,14 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         dot.style.background = sh.tabColor
         nameWrap.append(dot)
       }
-      nameWrap.append(h('span', '', sh.hidden ? `${sh.name} (hidden)` : sh.name))
+      nameWrap.append(
+        h('span', '', sh.hidden ? t('modes.delimited.sheetHiddenName', { name: sh.name }) : sh.name)
+      )
       const bounds = getSheetUsedBounds(sh)
       const dimText =
         bounds.maxRow >= 0 && bounds.maxCol >= 0
           ? `${bounds.maxRow + 1}×${bounds.maxCol + 1}`
-          : 'empty'
+          : t('modes.delimited.sheetEmpty')
       btn.append(nameWrap, h('span', 'wb-rail-sheet-dim', dimText))
       btn.addEventListener('click', () => {
         if (sh.hidden) sh.hidden = false
@@ -2089,12 +2216,17 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const colSec = h('div', 'wb-rail-sec')
     const actCol = gridView?.active.c ?? 0
     const stats = computeColumnInspectorStats(activeSheet(), actCol)
+    const rawHeaderCell = formatCellDisplay(activeSheet().cells.get(cellKey(0, actCol))).trim()
+    const displayHeaderName =
+      stats.headerName === `Column ${stats.colLetter}` && rawHeaderCell !== stats.headerName
+        ? t('modes.delimited.columnFallbackName', { col: stats.colLetter })
+        : stats.headerName
 
-    colSec.append(h('div', 'wb-rail-title', 'Column Inspector'))
+    colSec.append(h('div', 'wb-rail-title', t('modes.delimited.columnInspector')))
     const badgeRow = h('div', 'wb-col-badge-row')
     badgeRow.append(
       h('span', 'wb-col-pill', stats.colLetter),
-      h('span', 'wb-col-name', stats.headerName)
+      h('span', 'wb-col-name', displayHeaderName)
     )
     colSec.append(badgeRow)
 
@@ -2102,11 +2234,11 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     if (stats.nonEmptyCount > 0) {
       const bar = h('div', 'wb-type-bar')
       const segments: Array<[number, string, string]> = [
-        [stats.typeCounts.number, '#1D9470', 'Num'],
-        [stats.typeCounts.text, '#3B82F6', 'Text'],
-        [stats.typeCounts.date, '#8B5CF6', 'Date'],
-        [stats.typeCounts.boolean, '#E69F24', 'Bool'],
-        [stats.typeCounts.error, '#BF392F', 'Err']
+        [stats.typeCounts.number, '#1D9470', t('modes.delimited.typeNum')],
+        [stats.typeCounts.text, '#3B82F6', t('modes.delimited.typeText')],
+        [stats.typeCounts.date, '#8B5CF6', t('modes.delimited.typeDate')],
+        [stats.typeCounts.boolean, '#E69F24', t('modes.delimited.typeBool')],
+        [stats.typeCounts.error, '#BF392F', t('modes.delimited.typeErr')]
       ]
       const legend = h('div', 'wb-type-legend')
       for (const [cnt, color, lbl] of segments) {
@@ -2115,11 +2247,19 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         seg.style.width = `${((cnt / stats.nonEmptyCount) * 100).toFixed(1)}%`
         seg.style.background = color
         bar.append(seg)
-        const pct = Math.round((cnt / stats.nonEmptyCount) * 100)
-        legend.append(h('span', '', `${lbl} ${pct}%`))
+        legend.append(
+          h(
+            'span',
+            '',
+            t('modes.delimited.typeLegendItem', {
+              label: lbl,
+              percent: formatPercent(cnt / stats.nonEmptyCount)
+            })
+          )
+        )
       }
       if (stats.typeCounts.formula > 0) {
-        legend.append(h('span', '', `fx ${stats.typeCounts.formula}`))
+        legend.append(h('span', '', t('modes.delimited.typeLegendFormula', { count: stats.typeCounts.formula })))
       }
       colSec.append(bar, legend)
     }
@@ -2132,15 +2272,15 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       card.title = `${label}: ${val}`
       statGrid.append(card)
     }
-    addCard('Non-empty', formatMetricNumber(stats.nonEmptyCount))
-    addCard('Empty', formatMetricNumber(stats.emptyCount))
-    addCard('Unique', formatMetricNumber(stats.uniqueCount))
+    addCard(t('modes.delimited.statNonEmpty'), fmtMetric(stats.nonEmptyCount))
+    addCard(t('modes.delimited.statEmpty'), fmtMetric(stats.emptyCount))
+    addCard(t('modes.delimited.statUnique'), fmtMetric(stats.uniqueCount))
     if (stats.numeric) {
-      addCard('Sum', formatMetricNumber(stats.numeric.sum))
-      addCard('Average', formatMetricNumber(stats.numeric.avg))
-      addCard('Median', formatMetricNumber(stats.numeric.median))
-      addCard('Min', formatMetricNumber(stats.numeric.min))
-      addCard('Max', formatMetricNumber(stats.numeric.max))
+      addCard(t('modes.delimited.statSum'), fmtMetric(stats.numeric.sum))
+      addCard(t('modes.delimited.statAverage'), fmtMetric(stats.numeric.avg))
+      addCard(t('modes.delimited.statMedian'), fmtMetric(stats.numeric.median))
+      addCard(t('modes.delimited.statMin'), fmtMetric(stats.numeric.min))
+      addCard(t('modes.delimited.statMax'), fmtMetric(stats.numeric.max))
     }
     colSec.append(statGrid)
 
@@ -2148,7 +2288,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     if (stats.topValues.length > 0) {
       const topSec = h('div', 'wb-rail-sec')
       topSec.style.borderBottom = '0'
-      topSec.append(h('div', 'wb-rail-title', 'Top Values'))
+      topSec.append(h('div', 'wb-rail-title', t('modes.delimited.topValues')))
       const tList = h('div', 'wb-top-list')
       for (const item of stats.topValues) {
         const row = h('div', 'wb-top-item')
@@ -2156,8 +2296,8 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
         fill.style.width = `${Math.max(4, Math.round(item.ratio * 100))}%`
         row.append(
           fill,
-          h('span', 'wb-top-val', item.display || '(Empty)'),
-          h('span', 'wb-top-cnt', String(item.count))
+          h('span', 'wb-top-val', item.display || t('modes.delimited.emptyValue')),
+          h('span', 'wb-top-cnt', formatNumber(item.count))
         )
         tList.append(row)
       }
@@ -2205,7 +2345,9 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (numFmtLabelEl) {
       const preset = NUMBER_FORMAT_PRESETS.find((p) => (p.numFmt ?? undefined) === (st?.numFmt ?? undefined))
-      numFmtLabelEl.textContent = preset ? preset.label : (st?.numFmt || 'General')
+      numFmtLabelEl.textContent = preset
+        ? numFmtPresetLabel(preset.id, preset.label)
+        : (st?.numFmt || t('modes.delimited.numFmtGeneral'))
     }
   }
 
@@ -2222,14 +2364,21 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
       const agg = computeSelectionAggregation(sheet, selRange)
       if (agg.nonEmptyCount >= 2) {
         if (agg.numericCount > 0) {
-          const text =
-            `Sum: ${formatMetricNumber(agg.sum)} · Avg: ${formatMetricNumber(agg.avg)} · ` +
-            `Count: ${formatMetricNumber(agg.nonEmptyCount)} · Min: ${formatMetricNumber(agg.min)} · Max: ${formatMetricNumber(agg.max)}`
+          const text = t('modes.delimited.statusAggNumeric', {
+            sum: fmtMetric(agg.sum),
+            avg: fmtMetric(agg.avg),
+            count: fmtMetric(agg.nonEmptyCount),
+            min: fmtMetric(agg.min),
+            max: fmtMetric(agg.max)
+          })
           statusLeftBtn.textContent = text
           lastAggregationCopyText = text
           return
         }
-        const text = `Count: ${formatMetricNumber(agg.nonEmptyCount)} · Unique: ${formatMetricNumber(agg.uniqueCount)}`
+        const text = t('modes.delimited.statusAggNonNumeric', {
+          count: fmtMetric(agg.nonEmptyCount),
+          unique: fmtMetric(agg.uniqueCount)
+        })
         statusLeftBtn.textContent = text
         lastAggregationCopyText = text
         return
@@ -2239,9 +2388,15 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const { maxRow, maxCol } = getSheetUsedBounds(sheet)
     const rCnt = maxRow >= 0 ? maxRow + 1 : 0
     const cCnt = maxCol >= 0 ? maxCol + 1 : 0
-    const sheetSuffix =
-      model.sheets.length > 1 ? ` · Sheet ${model.activeSheetIndex + 1} of ${model.sheets.length}` : ''
-    const summary = `${rCnt.toLocaleString()} rows × ${cCnt.toLocaleString()} cols${sheetSuffix}`
+    const summary =
+      model.sheets.length > 1
+        ? t('modes.delimited.statusDimensionsWithSheet', {
+            rows: rCnt,
+            cols: cCnt,
+            current: String(model.activeSheetIndex + 1),
+            total: String(model.sheets.length)
+          })
+        : t('modes.delimited.statusDimensions', { rows: rCnt, cols: cCnt })
     statusLeftBtn.textContent = summary
     lastAggregationCopyText = summary
   }
@@ -2309,17 +2464,16 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     const legacyBanner = h('div', 'wb-legacy-banner')
     legacyBanner.hidden = !model.isLegacyFormat
     const legExt = model.format === 'xlsb' ? '.xlsb' : '.xls'
-    const saveAsXlsxBtn = h('button', 'wb-legacy-save-btn', 'Save as .xlsx')
+    const saveAsXlsxBtn = h('button', 'wb-legacy-save-btn', t('modes.delimited.saveAsXlsx'))
     saveAsXlsxBtn.type = 'button'
     saveAsXlsxBtn.addEventListener('click', () => {
       void ctx.requestSave({ saveAs: true })
     })
-    legacyBanner.append(
-      svgIcon('info', 'ic'),
-      h('span', 'wb-legacy-msg', `Legacy ${legExt} format — saving writes a modern .xlsx copy`),
-      saveAsXlsxBtn
-    )
+    const legacyMsg = h('span', 'wb-legacy-msg', t('modes.delimited.legacyBannerMsg', { ext: legExt }))
+    legacyBanner.append(svgIcon('info', 'ic'), legacyMsg, saveAsXlsxBtn)
     legacyBannerEl = legacyBanner
+    legacyMsgEl = legacyMsg
+    legacySaveBtn = saveAsXlsxBtn
 
     // 2. 28px Formula & Quick-Format Bar
     const formulaStrip = buildFormulaAndFormatStrip()
@@ -2529,18 +2683,48 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     rootEl?.remove()
     rootEl = null
     legacyBannerEl = null
+    legacyMsgEl = null
+    legacySaveBtn = null
     formulaStripEl = null
     nameBoxEl = null
     fxBadgeBtn = null
     formulaInputEl = null
+    boldBtn = null
+    italicBtn = null
+    numFmtBtnEl = null
+    numFmtLabelEl = null
+    incDecBtnEl = null
+    decDecBtnEl = null
+    textColBtnEl = null
+    textColorBarEl = null
+    fillColBtnEl = null
+    fillColorBarEl = null
+    borderBtnEl = null
+    mergeBtn = null
+    alignLeftBtn = null
+    alignCenterBtn = null
+    alignRightBtn = null
+    wrapBtn = null
+    sortAscBtnEl = null
+    sortDescBtnEl = null
+    filterToggleBtn = null
+    freezeBtnEl = null
     sourcePaneEl = null
     splitSashEl = null
     sheetTabsEl = null
     railRootEl = null
     findBarEl = null
+    findToggleReplaceBtn = null
     findInputEl = null
+    findScopeSheetBtn = null
+    findScopeWbBtn = null
+    findPrevBtn = null
+    findNextBtn = null
+    findCloseBtn = null
     replaceRowEl = null
     replaceInputEl = null
+    replaceOneBtn = null
+    replaceAllBtn = null
     findCountEl = null
     fxToolbarBtn = null
     railToolbarBtn = null
@@ -2819,81 +3003,99 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function getCommands(): ModeCommand[] {
+    const cat = t('modes.delimited.commandCategory')
     return [
       {
         id: 'delimited.toggleView',
-        label: viewMode === 'grid' ? 'CSV: Switch to Source View' : 'CSV: Switch to Grid View',
-        category: 'CSV / Table',
+        label: viewMode === 'grid' ? t('modes.delimited.cmdSwitchToSource') : t('modes.delimited.cmdSwitchToGrid'),
+        category: cat,
         shortcut: 'Mod+E',
         run: toggleGridSource
       },
       {
         id: 'delimited.toggleSplit',
-        label: viewMode === 'split' ? 'CSV: Close Split View' : 'CSV: Open Split Source & Grid View',
-        category: 'CSV / Table',
+        label: viewMode === 'split' ? t('modes.delimited.cmdCloseSplit') : t('modes.delimited.cmdOpenSplit'),
+        category: cat,
         shortcut: 'Mod+\\',
         run: toggleSplitView
       },
       {
         id: 'delimited.find',
-        label: 'CSV: Find & Replace in Cells',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdFindReplace'),
+        category: cat,
         shortcut: 'Mod+F',
         run: () => openFindBar(false)
       },
       {
         id: 'delimited.toggleRail',
-        label: railOpen ? 'CSV: Hide Column Inspector' : 'CSV: Show Column Inspector',
-        category: 'CSV / Table',
+        label: railOpen ? t('modes.delimited.cmdHideInspector') : t('modes.delimited.cmdShowInspector'),
+        category: cat,
         run: () => void handleAction('delimited.toggleRail')
       },
       {
         id: 'delimited.toggleFilter',
-        label: activeSheet().autoFilter ? 'CSV: Clear Auto-Filter' : 'CSV: Enable Auto-Filter',
-        category: 'CSV / Table',
+        label: activeSheet().autoFilter ? t('modes.delimited.cmdClearFilter') : t('modes.delimited.cmdEnableFilter'),
+        category: cat,
         run: toggleAutoFilter
       },
       {
         id: 'delimited.copyMarkdown',
-        label: 'CSV: Copy Selection as Markdown Table',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdCopyMarkdown'),
+        category: cat,
         run: () => {
           if (!gridView) return
           const md = formatRangeAsMarkdownTable(activeSheet(), gridView.range, { showFormulas })
           api.clipboard.write(md)
-          ctx.notify(`Copied ${formatRangeA1(gridView.range)} as Markdown table`, 'success')
+          ctx.notify(t('modes.delimited.copiedAsMarkdown', { range: formatRangeA1(gridView.range) }), 'success')
         }
       },
       {
         id: 'delimited.copyJson',
-        label: 'CSV: Copy Selection as JSON',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdCopyJson'),
+        category: cat,
         run: () => {
           if (!gridView) return
           const json = formatRangeAsJson(activeSheet(), gridView.range)
           api.clipboard.write(json)
-          ctx.notify(`Copied ${formatRangeA1(gridView.range)} as JSON`, 'success')
+          ctx.notify(t('modes.delimited.copiedAsJson', { range: formatRangeA1(gridView.range) }), 'success')
         }
       },
       {
         id: 'delimited.exportCsv',
-        label: 'CSV: Export as CSV…',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdExportCsv'),
+        category: cat,
         run: () => void runExportCsv()
       },
       {
         id: 'delimited.exportHtml',
-        label: 'CSV: Export Standalone HTML…',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdExportHtml'),
+        category: cat,
         run: () => void runExportHtml()
       },
       {
         id: 'delimited.printPdf',
-        label: 'CSV: Print / Save PDF…',
-        category: 'CSV / Table',
+        label: t('modes.delimited.cmdPrintPdf'),
+        category: cat,
         run: () => runPrintPdf()
       }
     ]
+  }
+
+  function refreshLocale(): void {
+    if (disposed) return
+    closeAnyPopover()
+    applyLegacyBannerLocale()
+    applyFormulaStripLocale()
+    applyFindBarLocale()
+    if (slots) {
+      buildToolbar(slots.toolbar)
+    }
+    if (statusLeftBtn) {
+      statusLeftBtn.title = t('modes.delimited.copySummaryTip')
+    }
+    gridView?.refreshLocale()
+    refreshAllUi()
+    ctx.onCommandsChange()
   }
 
   function dispose(): void {
@@ -2920,6 +3122,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
     getCommands,
     configure,
     handleAction,
+    refreshLocale,
     dispose
   }
 }
@@ -2927,6 +3130,7 @@ export function createDelimitedMode(ctx: ModeHostContext): EditorModeInstance {
 export const delimitedMode: EditorModeContribution = {
   id: 'delimited',
   label: 'CSV / Delimited',
+  getLabel: () => t('modes.delimited.modeLabel'),
   kind: 'text',
   priority: 120,
   matches: (_path, ext, doc) => doc?.kind !== 'binary' && /^(csv|tsv|psv|tab)$/i.test(ext),

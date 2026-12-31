@@ -29,6 +29,7 @@ import {
   type ViewUpdate
 } from '@codemirror/view'
 import type { ExternalSymbolDoc, ExternalSymbolParam, WorkspaceSymbolMatch } from '../../../../shared/api.ts'
+import { t } from '../../../../shared/i18n/index.ts'
 import { basename } from '../../../../shared/paths.ts'
 import {
   getPowerShellCmdletPositionalParamName,
@@ -1656,26 +1657,30 @@ function buildNumberCardData(raw: string): NumberCardData | null {
   if (/^0[xX][0-9a-fA-F]+$/.test(clean) || /^0[bB][01]+$/.test(clean) || /^0[oO][0-7]+$/.test(clean)) {
     try {
       const val = BigInt(clean)
-      const kindLabel = /^0[xX]/.test(clean) ? 'hex' : /^0[bB]/.test(clean) ? 'binary' : 'octal'
+      const kindLabel = /^0[xX]/.test(clean)
+        ? t('editor.hover.numberHex')
+        : /^0[bB]/.test(clean)
+          ? t('editor.hover.numberBinary')
+          : t('editor.hover.numberOctal')
       const decStr = val.toString(10)
       const hexStr = `0x${val.toString(16).toUpperCase()}`
       const octStr = `0o${val.toString(8)}`
       const binRaw = val.toString(2)
       const rows: Array<{ label: string; value: string }> = [
-        { label: 'Dec', value: decStr },
-        { label: 'Hex', value: hexStr }
+        { label: t('editor.hover.baseDec'), value: decStr },
+        { label: t('editor.hover.baseHex'), value: hexStr }
       ]
       if (binRaw.length <= 64) {
-        rows.push({ label: 'Bin', value: `0b${groupBinary(binRaw)}` })
+        rows.push({ label: t('editor.hover.baseBin'), value: `0b${groupBinary(binRaw)}` })
       }
-      rows.push({ label: 'Oct', value: octStr })
+      rows.push({ label: t('editor.hover.baseOct'), value: octStr })
       return {
         cardType: 'number',
         raw,
         kindLabel,
         rows,
-        copyPrimary: { label: 'Copy Dec', value: decStr },
-        copySecondary: { label: 'Copy Hex', value: hexStr }
+        copyPrimary: { label: t('editor.hover.copyDec'), value: decStr },
+        copySecondary: { label: t('editor.hover.copyHex'), value: hexStr }
       }
     } catch {
       return null
@@ -1695,14 +1700,17 @@ function buildNumberCardData(raw: string): NumberCardData | null {
         return {
           cardType: 'number',
           raw,
-          kindLabel: 'unix timestamp',
+          kindLabel: t('editor.hover.numberUnixTimestamp'),
           rows: [
-            { label: 'UTC', value: utcPretty },
-            { label: 'Local', value: localStr },
-            { label: 'Unit', value: isMs ? 'Milliseconds (13-digit)' : 'Seconds (10-digit)' }
+            { label: t('editor.hover.timeUtc'), value: utcPretty },
+            { label: t('editor.hover.timeLocal'), value: localStr },
+            {
+              label: t('editor.hover.timeUnit'),
+              value: isMs ? t('editor.hover.timeUnitMs') : t('editor.hover.timeUnitSec')
+            }
           ],
-          copyPrimary: { label: 'Copy ISO', value: utcIso },
-          copySecondary: { label: 'Copy Local', value: localStr }
+          copyPrimary: { label: t('editor.hover.copyIso'), value: utcIso },
+          copySecondary: { label: t('editor.hover.copyLocal'), value: localStr }
         }
       }
     }
@@ -1989,7 +1997,7 @@ function externalDocToDefinitionCard(
   if (ext.sourceLabel) provenanceParts.push(ext.sourceLabel)
   if (ext.version) provenanceParts.push(`v${ext.version.replace(/^v/i, '')}`)
   if (lspParsed?.codeBlock && lspLabel) provenanceParts.push(`LSP · ${lspLabel}`)
-  const provenancePill = provenanceParts.join(' · ') || 'External Library'
+  const provenancePill = provenanceParts.join(' · ') || t('editor.hover.externalLibrary')
 
   const rawDoc = ext.doc?.trim() || ext.summary?.trim() || ''
   const distilled = distillExternalDocstring(rawDoc)
@@ -3119,8 +3127,8 @@ async function resolveExternalOrLibraryCard(cfg: {
       symbolKind: lspParsed.inferredKind || (symbolName ? 'function' : 'namespace'),
       name: displayName,
       containerName: symbolName ? moduleName : undefined,
-      originLabel: lspLabel ? `LSP · ${lspLabel}` : 'Language Server',
-      provenancePill: lspLabel ? `LSP · ${lspLabel}` : 'Language Server',
+      originLabel: lspLabel ? `LSP · ${lspLabel}` : t('editor.hover.languageServer'),
+      provenancePill: lspLabel ? `LSP · ${lspLabel}` : t('editor.hover.languageServer'),
       moduleName,
       signature: sigText,
       highlightedSignature: highlightCodeSnippet(sigText, langId),
@@ -3143,16 +3151,18 @@ async function resolveExternalOrLibraryCard(cfg: {
       symbolKind: symbolName ? 'import' : 'namespace',
       name: displayName,
       containerName: symbolName ? moduleName : undefined,
-      originLabel: symbolName ? `Imported from ${moduleName}` : 'External Package',
-      provenancePill: 'External Import',
+      originLabel: symbolName
+        ? t('editor.hover.importedFrom', { module: moduleName })
+        : t('editor.hover.externalPackage'),
+      provenancePill: t('editor.hover.externalImport'),
       moduleName,
       signature: cfg.fallbackImportSig,
       highlightedSignature: highlightCodeSnippet(cfg.fallbackImportSig, langId),
       parameters: [],
       returnsDoc: null,
       docSummary: symbolName
-        ? `Imported symbol \`${symbolName}\` from external module \`${moduleName}\`.`
-        : `External module \`${moduleName}\`.`,
+        ? t('editor.hover.importedSymbolSummary', { symbol: symbolName, module: moduleName })
+        : t('editor.hover.externalModuleSummary', { module: moduleName }),
       deprecated: false,
       isExternal: true,
       isImportRef: true,
@@ -3253,7 +3263,13 @@ export async function buildHoverCardData(
   if (resolved?.csvCell) {
     const c = resolved.csvCell
     const color = parseCssColorLiteral(c.cellValue.trim())
-    const sig = `Column ${c.colLetter} (#${c.col} of ${c.totalColumns}): ${c.headerName}`
+    const sig = t('editor.hover.csvColumnSignature', {
+      colLetter: c.colLetter,
+      col: String(c.col),
+      total: String(c.totalColumns),
+      header: c.headerName
+    })
+    const rowCol = t('editor.hover.csvRowCol', { row: String(c.row), colLetter: c.colLetter })
     return {
       from: c.from,
       to: c.to,
@@ -3264,14 +3280,14 @@ export async function buildHoverCardData(
         kindChip: c.row === 1 ? 'header' : 'cell',
         symbolKind: 'column',
         name: c.headerName,
-        originLabel: `Row ${c.row} · Col ${c.colLetter}`,
-        provenancePill: `Row ${c.row} · Col ${c.colLetter}`,
+        originLabel: rowCol,
+        provenancePill: rowCol,
         typeBadge: c.inferredType,
-        scopeLabel: `Row ${c.row} · Col ${c.colLetter}`,
+        scopeLabel: rowCol,
         mutable: true,
         readsCount: c.nonEmptySamples,
         writesCount: 0,
-        valuePreview: c.cellValue || '(empty)',
+        valuePreview: c.cellValue || t('editor.hover.emptyValue'),
         colorSwatch: color?.cssColor ?? null,
         signature: sig,
         highlightedSignature: highlightCodeSnippet(sig, langId),
@@ -3307,7 +3323,7 @@ export async function buildHoverCardData(
               symbolKind: extMatch.kind,
               name: directImportCtx.localName || extMatch.name,
               originLabel: `${extMatch.relPath || basename(extMatch.path)} · L${extMatch.line}`,
-              provenancePill: `Workspace · ${basename(extMatch.path)}`,
+              provenancePill: t('editor.hover.workspaceProvenance', { file: basename(extMatch.path) }),
               originLocation: { path: extMatch.path, line: extMatch.line, col: extMatch.col },
               exported: extMatch.exported,
               signature: sigText,
@@ -3315,7 +3331,11 @@ export async function buildHoverCardData(
               parameters: params,
               returnsDoc: parsedExtDoc?.returns ?? lsp?.returnsDoc ?? null,
               throwsDoc: parsedExtDoc?.throws ?? lsp?.throwsDoc ?? null,
-              docSummary: lsp?.prose || parsedExtDoc?.summary || extMatch.doc || `Imported from \`${directImportCtx.moduleName}\``,
+              docSummary:
+                lsp?.prose ||
+                parsedExtDoc?.summary ||
+                extMatch.doc ||
+                t('editor.hover.importedFromCode', { module: directImportCtx.moduleName }),
               deprecated: parsedExtDoc?.deprecated ?? false,
               isImportRef: true,
               canRename: true
@@ -3344,14 +3364,18 @@ export async function buildHoverCardData(
             kindChip: 'module',
             symbolKind: 'namespace',
             name: directImportCtx.moduleName,
-            originLabel: resolvedPath ? basename(resolvedPath) : 'Relative Module',
-            provenancePill: resolvedPath ? 'Workspace Module' : 'Module Import',
+            originLabel: resolvedPath ? basename(resolvedPath) : t('editor.hover.relativeModule'),
+            provenancePill: resolvedPath ? t('editor.hover.workspaceModule') : t('editor.hover.moduleImport'),
             originLocation: resolvedPath ? { path: resolvedPath, line: 1, col: 1 } : undefined,
             signature: `module "${directImportCtx.moduleName}"`,
             highlightedSignature: highlightCodeSnippet(`"${directImportCtx.moduleName}"`, langId),
             parameters: [],
             returnsDoc: null,
-            docSummary: lsp?.prose || (resolvedPath ? `Resolves to \`${resolvedPath}\`.` : 'Ctrl+Click or press F12 to open target.'),
+            docSummary:
+              lsp?.prose ||
+              (resolvedPath
+                ? t('editor.hover.resolvesTo', { path: resolvedPath })
+                : t('editor.hover.openTargetHint')),
             deprecated: false,
             isLink: true,
             isImportRef: true,
@@ -3671,9 +3695,9 @@ export async function buildHoverCardData(
         ownerScope.kind === 'function' || ownerScope.kind === 'method' || ownerScope.kind === 'arrow'
           ? `${ownerScope.name}()`
           : ownerScope.name
-      scopeParts.push(`local · ${fnSuffix}`)
+      scopeParts.push(t('editor.hover.scopeLocal', { scope: fnSuffix }))
     } else {
-      scopeParts.push('module')
+      scopeParts.push(t('editor.hover.scopeModule'))
     }
     if (b.exported) scopeParts.push('exported')
 
@@ -3692,8 +3716,11 @@ export async function buildHoverCardData(
         symbolKind: b.kind,
         name: b.name,
         containerName: resolveContainerName(b, analysis),
-        originLabel: `${basename(docPath) || 'current file'} · L${b.line}`,
-        provenancePill: lsp?.codeBlock && lspLabel ? `LSP · ${lspLabel}` : `${basename(docPath) || 'File'} · L${b.line}`,
+        originLabel: `${basename(docPath) || t('editor.hover.currentFile')} · L${b.line}`,
+        provenancePill:
+          lsp?.codeBlock && lspLabel
+            ? `LSP · ${lspLabel}`
+            : `${basename(docPath) || t('editor.hover.file')} · L${b.line}`,
         originLocation: { path: docPath, line: b.line, col: b.col },
         typeBadge: b.typeAnnotation,
         scopeLabel: scopeParts.join(' · '),
@@ -3747,7 +3774,7 @@ export async function buildHoverCardData(
               symbolKind: extMatch.kind,
               name: b.name,
               originLabel: `${extMatch.relPath || basename(extMatch.path)} · L${extMatch.line}`,
-              provenancePill: `Workspace · ${basename(extMatch.path)}`,
+              provenancePill: t('editor.hover.workspaceProvenance', { file: basename(extMatch.path) }),
               originLocation: { path: extMatch.path, line: extMatch.line, col: extMatch.col },
               exported: extMatch.exported,
               referencesCount: b.references.length,
@@ -3765,7 +3792,7 @@ export async function buildHoverCardData(
                 lsp?.prose ||
                 parsedExtDoc?.summary ||
                 extMatch.doc ||
-                `Imported from \`${modSpec}\``,
+                t('editor.hover.importedFromCode', { module: modSpec }),
               deprecated: parsedExtDoc?.deprecated ?? false,
               isImportRef: true,
               canRename: true
@@ -3812,8 +3839,11 @@ export async function buildHoverCardData(
         symbolKind: b.kind,
         name: b.name,
         containerName: resolveContainerName(b, analysis),
-        originLabel: `${basename(docPath) || 'current file'} · L${b.line}`,
-        provenancePill: lsp?.codeBlock && lspLabel ? `LSP · ${lspLabel}` : `${basename(docPath) || 'File'} · L${b.line}`,
+        originLabel: `${basename(docPath) || t('editor.hover.currentFile')} · L${b.line}`,
+        provenancePill:
+          lsp?.codeBlock && lspLabel
+            ? `LSP · ${lspLabel}`
+            : `${basename(docPath) || t('editor.hover.file')} · L${b.line}`,
         originLocation: { path: docPath, line: b.line, col: b.col },
         isAsync: b.isAsync,
         isStatic: b.isStatic,
@@ -3870,13 +3900,13 @@ export async function buildHoverCardData(
         kindChip: link.kind === 'import' ? 'module' : 'link',
         symbolKind: 'import',
         name: link.label || link.target,
-        originLabel: link.kind === 'import' ? 'Module Import' : 'Document Link',
-        provenancePill: link.kind === 'import' ? 'Module Import' : 'Document Link',
+        originLabel: link.kind === 'import' ? t('editor.hover.moduleImport') : t('editor.hover.documentLink'),
+        provenancePill: link.kind === 'import' ? t('editor.hover.moduleImport') : t('editor.hover.documentLink'),
         signature: link.target,
         highlightedSignature: highlightCodeSnippet(`"${link.target}"`, langId),
         parameters: [],
         returnsDoc: null,
-        docSummary: 'Ctrl+Click or press F12 to open target.',
+        docSummary: t('editor.hover.openTargetHint'),
         deprecated: false,
         isLink: true,
         isImportRef: link.kind === 'import',
@@ -3925,7 +3955,7 @@ export async function buildHoverCardData(
         symbolKind: m.kind,
         name: m.name,
         originLabel: `${m.relPath || basename(m.path)} · L${m.line}`,
-        provenancePill: `Workspace · ${basename(m.path)}`,
+        provenancePill: t('editor.hover.workspaceProvenance', { file: basename(m.path) }),
         originLocation: { path: m.path, line: m.line, col: m.col },
         exported: m.exported,
         signature: sigText,
@@ -3959,8 +3989,8 @@ export async function buildHoverCardData(
         kindChip: lsp.inferredChip || builtinExtra?.kindChip || 'symbol',
         symbolKind: lsp.inferredKind || builtinExtra?.symbolKind || 'function',
         name: resolved.word,
-        originLabel: lspLabel ? `LSP · ${lspLabel}` : 'Language Server',
-        provenancePill: lspLabel ? `LSP · ${lspLabel}` : 'Language Server',
+        originLabel: lspLabel ? `LSP · ${lspLabel}` : t('editor.hover.languageServer'),
+        provenancePill: lspLabel ? `LSP · ${lspLabel}` : t('editor.hover.languageServer'),
         signature: sigText,
         highlightedSignature: highlightCodeSnippet(sigText, langId),
         parameters: lsp.parameters.length > 0 ? lsp.parameters : builtinExtra?.parameters ?? [],
@@ -4785,8 +4815,9 @@ interface CardRenderCtx {
 
 function flashCopiedButton(btn: HTMLButtonElement, restoreLabel: string): void {
   const lbl = btn.querySelector('.ci-footer-lbl')
-  if (lbl) lbl.textContent = 'Copied'
-  else btn.textContent = 'Copied'
+  const copied = t('common.copied')
+  if (lbl) lbl.textContent = copied
+  else btn.textContent = copied
   btn.classList.add('is-copied')
   setTimeout(() => {
     if (!btn.isConnected) return
@@ -4900,7 +4931,7 @@ function renderCardHeader(
       const loc = cfg.originLocation
       const provBtn = dom('button', 'ci-provenance-link', provDisplay)
       provBtn.type = 'button'
-      provBtn.title = `Open ${loc.path}:${loc.line}`
+      provBtn.title = t('editor.hover.openLocationTitle', { path: loc.path, line: String(loc.line) })
       provBtn.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -4926,7 +4957,8 @@ function renderCardHeader(
   if (rctx.history.length > 1) {
     const backBtn = dom('button', 'ci-tool-btn')
     backBtn.type = 'button'
-    backBtn.title = 'Back (Mouse Back / Alt+←)'
+    backBtn.title = t('editor.hover.backTitle')
+    backBtn.setAttribute('aria-label', t('common.back'))
     backBtn.disabled = rctx.historyIndex <= 0
     backBtn.append(makeMsIcon(16, '', MS_PATHS.back))
     backBtn.addEventListener('click', (e) => {
@@ -4937,7 +4969,8 @@ function renderCardHeader(
     })
     const fwdBtn = dom('button', 'ci-tool-btn')
     fwdBtn.type = 'button'
-    fwdBtn.title = 'Forward (Mouse Forward / Alt+→)'
+    fwdBtn.title = t('editor.hover.forwardTitle')
+    fwdBtn.setAttribute('aria-label', t('common.forward'))
     fwdBtn.disabled = rctx.historyIndex >= rctx.history.length - 1
     fwdBtn.append(makeMsIcon(16, '', MS_PATHS.forward))
     fwdBtn.addEventListener('click', (e) => {
@@ -4953,8 +4986,8 @@ function renderCardHeader(
     const sigToCopy = cfg.copySignatureText
     const copyBtn = dom('button', 'ci-tool-btn')
     copyBtn.type = 'button'
-    copyBtn.title = 'Copy signature'
-    copyBtn.setAttribute('aria-label', 'Copy signature')
+    copyBtn.title = t('editor.hover.copySignatureAria')
+    copyBtn.setAttribute('aria-label', t('editor.hover.copySignatureAria'))
     copyBtn.append(makeMsIcon(15, 'ci-ic-copy', MS_PATHS.copy))
     copyBtn.addEventListener('click', (e) => {
       e.preventDefault()
@@ -4967,8 +5000,11 @@ function renderCardHeader(
 
   const pinBtn = dom('button', rctx.isPinned ? 'ci-tool-btn is-pinned' : 'ci-tool-btn')
   pinBtn.type = 'button'
-  pinBtn.title = rctx.isPinned ? 'Unpin card' : 'Pin card open (draggable)'
-  pinBtn.setAttribute('aria-label', rctx.isPinned ? 'Unpin card' : 'Pin card open')
+  pinBtn.title = rctx.isPinned ? t('editor.hover.unpinCard') : t('editor.hover.pinCardTitle')
+  pinBtn.setAttribute(
+    'aria-label',
+    rctx.isPinned ? t('editor.hover.unpinCard') : t('editor.hover.pinCardAria')
+  )
   pinBtn.append(makeMsIcon(15, '', MS_PATHS.pin))
   pinBtn.addEventListener('click', (e) => {
     e.preventDefault()
@@ -4980,8 +5016,8 @@ function renderCardHeader(
   if (rctx.isPinned && rctx.onClosePinned) {
     const closeBtn = dom('button', 'ci-tool-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Close (Esc)'
-    closeBtn.setAttribute('aria-label', 'Close pinned card')
+    closeBtn.title = t('editor.hover.closeTitle')
+    closeBtn.setAttribute('aria-label', t('editor.hover.closePinnedAria'))
     closeBtn.append(makeMsIcon(16, '', MS_PATHS.close))
     closeBtn.addEventListener('click', (e) => {
       e.preventDefault()
@@ -4993,6 +5029,19 @@ function renderCardHeader(
 
   head.append(tools)
   return head
+}
+
+function formatHoverDiagnosticSeverity(severity: Diagnostic['severity']): string {
+  switch (severity) {
+    case 'error':
+      return t('editor.hover.severityError')
+    case 'warning':
+      return t('editor.hover.severityWarning')
+    case 'info':
+      return t('editor.hover.severityInfo')
+    case 'hint':
+      return t('editor.hover.severityHint')
+  }
 }
 
 function renderDiagnosticsBanner(
@@ -5007,14 +5056,14 @@ function renderDiagnosticsBanner(
     const topRow = dom('div', 'ci-diag-head')
     topRow.append(
       makeDiagSeverityIcon(d.severity),
-      dom('span', `ci-diag-sev is-${d.severity}`, d.severity),
+      dom('span', `ci-diag-sev is-${d.severity}`, formatHoverDiagnosticSeverity(d.severity)),
       dom('span', 'ci-diag-src', d.sourceLabel)
     )
 
     const copyBtn = dom('button', 'ci-diag-copy')
     copyBtn.type = 'button'
-    copyBtn.title = 'Copy diagnostic message'
-    copyBtn.setAttribute('aria-label', 'Copy diagnostic message')
+    copyBtn.title = t('editor.hover.copyDiagnostic')
+    copyBtn.setAttribute('aria-label', t('editor.hover.copyDiagnostic'))
     copyBtn.append(makeMsIcon(14, 'ci-ic-copy', MS_PATHS.copy))
     copyBtn.addEventListener('click', (ev) => {
       ev.preventDefault()
@@ -5054,21 +5103,21 @@ function renderDiagnosticsBanner(
 function renderUsageExampleBlock(code: string, langId: string, opts: HoverCardsOptions): HTMLElement {
   const exWrap = dom('div', 'ci-example-sec')
   const head = dom('div', 'ci-sec-head')
-  head.append(dom('span', 'ci-sec-label', 'Usage'))
+  head.append(dom('span', 'ci-sec-label', t('editor.hover.usage')))
   const cpBtn = dom('button', 'ci-mini-copy-btn')
   cpBtn.type = 'button'
-  cpBtn.title = 'Copy snippet'
-  cpBtn.append(makeMsIcon(13, 'ci-ic-copy', MS_PATHS.copy), dom('span', '', 'Copy'))
+  cpBtn.title = t('editor.hover.copySnippet')
+  cpBtn.append(makeMsIcon(13, 'ci-ic-copy', MS_PATHS.copy), dom('span', '', t('common.copy')))
   cpBtn.addEventListener('click', (e) => {
     e.preventDefault()
     e.stopPropagation()
     copyText(code, opts)
     const span = cpBtn.querySelector('span')
-    if (span) span.textContent = 'Copied'
+    if (span) span.textContent = t('common.copied')
     cpBtn.classList.add('is-copied')
     setTimeout(() => {
       if (!cpBtn.isConnected) return
-      if (span) span.textContent = 'Copy'
+      if (span) span.textContent = t('common.copy')
       cpBtn.classList.remove('is-copied')
     }, 1100)
   })
@@ -5124,7 +5173,8 @@ async function drillIntoExportItem(
       highlightedSignature: highlightCodeSnippet(sigText, langId),
       parameters: parseParamsFromSignature(sigText),
       returnsDoc: null,
-      docSummary: ex.summary || `Exported member \`${ex.name}\` of \`${modName}\`.`,
+      docSummary:
+        ex.summary || t('editor.hover.exportedMemberSummary', { name: ex.name, module: modName }),
       docsUrl: parentCard.docsUrl,
       deprecated: false,
       isExternal: true,
@@ -5145,8 +5195,8 @@ async function drillIntoExportItem(
 function wcagLevel(ratio: number): string {
   if (ratio >= 7) return 'AAA'
   if (ratio >= 4.5) return 'AA'
-  if (ratio >= 3) return 'AA Large'
-  return 'Fail'
+  if (ratio >= 3) return t('editor.hover.wcagAaLarge')
+  return t('editor.hover.wcagFail')
 }
 
 function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx): void {
@@ -5202,19 +5252,27 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     addKv('HEX', c.hex)
     addKv('RGB', c.rgb)
     addKv('HSL', c.hsl)
-    addKv('Luminance', `${(c.luminance * 100).toFixed(1)}%`)
+    addKv(t('editor.hover.luminance'), `${(c.luminance * 100).toFixed(1)}%`)
     addKv(
-      'Contrast',
-      `Dark ${c.contrastDark.toFixed(1)}:1 (${wcagLevel(c.contrastDark)}) · Light ${c.contrastLight.toFixed(1)}:1 (${wcagLevel(c.contrastLight)})`
+      t('editor.hover.contrast'),
+      t('editor.hover.contrastSummary', {
+        darkRatio: c.contrastDark.toFixed(1),
+        darkLevel: wcagLevel(c.contrastDark),
+        lightRatio: c.contrastLight.toFixed(1),
+        lightLevel: wcagLevel(c.contrastLight)
+      })
     )
     body.append(grid)
     scroll.append(body)
     root.append(scroll)
 
+    const copyHexLabel = t('editor.hover.copyHexValue')
+    const copyRgbLabel = t('editor.hover.copyRgb')
+    const copyHslLabel = t('editor.hover.copyHsl')
     const footer = renderActionFooter([
-      { label: 'Copy HEX', run: (btn) => { copyText(c.hex, rctx.opts); flashCopiedButton(btn, 'Copy HEX') } },
-      { label: 'Copy RGB', run: (btn) => { copyText(c.rgb, rctx.opts); flashCopiedButton(btn, 'Copy RGB') } },
-      { label: 'Copy HSL', run: (btn) => { copyText(c.hsl, rctx.opts); flashCopiedButton(btn, 'Copy HSL') } }
+      { label: copyHexLabel, run: (btn) => { copyText(c.hex, rctx.opts); flashCopiedButton(btn, copyHexLabel) } },
+      { label: copyRgbLabel, run: (btn) => { copyText(c.rgb, rctx.opts); flashCopiedButton(btn, copyRgbLabel) } },
+      { label: copyHslLabel, run: (btn) => { copyText(c.hsl, rctx.opts); flashCopiedButton(btn, copyHslLabel) } }
     ])
     if (footer) root.append(footer)
     return
@@ -5228,7 +5286,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'number',
           kindChip: c.kindLabel,
           title: c.raw,
-          provenanceText: 'Literal',
+          provenanceText: t('editor.hover.literal'),
           copySignatureText: c.copyPrimary.value,
           bundleFrom: bundle.from
         },
@@ -5266,7 +5324,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           symbolKind: 'regex',
           kindChip: 'regex',
           title: c.raw.length > 36 ? `${c.raw.slice(0, 33)}…` : c.raw,
-          provenanceText: `${c.captureGroupCount} capture group${c.captureGroupCount === 1 ? '' : 's'}`,
+          provenanceText: t('editor.hover.captureGroups', { count: c.captureGroupCount }),
           copySignatureText: c.raw,
           bundleFrom: bundle.from
         },
@@ -5298,13 +5356,16 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       body.append(flagsWrap)
     }
     if (c.namedGroups.length > 0) {
-      body.append(dom('div', 'ci-meta-text', `Named groups: ${c.namedGroups.join(', ')}`))
+      body.append(
+        dom('div', 'ci-meta-text', t('editor.hover.namedGroups', { groups: c.namedGroups.join(', ') }))
+      )
     }
     if (body.childNodes.length > 0) scroll.append(body)
     root.append(scroll)
 
+    const copyPatternLabel = t('editor.hover.copyPattern')
     const footer = renderActionFooter([
-      { label: 'Copy Pattern', run: (btn) => { copyText(c.raw, rctx.opts); flashCopiedButton(btn, 'Copy Pattern') } }
+      { label: copyPatternLabel, run: (btn) => { copyText(c.raw, rctx.opts); flashCopiedButton(btn, copyPatternLabel) } }
     ])
     if (footer) root.append(footer)
     return
@@ -5332,9 +5393,11 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     scroll.append(well)
     root.append(scroll)
 
+    const copyUrlLabel = t('editor.hover.copyUrl')
     const footer = renderActionFooter([
       {
-        label: 'Open Link',
+        // label: 'Open Link'
+        label: t('editor.hover.openLink'),
         iconPath: MS_PATHS.openInNew,
         run: () => {
           rctx.onEngage?.()
@@ -5342,7 +5405,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
           else window.open(c.url, '_blank', 'noopener,noreferrer')
         }
       },
-      { label: 'Copy URL', run: (btn) => { rctx.onEngage?.(); copyText(c.url, rctx.opts); flashCopiedButton(btn, 'Copy URL') } }
+      { label: copyUrlLabel, run: (btn) => { rctx.onEngage?.(); copyText(c.url, rctx.opts); flashCopiedButton(btn, copyUrlLabel) } }
     ])
     if (footer) root.append(footer)
     return
@@ -5386,7 +5449,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     } else if (!c.isBuiltin) {
       if (c.kindChip === 'cell' || c.kindChip === 'header') {
         if (c.typeBadge) metaPieces.push(c.typeBadge)
-        metaPieces.push(`${c.readsCount} non-empty`)
+        metaPieces.push(t('editor.hover.nonEmptyCount', { count: c.readsCount }))
       } else {
         if (c.typeBadge && !c.signature.includes(`: ${c.typeBadge}`)) {
           metaPieces.push(c.typeBadge)
@@ -5394,7 +5457,10 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         const scopeOnly = c.scopeLabel.replace(/^(?:mutable|readonly)\s*·\s*/, '').replace(/\s*·\s*exported$/, '')
         if (scopeOnly) metaPieces.push(scopeOnly)
         metaPieces.push(
-          `${c.readsCount} read${c.readsCount === 1 ? '' : 's'}, ${c.writesCount} write${c.writesCount === 1 ? '' : 's'}`
+          t('editor.hover.readsWritesSummary', {
+            reads: t('editor.hover.readsCount', { count: c.readsCount }),
+            writes: t('editor.hover.writesCount', { count: c.writesCount })
+          })
         )
       }
     } else if (c.typeBadge) {
@@ -5402,18 +5468,18 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     }
     if (metaPieces.length > 0) metaStrip.append(dom('span', 'ci-meta-text', metaPieces.join(' · ')))
 
-    const mods: string[] = []
+    const mods: Array<{ text: string; warn?: boolean }> = []
     if (!c.mutable && !c.isBuiltin && c.kindChip !== 'const' && c.kindChip !== 'cell' && c.kindChip !== 'header') {
-      mods.push('readonly')
+      mods.push({ text: t('editor.hover.modReadonly') })
     }
-    if (c.visibility && c.visibility !== 'public') mods.push(c.visibility)
-    if (c.isStatic) mods.push('static')
-    if (c.exported) mods.push('exported')
-    if (c.deprecated) mods.push('deprecated')
+    if (c.visibility && c.visibility !== 'public') mods.push({ text: c.visibility })
+    if (c.isStatic) mods.push({ text: 'static' })
+    if (c.exported) mods.push({ text: t('editor.hover.modExported') })
+    if (c.deprecated) mods.push({ text: t('editor.hover.modDeprecated'), warn: true })
     if (mods.length > 0) {
       const chips = dom('span', 'ci-chip-row')
       for (const mod of mods) {
-        chips.append(dom('span', mod === 'deprecated' ? 'ci-mod-chip is-warn' : 'ci-mod-chip', mod))
+        chips.append(dom('span', mod.warn ? 'ci-mod-chip is-warn' : 'ci-mod-chip', mod.text))
       }
       metaStrip.append(chips)
     }
@@ -5422,7 +5488,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     const body = dom('div', 'ci-card-body')
     if (valueAddsNewInfo(c.valuePreview, c.signature)) {
       const valRow = dom('div', 'ci-val-row')
-      valRow.append(dom('span', 'ci-val-label', 'Value'))
+      valRow.append(dom('span', 'ci-val-label', t('editor.hover.value')))
       if (c.colorSwatch) {
         const sw = dom('span', 'ci-val-swatch')
         sw.style.background = c.colorSwatch
@@ -5433,9 +5499,12 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     }
 
     if (c.deprecated) {
-      const depReason = typeof c.deprecated === 'string' ? `: ${c.deprecated}` : ''
+      const depText =
+        typeof c.deprecated === 'string'
+          ? t('editor.hover.deprecatedWithReason', { reason: c.deprecated })
+          : t('editor.hover.deprecated')
       const dep = dom('div', 'ci-deprecated-banner')
-      dep.append(makeDiagSeverityIcon('warning'), dom('span', '', `Deprecated${depReason}`))
+      dep.append(makeDiagSeverityIcon('warning'), dom('span', '', depText))
       body.append(dep)
     }
 
@@ -5449,7 +5518,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
     if (c.aliases && c.aliases.length > 0) {
       const al = dom('div', 'ci-alias-row')
-      al.append(dom('span', 'ci-sec-label', 'Aliases'))
+      al.append(dom('span', 'ci-sec-label', t('editor.hover.aliases')))
       const chips = dom('span', 'ci-chip-row')
       for (const a of c.aliases) chips.append(dom('code', 'ci-hover-inline-code', a))
       al.append(chips)
@@ -5466,7 +5535,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         const footer = renderActionFooter(
           [
             {
-              label: 'Docs',
+              label: t('editor.hover.docs'),
               iconPath: MS_PATHS.openInNew,
               run: () => {
                 rctx.onEngage?.()
@@ -5481,18 +5550,19 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       }
     } else if (c.kindChip === 'cell' || c.kindChip === 'header') {
       const valToCopy = c.valuePreview ?? c.name
+      const copyValLabel = t('editor.hover.copyValue')
       const footer = renderActionFooter([
-        { label: 'Copy Value', run: (btn) => { copyText(valToCopy, rctx.opts); flashCopiedButton(btn, 'Copy Value') } }
+        { label: copyValLabel, run: (btn) => { copyText(valToCopy, rctx.opts); flashCopiedButton(btn, copyValLabel) } }
       ])
       if (footer) root.append(footer)
     } else {
       const actions: Array<{ label: string; shortcut?: string; run: () => void }> = [
-        { label: 'Definition', shortcut: 'F12', run: () => { void goToDefinitionAt(rctx.view, bundle.from, rctx.opts) } },
-        { label: 'Peek', shortcut: 'Alt+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'definition', rctx.opts) } },
-        { label: 'References', shortcut: 'Shift+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'references', rctx.opts) } }
+        { label: t('editor.hover.definition'), shortcut: 'F12', run: () => { void goToDefinitionAt(rctx.view, bundle.from, rctx.opts) } },
+        { label: t('editor.hover.peek'), shortcut: 'Alt+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'definition', rctx.opts) } },
+        { label: t('editor.hover.references'), shortcut: 'Shift+F12', run: () => { void openPeekAt(rctx.view, bundle.from, 'references', rctx.opts) } }
       ]
       if (c.canRename !== false) {
-        actions.push({ label: 'Rename', shortcut: 'F2', run: () => { openInlineRenameAt(rctx.view, bundle.from, rctx.opts) } })
+        actions.push({ label: t('common.rename'), shortcut: 'F2', run: () => { openInlineRenameAt(rctx.view, bundle.from, rctx.opts) } })
       }
       const footer = renderActionFooter(actions)
       if (footer) root.append(footer)
@@ -5527,19 +5597,19 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   scroll.append(well)
 
   // Quiet Technical Metadata & Modifiers Row
-  const mods: string[] = []
-  if (c.visibility && c.visibility !== 'public') mods.push(c.visibility)
-  if (c.isAsync) mods.push('async')
-  if (c.isStatic) mods.push('static')
-  if (c.exported) mods.push('exported')
-  if (c.deprecated) mods.push('deprecated')
+  const mods: Array<{ text: string; warn?: boolean }> = []
+  if (c.visibility && c.visibility !== 'public') mods.push({ text: c.visibility })
+  if (c.isAsync) mods.push({ text: 'async' })
+  if (c.isStatic) mods.push({ text: 'static' })
+  if (c.exported) mods.push({ text: t('editor.hover.modExported') })
+  if (c.deprecated) mods.push({ text: t('editor.hover.modDeprecated'), warn: true })
 
   const showLocalRefCount =
     typeof c.referencesCount === 'number' && !c.isBuiltin && !c.isExternal && !c.isImportRef && !c.isLink
   const metaParts: string[] = []
   if (c.metadataLine) metaParts.push(c.metadataLine)
   if (showLocalRefCount) {
-    metaParts.push(`${c.referencesCount} ref${c.referencesCount === 1 ? '' : 's'} in file`)
+    metaParts.push(t('editor.hover.refsInFile', { count: c.referencesCount! }))
   }
   if (mods.length > 0 || metaParts.length > 0) {
     const metaStrip = dom('div', 'ci-meta-strip')
@@ -5549,7 +5619,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     if (mods.length > 0) {
       const chips = dom('span', 'ci-chip-row')
       for (const mod of mods) {
-        chips.append(dom('span', mod === 'deprecated' ? 'ci-mod-chip is-warn' : 'ci-mod-chip', mod))
+        chips.append(dom('span', mod.warn ? 'ci-mod-chip is-warn' : 'ci-mod-chip', mod.text))
       }
       metaStrip.append(chips)
     }
@@ -5560,9 +5630,12 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   const body = dom('div', 'ci-card-body')
 
   if (c.deprecated) {
-    const depReason = typeof c.deprecated === 'string' ? `: ${c.deprecated}` : ''
+    const depText =
+      typeof c.deprecated === 'string'
+        ? t('editor.hover.deprecatedWithReason', { reason: c.deprecated })
+        : t('editor.hover.deprecated')
     const dep = dom('div', 'ci-deprecated-banner')
-    dep.append(makeDiagSeverityIcon('warning'), dom('span', '', `Deprecated${depReason}`))
+    dep.append(makeDiagSeverityIcon('warning'), dom('span', '', depText))
     body.append(dep)
   }
 
@@ -5573,7 +5646,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   // Structured Parameters Grid
   if (c.parameters.length > 0) {
     const paramSec = dom('div', 'ci-param-section')
-    paramSec.append(dom('div', 'ci-sec-label', 'Parameters'))
+    paramSec.append(dom('div', 'ci-sec-label', t('editor.hover.parameters')))
     const grid = dom('div', 'ci-param-grid')
     for (const p of c.parameters) {
       const sigCell = dom('div', 'ci-param-sig')
@@ -5597,7 +5670,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   if (c.returnsDoc) {
     const isParamLike = c.kindChip === 'param' || c.kindChip === 'parameter' || c.symbolKind === 'parameter'
     const retRow = dom('div', 'ci-spec-row')
-    retRow.append(dom('span', 'ci-spec-label', isParamLike ? 'Type' : 'Returns'))
+    retRow.append(dom('span', 'ci-spec-label', isParamLike ? t('editor.hover.type') : t('editor.hover.returns')))
     const retTxt = dom('span', 'ci-spec-txt')
     appendInlineMarkdown(retTxt, c.returnsDoc, rctx.opts, rctx.onEngage)
     retRow.append(retTxt)
@@ -5606,7 +5679,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
   if (c.throwsDoc) {
     const thrRow = dom('div', 'ci-spec-row')
-    thrRow.append(dom('span', 'ci-spec-label is-throws', 'Raises'))
+    thrRow.append(dom('span', 'ci-spec-label is-throws', t('editor.hover.raises')))
     const thrTxt = dom('span', 'ci-spec-txt')
     appendInlineMarkdown(thrTxt, c.throwsDoc, rctx.opts, rctx.onEngage)
     thrRow.append(thrTxt)
@@ -5616,7 +5689,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   // Formal Compact Monospace Member Index (clickable drill-down with Back/Forward, zero pastel tiles!)
   if (c.exports && c.exports.length > 0) {
     const memSec = dom('div', 'ci-members-sec')
-    memSec.append(dom('div', 'ci-sec-label', 'Members'))
+    memSec.append(dom('div', 'ci-sec-label', t('editor.hover.members')))
     const list = dom('div', 'ci-member-index')
     for (const ex of c.exports) {
       const row = dom('button', 'ci-member-row')
@@ -5625,7 +5698,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         ? `${ex.name} — ${ex.summary}`
         : ex.signature
           ? `${ex.name}: ${ex.signature}`
-          : `Inspect ${ex.name}`
+          : t('editor.hover.inspectMember', { name: ex.name })
 
       row.append(
         dom('span', `ci-member-kind is-kind-${symbolKindColorGroup(ex.kind || 'function')}`, shortMemberKindTag(ex.kind)),
@@ -5653,7 +5726,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
   if (c.aliases && c.aliases.length > 0) {
     const al = dom('div', 'ci-alias-row')
-    al.append(dom('span', 'ci-sec-label', 'Aliases'))
+    al.append(dom('span', 'ci-sec-label', t('editor.hover.aliases')))
     const chips = dom('span', 'ci-chip-row')
     for (const a of c.aliases) chips.append(dom('code', 'ci-hover-inline-code', a))
     al.append(chips)
@@ -5673,19 +5746,20 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
   if (c.isLink) {
     const target = c.linkTarget ?? c.signature
+    const copyPathLabel = t('editor.hover.copyPath')
     footerActions.push(
       {
-        label: 'Open Target',
+        label: t('editor.hover.openTarget'),
         shortcut: 'F12',
         run: () => {
           void goToDefinitionAt(rctx.view, bundle.from, rctx.opts)
         }
       },
       {
-        label: 'Copy Path',
+        label: copyPathLabel,
         run: (btn) => {
           copyText(target, rctx.opts)
-          flashCopiedButton(btn, 'Copy Path')
+          flashCopiedButton(btn, copyPathLabel)
         }
       }
     )
@@ -5693,7 +5767,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     if (c.originLocation) {
       const loc = c.originLocation
       footerActions.push({
-        label: 'Definition',
+        label: t('editor.hover.definition'),
         shortcut: 'F12',
         run: () => {
           if (!rctx.isPinned) closeHoverCards(rctx.view)
@@ -5704,7 +5778,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     if (c.docsUrl) {
       const docsUrl = c.docsUrl
       footerActions.push({
-        label: 'Docs',
+        label: t('editor.hover.docs'),
         iconPath: MS_PATHS.openInNew,
         run: () => {
           rctx.onEngage?.()
@@ -5714,25 +5788,26 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       })
     }
     if (footerActions.length === 0) {
+      const copySigLabel = t('editor.hover.copySignature')
       footerActions.push({
-        label: 'Copy Signature',
+        label: copySigLabel,
         run: (btn) => {
           copyText(c.signature, rctx.opts)
-          flashCopiedButton(btn, 'Copy Signature')
+          flashCopiedButton(btn, copySigLabel)
         }
       })
     }
   } else {
     footerActions.push(
       {
-        label: 'Definition',
+        label: t('editor.hover.definition'),
         shortcut: 'F12',
         run: () => {
           void goToDefinitionAt(rctx.view, bundle.from, rctx.opts)
         }
       },
       {
-        label: 'Peek',
+        label: t('editor.hover.peek'),
         shortcut: 'Alt+F12',
         run: () => {
           void openPeekAt(rctx.view, bundle.from, 'definition', rctx.opts)
@@ -5741,8 +5816,8 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       {
         label:
           typeof c.referencesCount === 'number' && c.referencesCount > 0
-            ? `References (${c.referencesCount})`
-            : 'References',
+            ? t('editor.hover.referencesWithCount', { count: c.referencesCount })
+            : t('editor.hover.references'),
         shortcut: 'Shift+F12',
         run: () => {
           void openPeekAt(rctx.view, bundle.from, 'references', rctx.opts)
@@ -5751,7 +5826,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     )
     if (c.canRename !== false) {
       footerActions.push({
-        label: 'Rename',
+        label: t('common.rename'),
         shortcut: 'F2',
         run: () => {
           openInlineRenameAt(rctx.view, bundle.from, rctx.opts)
@@ -5760,7 +5835,10 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     }
   }
 
-  const footer = renderActionFooter(footerActions, rctx.isPinned ? 'Esc to close' : c.provenancePath)
+  const footer = renderActionFooter(
+    footerActions,
+    rctx.isPinned ? t('editor.hover.escToClose') : c.provenancePath
+  )
   if (footer) root.append(footer)
 }
 
@@ -5858,7 +5936,7 @@ export function renderHoverBundleDom(
       const rect = container.getBoundingClientRect()
       const shell = dom('div', 'ci-pinned-card')
       shell.setAttribute('role', 'dialog')
-      shell.setAttribute('aria-label', 'Pinned Quick Documentation')
+      shell.setAttribute('aria-label', t('editor.hover.pinnedAria'))
       shell.setAttribute('data-own-keys', '1')
       shell.tabIndex = -1
 

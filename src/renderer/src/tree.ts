@@ -1,4 +1,5 @@
 import type { DetectedIde, DirEntry, GitCode, GitFileEntry, GitState } from '../../shared/api'
+import { onUiLocaleChange, t } from '../../shared/i18n/index.ts'
 import { basename, dirname, join, normalize, relative } from '../../shared/paths'
 import { api, Emitter, h, isMac } from './bridge'
 import { popupMenu, type RichMenuItem } from './context-menu'
@@ -101,6 +102,17 @@ export class FileTree {
         void this.menu(null)
       }
     })
+    onUiLocaleChange(() => {
+      const cdLabel = t('explorer.goToFolderInTerminal')
+      for (const rowEl of this.pool) {
+        const cdBtn = rowEl.querySelector<HTMLButtonElement>('.row-cd-btn')
+        if (cdBtn) {
+          cdBtn.title = cdLabel
+          cdBtn.setAttribute('aria-label', cdLabel)
+        }
+      }
+      this.paint()
+    })
   }
 
   get selectedPath(): string | null {
@@ -192,7 +204,7 @@ export class FileTree {
       )
     } catch (err) {
       this.children.set(key, [])
-      showToast('Could not list folder', 'error', { detail: `${toOsPath(norm)}: ${String(err)}` })
+      showToast(t('explorer.tree.couldNotListFolder'), 'error', { detail: `${toOsPath(norm)}: ${String(err)}` })
     }
   }
 
@@ -272,8 +284,9 @@ export class FileTree {
     const cdBtn = h('button', 'row-cd-btn')
     cdBtn.type = 'button'
     cdBtn.tabIndex = -1
-    cdBtn.title = 'Go to folder in terminal'
-    cdBtn.setAttribute('aria-label', 'Go to folder in terminal')
+    const cdLabel = t('explorer.goToFolderInTerminal')
+    cdBtn.title = cdLabel
+    cdBtn.setAttribute('aria-label', cdLabel)
     cdBtn.append(svgIcon('terminal', 'ic'))
     cdBtn.addEventListener('pointerdown', (e) => e.stopPropagation())
     cdBtn.addEventListener('dblclick', (e) => e.stopPropagation())
@@ -476,12 +489,12 @@ export class FileTree {
         const finalPath = await api.fs.copy(src, dest, { autoRename: true })
         copied.push(normalize(finalPath || dest))
       } catch (err) {
-        showToast(`Could not copy ${name}`, 'error', { detail: String(err) })
+        showToast(t('explorer.tree.couldNotCopy', { name }), 'error', { detail: String(err) })
       }
     }
 
     if (skippedSelf > 0 && copied.length === 0) {
-      showToast('Cannot copy a folder into itself', 'warn', { durationMs: 2200 })
+      showToast(t('explorer.tree.cannotCopyIntoSelf'), 'warn', { durationMs: 2200 })
       return
     }
 
@@ -496,7 +509,9 @@ export class FileTree {
       this.paint()
       const dirLabel = basename(destDir) || destDir
       showToast(
-        copied.length === 1 ? `Copied ${basename(last)}` : `Copied ${copied.length} items`,
+        copied.length === 1
+          ? t('explorer.tree.copiedOne', { name: basename(last) })
+          : t('explorer.tree.copiedItems', { count: copied.length }),
         'info',
         { detail: dirLabel, durationMs: 2200 }
       )
@@ -535,7 +550,9 @@ export class FileTree {
         }
       } catch (err) {
         showToast(
-          copyMode ? `Could not copy ${itemName}` : `Could not move ${itemName}`,
+          copyMode
+            ? t('explorer.tree.couldNotCopy', { name: itemName })
+            : t('explorer.tree.couldNotMove', { name: itemName }),
           'error',
           { detail: String(err) }
         )
@@ -549,13 +566,15 @@ export class FileTree {
     await this.changed(touched)
     this.selection.selectOnly(succeeded[succeeded.length - 1])
     this.paint()
-    const verb = copyMode ? 'Copied' : 'Moved'
     const dirLabel = basename(destDir) || destDir
-    showToast(
-      succeeded.length === 1 ? `${verb} ${basename(succeeded[0])}` : `${verb} ${succeeded.length} items`,
-      'info',
-      { detail: dirLabel, durationMs: 2200 }
-    )
+    const toastMsg = copyMode
+      ? succeeded.length === 1
+        ? t('explorer.tree.copiedOne', { name: basename(succeeded[0]) })
+        : t('explorer.tree.copiedItems', { count: succeeded.length })
+      : succeeded.length === 1
+        ? t('explorer.tree.movedOne', { name: basename(succeeded[0]) })
+        : t('explorer.tree.movedItems', { count: succeeded.length })
+    showToast(toastMsg, 'info', { detail: dirLabel, durationMs: 2200 })
   }
 
   private onPointerDown(el: HTMLDivElement, e: PointerEvent): void {
@@ -619,7 +638,9 @@ export class FileTree {
         hoverTermEl = highlight
         hoverTermEl.classList.add('drop-target')
         ghostHint.textContent =
-          dragItems.length > 1 ? `Insert ${dragItems.length} paths in terminal` : 'Insert in terminal'
+          dragItems.length > 1
+            ? t('explorer.tree.dragInsertPaths', { count: dragItems.length })
+            : t('explorer.tree.dragInsertInTerminal')
         ghostHint.hidden = false
         return
       }
@@ -634,7 +655,9 @@ export class FileTree {
           hoverEditorEl = editorTarget
           hoverEditorEl.classList.add('drop-target')
           ghostHint.textContent =
-            dragFiles.length > 1 ? `Open ${dragFiles.length} files in editor` : 'Open in editor'
+            dragFiles.length > 1
+              ? t('explorer.tree.dragOpenFiles', { count: dragFiles.length })
+              : t('explorer.tree.dragOpenInEditor')
           ghostHint.hidden = false
           return
         }
@@ -662,7 +685,9 @@ export class FileTree {
             this.el.classList.add('drop-target-root')
           }
           const dirLabel = basename(hit.dir) || hit.dir
-          ghostHint.textContent = `${copyMode ? 'Copy' : 'Move'} to ${dirLabel}`
+          ghostHint.textContent = copyMode
+            ? t('explorer.tree.dragCopyTo', { target: dirLabel })
+            : t('explorer.tree.dragMoveTo', { target: dirLabel })
           ghostHint.hidden = false
           return
         }
@@ -704,7 +729,7 @@ export class FileTree {
         .catch((err) => {
           const msg = String(err)
           if (!/cancel/i.test(msg)) {
-            showToast('Could not start drag', 'error', { detail: msg })
+            showToast(t('explorer.tree.couldNotStartDrag'), 'error', { detail: msg })
           }
         })
         .finally(() => {
@@ -757,7 +782,8 @@ export class FileTree {
         this.suppressNextClick = true
         ghost = h('div', 'tree-drag-ghost')
         ghost.append(svgIcon(fileIconFor(entry.name, entry.dir, false), 'ic'))
-        const label = dragItems.length > 1 ? `${dragItems.length} items` : entry.name
+        const label =
+          dragItems.length > 1 ? t('explorer.tree.itemCount', { count: dragItems.length }) : entry.name
         ghost.append(h('span', 'ghost-name', label))
         ghostHint = h('span', 'ghost-hint')
         ghost.append(ghostHint)
@@ -873,7 +899,7 @@ export class FileTree {
     if (cdBtn) cdBtn.hidden = !entry.dir || isRenaming || isCwd
     if (dot) dot.style.display = roll ? '' : 'none'
     if (badge) badge.textContent = code && !entry.dir ? code : ''
-    el.title = entry.symlink ? `${toOsPath(entry.path)} (link)` : ''
+    el.title = entry.symlink ? t('explorer.tree.symlinkTooltip', { path: toOsPath(entry.path) }) : ''
     const input = el.querySelector('input')
     if (!isRenaming && input) input.remove()
   }
@@ -952,10 +978,10 @@ export class FileTree {
     const segs = rel.split('/').filter(Boolean)
     if (!this.showHidden && segs.some((seg) => seg.startsWith('.'))) {
       if (select) {
-        showToast('Item is hidden in the file tree', 'info', {
-          detail: `${basename(target)} is hidden while dotfiles are off.`,
+        showToast(t('explorer.tree.itemHiddenTitle'), 'info', {
+          detail: t('explorer.tree.itemHiddenDetail', { name: basename(target) }),
           action: {
-            label: 'Show Hidden',
+            label: t('explorer.tree.showHidden'),
             run: () => void api.settings.set(['files', 'showHidden'], true)
           }
         })
@@ -1255,28 +1281,33 @@ export class FileTree {
     if (selectedFiles.length > 0) {
       items.push({
         id: 'open-multi',
-        label: `Open ${selectedFiles.length} Files`,
+        label: t('explorer.menu.openFiles', { count: selectedFiles.length }),
         icon: 'files',
         accel: 'Enter'
       })
     }
     items.push(
-      { id: 'insert-multi', label: `Insert ${allPaths.length} Paths in Terminal`, icon: 'terminal' },
+      {
+        id: 'insert-multi',
+        label: t('explorer.menu.insertPathsInTerminal', { count: allPaths.length }),
+        icon: 'terminal'
+      },
       { separator: true },
-      { id: 'copy-paths', label: 'Copy Paths', icon: 'copy' },
-      { id: 'copy-rel-paths', label: 'Copy Relative Paths', icon: 'clipboard' }
+      { id: 'copy-paths', label: t('explorer.menu.copyPaths'), icon: 'copy' },
+      { id: 'copy-rel-paths', label: t('explorer.menu.copyRelativePaths'), icon: 'clipboard' }
     )
 
     if (this.gitRoot && (canStage || canUnstage)) {
       items.push({ separator: true })
-      if (canStage) items.push({ id: 'git:stage-multi', label: 'Stage Selected', icon: 'plus' })
-      if (canUnstage) items.push({ id: 'git:unstage-multi', label: 'Unstage Selected', icon: 'rotateCcw' })
+      if (canStage) items.push({ id: 'git:stage-multi', label: t('explorer.menu.stageSelected'), icon: 'plus' })
+      if (canUnstage)
+        items.push({ id: 'git:unstage-multi', label: t('explorer.menu.unstageSelected'), icon: 'rotateCcw' })
     }
 
     const recycleMultiLabel =
       api.platform === 'win32'
-        ? `Move ${selectedItems.length} Items to Recycle Bin`
-        : `Move ${selectedItems.length} Items to Trash`
+        ? t('explorer.menu.moveItemsToRecycleBin', { count: selectedItems.length })
+        : t('explorer.menu.moveItemsToTrash', { count: selectedItems.length })
 
     items.push(
       { separator: true },
@@ -1288,7 +1319,7 @@ export class FileTree {
       },
       {
         id: 'delete-permanent-multi',
-        label: `Delete ${selectedItems.length} Items Permanently`,
+        label: t('explorer.menu.deleteItemsPermanently', { count: selectedItems.length }),
         icon: 'trash',
         accel: 'Shift+Delete',
         danger: true
@@ -1308,23 +1339,25 @@ export class FileTree {
       case 'copy-paths': {
         const text = allPaths.map((p) => toOsPath(p)).join('\n')
         api.clipboard.write(text)
-        showToast(`Copied ${allPaths.length} paths`, 'info', { durationMs: 2000 })
+        showToast(t('explorer.toast.copiedPaths', { count: allPaths.length }), 'info', { durationMs: 2000 })
         break
       }
       case 'copy-rel-paths': {
         const text = allPaths.map((p) => relative(this.root, p) || basename(p)).join('\n')
         api.clipboard.write(text)
-        showToast(`Copied ${allPaths.length} relative paths`, 'info', { durationMs: 2000 })
+        showToast(t('explorer.toast.copiedRelativePaths', { count: allPaths.length }), 'info', { durationMs: 2000 })
         break
       }
       case 'git:stage-multi':
         if (this.gitRoot && selectedFiles.length) {
           try {
             await api.git.stageFiles(this.gitRoot, selectedFiles)
-            showToast(`Staged ${selectedFiles.length} files`, 'success', { durationMs: 1800 })
+            showToast(t('explorer.toast.stagedFiles', { count: selectedFiles.length }), 'success', {
+              durationMs: 1800
+            })
             this.notifyGitMutated()
           } catch (err) {
-            showToast('Could not stage selected files', 'error', { detail: String(err) })
+            showToast(t('explorer.toast.couldNotStageSelected'), 'error', { detail: String(err) })
           }
         }
         break
@@ -1332,10 +1365,12 @@ export class FileTree {
         if (this.gitRoot && selectedFiles.length) {
           try {
             await api.git.unstageFiles(this.gitRoot, selectedFiles)
-            showToast(`Unstaged ${selectedFiles.length} files`, 'info', { durationMs: 1800 })
+            showToast(t('explorer.toast.unstagedFiles', { count: selectedFiles.length }), 'info', {
+              durationMs: 1800
+            })
             this.notifyGitMutated()
           } catch (err) {
-            showToast('Could not unstage selected files', 'error', { detail: String(err) })
+            showToast(t('explorer.toast.couldNotUnstageSelected'), 'error', { detail: String(err) })
           }
         }
         break
@@ -1376,19 +1411,22 @@ export class FileTree {
 
   private async trashMultiple(items: TreeRowItem[]): Promise<void> {
     if (!items.length) return
-    const topLevel = filterTopLevelDragItems(items, api.platform === 'win32')
-    const binName = api.platform === 'win32' ? 'Recycle Bin' : 'Trash'
+    const isWin = api.platform === 'win32'
+    const topLevel = filterTopLevelDragItems(items, isWin)
 
     if (this.opts.getConfirmDelete?.() !== false) {
       const preview = topLevel
         .slice(0, 5)
         .map((it) => `• ${basename(it.path)}`)
         .join('\n')
-      const more = topLevel.length > 5 ? `\n• +${topLevel.length - 5} more` : ''
+      const more =
+        topLevel.length > 5 ? `\n• ${t('explorer.tree.moreItems', { count: topLevel.length - 5 })}` : ''
       const choice = await api.confirm(
-        `Move ${topLevel.length} items to ${binName}?`,
+        isWin
+          ? t('explorer.confirm.moveItemsToRecycleBinTitle', { count: topLevel.length })
+          : t('explorer.confirm.moveItemsToTrashTitle', { count: topLevel.length }),
         `${preview}${more}`,
-        [`Move to ${binName}`, 'Cancel']
+        [isWin ? t('explorer.menu.moveToRecycleBin') : t('explorer.menu.moveToTrash'), t('common.cancel')]
       )
       if (choice !== 0) return
     }
@@ -1399,7 +1437,9 @@ export class FileTree {
         await api.fs.trash(it.path)
         deleted.push(it.path)
       } catch (err) {
-        showToast(`Could not delete ${basename(it.path)}`, 'error', { detail: String(err) })
+        showToast(t('explorer.toast.couldNotDelete', { name: basename(it.path) }), 'error', {
+          detail: String(err)
+        })
       }
     }
     if (deleted.length) {
@@ -1407,7 +1447,13 @@ export class FileTree {
       this.pruneFolderCaches(deleted)
       await this.changed(deleted)
       this.notifyPathsDeleted(deleted, false)
-      showToast(`Moved ${deleted.length} items to ${binName}`, 'info', { durationMs: 2200 })
+      showToast(
+        isWin
+          ? t('explorer.toast.movedItemsToRecycleBin', { count: deleted.length })
+          : t('explorer.toast.movedItemsToTrash', { count: deleted.length }),
+        'info',
+        { durationMs: 2200 }
+      )
     }
   }
 
@@ -1430,11 +1476,12 @@ export class FileTree {
       .slice(0, 6)
       .map((it) => `• ${basename(it.path)}`)
       .join('\n')
-    const more = topLevel.length > 6 ? `\n• +${topLevel.length - 6} more` : ''
+    const more =
+      topLevel.length > 6 ? `\n• ${t('explorer.tree.moreItems', { count: topLevel.length - 6 })}` : ''
     const choice = await api.confirm(
-      `Permanently delete ${topLevel.length} items? This cannot be undone.`,
-      `${preview}${more}\n\nThese items will be permanently removed from disk.`,
-      ['Delete Permanently', 'Cancel']
+      t('explorer.confirm.deletePermanentMultiTitle', { count: topLevel.length }),
+      `${preview}${more}\n\n${t('explorer.confirm.deletePermanentMultiDetail')}`,
+      [t('explorer.menu.deletePermanently'), t('common.cancel')]
     )
     if (choice !== 0) return
 
@@ -1444,7 +1491,9 @@ export class FileTree {
         await api.fs.deletePermanent(it.path)
         deleted.push(it.path)
       } catch (err) {
-        showToast(`Could not permanently delete ${basename(it.path)}`, 'error', { detail: String(err) })
+        showToast(t('explorer.toast.couldNotDeletePermanent', { name: basename(it.path) }), 'error', {
+          detail: String(err)
+        })
       }
     }
     if (deleted.length) {
@@ -1463,7 +1512,7 @@ export class FileTree {
       if (customCmd && !available.some((i) => i.id === 'custom')) {
         available.push({
           id: 'custom',
-          name: 'Custom IDE',
+          name: t('explorer.tree.customIde'),
           command: customCmd,
           family: 'custom',
           available: true
@@ -1485,12 +1534,16 @@ export class FileTree {
 
     const ideItems: RichMenuItem[] = []
     if (primary) {
-      ideItems.push({ id: `ide:${primary.id}`, label: `Open in ${primary.name}`, icon: 'externalLink' })
+      ideItems.push({
+        id: `ide:${primary.id}`,
+        label: t('explorer.menu.openInIde', { name: primary.name }),
+        icon: 'externalLink'
+      })
     }
     if (available.length > 1) {
       ideItems.push({
         id: 'ide:choose',
-        label: 'Open in…',
+        label: t('explorer.menu.openInEllipsis'),
         icon: 'externalLink',
         submenu: available.map((ide) => ({
           id: `ide:${ide.id}`,
@@ -1511,58 +1564,61 @@ export class FileTree {
       const isUnstaged = gitEntry ? gitEntry.unstaged || gitEntry.untracked || gitEntry.conflicted : !!code && code !== 'A'
 
       if (code && !isUntracked) {
-        gitItems.push({ id: 'git:diff', label: 'Compare with Git HEAD', icon: 'diff' })
+        gitItems.push({ id: 'git:diff', label: t('explorer.menu.compareWithGitHead'), icon: 'diff' })
       }
       if (isUnstaged) {
-        gitItems.push({ id: 'git:stage', label: 'Stage File', icon: 'plus' })
+        gitItems.push({ id: 'git:stage', label: t('git.action.stageFile'), icon: 'plus' })
       }
       if (isStaged) {
-        gitItems.push({ id: 'git:unstage', label: 'Unstage File', icon: 'rotateCcw' })
+        gitItems.push({ id: 'git:unstage', label: t('git.action.unstageFile'), icon: 'rotateCcw' })
       }
       if (code || gitEntry) {
-        gitItems.push({ id: 'git:discard', label: 'Discard Changes', icon: 'undo', danger: true })
+        gitItems.push({ id: 'git:discard', label: t('git.action.discardChanges'), icon: 'undo', danger: true })
       }
     }
 
     const items: RichMenuItem[] = [
-      ...(entry && !entry.dir ? [{ id: 'open', label: 'Open', icon: 'file' }] : []),
-      ...(entry?.dir ? [{ id: 'enter', label: 'Open as Workspace Root', icon: 'folderOpen' }] : []),
+      ...(entry && !entry.dir ? [{ id: 'open', label: t('common.open'), icon: 'file' }] : []),
+      ...(entry?.dir ? [{ id: 'enter', label: t('explorer.menu.openAsWorkspaceRoot'), icon: 'folderOpen' }] : []),
       ...ideItems,
       ...(gitItems.length ? [{ separator: true }, ...gitItems] : []),
       ...(entry || ideItems.length || gitItems.length ? [{ separator: true }] : []),
       ...(!entry && !samePath(dirname(this.root), this.root)
-        ? [{ id: 'up', label: 'Parent Folder', icon: 'folderUp', accel: 'Alt+Up' }]
+        ? [{ id: 'up', label: t('explorer.menu.parentFolder'), icon: 'folderUp', accel: 'Alt+Up' }]
         : []),
       {
         id: 'cd-here',
-        label: 'Go to Folder in Terminal',
+        label: t('explorer.menu.goToFolderInTerminal'),
         icon: 'terminal',
         enabled: !(this.opts.isTerminalAt ? this.opts.isTerminalAt(dir) : !!this.cwd && samePath(dir, this.cwd))
       },
-      { id: 'terminal', label: 'Open in Integrated Terminal', icon: 'terminal' },
-      { id: 'agent:claude', label: 'Run Claude Code Here', icon: 'sparkle' },
-      { id: 'agent:codex', label: 'Run Codex Here', icon: 'sparkle' },
+      { id: 'terminal', label: t('explorer.menu.openInIntegratedTerminal'), icon: 'terminal' },
+      { id: 'agent:claude', label: t('explorer.menu.runClaudeCodeHere'), icon: 'sparkle' },
+      { id: 'agent:codex', label: t('explorer.menu.runCodexHere'), icon: 'sparkle' },
       { separator: true },
-      { id: 'new-file', label: 'New File…', icon: 'filePlus' },
-      { id: 'new-folder', label: 'New Folder…', icon: 'folderPlus' },
+      { id: 'new-file', label: t('explorer.menu.newFile'), icon: 'filePlus' },
+      { id: 'new-folder', label: t('explorer.menu.newFolder'), icon: 'folderPlus' },
       { separator: true },
-      { id: 'insert', label: 'Insert Path in Terminal', icon: 'arrowRight' },
-      { id: 'copy', label: 'Copy Path', icon: 'copy', accel: 'Mod+Shift+C' },
-      { id: 'copy-rel', label: 'Copy Relative Path', icon: 'clipboard' },
+      { id: 'insert', label: t('explorer.menu.insertPathInTerminal'), icon: 'arrowRight' },
+      { id: 'copy', label: t('explorer.menu.copyPath'), icon: 'copy', accel: 'Mod+Shift+C' },
+      { id: 'copy-rel', label: t('explorer.menu.copyRelativePath'), icon: 'clipboard' },
       { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' },
       ...(entry
         ? [
             { separator: true },
-            { id: 'rename', label: 'Rename…', icon: 'edit', accel: 'F2' },
+            { id: 'rename', label: t('explorer.menu.rename'), icon: 'edit', accel: 'F2' },
             {
               id: 'trash',
-              label: api.platform === 'win32' ? 'Move to Recycle Bin' : 'Move to Trash',
+              label:
+                api.platform === 'win32'
+                  ? t('explorer.menu.moveToRecycleBin')
+                  : t('explorer.menu.moveToTrash'),
               icon: 'trash',
               accel: 'Delete'
             },
             {
               id: 'delete-permanent',
-              label: 'Delete Permanently',
+              label: t('explorer.menu.deletePermanently'),
               icon: 'trash',
               accel: 'Shift+Delete',
               danger: true
@@ -1596,10 +1652,10 @@ export class FileTree {
         if (entry) {
           try {
             await api.git.stageFile(entry.path)
-            showToast(`Staged ${entry.name}`, 'success', { durationMs: 1800 })
+            showToast(t('explorer.toast.stagedFile', { name: entry.name }), 'success', { durationMs: 1800 })
             this.notifyGitMutated()
           } catch (err) {
-            showToast(`Could not stage ${entry.name}`, 'error', { detail: String(err) })
+            showToast(t('git.toast.couldNotStageFile', { name: entry.name }), 'error', { detail: String(err) })
           }
         }
         break
@@ -1607,10 +1663,10 @@ export class FileTree {
         if (entry) {
           try {
             await api.git.unstageFile(entry.path)
-            showToast(`Unstaged ${entry.name}`, 'info', { durationMs: 1800 })
+            showToast(t('explorer.toast.unstagedFile', { name: entry.name }), 'info', { durationMs: 1800 })
             this.notifyGitMutated()
           } catch (err) {
-            showToast(`Could not unstage ${entry.name}`, 'error', { detail: String(err) })
+            showToast(t('git.toast.couldNotUnstageFile', { name: entry.name }), 'error', { detail: String(err) })
           }
         }
         break
@@ -1640,13 +1696,13 @@ export class FileTree {
       case 'copy': {
         const osPath = toOsPath(target.path)
         api.clipboard.write(osPath)
-        showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
+        showToast(t('explorer.toast.copiedPath', { path: osPath }), 'info', { durationMs: 2200 })
         break
       }
       case 'copy-rel': {
         const relPath = relative(this.root, target.path) || '.'
         api.clipboard.write(relPath)
-        showToast(`Copied relative path: ${relPath}`, 'info', { durationMs: 2000 })
+        showToast(t('explorer.toast.copiedRelativePath', { path: relPath }), 'info', { durationMs: 2000 })
         break
       }
       case 'reveal':
@@ -1678,11 +1734,11 @@ export class FileTree {
 
     if (this.opts.getConfirmDiscard?.() !== false) {
       const choice = await api.confirm(
-        isUntracked ? `Discard untracked file "${entry.name}"?` : `Discard changes in "${entry.name}"?`,
         isUntracked
-          ? 'This untracked file will be moved to the system trash.'
-          : 'Unstaged changes in this file will be discarded and restored from Git.',
-        ['Discard', 'Cancel']
+          ? t('git.confirm.discardUntrackedTitle', { name: entry.name })
+          : t('git.confirm.discardFileTitle', { name: entry.name }),
+        isUntracked ? t('git.confirm.discardUntrackedDetail') : t('explorer.confirm.discardFileDetail'),
+        [t('git.action.discard'), t('common.cancel')]
       )
       if (choice !== 0) return
     }
@@ -1691,22 +1747,28 @@ export class FileTree {
       if (isUntracked) await api.fs.trash(entry.path)
       else await api.git.revertFile(entry.path)
       await this.changed([entry.path])
-      showToast(`Discarded ${entry.name}`, 'info', { durationMs: 2000 })
+      showToast(t('git.toast.discardedFile', { name: entry.name }), 'info', { durationMs: 2000 })
       this.notifyGitMutated()
     } catch (err) {
-      showToast(`Could not discard ${entry.name}`, 'error', { detail: String(err) })
+      showToast(t('git.toast.couldNotDiscardFile', { name: entry.name }), 'error', { detail: String(err) })
     }
   }
 
   private async trash(entry: DirEntry): Promise<void> {
-    const binName = api.platform === 'win32' ? 'Recycle Bin' : 'Trash'
+    const isWin = api.platform === 'win32'
     if (this.opts.getConfirmDelete?.() !== false) {
       const choice = await api.confirm(
-        `Move "${entry.name}" to ${binName}?`,
+        isWin
+          ? t('explorer.confirm.moveToRecycleBinTitle', { name: entry.name })
+          : t('explorer.confirm.moveToTrashTitle', { name: entry.name }),
         entry.dir
-          ? `This folder and everything inside it will be moved to the ${binName}.`
-          : `You can restore it from the ${binName}.`,
-        [`Move to ${binName}`, 'Cancel']
+          ? isWin
+            ? t('explorer.confirm.moveFolderToRecycleBinDetail')
+            : t('explorer.confirm.moveFolderToTrashDetail')
+          : isWin
+            ? t('explorer.confirm.moveFileToRecycleBinDetail')
+            : t('explorer.confirm.moveFileToTrashDetail'),
+        [isWin ? t('explorer.menu.moveToRecycleBin') : t('explorer.menu.moveToTrash'), t('common.cancel')]
       )
       if (choice !== 0) return
     }
@@ -1716,20 +1778,26 @@ export class FileTree {
       this.pruneFolderCaches([entry.path])
       await this.changed([entry.path])
       this.notifyPathsDeleted([entry.path], false)
-      showToast(`Moved ${entry.name} to ${binName}`, 'info', { durationMs: 2200 })
+      showToast(
+        isWin
+          ? t('explorer.toast.movedToRecycleBin', { name: entry.name })
+          : t('explorer.toast.movedToTrash', { name: entry.name }),
+        'info',
+        { durationMs: 2200 }
+      )
     } catch (err) {
-      showToast(`Could not delete ${entry.name}`, 'error', { detail: String(err) })
+      showToast(t('explorer.toast.couldNotDelete', { name: entry.name }), 'error', { detail: String(err) })
     }
   }
 
   private async deletePermanent(entry: DirEntry): Promise<void> {
     // Permanent deletion ALWAYS requires explicit confirmation, ignoring files.confirmDelete.
     const choice = await api.confirm(
-      `Permanently delete "${entry.name}"? This cannot be undone.`,
+      t('explorer.confirm.deletePermanentTitle', { name: entry.name }),
       entry.dir
-        ? `This folder and all of its contents will be permanently removed from disk.\n${toOsPath(entry.path)}`
-        : `This file will be permanently removed from disk.\n${toOsPath(entry.path)}`,
-      ['Delete Permanently', 'Cancel']
+        ? t('explorer.confirm.deletePermanentFolderDetail', { path: toOsPath(entry.path) })
+        : t('explorer.confirm.deletePermanentFileDetail', { path: toOsPath(entry.path) }),
+      [t('explorer.menu.deletePermanently'), t('common.cancel')]
     )
     if (choice !== 0) return
     try {
@@ -1739,7 +1807,9 @@ export class FileTree {
       await this.changed([entry.path])
       this.notifyPathsDeleted([entry.path], true)
     } catch (err) {
-      showToast(`Could not permanently delete ${entry.name}`, 'error', { detail: String(err) })
+      showToast(t('explorer.toast.couldNotDeletePermanent', { name: entry.name }), 'error', {
+        detail: String(err)
+      })
     }
   }
 
@@ -1750,14 +1820,16 @@ export class FileTree {
     const name = await this.prompt(targetDir, folder ? 'folder' : 'file')
     if (!name) return
     if (name === '.' || name === '..' || /[\\/]/.test(name)) {
-      showToast('Invalid name', 'warn', { detail: 'Names cannot contain path separators.' })
+      showToast(t('explorer.tree.invalidName'), 'warn', { detail: t('explorer.tree.invalidNameDetail') })
       return
     }
     const p = join(targetDir, name)
     try {
       await api.fs.create(p, folder)
     } catch (err) {
-      showToast(`Could not create ${folder ? 'folder' : 'file'}`, 'error', { detail: String(err) })
+      showToast(folder ? t('explorer.tree.couldNotCreateFolder') : t('explorer.tree.couldNotCreateFile'), 'error', {
+        detail: String(err)
+      })
       return
     }
     await this.load(targetDir)
@@ -1784,8 +1856,12 @@ export class FileTree {
       el.style.zIndex = '2'
       el.style.background = 'var(--bg-chrome)'
       const input = h('input')
-      input.placeholder = kind === 'folder' ? 'Folder name' : 'File name'
-      input.setAttribute('aria-label', kind === 'folder' ? 'New folder name' : 'New file name')
+      input.placeholder =
+        kind === 'folder' ? t('explorer.tree.folderNamePlaceholder') : t('explorer.tree.fileNamePlaceholder')
+      input.setAttribute(
+        'aria-label',
+        kind === 'folder' ? t('explorer.tree.newFolderNameLabel') : t('explorer.tree.newFileNameLabel')
+      )
       input.dataset.ownKeys = ''
       el.append(input)
       this.spacer.append(el)
@@ -1846,7 +1922,7 @@ export class FileTree {
 
     const input = h('input')
     input.value = entry.name
-    input.setAttribute('aria-label', `Rename ${entry.name}`)
+    input.setAttribute('aria-label', t('explorer.tree.renameLabel', { name: entry.name }))
     input.dataset.ownKeys = ''
     el.insertBefore(input, el.querySelector('.dot'))
     input.focus()
@@ -1863,7 +1939,7 @@ export class FileTree {
       input.remove()
       if (commit && name && name !== entry.name) {
         if (name === '.' || name === '..' || /[\\/]/.test(name)) {
-          showToast('Invalid name', 'warn', { detail: 'Names cannot contain path separators.' })
+          showToast(t('explorer.tree.invalidName'), 'warn', { detail: t('explorer.tree.invalidNameDetail') })
         } else {
           const to = join(dirname(entry.path), name)
           try {
@@ -1872,7 +1948,7 @@ export class FileTree {
             await this.changed([entry.path, to])
             this.selection.selectOnly(to)
           } catch (err) {
-            showToast(`Could not rename ${entry.name}`, 'error', { detail: String(err) })
+            showToast(t('explorer.tree.couldNotRename', { name: entry.name }), 'error', { detail: String(err) })
           }
         }
       }

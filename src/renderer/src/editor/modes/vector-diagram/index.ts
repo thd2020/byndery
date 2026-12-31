@@ -27,6 +27,7 @@ import {
   lineNumbers,
   rectangularSelection
 } from '@codemirror/view'
+import { formatBytes, formatNumber, formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -134,11 +135,85 @@ function toHex2(n: number): string {
   return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0').toUpperCase()
 }
 
-function formatBytes(bytes: number): string {
+function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
+}
+
+function localizeSvgWarning(raw: string): string {
+  switch (raw) {
+    case 'SVG file is empty.':
+      return t('modes.vector.svgWarnEmpty')
+    case 'Missing root <svg> element.':
+      return t('modes.vector.svgWarnMissingRoot', { tag: '<svg>' })
+    case 'Unclosed </svg> root tag.':
+      return t('modes.vector.svgWarnUnclosedRoot', { tag: '</svg>' })
+    case 'Contains <script> tag (stripped in preview).':
+      return t('modes.vector.secWarnScript', { tag: '<script>' })
+    case 'Contains inline event handler attributes (stripped in preview).':
+      return t('modes.vector.secWarnEventHandler')
+    case 'Contains <foreignObject> (stripped for preview safety).':
+      return t('modes.vector.secWarnForeignObject', { tag: '<foreignObject>' })
+    case 'References external or script href URI.':
+      return t('modes.vector.secWarnExternalHref')
+    case 'No viewBox attribute declared (scaling may crop).':
+      return t('modes.vector.secWarnNoViewBox')
+    default:
+      return raw
+  }
+}
+
+function localizeMermaidDiagramType(raw: string): string {
+  switch (raw) {
+    case 'Flowchart':
+      return t('modes.vector.typeFlowchart')
+    case 'Graph':
+      return t('modes.vector.typeGraph')
+    case 'Sequence Diagram':
+      return t('modes.vector.typeSequence')
+    case 'Class Diagram':
+      return t('modes.vector.typeClass')
+    case 'State Diagram':
+      return t('modes.vector.typeState')
+    case 'ER Diagram':
+      return t('modes.vector.typeEr')
+    case 'Gantt Chart':
+      return t('modes.vector.typeGantt')
+    case 'Pie Chart':
+      return t('modes.vector.typePie')
+    case 'Mindmap':
+      return t('modes.vector.typeMindmap')
+    case 'Timeline':
+      return t('modes.vector.typeTimeline')
+    case 'Git Graph':
+      return t('modes.vector.typeGitGraph')
+    case 'User Journey':
+      return t('modes.vector.typeJourney')
+    case 'Quadrant Chart':
+      return t('modes.vector.typeQuadrant')
+    case 'Requirement Diagram':
+      return t('modes.vector.typeRequirement')
+    case 'Sankey Diagram':
+      return t('modes.vector.typeSankey')
+    case 'XY Chart':
+      return t('modes.vector.typeXyChart')
+    case 'Block Diagram':
+      return t('modes.vector.typeBlock')
+    case 'Packet Diagram':
+      return t('modes.vector.typePacket')
+    case 'Kanban Board':
+      return t('modes.vector.typeKanban')
+    case 'Architecture Diagram':
+      return t('modes.vector.typeArchitecture')
+    case 'C4 Diagram':
+      return t('modes.vector.typeC4')
+    case 'ZenUML':
+      return t('modes.vector.typeZenUml')
+    case 'Mermaid Diagram':
+      return t('modes.vector.typeGeneric')
+    default:
+      return raw
+  }
 }
 
 function stemOf(path: string): string {
@@ -163,7 +238,7 @@ async function rasterizeSvgToPng(
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image()
       el.onload = () => resolve(el)
-      el.onerror = () => reject(new Error('Failed to decode SVG for PNG export'))
+      el.onerror = () => reject(new Error(t('modes.vector.errDecodeSvgForPng')))
       el.src = url
     })
     const cw = Math.max(1, Math.min(8192, Math.round(safeW * scale)))
@@ -172,12 +247,12 @@ async function rasterizeSvgToPng(
     canvas.width = cw
     canvas.height = ch
     const c2d = canvas.getContext('2d')
-    if (!c2d) throw new Error('Canvas 2D context unavailable')
+    if (!c2d) throw new Error(t('modes.vector.errCanvasUnavailable'))
     c2d.clearRect(0, 0, cw, ch)
     c2d.drawImage(img, 0, 0, cw, ch)
 
     const outBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png')
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(t('modes.vector.errPngEncodingFailed')))), 'image/png')
     })
     return new Uint8Array(await outBlob.arrayBuffer())
   } finally {
@@ -224,10 +299,22 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
   let railOpen = false
 
   // Latest metadata & last known good SVG output (preserved across transient syntax errors)
+  type RenderErrorState =
+    | { kind: 'svg-syntax'; raw: string }
+    | { kind: 'sanitizer-root' }
+    | { kind: 'webview-decode' }
+    | { kind: 'raw'; message: string }
+  type EmptyStageState =
+    | { kind: 'empty-svg' }
+    | { kind: 'incomplete-svg'; warning: string }
+    | { kind: 'empty-mermaid' }
+    | { kind: 'mermaid-error'; detail: string }
+
   let svgMeta: SvgMetadata | null = kind === 'svg' ? inspectSvgMetadata(currentText) : null
   let mermaidMeta: MermaidMetadata | null = kind === 'mermaid' ? inspectMermaidMetadata(currentText) : null
   let lastValidSvg = ''
-  let renderError: string | null = null
+  let renderError: RenderErrorState | null = null
+  let emptyStageState: EmptyStageState | null = null
   let naturalWidth = 0
   let naturalHeight = 0
   let pickedPixel: PickedPixel | null = null
@@ -260,11 +347,14 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
   // Mounted DOM slots
   let slots: ModeChromeSlots | null = null
   let rootEl: HTMLDivElement | null = null
+  let sashEl: HTMLDivElement | null = null
   let errorStripEl: HTMLDivElement | null = null
   let errorMsgEl: HTMLSpanElement | null = null
   let stageEl: HTMLDivElement | null = null
   let imgEl: HTMLImageElement | null = null
   let emptyEl: HTMLDivElement | null = null
+  let hudZoomOutBtn: HTMLButtonElement | null = null
+  let hudZoomInBtn: HTMLButtonElement | null = null
   let hudZoomEl: HTMLSpanElement | null = null
   let hudFitBtn: HTMLButtonElement | null = null
   let hudActualBtn: HTMLButtonElement | null = null
@@ -319,7 +409,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       panY = 0
     }
     imgEl.style.transform = `translate(${panX.toFixed(2)}px, ${panY.toFixed(2)}px) scale(${zoom.toFixed(5)})`
-    if (hudZoomEl) hudZoomEl.textContent = `${Math.round(zoom * 100)}%`
+    if (hudZoomEl) hudZoomEl.textContent = formatPercent(zoom)
     if (hudFitBtn) hudFitBtn.setAttribute('aria-pressed', String(fitMode))
     if (hudActualBtn) hudActualBtn.setAttribute('aria-pressed', String(!fitMode && Math.abs(zoom - 1) < 0.005))
     updateStatus()
@@ -389,9 +479,14 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
   function updateBackdropBtn(): void {
     if (!bgBtnEl) return
-    const label = backdrop === 'checker' ? 'Checkerboard' : backdrop === 'dark' ? 'Dark' : 'Light'
-    bgBtnEl.title = `Backdrop: ${label} (click to cycle)`
-    bgBtnEl.setAttribute('aria-label', `Backdrop: ${label}`)
+    const label =
+      backdrop === 'checker'
+        ? t('modes.vector.backdropChecker')
+        : backdrop === 'dark'
+          ? t('modes.vector.backdropDark')
+          : t('modes.vector.backdropLight')
+    bgBtnEl.title = t('modes.vector.backdropTip', { label })
+    bgBtnEl.setAttribute('aria-label', t('modes.vector.backdropAria', { label }))
   }
 
   function toggleRail(): void {
@@ -400,13 +495,28 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     renderRail()
   }
 
+  function formatRenderError(err: RenderErrorState | null): string | null {
+    if (!err) return null
+    switch (err.kind) {
+      case 'svg-syntax':
+        return localizeSvgWarning(err.raw)
+      case 'sanitizer-root':
+        return t('modes.vector.errSanitizerRemovedRoot', { tag: '<svg>' })
+      case 'webview-decode':
+        return t('modes.vector.errWebViewDecodeSvg')
+      case 'raw':
+        return err.message
+    }
+  }
+
   function updateErrorBanner(): void {
     if (!errorStripEl || !errorMsgEl) return
-    if (renderError) {
+    const errText = formatRenderError(renderError)
+    if (errText) {
       errorStripEl.hidden = false
       errorMsgEl.textContent = lastValidSvg
-        ? `${renderError} (showing last valid render)`
-        : renderError
+        ? t('modes.vector.errorShowingLastValid', { error: errText })
+        : errText
     } else {
       errorStripEl.hidden = true
       errorMsgEl.textContent = ''
@@ -416,6 +526,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
   function displaySvgInStage(svgMarkup: string): void {
     if (!imgEl || !emptyEl) return
     lastValidSvg = svgMarkup
+    emptyStageState = null
     resetPixelBuffer()
     revokeBlob()
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
@@ -426,9 +537,29 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     imgEl.src = activeBlobUrl
   }
 
-  function showEmptyStage(title: string, sub: string): void {
-    if (!emptyEl || !imgEl) return
+  function renderEmptyStageFromState(): void {
+    if (!emptyEl || !imgEl || !emptyStageState) return
     if (lastValidSvg) return
+    let title = ''
+    let sub = ''
+    switch (emptyStageState.kind) {
+      case 'empty-svg':
+        title = t('modes.vector.emptySvgTitle')
+        sub = t('modes.vector.emptySvgSub')
+        break
+      case 'incomplete-svg':
+        title = t('modes.vector.incompleteSvgTitle')
+        sub = localizeSvgWarning(emptyStageState.warning)
+        break
+      case 'empty-mermaid':
+        title = t('modes.vector.emptyMermaidTitle')
+        sub = t('modes.vector.emptyMermaidSub')
+        break
+      case 'mermaid-error':
+        title = t('modes.vector.mermaidSyntaxErrorTitle')
+        sub = emptyStageState.detail
+        break
+    }
     imgEl.hidden = true
     emptyEl.hidden = false
     emptyEl.replaceChildren(
@@ -436,6 +567,11 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       h('div', 'vd-stage-empty-title', title),
       h('div', 'vd-stage-empty-sub', sub)
     )
+  }
+
+  function showEmptyStage(state: EmptyStageState): void {
+    emptyStageState = state
+    renderEmptyStageFromState()
   }
 
   async function renderPreviewNow(): Promise<void> {
@@ -449,16 +585,16 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
         renderError = null
         lastValidSvg = ''
         revokeBlob()
-        showEmptyStage('Empty SVG', 'Start typing SVG markup in the editor to preview live.')
+        showEmptyStage({ kind: 'empty-svg' })
         updateErrorBanner()
         renderRail()
         updateStatus()
         return
       }
       if (svgMeta.syntaxWarning) {
-        renderError = svgMeta.syntaxWarning
+        renderError = { kind: 'svg-syntax', raw: svgMeta.syntaxWarning }
         updateErrorBanner()
-        if (!lastValidSvg) showEmptyStage('Incomplete SVG', svgMeta.syntaxWarning)
+        if (!lastValidSvg) showEmptyStage({ kind: 'incomplete-svg', warning: svgMeta.syntaxWarning })
         renderRail()
         updateStatus()
         return
@@ -469,7 +605,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
         if (seq !== renderSeq || disposed) return
         const sanitized = sanitizeSvgMarkup(src, purify)
         if (!/<svg\b/i.test(sanitized)) {
-          renderError = 'Sanitizer removed invalid root <svg> markup.'
+          renderError = { kind: 'sanitizer-root' }
           updateErrorBanner()
           renderRail()
           return
@@ -481,7 +617,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
         updateStatus()
       } catch (err) {
         if (seq !== renderSeq || disposed) return
-        renderError = err instanceof Error ? err.message : String(err)
+        renderError = { kind: 'raw', message: err instanceof Error ? err.message : String(err) }
         updateErrorBanner()
         renderRail()
       }
@@ -494,7 +630,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       renderError = null
       lastValidSvg = ''
       revokeBlob()
-      showEmptyStage('Empty Mermaid Diagram', 'Write a flowchart, sequenceDiagram, classDiagram, or erDiagram.')
+      showEmptyStage({ kind: 'empty-mermaid' })
       updateErrorBanner()
       renderRail()
       updateStatus()
@@ -516,9 +652,10 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     } catch (err) {
       if (seq !== renderSeq || disposed) return
       const msg = err instanceof Error ? err.message : String(err)
-      renderError = msg.replace(/\s+/g, ' ').trim().slice(0, 280)
+      const detail = msg.replace(/\s+/g, ' ').trim().slice(0, 280)
+      renderError = { kind: 'raw', message: detail }
       updateErrorBanner()
-      if (!lastValidSvg) showEmptyStage('Mermaid Syntax Error', renderError)
+      if (!lastValidSvg) showEmptyStage({ kind: 'mermaid-error', detail })
       renderRail()
       updateStatus()
     }
@@ -607,20 +744,20 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
   async function exportSvg(): Promise<void> {
     const markup = kind === 'svg' ? ensureSvgNamespaces(currentText) : lastValidSvg
     if (!markup.trim()) {
-      ctx.notify('Nothing to export — diagram has no rendered SVG yet', 'warn')
+      ctx.notify(t('modes.vector.exportSvgEmpty'), 'warn')
       return
     }
     const bytes = new TextEncoder().encode(markup)
     const saved = await ctx.exportBytes(`${stemOf(ctx.doc.path)}.svg`, bytes, [
-      { name: 'SVG Vector Image', extensions: ['svg'] }
+      { name: t('modes.vector.filterSvg'), extensions: ['svg'] }
     ])
-    if (saved) ctx.notify(`Exported ${basename(saved)}`, 'success')
+    if (saved) ctx.notify(t('modes.vector.exportedFile', { name: basename(saved) }), 'success')
   }
 
   async function exportPng(): Promise<void> {
     const markup = lastValidSvg || (kind === 'svg' ? currentText : '')
     if (!markup.trim()) {
-      ctx.notify('Nothing to export — render a valid diagram first', 'warn')
+      ctx.notify(t('modes.vector.exportPngEmpty'), 'warn')
       return
     }
     const w = naturalWidth || svgMeta?.resolvedWidth || 800
@@ -628,11 +765,14 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     try {
       const pngBytes = await rasterizeSvgToPng(markup, w, hVal, 2)
       const saved = await ctx.exportBytes(`${stemOf(ctx.doc.path)}.png`, pngBytes, [
-        { name: 'PNG Image', extensions: ['png'] }
+        { name: t('modes.vector.filterPng'), extensions: ['png'] }
       ])
-      if (saved) ctx.notify(`Exported ${basename(saved)} (2× PNG)`, 'success')
+      if (saved) ctx.notify(t('modes.vector.exportedPng', { name: basename(saved) }), 'success')
     } catch (err) {
-      ctx.notify(`PNG export failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      ctx.notify(
+        t('modes.vector.exportPngFailed', { error: err instanceof Error ? err.message : String(err) }),
+        'error'
+      )
     }
   }
 
@@ -640,13 +780,13 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     if (kind !== 'svg' || !view) return
     const formatted = formatSvgSource(currentText, settings.tabSize || 2)
     if (!formatted || formatted === currentText) {
-      if (!silent) ctx.notify('SVG is already formatted', 'info')
+      if (!silent) ctx.notify(t('modes.vector.svgAlreadyFormatted'), 'info')
       return
     }
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: formatted }
     })
-    if (!silent) ctx.notify('Formatted SVG markup', 'success')
+    if (!silent) ctx.notify(t('modes.vector.svgFormatted'), 'success')
   }
 
   // ── CodeMirror 6 Setup ─────────────────────────────────────────────────────
@@ -720,16 +860,16 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     segBtns.clear()
 
     const seg = h('div', 'pv-seg')
-    const modes: Array<{ id: VectorDiagramViewMode; label: string; icon: 'eye' | 'columns' | 'code' }> = [
-      { id: 'visual', label: 'Visual', icon: 'eye' },
-      { id: 'split', label: 'Split', icon: 'columns' },
-      { id: 'source', label: 'Source', icon: 'code' }
+    const modes: Array<{ id: VectorDiagramViewMode; label: string; tip: string; icon: 'eye' | 'columns' | 'code' }> = [
+      { id: 'visual', label: t('modes.vector.viewVisual'), tip: t('modes.vector.viewVisualTip'), icon: 'eye' },
+      { id: 'split', label: t('modes.vector.viewSplit'), tip: t('modes.vector.viewSplitTip'), icon: 'columns' },
+      { id: 'source', label: t('modes.vector.viewSource'), tip: t('modes.vector.viewSourceTip'), icon: 'code' }
     ]
     for (const m of modes) {
       const btn = h('button', 'pv-seg-btn')
       btn.type = 'button'
-      btn.title = `${m.label} View`
-      btn.setAttribute('aria-label', `${m.label} View`)
+      btn.title = m.tip
+      btn.setAttribute('aria-label', m.tip)
       btn.setAttribute('aria-pressed', String(viewMode === m.id))
       btn.append(svgIcon(m.icon, 'pv-ic-xs'), h('span', '', m.label))
       btn.addEventListener('click', () => setViewMode(m.id))
@@ -746,8 +886,8 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
     const infoBtn = h('button', 'ed-tb-btn ed-tb-icon')
     infoBtn.type = 'button'
-    infoBtn.title = 'Toggle Inspector Rail'
-    infoBtn.setAttribute('aria-label', 'Toggle Inspector Rail')
+    infoBtn.title = t('modes.vector.toggleInspector')
+    infoBtn.setAttribute('aria-label', t('modes.vector.toggleInspector'))
     infoBtn.setAttribute('aria-pressed', String(railOpen))
     infoBtn.append(svgIcon('info', 'ed-tb-ic'))
     infoBtn.addEventListener('click', () => toggleRail())
@@ -772,11 +912,11 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     const title = h('div', 'vd-rail-title')
     title.append(
       svgIcon(kind === 'svg' ? 'fileImage' : 'diagram', 'pv-ic'),
-      h('span', '', kind === 'svg' ? 'SVG Inspector' : 'Mermaid Inspector')
+      h('span', '', kind === 'svg' ? t('modes.vector.svgInspector') : t('modes.vector.mermaidInspector'))
     )
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Inspector'
+    closeBtn.title = t('modes.vector.hideInspector')
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleRail())
     head.append(title, closeBtn)
@@ -788,10 +928,10 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       row.append(h('span', 'vd-kv-key', k))
       const valEl = h('span', copyable ? 'vd-kv-val vd-kv-copyable' : 'vd-kv-val', v)
       if (copyable) {
-        valEl.title = 'Click to copy'
+        valEl.title = t('modes.vector.clickToCopy')
         valEl.addEventListener('click', () => {
           api.clipboard.write(v)
-          ctx.notify(`Copied ${v}`, 'info')
+          ctx.notify(t('modes.vector.copiedValue', { value: v }), 'info')
         })
       }
       row.append(valEl)
@@ -800,7 +940,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
     // Eyedropper card
     const eyeSec = h('div', 'vd-rail-section')
-    eyeSec.append(h('div', 'vd-rail-section-title', 'Pixel Eyedropper'))
+    eyeSec.append(h('div', 'vd-rail-section-title', t('modes.vector.pixelEyedropper')))
     const card = h('div', 'vd-eyedrop-card')
     if (pickedPixel) {
       const top = h('div', 'vd-eyedrop-top')
@@ -818,7 +958,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       addKv(kv, 'RGB', pickedPixel.rgb, true)
       card.append(kv)
     } else {
-      card.append(h('div', 'vd-hint', 'Click any pixel on the rendered canvas to sample HEX & RGB.'))
+      card.append(h('div', 'vd-hint', t('modes.vector.eyedropperHint')))
     }
     eyeSec.append(card)
     body.append(eyeSec)
@@ -826,26 +966,32 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     if (kind === 'svg') {
       const meta = svgMeta ?? inspectSvgMetadata(currentText)
       const propSec = h('div', 'vd-rail-section')
-      propSec.append(h('div', 'vd-rail-section-title', 'Canvas & Geometry'))
+      propSec.append(h('div', 'vd-rail-section-title', t('modes.vector.canvasGeometry')))
       const kv = h('div', 'vd-kv-list')
-      addKv(kv, 'Rendered', naturalWidth && naturalHeight ? `${naturalWidth} × ${naturalHeight} px` : `${meta.resolvedWidth} × ${meta.resolvedHeight} px`)
+      const rw = naturalWidth && naturalHeight ? naturalWidth : meta.resolvedWidth
+      const rh = naturalWidth && naturalHeight ? naturalHeight : meta.resolvedHeight
+      addKv(kv, t('modes.vector.labelRendered'), t('modes.vector.dimensionsPx', { width: String(rw), height: String(rh) }))
       addKv(kv, 'viewBox', meta.viewBox ? meta.viewBox.raw : '—', !!meta.viewBox)
       if (meta.declaredWidth || meta.declaredHeight) {
-        addKv(kv, 'Declared', `${meta.declaredWidth ?? 'auto'} × ${meta.declaredHeight ?? 'auto'}`)
+        addKv(
+          kv,
+          t('modes.vector.labelDeclared'),
+          `${meta.declaredWidth ?? t('modes.vector.autoValue')} × ${meta.declaredHeight ?? t('modes.vector.autoValue')}`
+        )
       }
-      if (meta.title) addKv(kv, 'Title', meta.title)
-      addKv(kv, 'Elements', String(meta.elementCount))
-      addKv(kv, 'Size', formatBytes(meta.byteLength))
+      if (meta.title) addKv(kv, t('modes.vector.labelTitle'), meta.title)
+      addKv(kv, t('modes.vector.labelElements'), formatNumber(meta.elementCount))
+      addKv(kv, t('modes.vector.labelSize'), formatByteSize(meta.byteLength))
       propSec.append(kv)
       body.append(propSec)
 
       const entries = Object.entries(meta.elementCounts).sort((a, b) => b[1] - a[1]).slice(0, 10)
       if (entries.length > 0) {
         const elSec = h('div', 'vd-rail-section')
-        elSec.append(h('div', 'vd-rail-section-title', 'Elements'))
+        elSec.append(h('div', 'vd-rail-section-title', t('modes.vector.labelElements')))
         const ekv = h('div', 'vd-kv-list')
         for (const [tag, count] of entries) {
-          addKv(ekv, `<${tag}>`, String(count))
+          addKv(ekv, `<${tag}>`, formatNumber(count))
         }
         elSec.append(ekv)
         body.append(elSec)
@@ -853,18 +999,18 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
       if (meta.colors.length > 0) {
         const palSec = h('div', 'vd-rail-section')
-        palSec.append(h('div', 'vd-rail-section-title', `Palette (${meta.colors.length})`))
+        palSec.append(h('div', 'vd-rail-section-title', t('modes.vector.paletteCount', { count: meta.colors.length })))
         const grid = h('div', 'vd-palette-grid')
         for (const c of meta.colors) {
           const btn = h('button', 'vd-swatch-btn')
           btn.type = 'button'
-          btn.title = `Copy ${c}`
+          btn.title = t('modes.vector.copyValueTip', { value: c })
           const dot = h('span', 'vd-swatch-dot')
           dot.style.background = c
           btn.append(dot, h('span', '', c))
           btn.addEventListener('click', () => {
             api.clipboard.write(c)
-            ctx.notify(`Copied ${c}`, 'info')
+            ctx.notify(t('modes.vector.copiedValue', { value: c }), 'info')
           })
           grid.append(btn)
         }
@@ -874,10 +1020,10 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
 
       if (meta.securityWarnings.length > 0) {
         const wSec = h('div', 'vd-rail-section')
-        wSec.append(h('div', 'vd-rail-section-title', 'Notices'))
+        wSec.append(h('div', 'vd-rail-section-title', t('modes.vector.notices')))
         const wl = h('div', 'vd-warn-list')
         for (const w of meta.securityWarnings) {
-          wl.append(h('div', 'vd-warn-item', w))
+          wl.append(h('div', 'vd-warn-item', localizeSvgWarning(w)))
         }
         wSec.append(wl)
         body.append(wSec)
@@ -885,28 +1031,32 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     } else {
       const meta = mermaidMeta ?? inspectMermaidMetadata(currentText)
       const propSec = h('div', 'vd-rail-section')
-      propSec.append(h('div', 'vd-rail-section-title', 'Diagram Info'))
+      propSec.append(h('div', 'vd-rail-section-title', t('modes.vector.diagramInfo')))
       const kv = h('div', 'vd-kv-list')
-      addKv(kv, 'Type', meta.diagramType)
-      addKv(kv, 'Theme', dark ? 'Dark (synced)' : 'Light (synced)')
+      addKv(kv, t('modes.vector.labelType'), localizeMermaidDiagramType(meta.diagramType))
+      addKv(kv, t('modes.vector.labelTheme'), dark ? t('modes.vector.themeDarkSynced') : t('modes.vector.themeLightSynced'))
       if (naturalWidth && naturalHeight) {
-        addKv(kv, 'Rendered', `${naturalWidth} × ${naturalHeight} px`)
+        addKv(
+          kv,
+          t('modes.vector.labelRendered'),
+          t('modes.vector.dimensionsPx', { width: String(naturalWidth), height: String(naturalHeight) })
+        )
       }
-      addKv(kv, 'Lines', `${meta.nonEmptyLines} / ${meta.lineCount}`)
-      addKv(kv, 'Connections', String(meta.estimatedEdges))
-      addKv(kv, 'Size', formatBytes(meta.byteLength))
+      addKv(kv, t('modes.vector.labelLines'), `${formatNumber(meta.nonEmptyLines)} / ${formatNumber(meta.lineCount)}`)
+      addKv(kv, t('modes.vector.labelConnections'), formatNumber(meta.estimatedEdges))
+      addKv(kv, t('modes.vector.labelSize'), formatByteSize(meta.byteLength))
       propSec.append(kv)
       body.append(propSec)
     }
 
     // Export quick actions
     const expSec = h('div', 'vd-rail-section')
-    expSec.append(h('div', 'vd-rail-section-title', 'Export'))
+    expSec.append(h('div', 'vd-rail-section-title', t('modes.vector.sectionExport')))
     const row = h('div', 'vd-export-row')
-    const bSvg = h('button', 'pv-btn', 'Export SVG')
+    const bSvg = h('button', 'pv-btn', t('modes.vector.exportSvg'))
     bSvg.type = 'button'
     bSvg.addEventListener('click', () => void exportSvg())
-    const bPng = h('button', 'pv-btn pv-btn-primary', 'Export 2× PNG')
+    const bPng = h('button', 'pv-btn pv-btn-primary', t('modes.vector.export2xPng'))
     bPng.type = 'button'
     bPng.addEventListener('click', () => void exportPng())
     row.append(bSvg, bPng)
@@ -923,22 +1073,34 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     if (view) {
       const head = view.state.selection.main.head
       const line = view.state.doc.lineAt(head)
-      items.append(h('span', 'ed-status-item', `Ln ${line.number}, Col ${head - line.from + 1}`))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          t('modes.vector.statusLnCol', { line: String(line.number), col: String(head - line.from + 1) })
+        )
+      )
     }
     if (kind === 'svg') {
       const meta = svgMeta ?? inspectSvgMetadata(currentText)
       items.append(
         h('span', 'ed-status-item', `${naturalWidth || meta.resolvedWidth} × ${naturalHeight || meta.resolvedHeight}`),
-        h('span', 'ed-status-item', `${meta.elementCount} elems`)
+        h('span', 'ed-status-item', t('modes.vector.statusElements', { count: meta.elementCount }))
       )
     } else {
       const meta = mermaidMeta ?? inspectMermaidMetadata(currentText)
-      items.append(h('span', 'ed-status-item', meta.diagramType))
+      items.append(h('span', 'ed-status-item', localizeMermaidDiagramType(meta.diagramType)))
     }
     if (viewMode !== 'source') {
-      items.append(h('span', 'ed-status-item', `${Math.round(zoom * 100)}%`))
+      items.append(h('span', 'ed-status-item', formatPercent(zoom)))
     }
-    items.append(h('span', 'ed-status-item ed-status-lang', kind === 'svg' ? 'SVG Studio' : 'Mermaid Studio'))
+    items.append(
+      h(
+        'span',
+        'ed-status-item ed-status-lang',
+        kind === 'svg' ? t('modes.vector.statusSvgStudio') : t('modes.vector.statusMermaidStudio')
+      )
+    )
     slots.status.replaceChildren(items)
   }
 
@@ -994,7 +1156,8 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       const edPane = h('div', 'vd-editor-pane')
 
       const sash = h('div', 'vd-sash')
-      sash.title = 'Drag to resize split · Double-click to reset'
+      sash.title = t('modes.vector.sashTip')
+      sashEl = sash
 
       const stPane = h('div', 'vd-stage-pane')
 
@@ -1024,27 +1187,29 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       const hud = h('div', 'vd-stage-hud')
       const zOut = h('button', 'vd-hud-btn', '−')
       zOut.type = 'button'
-      zOut.title = 'Zoom Out (-)'
+      zOut.title = t('modes.vector.zoomOutTip')
       zOut.addEventListener('click', () => setZoom(zoom / ZOOM_STEP))
+      hudZoomOutBtn = zOut
 
-      const zRead = h('span', 'vd-hud-readout', `${Math.round(zoom * 100)}%`)
+      const zRead = h('span', 'vd-hud-readout', formatPercent(zoom))
       hudZoomEl = zRead
 
       const zIn = h('button', 'vd-hud-btn', '+')
       zIn.type = 'button'
-      zIn.title = 'Zoom In (+)'
+      zIn.title = t('modes.vector.zoomInTip')
       zIn.addEventListener('click', () => setZoom(zoom * ZOOM_STEP))
+      hudZoomInBtn = zIn
 
-      const zFit = h('button', 'vd-hud-btn', 'Fit')
+      const zFit = h('button', 'vd-hud-btn', t('modes.vector.fit'))
       zFit.type = 'button'
-      zFit.title = 'Fit to Stage (0)'
+      zFit.title = t('modes.vector.fitTip')
       zFit.setAttribute('aria-pressed', String(fitMode))
       zFit.addEventListener('click', () => setFit())
       hudFitBtn = zFit
 
       const zOne = h('button', 'vd-hud-btn', '1:1')
       zOne.type = 'button'
-      zOne.title = 'Actual Size 100% (1)'
+      zOne.title = t('modes.vector.actualSizeTip')
       zOne.setAttribute('aria-pressed', String(!fitMode && Math.abs(zoom - 1) < 0.005))
       zOne.addEventListener('click', () => setActual())
       hudActualBtn = zOne
@@ -1065,7 +1230,7 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       })
       img.addEventListener('error', () => {
         if (disposed) return
-        renderError = 'WebView could not decode the rendered SVG.'
+        renderError = { kind: 'webview-decode' }
         updateErrorBanner()
       })
 
@@ -1186,11 +1351,14 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
         rootEl.remove()
         rootEl = null
       }
+      sashEl = null
       errorStripEl = null
       errorMsgEl = null
       stageEl = null
       imgEl = null
       emptyEl = null
+      hudZoomOutBtn = null
+      hudZoomInBtn = null
       hudZoomEl = null
       hudFitBtn = null
       hudActualBtn = null
@@ -1300,21 +1468,22 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
     },
 
     getCommands(): ModeCommand[] {
+      const cat = t('modes.vector.commandCategory')
       const cmds: ModeCommand[] = [
-        { id: 'vectorDiagram.viewVisual', label: 'Diagram: Visual View', category: 'Diagram', run: () => setViewMode('visual') },
-        { id: 'vectorDiagram.viewSplit', label: 'Diagram: Split View', category: 'Diagram', run: () => setViewMode('split') },
-        { id: 'vectorDiagram.viewSource', label: 'Diagram: Source View', category: 'Diagram', run: () => setViewMode('source') },
-        { id: 'vectorDiagram.fit', label: 'Diagram: Fit to Stage', category: 'Diagram', run: () => setFit() },
-        { id: 'vectorDiagram.actual', label: 'Diagram: Actual Size (1:1)', category: 'Diagram', run: () => setActual() },
-        { id: 'vectorDiagram.toggleRail', label: 'Diagram: Toggle Inspector Rail', category: 'Diagram', run: () => toggleRail() },
-        { id: 'vectorDiagram.exportSvg', label: 'Diagram: Export SVG…', category: 'Diagram', run: () => void exportSvg() },
-        { id: 'vectorDiagram.exportPng', label: 'Diagram: Export 2× PNG…', category: 'Diagram', run: () => void exportPng() }
+        { id: 'vectorDiagram.viewVisual', label: t('modes.vector.cmdViewVisual'), category: cat, run: () => setViewMode('visual') },
+        { id: 'vectorDiagram.viewSplit', label: t('modes.vector.cmdViewSplit'), category: cat, run: () => setViewMode('split') },
+        { id: 'vectorDiagram.viewSource', label: t('modes.vector.cmdViewSource'), category: cat, run: () => setViewMode('source') },
+        { id: 'vectorDiagram.fit', label: t('modes.vector.cmdFit'), category: cat, run: () => setFit() },
+        { id: 'vectorDiagram.actual', label: t('modes.vector.cmdActual'), category: cat, run: () => setActual() },
+        { id: 'vectorDiagram.toggleRail', label: t('modes.vector.cmdToggleInspector'), category: cat, run: () => toggleRail() },
+        { id: 'vectorDiagram.exportSvg', label: t('modes.vector.cmdExportSvg'), category: cat, run: () => void exportSvg() },
+        { id: 'vectorDiagram.exportPng', label: t('modes.vector.cmdExportPng'), category: cat, run: () => void exportPng() }
       ]
       if (kind === 'svg') {
         cmds.push({
           id: 'vectorDiagram.formatSvg',
-          label: 'SVG: Format Markup',
-          category: 'Diagram',
+          label: t('modes.vector.cmdFormatSvg'),
+          category: cat,
           run: () => formatCurrentSvg()
         })
       }
@@ -1382,6 +1551,27 @@ export function createVectorDiagramMode(ctx: ModeHostContext): EditorModeInstanc
       return false
     },
 
+    refreshLocale(): void {
+      if (disposed) return
+      if (slots) {
+        renderToolbar(slots.toolbar)
+        renderRail()
+        updateStatus()
+      }
+      if (sashEl) sashEl.title = t('modes.vector.sashTip')
+      if (hudZoomOutBtn) hudZoomOutBtn.title = t('modes.vector.zoomOutTip')
+      if (hudZoomInBtn) hudZoomInBtn.title = t('modes.vector.zoomInTip')
+      if (hudFitBtn) {
+        hudFitBtn.textContent = t('modes.vector.fit')
+        hudFitBtn.title = t('modes.vector.fitTip')
+      }
+      if (hudActualBtn) hudActualBtn.title = t('modes.vector.actualSizeTip')
+      if (hudZoomEl) hudZoomEl.textContent = formatPercent(zoom)
+      updateErrorBanner()
+      renderEmptyStageFromState()
+      ctx.onCommandsChange()
+    },
+
     dispose(): void {
       if (disposed) return
       disposed = true
@@ -1399,6 +1589,7 @@ export function createVectorDiagramModeDescriptor(): EditorModeContribution {
   return {
     id: 'vector-diagram',
     label: 'SVG & Mermaid Studio',
+    getLabel: () => t('modes.vector.modeLabel'),
     kind: 'text',
     priority: 110,
     matches: (_path, ext, doc) =>

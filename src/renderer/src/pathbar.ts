@@ -1,3 +1,4 @@
+import { onUiLocaleChange, t } from '../../shared/i18n/index.ts'
 import { fromMsys, isWindowsPath, join, normalize } from '../../shared/paths'
 import { api, Emitter, h } from './bridge'
 import { popupMenu, type RichMenuItem } from './context-menu'
@@ -9,9 +10,9 @@ export const toOsPath = (p: string): string =>
 
 /** Unified OS-appropriate label for revealing a file or folder in the system file manager. */
 export function revealInOsLabel(): string {
-  if (api.platform === 'darwin') return 'Reveal in Finder'
-  if (api.platform === 'win32') return 'Reveal in File Explorer'
-  return 'Show in File Manager'
+  if (api.platform === 'darwin') return t('explorer.revealInFinder')
+  if (api.platform === 'win32') return t('explorer.revealInFileExplorer')
+  return t('explorer.showInFileManager')
 }
 
 function samePath(a: string, b: string): boolean {
@@ -61,6 +62,11 @@ export class PathBar {
 
     this.resizeObserver = new ResizeObserver(() => this.syncClipped())
     this.resizeObserver.observe(el)
+
+    onUiLocaleChange(() => {
+      const input = this.el.querySelector<HTMLInputElement>('.crumb-input')
+      if (input) input.setAttribute('aria-label', t('explorer.pathbar.folderPath'))
+    })
   }
 
   set(path: string): void {
@@ -93,17 +99,19 @@ export class PathBar {
     const isAncestor = !samePath(normTarget, this.path)
     const alreadyInTerm = this.isTerminalAt?.(normTarget) ?? false
     const items: RichMenuItem[] = [
-      ...(isAncestor ? [{ id: 'enter', label: 'Go Into Folder', icon: 'folderOpen' } satisfies RichMenuItem] : []),
+      ...(isAncestor
+        ? [{ id: 'enter', label: t('explorer.pathbar.goIntoFolder'), icon: 'folderOpen' } satisfies RichMenuItem]
+        : []),
       {
         id: 'cd-here',
-        label: 'Go to Folder in Terminal',
+        label: t('explorer.menu.goToFolderInTerminal'),
         icon: 'terminal',
         enabled: !alreadyInTerm
       },
-      { id: 'terminal', label: 'Open New Terminal Here', icon: 'terminal' },
+      { id: 'terminal', label: t('explorer.pathbar.openNewTerminalHere'), icon: 'terminal' },
       { separator: true },
-      { id: 'copy', label: 'Copy Path', icon: 'copy', accel: 'Mod+Shift+C' },
-      { id: 'edit', label: 'Edit Path', icon: 'edit', accel: 'Mod+Shift+L' },
+      { id: 'copy', label: t('explorer.menu.copyPath'), icon: 'copy', accel: 'Mod+Shift+C' },
+      { id: 'edit', label: t('explorer.pathbar.editPath'), icon: 'edit', accel: 'Mod+Shift+L' },
       { separator: true },
       { id: 'reveal', label: revealInOsLabel(), icon: 'folderOpen' }
     ]
@@ -122,7 +130,7 @@ export class PathBar {
       case 'copy': {
         const osPath = toOsPath(normTarget)
         api.clipboard.write(osPath)
-        showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
+        showToast(t('explorer.toast.copiedPath', { path: osPath }), 'info', { durationMs: 2200 })
         break
       }
       case 'edit':
@@ -191,7 +199,7 @@ export class PathBar {
     const input = h('input', 'crumb-input')
     input.value = toOsPath(this.path)
     input.spellcheck = false
-    input.setAttribute('aria-label', 'Folder path')
+    input.setAttribute('aria-label', t('explorer.pathbar.folderPath'))
     input.dataset.ownKeys = ''
     this.el.replaceChildren(input)
     input.focus()
@@ -228,7 +236,7 @@ export class PathBar {
         if (done || sessionSeq !== this.editSeq || myStat !== statSeq || !this.editing) return
         if (!st?.dir) {
           input.classList.add('invalid')
-          showToast('Folder not found', 'warn', { detail: toOsPath(target), durationMs: 2600 })
+          showToast(t('explorer.pathbar.folderNotFound'), 'warn', { detail: toOsPath(target), durationMs: 2600 })
           input.focus()
           return
         }
@@ -239,7 +247,7 @@ export class PathBar {
       } catch (err) {
         if (done || sessionSeq !== this.editSeq || myStat !== statSeq || !this.editing) return
         input.classList.add('invalid')
-        showToast('Could not open folder', 'error', { detail: String(err) })
+        showToast(t('explorer.pathbar.couldNotOpenFolder'), 'error', { detail: String(err) })
         input.focus()
       }
     }

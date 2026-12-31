@@ -20,6 +20,7 @@ import {
   type ViewUpdate
 } from '@codemirror/view'
 import type { ExternalSymbolDoc, LspTextEdit } from '../../../../shared/api.ts'
+import { t } from '../../../../shared/i18n/index.ts'
 import { basename, dirname, normalize, relativeFrom } from '../../../../shared/paths.ts'
 import {
   analyzeDocumentScope,
@@ -129,7 +130,7 @@ function isSamePath(a: string, b: string, platform?: string): boolean {
 }
 
 function displayRelPath(root: string, targetPath: string): string {
-  if (!targetPath) return 'Untitled'
+  if (!targetPath) return t('editor.peek.untitled')
   if (root) {
     const rel = relativeFrom(root, targetPath)
     if (rel && !rel.startsWith('..')) return rel.replace(/\\/g, '/')
@@ -875,7 +876,12 @@ class PeekSplitWidget extends WidgetType {
 
     const root = makeEl('div', singleMatch ? 'ci-peek is-single' : 'ci-peek')
     root.setAttribute('role', 'region')
-    root.setAttribute('aria-label', `Peek ${payload.mode} for ${payload.symbolName}`)
+    root.setAttribute(
+      'aria-label',
+      payload.mode === 'definition'
+        ? t('editor.peek.ariaDefinition', { symbol: payload.symbolName })
+        : t('editor.peek.ariaReferences', { symbol: payload.symbolName })
+    )
     root.setAttribute('data-own-keys', '1')
     root.tabIndex = -1
 
@@ -906,20 +912,32 @@ class PeekSplitWidget extends WidgetType {
     const metaLabel =
       payload.mode === 'definition'
         ? payload.items.length === 1
-          ? `Definition · ${payload.items[0].relPath}:${payload.items[0].line}`
-          : `${payload.items.length} Definitions — ${uniqueFiles} files`
-        : `${payload.items.length} Reference${payload.items.length === 1 ? '' : 's'} — ${uniqueFiles} file${uniqueFiles === 1 ? '' : 's'}`
+          ? t('editor.peek.definitionLocation', {
+              path: payload.items[0].relPath,
+              line: String(payload.items[0].line)
+            })
+          : t('editor.peek.countSummary', {
+              matches: t('editor.peek.definitionsCount', { count: payload.items.length }),
+              files: t('editor.peek.filesCount', { count: uniqueFiles })
+            })
+        : t('editor.peek.countSummary', {
+            matches: t('editor.peek.referencesCount', { count: payload.items.length }),
+            files: t('editor.peek.filesCount', { count: uniqueFiles })
+          })
     const modeSpan = makeEl('span', 'ci-peek-meta', metaLabel)
     titleWrap.append(iconBadge, symBadge, modeSpan)
 
     const actionsWrap = makeEl('div', 'ci-peek-actions')
     const openTabBtn = makeEl('button', 'ci-peek-btn')
     openTabBtn.type = 'button'
-    openTabBtn.append(makeMsIcon(MS_OPEN_IN_NEW_PATH, 14, 'ms-ic'), makeEl('span', '', 'Open in Tab'))
+    openTabBtn.append(
+      makeMsIcon(MS_OPEN_IN_NEW_PATH, 14, 'ms-ic'),
+      makeEl('span', '', t('editor.peek.openInTab'))
+    )
     const closeBtn = makeEl('button', 'ci-peek-close')
     closeBtn.type = 'button'
-    closeBtn.title = 'Close Peek (Escape)'
-    closeBtn.setAttribute('aria-label', 'Close Peek')
+    closeBtn.title = t('editor.peek.closeTitle')
+    closeBtn.setAttribute('aria-label', t('editor.peek.closeAria'))
     closeBtn.append(makeMsIcon(MS_CLOSE_PATH, 16, 'ms-ic'))
     actionsWrap.append(openTabBtn, closeBtn)
     header.append(titleWrap, actionsWrap)
@@ -1046,7 +1064,7 @@ class PeekSplitWidget extends WidgetType {
         rowBtn.type = 'button'
         rowBtn.append(
           makeEl('span', 'ci-peek-item-ln', `${item.line}`),
-          makeEl('span', 'ci-peek-item-txt', item.lineText || '(empty line)')
+          makeEl('span', 'ci-peek-item-txt', item.lineText || t('editor.peek.emptyLine'))
         )
         rowBtn.addEventListener('click', () => selectRow(idx))
         rowBtn.addEventListener('dblclick', () => jumpToItem(item))
@@ -1160,7 +1178,9 @@ export async function goToDefinitionAt(
   }
   if (res.items.length === 0) {
     opts.notify?.(
-      res.symbolName ? `No definition found for '${res.symbolName}'` : 'No symbol at cursor',
+      res.symbolName
+        ? t('editor.peek.noDefinitionFor', { symbol: res.symbolName })
+        : t('editor.peek.noSymbolAtCursor'),
       'info'
     )
     return false
@@ -1210,8 +1230,10 @@ export async function openPeekAt(
   if (res.items.length === 0) {
     opts.notify?.(
       res.symbolName
-        ? `No ${mode === 'definition' ? 'definition' : 'references'} found for '${res.symbolName}'`
-        : 'No symbol at cursor',
+        ? mode === 'definition'
+          ? t('editor.peek.noDefinitionFor', { symbol: res.symbolName })
+          : t('editor.peek.noReferencesFor', { symbol: res.symbolName })
+        : t('editor.peek.noSymbolAtCursor'),
       'info'
     )
     return false
@@ -1254,7 +1276,7 @@ export function openInlineRenameAt(
   const analysis = analyzeDocumentScope(view.state, langId, docPath)
   const resolved = resolveSymbolAt(analysis, view.state, pos)
   if (!resolved || !resolved.word || (resolved.link && !resolved.binding)) {
-    opts.notify?.('Place cursor on an identifier to rename', 'info')
+    opts.notify?.(t('editor.peek.renamePlaceCursor'), 'info')
     return false
   }
 
@@ -1272,7 +1294,7 @@ export function openInlineRenameAt(
 
   const pop = makeEl('div', 'ci-rename-pop')
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', 'Rename Symbol')
+  pop.setAttribute('aria-label', t('editor.peek.renameAria'))
   pop.setAttribute('data-own-keys', '1')
 
   const input = makeEl('input', 'ci-rename-input')
@@ -1281,10 +1303,10 @@ export function openInlineRenameAt(
   input.spellcheck = false
 
   const badgeText = lspActive
-    ? `${occCount} local · LSP workspace`
-    : `${occCount} occurrence${occCount === 1 ? '' : 's'} in scope`
+    ? t('editor.peek.renameLocalLsp', { count: occCount })
+    : t('editor.peek.renameScopeCount', { count: occCount })
   const badge = makeEl('span', 'ci-rename-badge', badgeText)
-  const hint = makeEl('span', 'ci-rename-hint', 'Enter to rename · Esc to cancel')
+  const hint = makeEl('span', 'ci-rename-hint', t('editor.peek.renameHint'))
 
   const metaRow = makeEl('div', 'ci-rename-meta')
   metaRow.append(badge, hint)
@@ -1345,7 +1367,12 @@ export function openInlineRenameAt(
             }
           }
           opts.notify?.(
-            `Renamed '${resolved.word}' to '${nextName}' (${totalEdits} edit${totalEdits === 1 ? '' : 's'} across ${wsEdit.changes.length} file${wsEdit.changes.length === 1 ? '' : 's'})`,
+            t('editor.peek.renamedWorkspace', {
+              oldName: resolved.word,
+              newName: nextName,
+              edits: t('editor.peek.editsCount', { count: totalEdits }),
+              files: t('editor.peek.filesCount', { count: wsEdit.changes.length })
+            }),
             'success'
           )
           view.focus()
@@ -1369,7 +1396,11 @@ export function openInlineRenameAt(
 
     view.dispatch({ changes: localPlan.changes })
     opts.notify?.(
-      `Renamed '${localPlan.oldName}' to '${nextName}' (${localPlan.changes.length} occurrence${localPlan.changes.length === 1 ? '' : 's'})`,
+      t('editor.peek.renamedLocal', {
+        oldName: localPlan.oldName,
+        newName: nextName,
+        count: localPlan.changes.length
+      }),
       'success'
     )
     view.focus()

@@ -2,6 +2,7 @@
 // Embeds the PDF via CSP-allowed byndery-file:// iframe paired with a compact
 // metadata/action bar (PDF version, size, Reload, and Open Externally fallback).
 
+import { formatBytes, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -15,11 +16,11 @@ import type {
   SelectionRangeInfo
 } from '../../modes'
 
-function formatBytes(bytes: number | undefined): string {
+const MAX_INLINE_PDF_BYTES = 32 * 1024 * 1024
+
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
 }
 
 function mediaUrl(path: string, mtime: number, nonce = 0): string {
@@ -38,6 +39,11 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
   let rootEl: HTMLDivElement | null = null
   let frameEl: HTMLIFrameElement | null = null
   let metaGroupEl: HTMLDivElement | null = null
+  let barReloadBtnEl: HTMLButtonElement | null = null
+  let barReloadLblEl: HTMLSpanElement | null = null
+  let barExtBtnEl: HTMLButtonElement | null = null
+  let barExtLblEl: HTMLSpanElement | null = null
+  let limitCardEl: HTMLDivElement | null = null
 
   function pdfVersionLabel(): string {
     const meta = doc.probe?.metadata
@@ -60,7 +66,7 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const p = meta.pages ?? meta.pageCount ?? meta.page_count
     if (p == null) return null
     const n = Number(p)
-    if (Number.isFinite(n) && n > 0) return `${n} ${n === 1 ? 'page' : 'pages'}`
+    if (Number.isFinite(n) && n > 0) return t('modes.preview.pdf.pagesCount', { count: n })
     return null
   }
 
@@ -74,7 +80,30 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     )
     const pages = pdfPagesLabel()
     if (pages) metaGroupEl.append(h('span', 'pv-badge', pages))
-    metaGroupEl.append(h('span', 'pv-badge', formatBytes(doc.size ?? doc.probe?.size)))
+    metaGroupEl.append(h('span', 'pv-badge', fmtBytes(doc.size ?? doc.probe?.size)))
+  }
+
+  function renderLimitCard(): void {
+    if (!limitCardEl) return
+    const pdfBytes = doc.size ?? doc.probe?.size ?? 0
+    limitCardEl.replaceChildren(
+      svgIcon('filePdf', 'pv-ic-lg'),
+      h('div', 'pv-state-title', t('modes.preview.pdf.sizeLimitTitle')),
+      h(
+        'div',
+        'pv-state-detail',
+        t('modes.preview.pdf.sizeLimitDetail', {
+          name: basename(doc.path),
+          size: fmtBytes(pdfBytes),
+          limit: formatBytes(MAX_INLINE_PDF_BYTES)
+        })
+      )
+    )
+    const openBtn = h('button', 'pv-btn pv-btn-primary')
+    openBtn.type = 'button'
+    openBtn.append(svgIcon('external', 'pv-ic-xs'), h('span', '', t('modes.preview.pdf.openExternally')))
+    openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
+    limitCardEl.append(openBtn)
   }
 
   function reloadFrame(): void {
@@ -87,8 +116,8 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
-    refBtn.title = 'Reload PDF'
-    refBtn.setAttribute('aria-label', 'Reload PDF')
+    refBtn.title = t('modes.preview.pdf.reloadPdf')
+    refBtn.setAttribute('aria-label', t('modes.preview.pdf.reloadPdf'))
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => {
       reloadNonce++
@@ -97,8 +126,8 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open PDF in External Viewer'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.pdf.openExternalViewer')
+    extBtn.setAttribute('aria-label', t('modes.preview.pdf.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -111,7 +140,7 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     items.append(h('span', 'ed-status-item ed-status-lang', pdfVersionLabel()))
     const pages = pdfPagesLabel()
     if (pages) items.append(h('span', 'ed-status-item', pages))
-    items.append(h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size)))
+    items.append(h('span', 'ed-status-item', fmtBytes(doc.size ?? doc.probe?.size)))
     slots.status.replaceChildren(items)
   }
 
@@ -136,46 +165,40 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
       const refBtn = h('button', 'pv-btn')
       refBtn.type = 'button'
-      refBtn.title = 'Reload PDF'
-      refBtn.append(svgIcon('refresh', 'pv-ic-xs'), h('span', '', 'Reload'))
+      refBtn.title = t('modes.preview.pdf.reloadPdf')
+      const refLbl = h('span', '', t('common.reload'))
+      refBtn.append(svgIcon('refresh', 'pv-ic-xs'), refLbl)
       refBtn.addEventListener('click', () => {
         reloadNonce++
         reloadFrame()
       })
+      barReloadBtnEl = refBtn
+      barReloadLblEl = refLbl
 
       const extBtn = h('button', 'pv-btn pv-btn-primary')
       extBtn.type = 'button'
-      extBtn.title = 'Open PDF in default system viewer'
-      extBtn.append(svgIcon('external', 'pv-ic-xs'), h('span', '', 'Open Externally'))
+      extBtn.title = t('modes.preview.pdf.openDefaultViewerTooltip')
+      const extLbl = h('span', '', t('modes.preview.pdf.openExternally'))
+      extBtn.append(svgIcon('external', 'pv-ic-xs'), extLbl)
       extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
+      barExtBtnEl = extBtn
+      barExtLblEl = extLbl
 
       bar.append(metaGroup, h('span', 'pv-bar-spacer'), refBtn, extBtn)
 
-      const MAX_INLINE_PDF_BYTES = 32 * 1024 * 1024
       const pdfBytes = doc.size ?? doc.probe?.size ?? 0
       if (pdfBytes > MAX_INLINE_PDF_BYTES) {
         const card = h('div', 'pv-state-box')
-        card.append(
-          svgIcon('filePdf', 'pv-ic-lg'),
-          h('div', 'pv-state-title', 'PDF exceeds inline preview size limit'),
-          h(
-            'div',
-            'pv-state-detail',
-            `${basename(doc.path)} is ${formatBytes(pdfBytes)} (inline preview limit is 32 MB). Open it in your default system viewer instead.`
-          )
-        )
-        const openBtn = h('button', 'pv-btn pv-btn-primary')
-        openBtn.type = 'button'
-        openBtn.append(svgIcon('external', 'pv-ic-xs'), h('span', '', 'Open Externally'))
-        openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
-        card.append(openBtn)
+        limitCardEl = card
+        renderLimitCard()
         frameEl = null
         root.append(bar, card)
       } else {
         // Embedded iframe
+        limitCardEl = null
         const frame = document.createElement('iframe')
         frame.className = 'pv-pdf-frame'
-        frame.title = `PDF Preview: ${basename(doc.path)}`
+        frame.title = t('modes.preview.pdf.iframeTitle', { name: basename(doc.path) })
         frame.src = mediaUrl(doc.path, doc.mtime, reloadNonce)
         frameEl = frame
         root.append(bar, frame)
@@ -196,6 +219,11 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         rootEl = null
       }
       metaGroupEl = null
+      barReloadBtnEl = null
+      barReloadLblEl = null
+      barExtBtnEl = null
+      barExtLblEl = null
+      limitCardEl = null
       if (slots) {
         slots.toolbar.replaceChildren()
         slots.status.replaceChildren()
@@ -238,21 +266,36 @@ export function createPdfPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.pdf.category')
       return [
         {
           id: 'pdf.reload',
-          label: 'PDF: Reload Document',
-          category: 'Preview',
+          label: t('modes.preview.pdf.cmdReload'),
+          category,
           run: () => {
             reloadNonce++
             reloadFrame()
           }
         },
-        { id: 'pdf.openExternal', label: 'PDF: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'pdf.openExternal', label: t('modes.preview.pdf.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {},
+
+    refreshLocale(): void {
+      if (!slots) return
+      renderMetaGroup()
+      if (barReloadBtnEl) barReloadBtnEl.title = t('modes.preview.pdf.reloadPdf')
+      if (barReloadLblEl) barReloadLblEl.textContent = t('common.reload')
+      if (barExtBtnEl) barExtBtnEl.title = t('modes.preview.pdf.openDefaultViewerTooltip')
+      if (barExtLblEl) barExtLblEl.textContent = t('modes.preview.pdf.openExternally')
+      if (limitCardEl) renderLimitCard()
+      if (frameEl) frameEl.title = t('modes.preview.pdf.iframeTitle', { name: basename(doc.path) })
+      renderToolbar(slots.toolbar)
+      updateStatus()
+      ctx.onCommandsChange()
+    },
 
     dispose(): void {
       if (disposed) return

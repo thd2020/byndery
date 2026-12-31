@@ -4,6 +4,7 @@
 // encrypted lock badges, and instant split-pane text entry preview.
 
 import type { ArchiveEntry, ArchiveListing } from '../../../../../shared/api'
+import { formatBytes, formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
 import { fileIconFor, svgIcon } from '../../../icons'
@@ -27,12 +28,39 @@ interface StashedArchiveState {
   sortDir: SortDir
 }
 
-function formatBytes(bytes: number | undefined): string {
+type EntryNotice =
+  | { kind: 'dir' }
+  | { kind: 'encrypted' }
+  | { kind: 'binaryOrLarge'; size: number }
+  | { kind: 'tooLarge'; size: number | undefined }
+  | { kind: 'binary' }
+  | { kind: 'readError'; reason: string | null }
+  | { kind: 'raw'; message: string }
+
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  return formatBytes(bytes)
+}
+
+function formatEntryNotice(notice: EntryNotice): string {
+  switch (notice.kind) {
+    case 'dir':
+      return t('modes.preview.archive.noticeDirectory')
+    case 'encrypted':
+      return t('modes.preview.archive.noticeEncrypted')
+    case 'binaryOrLarge':
+      return t('modes.preview.archive.noticeBinaryOrLarge', { size: fmtBytes(notice.size) })
+    case 'tooLarge':
+      return t('modes.preview.archive.noticeTooLarge', { size: fmtBytes(notice.size) })
+    case 'binary':
+      return t('modes.preview.archive.noticeBinary')
+    case 'readError':
+      return t('modes.preview.archive.noticeReadError', {
+        reason: notice.reason ?? t('modes.preview.archive.reasonError')
+      })
+    case 'raw':
+      return notice.message
+  }
 }
 
 function savedPct(uncompressed: number, compressed: number): number {
@@ -55,7 +83,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
 
   let selectedEntry: ArchiveEntry | null = null
   let entryText: string | null = null
-  let entryNotice: string | null = null
+  let entryNotice: EntryNotice | null = null
   let loadingEntry = false
   let wrapPreview = false
 
@@ -70,7 +98,9 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
   let previewPathEl: HTMLSpanElement | null = null
   let previewBodyEl: HTMLDivElement | null = null
   let copyBtnEl: HTMLButtonElement | null = null
+  let copyBtnLabelEl: HTMLSpanElement | null = null
   let wrapBtnEl: HTMLButtonElement | null = null
+  let closePreviewBtnEl: HTMLButtonElement | null = null
 
   async function loadListing(): Promise<void> {
     const seq = ++listSeq
@@ -111,19 +141,19 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
     renderEntries()
 
     if (entry.dir) {
-      entryNotice = 'Directory entry.'
+      entryNotice = { kind: 'dir' }
       loadingEntry = false
       renderPreviewPane()
       return
     }
     if (entry.encrypted) {
-      entryNotice = 'This entry is encrypted and cannot be previewed in place.'
+      entryNotice = { kind: 'encrypted' }
       loadingEntry = false
       renderPreviewPane()
       return
     }
     if (!entry.previewable) {
-      entryNotice = `Binary or large entry (${formatBytes(entry.size)}). In-place text preview is available for text/code files.`
+      entryNotice = { kind: 'binaryOrLarge', size: entry.size }
       loadingEntry = false
       renderPreviewPane()
       return
@@ -144,17 +174,17 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
         entryText = null
         entryNotice =
           res.reason === 'too-large'
-            ? `Entry is too large for inline text preview (${formatBytes(res.size)}).`
+            ? { kind: 'tooLarge', size: res.size }
             : res.reason === 'binary'
-              ? 'Entry contains binary data and cannot be displayed as text.'
-              : `Could not read entry (${res.reason ?? 'error'}).`
+              ? { kind: 'binary' }
+              : { kind: 'readError', reason: res.reason ?? null }
       }
       renderPreviewPane()
     } catch (err) {
       if (seq !== entrySeq || disposed) return
       loadingEntry = false
       entryText = null
-      entryNotice = String(err)
+      entryNotice = { kind: 'raw', message: String(err) }
       renderPreviewPane()
     }
   }
@@ -174,14 +204,17 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
     if (truncBannerEl) {
       if (listing?.truncated) {
         truncBannerEl.hidden = false
-        truncBannerEl.textContent = `Showing first ${listing.entries.length.toLocaleString()} of ${listing.totalEntries.toLocaleString()} entries.`
+        truncBannerEl.textContent = t('modes.preview.archive.truncatedBanner', {
+          shown: listing.entries.length,
+          total: listing.totalEntries
+        })
       } else {
         truncBannerEl.hidden = true
       }
     }
 
     if (loadingList) {
-      listWrapEl.replaceChildren(h('div', 'pv-center-state', 'Inspecting archive…'))
+      listWrapEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.archive.loading')))
       return
     }
 
@@ -189,7 +222,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('alertCircle'),
-        h('div', 'pv-center-title', 'Could not inspect archive'),
+        h('div', 'pv-center-title', t('modes.preview.archive.inspectError')),
         h('div', 'pv-center-sub', listError)
       )
       listWrapEl.replaceChildren(box)
@@ -213,8 +246,8 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
 
     if (countBadgeEl) {
       countBadgeEl.textContent = q
-        ? `${filtered.length.toLocaleString()} / ${listing.entries.length.toLocaleString()}`
-        : `${listing.totalEntries.toLocaleString()} entries`
+        ? t('modes.preview.archive.filteredCount', { filtered: filtered.length, total: listing.entries.length })
+        : t('modes.preview.archive.entriesCount', { count: listing.totalEntries })
     }
 
     const tbl = h('table', 'pv-table')
@@ -222,10 +255,10 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
     const htr = document.createElement('tr')
 
     const cols: { key: SortKey; label: string }[] = [
-      { key: 'path', label: 'Path' },
-      { key: 'size', label: 'Size' },
-      { key: 'compressedSize', label: 'Compressed' },
-      { key: 'ratio', label: 'Saved' }
+      { key: 'path', label: t('modes.preview.archive.colPath') },
+      { key: 'size', label: t('modes.preview.archive.colSize') },
+      { key: 'compressedSize', label: t('modes.preview.archive.colCompressed') },
+      { key: 'ratio', label: t('modes.preview.archive.colSaved') }
     ]
 
     for (const col of cols) {
@@ -261,11 +294,11 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       cell.append(h('span', '', entry.path))
       if (entry.encrypted) {
         const lock = h('span', 'pv-badge pv-badge-warn')
-        lock.append(svgIcon('shield', 'pv-ic-xs'), h('span', '', 'Locked'))
+        lock.append(svgIcon('shield', 'pv-ic-xs'), h('span', '', t('modes.preview.archive.locked')))
         cell.append(lock)
       } else if (!entry.dir && entry.previewable) {
         const pv = h('span', 'pv-badge pv-badge-accent')
-        pv.title = 'Click to preview inline'
+        pv.title = t('modes.preview.archive.clickToPreview')
         pv.append(svgIcon('eye', 'pv-ic-xs'))
         cell.append(pv)
       }
@@ -273,10 +306,10 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       pathTd.append(cell)
 
       const noPerEntryComp = entry.dir || (entry.compressedSize === 0 && listing.format.toUpperCase().startsWith('TAR'))
-      const sizeTd = h('td', 'is-num', entry.dir ? '—' : formatBytes(entry.size))
-      const compTd = h('td', 'is-num', noPerEntryComp ? '—' : formatBytes(entry.compressedSize))
+      const sizeTd = h('td', 'is-num', entry.dir ? '—' : fmtBytes(entry.size))
+      const compTd = h('td', 'is-num', noPerEntryComp ? '—' : fmtBytes(entry.compressedSize))
       const pct = savedPct(entry.size, entry.compressedSize)
-      const ratioTd = h('td', 'is-num', noPerEntryComp || entry.size === 0 ? '—' : `${pct}%`)
+      const ratioTd = h('td', 'is-num', noPerEntryComp || entry.size === 0 ? '—' : formatPercent(pct / 100))
 
       tr.append(pathTd, sizeTd, compTd, ratioTd)
       frag.append(tr)
@@ -289,7 +322,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       emptyTd.style.textAlign = 'center'
       emptyTd.style.padding = '20px'
       emptyTd.style.color = 'var(--text-3)'
-      emptyTd.textContent = q ? 'No matching archive entries.' : 'Archive is empty.'
+      emptyTd.textContent = q ? t('modes.preview.archive.noMatchingEntries') : t('modes.preview.archive.emptyArchive')
       emptyTr.append(emptyTd)
       tbody.append(emptyTr)
     } else {
@@ -314,7 +347,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
     if (wrapBtnEl) wrapBtnEl.setAttribute('aria-pressed', String(wrapPreview))
 
     if (loadingEntry) {
-      previewBodyEl.replaceChildren(h('div', 'pv-center-state', 'Reading entry…'))
+      previewBodyEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.archive.readingEntry')))
       return
     }
 
@@ -323,7 +356,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       box.append(
         svgIcon(selectedEntry.encrypted ? 'shield' : 'fileArchive'),
         h('div', 'pv-center-title', selectedEntry.path.split('/').pop() || selectedEntry.path),
-        h('div', 'pv-center-sub', entryNotice)
+        h('div', 'pv-center-sub', formatEntryNotice(entryNotice))
       )
       previewBodyEl.replaceChildren(box)
       return
@@ -343,7 +376,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
         const more = h('div', 'pv-code-line')
         more.style.color = 'var(--text-3)'
         more.style.padding = '8px 12px'
-        more.textContent = `… ${(lines.length - maxLines).toLocaleString()} additional lines truncated in inline preview.`
+        more.textContent = t('modes.preview.archive.linesTruncated', { count: lines.length - maxLines })
         frag.append(more)
       }
       codeWrap.append(frag)
@@ -356,15 +389,15 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
 
     const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
-    refBtn.title = 'Reload Archive'
-    refBtn.setAttribute('aria-label', 'Reload Archive')
+    refBtn.title = t('modes.preview.archive.reloadArchive')
+    refBtn.setAttribute('aria-label', t('modes.preview.archive.reloadArchive'))
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => void loadListing())
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open Externally'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.archive.openExternally')
+    extBtn.setAttribute('aria-label', t('modes.preview.archive.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -378,17 +411,21 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       const saved = savedPct(listing.totalUncompressed, listing.totalCompressed)
       items.append(
         h('span', 'ed-status-item ed-status-lang', listing.format),
-        h('span', 'ed-status-item', `${listing.totalEntries.toLocaleString()} entries`),
+        h('span', 'ed-status-item', t('modes.preview.archive.entriesCount', { count: listing.totalEntries })),
         h(
           'span',
           'ed-status-item',
-          `${formatBytes(listing.totalUncompressed)} → ${formatBytes(listing.totalCompressed)} (saved ${saved}%)`
+          t('modes.preview.archive.compressionSummary', {
+            uncompressed: fmtBytes(listing.totalUncompressed),
+            compressed: fmtBytes(listing.totalCompressed),
+            percent: formatPercent(saved / 100)
+          })
         )
       )
     } else {
       items.append(
-        h('span', 'ed-status-item ed-status-lang', doc.probe?.magicLabel ?? 'Archive'),
-        h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size))
+        h('span', 'ed-status-item ed-status-lang', doc.probe?.magicLabel ?? t('modes.preview.archive.fallbackLabel')),
+        h('span', 'ed-status-item', fmtBytes(doc.size ?? doc.probe?.size))
       )
     }
     slots.status.replaceChildren(items)
@@ -414,7 +451,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       searchWrap.style.maxWidth = '380px'
       const searchInp = document.createElement('input')
       searchInp.type = 'search'
-      searchInp.placeholder = 'Filter archive entries by path…'
+      searchInp.placeholder = t('modes.preview.archive.filterPlaceholder')
       searchInp.value = filter
       searchInp.setAttribute('data-own-keys', '1')
       searchInp.addEventListener('input', () => {
@@ -448,7 +485,7 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       previewPathEl = pvPath
 
       const pvActs = h('div', 'pv-sql-actions')
-      const wrapBtn = h('button', 'pv-btn pv-btn-ghost', 'Wrap')
+      const wrapBtn = h('button', 'pv-btn pv-btn-ghost', t('modes.preview.archive.wrap'))
       wrapBtn.type = 'button'
       wrapBtn.setAttribute('aria-pressed', String(wrapPreview))
       wrapBtn.addEventListener('click', () => {
@@ -460,19 +497,23 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       const copyBtn = h('button', 'pv-btn')
       copyBtn.type = 'button'
       copyBtn.disabled = true
-      copyBtn.append(svgIcon('copy', 'pv-ic-xs'), h('span', '', 'Copy'))
+      const copyLbl = h('span', '', t('common.copy'))
+      copyBtnLabelEl = copyLbl
+      copyBtn.append(svgIcon('copy', 'pv-ic-xs'), copyLbl)
       copyBtn.addEventListener('click', () => {
         if (entryText == null) return
         api.clipboard.write(entryText)
-        ctx.notify('Copied entry contents', 'info')
+        ctx.notify(t('modes.preview.archive.copiedEntry'), 'info')
       })
       copyBtnEl = copyBtn
 
       const closeBtn = h('button', 'pv-icon-btn')
       closeBtn.type = 'button'
-      closeBtn.title = 'Close entry preview'
+      closeBtn.title = t('modes.preview.archive.closePreview')
+      closeBtn.setAttribute('aria-label', t('modes.preview.archive.closePreview'))
       closeBtn.append(svgIcon('close', 'pv-ic-xs'))
       closeBtn.addEventListener('click', () => closePreview())
+      closePreviewBtnEl = closeBtn
 
       pvActs.append(wrapBtn, copyBtn, closeBtn)
       pvHead.append(pvPath, pvActs)
@@ -508,7 +549,9 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
       previewPathEl = null
       previewBodyEl = null
       copyBtnEl = null
+      copyBtnLabelEl = null
       wrapBtnEl = null
+      closePreviewBtnEl = null
       if (slots) {
         slots.toolbar.replaceChildren()
         slots.status.replaceChildren()
@@ -569,10 +612,11 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.archive.category')
       return [
-        { id: 'archive.filter', label: 'Archive: Filter Entries', category: 'Preview', shortcut: 'Mod+F', run: () => filterInputEl?.focus() },
-        { id: 'archive.reload', label: 'Archive: Reload Listing', category: 'Preview', run: () => void loadListing() },
-        { id: 'archive.openExternal', label: 'Archive: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'archive.filter', label: t('modes.preview.archive.cmdFilter'), category, shortcut: 'Mod+F', run: () => filterInputEl?.focus() },
+        { id: 'archive.reload', label: t('modes.preview.archive.cmdReload'), category, run: () => void loadListing() },
+        { id: 'archive.openExternal', label: t('modes.preview.archive.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
@@ -585,6 +629,23 @@ export function createArchivePreviewMode(ctx: ModeHostContext): EditorModeInstan
         return true
       }
       return false
+    },
+
+    refreshLocale(): void {
+      if (!slots) return
+      if (filterInputEl) filterInputEl.placeholder = t('modes.preview.archive.filterPlaceholder')
+      if (wrapBtnEl) wrapBtnEl.textContent = t('modes.preview.archive.wrap')
+      if (copyBtnLabelEl) copyBtnLabelEl.textContent = t('common.copy')
+      if (closePreviewBtnEl) {
+        const closeLbl = t('modes.preview.archive.closePreview')
+        closePreviewBtnEl.title = closeLbl
+        closePreviewBtnEl.setAttribute('aria-label', closeLbl)
+      }
+      renderToolbar(slots.toolbar)
+      renderEntries()
+      renderPreviewPane()
+      updateStatus()
+      ctx.onCommandsChange()
     },
 
     dispose(): void {

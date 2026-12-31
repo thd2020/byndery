@@ -1,20 +1,21 @@
 import { syntaxTree } from '@codemirror/language'
 import type { Extension } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
+import { t, type MessageKey } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 import { toggleInlineWrap, turnBlockInto, wrapLink, type TurnIntoKind } from './smart-edit'
 
-const TURN_INTO_OPTIONS: Array<{ kind: TurnIntoKind; label: string }> = [
-  { kind: 'paragraph', label: 'Paragraph' },
-  { kind: 'h1', label: 'Heading 1' },
-  { kind: 'h2', label: 'Heading 2' },
-  { kind: 'h3', label: 'Heading 3' },
-  { kind: 'bullet', label: 'Bullet List' },
-  { kind: 'ordered', label: 'Numbered List' },
-  { kind: 'task', label: 'Task List' },
-  { kind: 'quote', label: 'Blockquote' },
-  { kind: 'callout', label: 'Callout' }
+const TURN_INTO_OPTIONS: ReadonlyArray<{ kind: TurnIntoKind; labelKey: MessageKey }> = [
+  { kind: 'paragraph', labelKey: 'modes.markdown.block.paragraph' },
+  { kind: 'h1', labelKey: 'modes.markdown.block.heading1' },
+  { kind: 'h2', labelKey: 'modes.markdown.block.heading2' },
+  { kind: 'h3', labelKey: 'modes.markdown.block.heading3' },
+  { kind: 'bullet', labelKey: 'modes.markdown.block.bulletList' },
+  { kind: 'ordered', labelKey: 'modes.markdown.block.numberedList' },
+  { kind: 'task', labelKey: 'modes.markdown.block.taskList' },
+  { kind: 'quote', labelKey: 'modes.markdown.block.blockquote' },
+  { kind: 'callout', labelKey: 'modes.markdown.block.callout' }
 ]
 
 export class BubbleToolbarController {
@@ -32,8 +33,8 @@ export class BubbleToolbarController {
 
   constructor(private isVisualMode: () => boolean) {
     this.onDocMouseDown = (e: MouseEvent) => {
-      const t = e.target as Node | null
-      if (this.barEl?.contains(t) || this.dropdownEl?.contains(t)) return
+      const target = e.target as Node | null
+      if (this.barEl?.contains(target) || this.dropdownEl?.contains(target)) return
       this.closeDropdown()
       if (this.linkMode) {
         this.linkMode = false
@@ -119,7 +120,7 @@ export class BubbleToolbarController {
   private buildBar(view: EditorView): HTMLElement {
     const bar = h('div', 'md-bubble-toolbar')
     bar.setAttribute('role', 'toolbar')
-    bar.setAttribute('aria-label', 'Formatting toolbar')
+    bar.setAttribute('aria-label', t('modes.markdown.bubble.toolbarAria'))
 
     if (this.linkMode) {
       bar.setAttribute('data-own-keys', '1')
@@ -127,13 +128,13 @@ export class BubbleToolbarController {
       const input = h('input', 'md-bubble-link-input')
       input.setAttribute('data-own-keys', '1')
       input.type = 'url'
-      input.placeholder = 'https://…'
+      input.placeholder = t('modes.markdown.bubble.linkPlaceholder')
 
-      const applyBtn = h('button', 'md-bubble-link-apply', 'Apply')
+      const applyBtn = h('button', 'md-bubble-link-apply', t('common.apply'))
       applyBtn.type = 'button'
       const cancelBtn = h('button', 'md-bubble-btn')
       cancelBtn.type = 'button'
-      cancelBtn.title = 'Cancel'
+      cancelBtn.title = t('common.cancel')
       cancelBtn.append(svgIcon('close', 'ic-xs'))
 
       const commit = (): void => {
@@ -171,8 +172,8 @@ export class BubbleToolbarController {
     // Turn Into dropdown trigger
     const turnBtn = h('button', 'md-bubble-btn md-bubble-turn')
     turnBtn.type = 'button'
-    turnBtn.title = 'Turn block into…'
-    turnBtn.append(h('span', '', 'Turn into'), svgIcon('chevronDown', 'ic-xs'))
+    turnBtn.title = t('modes.markdown.bubble.turnIntoTip')
+    turnBtn.append(h('span', '', t('modes.markdown.turnInto')), svgIcon('chevronDown', 'ic-xs'))
     turnBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -201,17 +202,17 @@ export class BubbleToolbarController {
       bar.append(btn)
     }
 
-    addFmtBtn('bold', 'Bold (Ctrl+B)', svgIcon('bold', 'ic-xs'), () => toggleInlineWrap(view, '**'))
-    addFmtBtn('italic', 'Italic (Ctrl+I)', svgIcon('italic', 'ic-xs'), () => toggleInlineWrap(view, '*'))
-    addFmtBtn('strike', 'Strikethrough (Ctrl+Shift+X)', svgIcon('strike', 'ic-xs'), () => toggleInlineWrap(view, '~~'))
-    addFmtBtn('code', 'Inline Code (Ctrl+Shift+C)', svgIcon('code', 'ic-xs'), () => toggleInlineWrap(view, '`'))
-    addFmtBtn('highlight', 'Highlight (==text==)', h('span', 'md-bubble-hi-glyph', 'H'), () => toggleInlineWrap(view, '=='))
-    addFmtBtn('link', 'Insert Link (Ctrl+K)', svgIcon('link', 'ic-xs'), () => {
+    addFmtBtn('bold', t('modes.markdown.bubble.bold'), svgIcon('bold', 'ic-xs'), () => toggleInlineWrap(view, '**'))
+    addFmtBtn('italic', t('modes.markdown.bubble.italic'), svgIcon('italic', 'ic-xs'), () => toggleInlineWrap(view, '*'))
+    addFmtBtn('strike', t('modes.markdown.bubble.strike'), svgIcon('strike', 'ic-xs'), () => toggleInlineWrap(view, '~~'))
+    addFmtBtn('code', t('modes.markdown.bubble.inlineCode'), svgIcon('code', 'ic-xs'), () => toggleInlineWrap(view, '`'))
+    addFmtBtn('highlight', t('modes.markdown.bubble.highlight'), h('span', 'md-bubble-hi-glyph', 'H'), () => toggleInlineWrap(view, '=='))
+    addFmtBtn('link', t('modes.markdown.bubble.insertLink'), svgIcon('link', 'ic-xs'), () => {
       this.linkMode = true
       this.closeDropdown()
       this.rebuildAndPosition(view)
     })
-    addFmtBtn('math', 'Inline Math ($…$)', svgIcon('math', 'ic-xs'), () => toggleInlineWrap(view, '$'))
+    addFmtBtn('math', t('modes.markdown.bubble.inlineMath'), svgIcon('math', 'ic-xs'), () => toggleInlineWrap(view, '$'))
 
     return bar
   }
@@ -224,7 +225,7 @@ export class BubbleToolbarController {
     const menu = h('div', 'md-bubble-dropdown')
     menu.setAttribute('data-own-keys', '1')
     for (const opt of TURN_INTO_OPTIONS) {
-      const item = h('button', 'md-bubble-drop-item', opt.label)
+      const item = h('button', 'md-bubble-drop-item', t(opt.labelKey))
       item.type = 'button'
       item.addEventListener('mousedown', (e) => {
         e.preventDefault()

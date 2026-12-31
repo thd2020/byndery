@@ -137,11 +137,11 @@ test('Wave 3 Permanent Delete UI & Native Explorer-parity DnD wiring', () => {
 
   // Permanent Delete UI in tree.ts (context menu, Shift+Delete, mandatory confirmation, error handling)
   assert.equal(treeSrc.includes("id: 'delete-permanent'"), true)
-  assert.equal(treeSrc.includes("label: 'Delete Permanently'"), true)
+  assert.equal(treeSrc.includes("label: t('explorer.menu.deletePermanently')"), true)
   assert.equal(treeSrc.includes("accel: 'Shift+Delete'"), true)
-  assert.equal(treeSrc.includes('Move to Recycle Bin'), true)
-  assert.equal(treeSrc.includes('This cannot be undone.'), true)
-  assert.equal(treeSrc.includes("['Delete Permanently', 'Cancel']"), true)
+  assert.equal(treeSrc.includes("t('explorer.menu.moveToRecycleBin')"), true)
+  assert.equal(treeSrc.includes("t('explorer.confirm.deletePermanentMultiDetail')"), true)
+  assert.equal(treeSrc.includes("[t('explorer.menu.deletePermanently'), t('common.cancel')]"), true)
   assert.equal(treeSrc.includes('api.fs.deletePermanent('), true)
 
   // Full DnD hooks: external drop into tree, native outbound drag, Ctrl copy, 500ms auto-expand, 24px row fallback

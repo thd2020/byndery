@@ -27,6 +27,7 @@ import {
   type Panel,
   type ViewUpdate
 } from '@codemirror/view'
+import { t } from '../../../../shared/i18n/index.ts'
 import { basename, dirname, relativeFrom } from '../../../../shared/paths.ts'
 import type { EditorSettings } from '../../../../shared/settings.ts'
 import { openPeekAt, type NavigationContextOptions } from './navigation-peek.ts'
@@ -151,7 +152,21 @@ export interface LineQuickFixEntry {
   label: string
   detail: string
   severity: Diagnostic['severity']
+  isClipboard?: boolean
   run: () => void
+}
+
+function formatQuickFixSeverity(severity: Diagnostic['severity']): string {
+  switch (severity) {
+    case 'error':
+      return t('editor.inline.severityError')
+    case 'warning':
+      return t('editor.inline.severityWarning')
+    case 'info':
+      return t('editor.inline.severityInfo')
+    case 'hint':
+      return t('editor.inline.severityHint')
+  }
 }
 
 export function collectQuickFixesForLine(
@@ -177,7 +192,7 @@ export function collectQuickFixesForLine(
       for (const act of d.actions) {
         entries.push({
           label: act.name,
-          detail: d.source ?? d.severity,
+          detail: d.source ?? formatQuickFixSeverity(d.severity),
           severity: d.severity,
           run: () => act.apply(view, from, to)
         })
@@ -186,15 +201,17 @@ export function collectQuickFixesForLine(
   })
 
   for (const cm of copyMessages.slice(0, 2)) {
+    const truncatedMsg = cm.msg.length > 44 ? `${cm.msg.slice(0, 41)}…` : cm.msg
     entries.push({
-      label: `Copy message: "${cm.msg.length > 44 ? `${cm.msg.slice(0, 41)}…` : cm.msg}"`,
-      detail: 'clipboard',
+      label: t('editor.inline.copyDiagnosticLabel', { message: truncatedMsg }),
+      detail: t('editor.inline.clipboard'),
       severity: cm.sev,
+      isClipboard: true,
       run: () => {
         if (opts.bridge?.clipboard?.write) {
           opts.bridge.clipboard.write(cm.msg)
         }
-        opts.notify?.('Copied diagnostic message', 'info')
+        opts.notify?.(t('editor.inline.copiedDiagnostic'), 'info')
       }
     })
   }
@@ -216,7 +233,7 @@ export function openQuickFixMenu(
   const items = collectQuickFixesForLine(view, lineNum, opts)
 
   if (items.length === 0) {
-    opts.notify?.('No code actions available on this line', 'info')
+    opts.notify?.(t('editor.inline.noCodeActions'), 'info')
     return false
   }
 
@@ -225,11 +242,11 @@ export function openQuickFixMenu(
 
   const menu = ui('div', 'ci-qf-menu')
   menu.setAttribute('role', 'menu')
-  menu.setAttribute('aria-label', 'Quick Fixes')
+  menu.setAttribute('aria-label', t('editor.inline.quickFixesAria'))
   menu.setAttribute('data-own-keys', '1')
   menu.tabIndex = -1
 
-  const head = ui('div', 'ci-qf-head', 'Quick Fix & Actions')
+  const head = ui('div', 'ci-qf-head', t('editor.inline.quickFixHeader'))
   menu.append(head)
 
   let activeIdx = 0
@@ -261,7 +278,7 @@ export function openQuickFixMenu(
     const btn = ui('button', idx === 0 ? 'ci-qf-item is-active' : 'ci-qf-item')
     btn.type = 'button'
     btn.append(
-      makeQuickFixItemSvg(item.detail === 'clipboard'),
+      makeQuickFixItemSvg(Boolean(item.isClipboard)),
       ui('span', 'ci-qf-label', item.label),
       ui('span', 'ci-qf-detail', item.detail)
     )
@@ -332,8 +349,8 @@ class LightbulbWidget extends WidgetType {
   override toDOM(view: EditorView): HTMLElement {
     const btn = ui('button', 'cm-lightbulb-btn')
     btn.type = 'button'
-    btn.title = 'Quick Fix available (Ctrl+.)'
-    btn.setAttribute('aria-label', 'Quick Fix available')
+    btn.title = t('editor.inline.lightbulbTitle')
+    btn.setAttribute('aria-label', t('editor.inline.lightbulbAria'))
     btn.append(makeLightbulbSvg())
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -445,8 +462,8 @@ class ErrorLensWidget extends WidgetType {
     const pill = ui('span', `cm-error-lens is-${this.severity}`)
     pill.append(makeSeveritySvg11(this.severity), ui('span', 'cm-error-lens-msg', displayMsg))
     pill.title = this.hasFixes
-      ? `${cleanMsg} — click for Quick Fix`
-      : `${cleanMsg} — click for actions`
+      ? t('editor.inline.errorLensQuickFixTitle', { message: cleanMsg })
+      : t('editor.inline.errorLensActionsTitle', { message: cleanMsg })
     pill.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1026,7 +1043,7 @@ function openColorPickerPopover(
 
   const pop = ui('div', 'ci-cp-pop')
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', 'Color Picker')
+  pop.setAttribute('aria-label', t('editor.inline.colorPickerAria'))
   pop.setAttribute('data-own-keys', '1')
 
   // 2D Saturation / Value square
@@ -1181,7 +1198,7 @@ class ColorSwatchWidget extends WidgetType {
   override toDOM(view: EditorView): HTMLElement {
     const btn = ui('button', 'cm-color-swatch')
     btn.type = 'button'
-    btn.title = `${this.span.raw} — click to open color picker`
+    btn.title = t('editor.inline.colorSwatchTitle', { color: this.span.raw })
     const fill = ui('span', 'cm-color-swatch-fill')
     fill.style.background = this.span.cssColor
     btn.append(fill)
@@ -1330,8 +1347,9 @@ class CodeLensWidget extends WidgetType {
     }
 
     const count = this.binding.references.length
-    let label = `${count} ${count === 1 ? 'ref' : 'refs'}`
-    if (this.showExported) label += ' · exported'
+    const label = this.showExported
+      ? t('editor.inline.codeLensRefsExported', { count })
+      : t('editor.inline.codeLensRefs', { count })
 
     const btn = ui(
       'button',
@@ -1339,7 +1357,7 @@ class CodeLensWidget extends WidgetType {
       label
     )
     btn.type = 'button'
-    btn.title = `Peek references to '${this.binding.name}' (Shift+F12)`
+    btn.title = t('editor.inline.codeLensPeekTitle', { symbol: this.binding.name })
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1503,12 +1521,12 @@ function openBreadcrumbSymbolDropdown(
 
   const pop = ui('div', 'ci-bc-dropdown')
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', 'Go to Symbol in File')
+  pop.setAttribute('aria-label', t('editor.inline.goToSymbolAria'))
   pop.setAttribute('data-own-keys', '1')
 
   const filterInp = ui('input', 'ci-bc-filter')
   filterInp.type = 'search'
-  filterInp.placeholder = 'Go to symbol…'
+  filterInp.placeholder = t('editor.inline.goToSymbolPlaceholder')
   filterInp.spellcheck = false
 
   const listEl = ui('div', 'ci-bc-list')
@@ -1563,7 +1581,7 @@ function openBreadcrumbSymbolDropdown(
     activeIdx = 0
 
     if (currentFiltered.length === 0) {
-      listEl.append(ui('div', 'ci-bc-empty', 'No matching symbols'))
+      listEl.append(ui('div', 'ci-bc-empty', t('editor.inline.noMatchingSymbols')))
       return
     }
 
@@ -1573,7 +1591,7 @@ function openBreadcrumbSymbolDropdown(
       btn.append(
         makeKindSvg(b.kind),
         ui('span', 'ci-bc-item-name', b.name),
-        ui('span', 'ci-bc-item-ln', `L${b.line}`)
+        ui('span', 'ci-bc-item-ln', t('editor.inline.lineShort', { line: String(b.line) }))
       )
       btn.addEventListener('click', () => jumpTo(b))
       listEl.append(btn)
@@ -1646,9 +1664,10 @@ function createHeaderChromePanel(view: EditorView, opts: InlineUxOptions): Panel
       root && docPath && !docPath.startsWith('untitled:')
         ? relativeFrom(root, docPath)
         : null
-    const cleanPath = (rel || docPath || 'Untitled').replace(/\\/g, '/')
+    const untitled = t('editor.inline.untitled')
+    const cleanPath = (rel || docPath || untitled).replace(/\\/g, '/')
     const dirPart = dirname(cleanPath)
-    const filePart = basename(cleanPath) || 'Untitled'
+    const filePart = basename(cleanPath) || untitled
 
     if (
       cleanPath.includes('/') &&
@@ -1666,7 +1685,7 @@ function createHeaderChromePanel(view: EditorView, opts: InlineUxOptions): Panel
 
     const fileBtn = ui('button', 'ci-bc-crumb is-file', filePart)
     fileBtn.type = 'button'
-    fileBtn.title = 'Click to browse symbols in file'
+    fileBtn.title = t('editor.inline.browseFileSymbolsTitle')
     fileBtn.addEventListener('click', () => {
       const latest = analyzeDocumentScope(
         view.state,
@@ -1682,7 +1701,9 @@ function createHeaderChromePanel(view: EditorView, opts: InlineUxOptions): Panel
       const symBtn = ui('button', 'ci-bc-crumb')
       symBtn.type = 'button'
       symBtn.append(makeKindSvg(sc.kind), ui('span', '', sc.name))
-      symBtn.title = `Line ${sc.headerLine} — click to browse sibling symbols`
+      symBtn.title = t('editor.inline.browseSiblingSymbolsTitle', {
+        line: String(sc.headerLine)
+      })
       symBtn.addEventListener('click', () => {
         const latest = analyzeDocumentScope(
           view.state,
@@ -1740,7 +1761,10 @@ function createHeaderChromePanel(view: EditorView, opts: InlineUxOptions): Panel
     for (const sc of pinned) {
       const lineBtn = ui('button', 'ci-sticky-line')
       lineBtn.type = 'button'
-      lineBtn.title = `Jump to ${sc.name} (Line ${sc.headerLine})`
+      lineBtn.title = t('editor.inline.stickyJumpTitle', {
+        name: sc.name,
+        line: String(sc.headerLine)
+      })
       lineBtn.append(ui('span', 'ci-sticky-ln', String(sc.headerLine)))
 
       const codeSpan = ui('span', 'ci-sticky-code')

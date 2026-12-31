@@ -1,5 +1,6 @@
 import type { LspServerStatus } from '../../../shared/api'
 import { formatByteSize, formatRelativeTime, isValidTimestamp } from '../../../shared/history'
+import { escapeHtml, onUiLocaleChange, rawHtml, t, tHtml, type MessageKey } from '../../../shared/i18n/index.ts'
 import type {
   MirrorProbeResult,
   PackArtifact,
@@ -27,76 +28,92 @@ export interface ExtensionBadgeSpec {
   categoryLabel: string
 }
 
-const PACK_BADGE_MAP: Record<string, ExtensionBadgeSpec> = {
-  'lang-typescript': { tone: '#3178c6', monogram: 'TS', categoryLabel: 'Language Intelligence' },
-  'lang-python': { tone: '#3b82b6', monogram: 'Py', categoryLabel: 'Language Intelligence' },
-  'lang-rust': { tone: '#d46a43', monogram: 'Rs', categoryLabel: 'Language Intelligence' },
-  'lang-go': { tone: '#00a8c6', monogram: 'Go', categoryLabel: 'Language Intelligence' },
-  'lang-cpp': { tone: '#5c7cfa', monogram: 'C++', categoryLabel: 'Language Intelligence' },
-  'lang-systems-infra': { tone: '#d9822b', icon: 'code', categoryLabel: 'Syntax Grammars' },
-  'lang-domain-dsl': { tone: '#2aa198', icon: 'code', categoryLabel: 'Syntax Grammars' },
-  'office-univer-sheets': { tone: '#1f8b5c', icon: 'fileSheet', categoryLabel: 'Office Spreadsheets' },
-  'office-umo-editor': { tone: '#2d72d2', icon: 'fileDoc', categoryLabel: 'Office Documents' },
-  'office-pptist': { tone: '#d15a3a', icon: 'fileSlide', categoryLabel: 'Office Presentations' },
-  'office-onlyoffice': { tone: '#c95c2d', icon: 'layers', categoryLabel: 'Office Suite' },
-  'msys2-zsh': { tone: '#2d9d78', icon: 'shellZsh', categoryLabel: 'Shell Environment' },
-  clink: { tone: '#5b8def', icon: 'shellCmd', categoryLabel: 'Shell Environment' },
-  'zsh-powerlevel10k': { tone: '#c9932e', icon: 'sparkle', categoryLabel: 'Prompt & Shell UX' },
-  starship: { tone: '#d95b7a', icon: 'sparkle', categoryLabel: 'Prompt & Shell UX' },
-  'nerd-symbols': { tone: '#6b859e', monogram: 'NF', categoryLabel: 'Symbol Font' },
+interface PackBadgeDef {
+  tone: string
+  monogram?: string
+  icon?: IconName
+  fontFamily?: string
+  categoryKey: MessageKey
+}
+
+const PACK_BADGE_MAP: Record<string, PackBadgeDef> = {
+  'lang-typescript': { tone: '#3178c6', monogram: 'TS', categoryKey: 'settings.ext.cat.languageIntelligence' },
+  'lang-python': { tone: '#3b82b6', monogram: 'Py', categoryKey: 'settings.ext.cat.languageIntelligence' },
+  'lang-rust': { tone: '#d46a43', monogram: 'Rs', categoryKey: 'settings.ext.cat.languageIntelligence' },
+  'lang-go': { tone: '#00a8c6', monogram: 'Go', categoryKey: 'settings.ext.cat.languageIntelligence' },
+  'lang-cpp': { tone: '#5c7cfa', monogram: 'C++', categoryKey: 'settings.ext.cat.languageIntelligence' },
+  'lang-systems-infra': { tone: '#d9822b', icon: 'code', categoryKey: 'settings.ext.cat.syntaxGrammars' },
+  'lang-domain-dsl': { tone: '#2aa198', icon: 'code', categoryKey: 'settings.ext.cat.syntaxGrammars' },
+  'office-univer-sheets': { tone: '#1f8b5c', icon: 'fileSheet', categoryKey: 'settings.ext.cat.officeSpreadsheets' },
+  'office-umo-editor': { tone: '#2d72d2', icon: 'fileDoc', categoryKey: 'settings.ext.cat.officeDocuments' },
+  'office-pptist': { tone: '#d15a3a', icon: 'fileSlide', categoryKey: 'settings.ext.cat.officePresentations' },
+  'office-onlyoffice': { tone: '#c95c2d', icon: 'layers', categoryKey: 'settings.ext.cat.officeSuite' },
+  'msys2-zsh': { tone: '#2d9d78', icon: 'shellZsh', categoryKey: 'settings.ext.cat.shellEnvironment' },
+  clink: { tone: '#5b8def', icon: 'shellCmd', categoryKey: 'settings.ext.cat.shellEnvironment' },
+  'zsh-powerlevel10k': { tone: '#c9932e', icon: 'sparkle', categoryKey: 'settings.ext.cat.promptShellUx' },
+  starship: { tone: '#d95b7a', icon: 'sparkle', categoryKey: 'settings.ext.cat.promptShellUx' },
+  'nerd-symbols': { tone: '#6b859e', monogram: 'NF', categoryKey: 'settings.ext.cat.symbolFont' },
   'jetbrains-mono-nf': {
     tone: '#2e8b99',
     monogram: 'Aa',
     fontFamily: 'JetBrainsMono Nerd Font Mono',
-    categoryLabel: 'Programming Font'
+    categoryKey: 'settings.ext.cat.programmingFont'
   },
   'maple-mono-nf-cn': {
     tone: '#c97142',
     monogram: 'Aa',
     fontFamily: 'Maple Mono NF CN',
-    categoryLabel: 'CJK Monospace Font'
+    categoryKey: 'settings.ext.cat.cjkMonoFont'
   },
-  'cli-essentials': { tone: '#3e9266', icon: 'terminal', categoryLabel: 'CLI Utilities' }
+  'cli-essentials': { tone: '#3e9266', icon: 'terminal', categoryKey: 'settings.ext.cat.cliUtilities' }
 }
 
 export function extensionBadgeSpec(manifest: PackManifest): ExtensionBadgeSpec {
   const exact = PACK_BADGE_MAP[manifest.id]
-  if (exact) return exact
+  if (exact) {
+    return {
+      tone: exact.tone,
+      monogram: exact.monogram,
+      icon: exact.icon,
+      fontFamily: exact.fontFamily,
+      categoryLabel: t(exact.categoryKey)
+    }
+  }
 
   const idLow = manifest.id.toLowerCase()
   if (manifest.kind === 'office-editor') {
     const fam = manifest.provides.editorEngine?.family
-    if (fam === 'workbook') return { tone: '#1f8b5c', icon: 'fileSheet', categoryLabel: 'Office Spreadsheets' }
-    if (fam === 'document') return { tone: '#2d72d2', icon: 'fileDoc', categoryLabel: 'Office Documents' }
-    if (fam === 'presentation') return { tone: '#d15a3a', icon: 'fileSlide', categoryLabel: 'Office Presentations' }
-    if (fam === 'suite') return { tone: '#c95c2d', icon: 'layers', categoryLabel: 'Office Suite' }
-    return { tone: '#2d72d2', icon: 'fileDoc', categoryLabel: 'Office Editor' }
+    if (fam === 'workbook') return { tone: '#1f8b5c', icon: 'fileSheet', categoryLabel: t('settings.ext.cat.officeSpreadsheets') }
+    if (fam === 'document') return { tone: '#2d72d2', icon: 'fileDoc', categoryLabel: t('settings.ext.cat.officeDocuments') }
+    if (fam === 'presentation') return { tone: '#d15a3a', icon: 'fileSlide', categoryLabel: t('settings.ext.cat.officePresentations') }
+    if (fam === 'suite') return { tone: '#c95c2d', icon: 'layers', categoryLabel: t('settings.ext.cat.officeSuite') }
+    return { tone: '#2d72d2', icon: 'fileDoc', categoryLabel: t('settings.ext.cat.officeEditor') }
   }
   if (manifest.kind === 'font') {
     return {
       tone: '#6b859e',
       monogram: 'Aa',
       fontFamily: manifest.provides.fonts?.[0]?.family,
-      categoryLabel: 'Font Family'
+      categoryLabel: t('settings.ext.cat.fontFamily')
     }
   }
   if (manifest.kind === 'shell-env') {
     return {
       tone: '#2d9d78',
       icon: idLow.includes('zsh') ? 'shellZsh' : idLow.includes('cmd') ? 'shellCmd' : 'terminal',
-      categoryLabel: 'Shell Environment'
+      categoryLabel: t('settings.ext.cat.shellEnvironment')
     }
   }
   if (manifest.kind === 'prompt') {
-    return { tone: '#c9932e', icon: 'sparkle', categoryLabel: 'Prompt Engine' }
+    return { tone: '#c9932e', icon: 'sparkle', categoryLabel: t('settings.ext.cat.promptEngine') }
   }
   if (manifest.kind === 'cli-tools') {
-    return { tone: '#3e9266', icon: 'terminal', categoryLabel: 'CLI Utilities' }
+    return { tone: '#3e9266', icon: 'terminal', categoryLabel: t('settings.ext.cat.cliUtilities') }
   }
   if (manifest.kind === 'theme-bundle') {
-    return { tone: '#b87a3d', icon: 'palette', categoryLabel: 'Color Theme Bundle' }
+    return { tone: '#b87a3d', icon: 'palette', categoryLabel: t('settings.ext.cat.colorThemeBundle') }
   }
-  return { tone: '#3b82c4', icon: 'code', categoryLabel: 'Language Support' }
+  return { tone: '#3b82c4', icon: 'code', categoryLabel: t('settings.ext.cat.languageSupport') }
 }
 
 export function renderExtensionEmblem(
@@ -171,12 +188,23 @@ export class ExtensionDetailView {
   private diagDrawerOpen = false
   private mirrorProbeResult: string | null = null
   private mirrorProbing = false
+  private loaded = false
+  private loadError: string | null = null
   private unsubPacks: (() => void) | null = null
+  private unsubLocale: (() => void) | null = null
 
   constructor(private readonly cb: ExtensionDetailCallbacks) {
-    this.el.append(h('div', 'vs-ext-loading', 'Loading extension details…'))
+    this.el.append(h('div', 'vs-ext-loading', t('settings.ext.loading')))
     this.unsubPacks = api.packs.onChanged(() => {
       if (!this.job) void this.load()
+    })
+    this.unsubLocale = onUiLocaleChange(() => {
+      if (this.loaded) this.render()
+      else if (this.loadError) {
+        this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.ext.loadError', { error: this.loadError })))
+      } else {
+        this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.ext.loading')))
+      }
     })
     void this.load()
   }
@@ -184,6 +212,8 @@ export class ExtensionDetailView {
   dispose(): void {
     this.unsubPacks?.()
     this.unsubPacks = null
+    this.unsubLocale?.()
+    this.unsubLocale = null
   }
 
   async load(): Promise<void> {
@@ -197,9 +227,12 @@ export class ExtensionDetailView {
       if (this.status) {
         this.cb.onTitleResolved?.(this.status.manifest.name)
       }
+      this.loaded = true
+      this.loadError = null
       this.render()
     } catch (err) {
-      this.el.replaceChildren(h('div', 'vs-ext-loading', `Could not load extension: ${String(err)}`))
+      this.loadError = String(err)
+      this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.ext.loadError', { error: this.loadError })))
     }
   }
 
@@ -245,7 +278,7 @@ export class ExtensionDetailView {
     this.el.replaceChildren()
     const status = this.status
     if (!status) {
-      this.el.append(h('div', 'vs-ext-loading', `Extension "${this.cb.packId}" was not found in the catalog.`))
+      this.el.append(h('div', 'vs-ext-loading', t('settings.ext.notFound', { id: this.cb.packId })))
       return
     }
 
@@ -273,7 +306,7 @@ export class ExtensionDetailView {
   ): HTMLElement {
     const m = status.manifest
     const identifier = formatExtensionIdentifier(m)
-    const publisher = m.publisher?.trim() || (m.official ? 'Byndery' : 'Third-Party')
+    const publisher = m.publisher?.trim() || (m.official ? 'Byndery' : t('settings.ext.publisherThirdParty'))
     const versionStr = `v${status.installedVersion || m.version}`
 
     const header = h('header', 'by-ext-header')
@@ -291,11 +324,11 @@ export class ExtensionDetailView {
 
     const idBtn = h('button', 'by-ext-id-btn')
     idBtn.type = 'button'
-    idBtn.title = `Copy extension identifier: ${identifier}`
+    idBtn.title = t('settings.ext.copyIdTitle', { id: identifier })
     idBtn.append(h('code', 'by-ext-id-code', identifier), svgIcon('copy', 'ic by-ext-id-copy'))
     idBtn.addEventListener('click', () => {
       api.clipboard.write(identifier)
-      showToast(`Copied identifier ${identifier}`, 'info', { durationMs: 1400 })
+      showToast(t('settings.ext.copiedId', { id: identifier }), 'info', { durationMs: 1400 })
     })
     titleLine.append(idBtn)
 
@@ -337,7 +370,7 @@ export class ExtensionDetailView {
       const installBtn = h(
         'button',
         'by-ext-btn is-primary',
-        status.supported ? 'Install' : 'Unsupported OS'
+        status.supported ? t('common.install') : t('settings.ext.unsupportedOs')
       )
       installBtn.type = 'button'
       installBtn.disabled = !status.supported || busy
@@ -347,13 +380,13 @@ export class ExtensionDetailView {
       if (primarySetting) {
         const cfgBtn = h('button', 'by-ext-btn')
         cfgBtn.type = 'button'
-        cfgBtn.append(svgIcon('sliders', 'ic'), h('span', '', 'Extension Settings'))
+        cfgBtn.append(svgIcon('sliders', 'ic'), h('span', '', t('settings.ext.extensionSettings')))
         cfgBtn.addEventListener('click', () => this.openSettingsTarget(primarySetting.section, primarySetting.query))
         actions.append(cfgBtn)
       }
 
       if (!m.official) {
-        const rmBtn = h('button', 'by-ext-btn is-danger', 'Remove')
+        const rmBtn = h('button', 'by-ext-btn is-danger', t('common.remove'))
         rmBtn.type = 'button'
         rmBtn.disabled = busy
         rmBtn.addEventListener('click', () => void this.removeCustom())
@@ -361,13 +394,13 @@ export class ExtensionDetailView {
       }
     } else {
       if (status.updateAvailable) {
-        const upBtn = h('button', 'by-ext-btn is-primary', `Update (v${m.version})`)
+        const upBtn = h('button', 'by-ext-btn is-primary', t('settings.ext.updateVersion', { version: m.version }))
         upBtn.type = 'button'
         upBtn.disabled = busy
         upBtn.addEventListener('click', () => void this.runInstallOrRepair(false))
         actions.append(upBtn)
       } else if (!status.healthy) {
-        const repBtn = h('button', 'by-ext-btn is-warn', 'Repair')
+        const repBtn = h('button', 'by-ext-btn is-warn', t('common.repair'))
         repBtn.type = 'button'
         repBtn.disabled = busy
         repBtn.addEventListener('click', () => void this.runInstallOrRepair(true))
@@ -376,14 +409,14 @@ export class ExtensionDetailView {
         this.appendQuickPrimaryButton(actions, status, st)
       }
 
-      const unBtn = h('button', 'by-ext-btn is-danger', 'Uninstall')
+      const unBtn = h('button', 'by-ext-btn is-danger', t('common.uninstall'))
       unBtn.type = 'button'
       unBtn.disabled = busy
       unBtn.addEventListener('click', () => void this.uninstall())
       actions.append(unBtn)
 
       if (status.healthy && !status.updateAvailable) {
-        const reBtn = h('button', 'by-ext-btn', 'Reinstall')
+        const reBtn = h('button', 'by-ext-btn', t('settings.ext.reinstall'))
         reBtn.type = 'button'
         reBtn.disabled = busy
         reBtn.addEventListener('click', () => void this.runInstallOrRepair(true))
@@ -394,7 +427,7 @@ export class ExtensionDetailView {
         const openBtn = h('button', 'by-ext-btn')
         openBtn.type = 'button'
         openBtn.title = toOsPath(status.installPath)
-        openBtn.append(svgIcon('folderOpen', 'ic'), h('span', '', 'Open Folder'))
+        openBtn.append(svgIcon('folderOpen', 'ic'), h('span', '', t('settings.ext.openFolder')))
         openBtn.addEventListener('click', () => api.fs.reveal(status.installPath!))
         actions.append(openBtn)
       }
@@ -402,7 +435,7 @@ export class ExtensionDetailView {
       if (primarySetting) {
         const cfgBtn = h('button', 'by-ext-btn')
         cfgBtn.type = 'button'
-        cfgBtn.append(svgIcon('sliders', 'ic'), h('span', '', 'Extension Settings'))
+        cfgBtn.append(svgIcon('sliders', 'ic'), h('span', '', t('settings.ext.extensionSettings')))
         cfgBtn.addEventListener('click', () => this.openSettingsTarget(primarySetting.section, primarySetting.query))
         actions.append(cfgBtn)
       }
@@ -410,7 +443,10 @@ export class ExtensionDetailView {
       const verifyBtn = h('button', 'by-ext-btn')
       verifyBtn.type = 'button'
       verifyBtn.disabled = busy || this.verifying
-      verifyBtn.append(svgIcon('shield', 'ic'), h('span', '', this.verifying ? 'Verifying…' : 'Verify Integrity'))
+      verifyBtn.append(
+        svgIcon('shield', 'ic'),
+        h('span', '', this.verifying ? t('settings.ext.verifying') : t('settings.ext.verifyIntegrity'))
+      )
       verifyBtn.addEventListener('click', () => void this.verifyIntegrity())
       actions.append(verifyBtn)
     }
@@ -426,11 +462,11 @@ export class ExtensionDetailView {
         this.job.bytesDownloaded && this.job.bytesTotal
           ? ` (${formatByteSize(this.job.bytesDownloaded)} / ${formatByteSize(this.job.bytesTotal)})`
           : ''
-      const stageLabel = this.job.stage.charAt(0).toUpperCase() + this.job.stage.slice(1)
+      const stageLabel = formatStageLabel(this.job.stage)
       top.append(
         h('span', '', `${stageLabel} · ${pct}%${bytesBit}${this.job.message ? ` — ${this.job.message}` : ''}`)
       )
-      const cancelBtn = h('button', 'vs-btn vs-btn-xs', this.canceling ? 'Canceling…' : 'Cancel')
+      const cancelBtn = h('button', 'vs-btn vs-btn-xs', this.canceling ? t('settings.ext.canceling') : t('common.cancel'))
       cancelBtn.type = 'button'
       cancelBtn.disabled = this.canceling
       cancelBtn.addEventListener('click', () => {
@@ -477,12 +513,12 @@ export class ExtensionDetailView {
 
     const nav = h('nav', 'by-ext-tabs')
     nav.setAttribute('role', 'tablist')
-    nav.setAttribute('aria-label', 'Extension detail views')
+    nav.setAttribute('aria-label', t('settings.ext.tabsAria'))
 
     const tabs: { id: DetailTab; label: string; count?: number; warnDot?: boolean }[] = [
-      { id: 'details', label: 'Details' },
-      { id: 'features', label: 'Feature Contributions', count: contribCount },
-      { id: 'runtime', label: 'Runtime Status', warnDot: runtimeAttention }
+      { id: 'details', label: t('settings.ext.tabDetails') },
+      { id: 'features', label: t('settings.ext.tabFeatures'), count: contribCount },
+      { id: 'runtime', label: t('settings.ext.tabRuntime'), warnDot: runtimeAttention }
     ]
 
     for (const def of tabs) {
@@ -561,7 +597,7 @@ export class ExtensionDetailView {
 
     // 1. Technical Overview
     const overviewSec = h('section', 'by-ext-sec')
-    overviewSec.append(h('h2', 'by-ext-h2', 'Technical Overview'))
+    overviewSec.append(h('h2', 'by-ext-h2', t('settings.ext.technicalOverview')))
 
     const descText = m.description?.trim() || m.summary.trim()
     if (descText) {
@@ -587,12 +623,10 @@ export class ExtensionDetailView {
       const note = h('div', 'by-ext-inline-notice is-warn')
       note.append(svgIcon('warning', 'ic'))
       const copy = h('span', 'by-ext-inline-notice-text')
-      copy.append(
-        document.createTextNode('External language server not found on PATH: '),
-        h('code', 'by-ext-inline-code', missingCmds.join(', ')),
-        document.createTextNode('.')
-      )
-      const jumpBtn = h('button', 'by-ext-text-link', 'Configure in Runtime Status')
+      copy.innerHTML = tHtml('settings.ext.missingLspNotice', {
+        commands: rawHtml(`<code class="by-ext-inline-code">${escapeHtml(missingCmds.join(', '))}</code>`)
+      })
+      const jumpBtn = h('button', 'by-ext-text-link', t('settings.ext.configureInRuntime'))
       jumpBtn.type = 'button'
       jumpBtn.addEventListener('click', () => this.switchTab('runtime'))
       note.append(copy, jumpBtn)
@@ -616,14 +650,14 @@ export class ExtensionDetailView {
 
     // 3. Offline & Security Model
     const secModel = h('section', 'by-ext-sec')
-    secModel.append(h('h2', 'by-ext-h2', 'Offline & Security Model'))
+    secModel.append(h('h2', 'by-ext-h2', t('settings.ext.offlineSecurityModel')))
     const { artifacts } = selectPlatformArtifacts(m)
     const primarySha = artifacts.find((a) => a.sha256 && a.sha256.length >= 32)?.sha256 ?? ''
     const secRows: [string, HTMLElement | string][] = [
-      ['Execution model', describeExecutionModel(m)],
-      ['Network policy', describeNetworkPolicy(m)],
-      ['Integrity verification', buildChecksumValueCell(m, primarySha)],
-      ['Isolation scope', describeIsolationScope(m)]
+      [t('settings.ext.executionModel'), describeExecutionModel(m)],
+      [t('settings.ext.networkPolicy'), describeNetworkPolicy(m)],
+      [t('settings.ext.integrityVerification'), buildChecksumValueCell(m, primarySha)],
+      [t('settings.ext.isolationScope'), describeIsolationScope(m)]
     ]
     secModel.append(buildKvTable(secRows))
     main.append(secModel)
@@ -631,11 +665,15 @@ export class ExtensionDetailView {
     // 4. Operational Reference (tabular rendering of usageTips, zero marketing cards)
     if (m.usageTips?.length) {
       const refSec = h('section', 'by-ext-sec')
-      refSec.append(h('h2', 'by-ext-h2', 'Operational Reference'))
+      refSec.append(h('h2', 'by-ext-h2', t('settings.ext.operationalReference')))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Topic'), h('th', '', 'Specification'), h('th', '', 'Trigger / Settings'))
+      htr.append(
+        h('th', '', t('settings.ext.colTopic')),
+        h('th', '', t('settings.ext.colSpecification')),
+        h('th', '', t('settings.ext.colTriggerSettings'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const tip of m.usageTips) {
@@ -651,7 +689,7 @@ export class ExtensionDetailView {
           cellStack.append(h('kbd', 'vs-kbd', tip.shortcut))
         }
         if (tip.settingsSection) {
-          const link = h('button', 'by-ext-text-link', 'Settings')
+          const link = h('button', 'by-ext-text-link', t('settings.title'))
           link.type = 'button'
           link.addEventListener('click', () => this.openSettingsTarget(tip.settingsSection!))
           cellStack.append(link)
@@ -671,7 +709,7 @@ export class ExtensionDetailView {
     // 5. License & Attribution
     const licSec = h('section', 'by-ext-sec')
     licSec.id = 'by-ext-license-sec'
-    licSec.append(h('h2', 'by-ext-h2', 'License & Attribution'))
+    licSec.append(h('h2', 'by-ext-h2', t('settings.ext.licenseAttribution')))
 
     const engineNotice = m.provides.editorEngine?.licenseNotice?.trim()
     const isCopyleft = /\bA?GPL\b/i.test(m.license ?? '')
@@ -679,8 +717,8 @@ export class ExtensionDetailView {
 
     const licHead = h('div', 'by-ext-license-head')
     licHead.append(
-      h('span', 'by-ext-license-label', 'SPDX License'),
-      h('code', 'by-ext-inline-code', m.license?.trim() || 'Unspecified')
+      h('span', 'by-ext-license-label', t('settings.ext.spdxLicense')),
+      h('code', 'by-ext-inline-code', m.license?.trim() || t('settings.ext.unspecified'))
     )
     if (m.homepage && /^https?:\/\//i.test(m.homepage.trim())) {
       const url = m.homepage.trim()
@@ -694,7 +732,11 @@ export class ExtensionDetailView {
 
     const noticeCopy =
       engineNotice ||
-      `${m.name} is distributed under ${m.license || 'its upstream license'} by ${m.publisher?.trim() || (m.official ? 'Byndery' : 'its publisher')}. License text and upstream attribution notices are preserved inside the local extension directory upon installation.`
+      t('settings.ext.defaultLicenseNotice', {
+        name: m.name,
+        license: m.license || t('settings.ext.upstreamLicense'),
+        publisher: m.publisher?.trim() || (m.official ? 'Byndery' : t('settings.ext.itsPublisher'))
+      })
     licBox.append(h('p', 'by-ext-license-body', noticeCopy))
 
     licSec.append(licBox)
@@ -707,7 +749,7 @@ export class ExtensionDetailView {
     const isSymbols = status.manifest.id === 'nerd-symbols' || /\bsymbols\b/i.test(primaryFamily)
 
     const sec = h('section', 'by-ext-sec')
-    sec.append(h('h2', 'by-ext-h2', 'Typeface Specimen'))
+    sec.append(h('h2', 'by-ext-h2', t('settings.ext.typefaceSpecimen')))
 
     const wrap = h('div', 'by-ext-font-specimen')
     const sample = h('pre', 'by-font-sample')
@@ -716,10 +758,7 @@ export class ExtensionDetailView {
       sample.style.fontVariantLigatures = 'contextual'
     }
     sample.textContent = isSymbols
-      ? [
-          'Symbols fallback glyphs render alongside your active terminal typeface:',
-          '  git branch  ·  folder  ·  status  ·  prompt powerline separators'
-        ].join('\n')
+      ? [t('settings.ext.symbolsSampleLine1'), t('settings.ext.symbolsSampleLine2')].join('\n')
       : [
           'const render = (items: number[]) => items.filter((n) => n !== 0 && n <= 42);',
           '/* Ligatures: -> => !== === <= >= :: ..= |> */',
@@ -731,13 +770,7 @@ export class ExtensionDetailView {
 
     wrap.append(sample)
     if (!status.installed) {
-      wrap.append(
-        h(
-          'div',
-          'by-font-note',
-          `Fallback monospace preview shown. Install ${status.manifest.name} to load live font faces.`
-        )
-      )
+      wrap.append(h('div', 'by-font-note', t('settings.ext.fontFallbackNote', { name: status.manifest.name })))
     }
 
     sec.append(wrap)
@@ -753,16 +786,16 @@ export class ExtensionDetailView {
     // 1. Editor Modes & File Associations
     if (p.editorEngine) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Editor Modes & File Associations', 1))
+      sec.append(buildSectionHeading(t('settings.ext.feat.editorModes'), 1))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
       htr.append(
-        h('th', '', 'Engine ID'),
-        h('th', '', 'Mode'),
-        h('th', '', 'Family'),
-        h('th', '', 'File Associations'),
-        h('th', '', 'Entry Point')
+        h('th', '', t('settings.ext.feat.colEngineId')),
+        h('th', '', t('settings.ext.feat.colMode')),
+        h('th', '', t('settings.ext.feat.colFamily')),
+        h('th', '', t('settings.ext.feat.colFileAssociations')),
+        h('th', '', t('settings.ext.feat.colEntryPoint'))
       )
       thead.append(htr)
       const tbody = h('tbody')
@@ -782,15 +815,15 @@ export class ExtensionDetailView {
 
     if (p.grammars?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Syntax Grammars & File Associations', p.grammars.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.syntaxGrammars'), p.grammars.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
       htr.append(
-        h('th', '', 'Language ID'),
-        h('th', '', 'Display Name'),
-        h('th', '', 'Extensions & Filenames'),
-        h('th', '', 'Grammar Asset')
+        h('th', '', t('settings.ext.feat.colLanguageId')),
+        h('th', '', t('settings.ext.feat.colDisplayName')),
+        h('th', '', t('settings.ext.feat.colExtensionsFilenames')),
+        h('th', '', t('settings.ext.feat.colGrammarAsset'))
       )
       thead.append(htr)
       const tbody = h('tbody')
@@ -813,15 +846,15 @@ export class ExtensionDetailView {
     // 2. Language Servers & Linters
     if (p.lsp?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Language Servers', p.lsp.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.languageServers'), p.lsp.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
       htr.append(
-        h('th', '', 'Server'),
-        h('th', '', 'Command & Args'),
-        h('th', '', 'Languages'),
-        h('th', '', 'Root Markers')
+        h('th', '', t('settings.ext.feat.colServer')),
+        h('th', '', t('settings.ext.feat.colCommandArgs')),
+        h('th', '', t('settings.ext.feat.colLanguages')),
+        h('th', '', t('settings.ext.feat.colRootMarkers'))
       )
       thead.append(htr)
       const tbody = h('tbody')
@@ -843,15 +876,15 @@ export class ExtensionDetailView {
 
     if (p.linters?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Static Linters', p.linters.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.staticLinters'), p.linters.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
       htr.append(
-        h('th', '', 'Linter'),
-        h('th', '', 'Command & Args'),
-        h('th', '', 'Format'),
-        h('th', '', 'Languages')
+        h('th', '', t('settings.ext.feat.colLinter')),
+        h('th', '', t('settings.ext.feat.colCommandArgs')),
+        h('th', '', t('settings.ext.feat.colFormat')),
+        h('th', '', t('settings.ext.feat.colLanguages'))
       )
       thead.append(htr)
       const tbody = h('tbody')
@@ -874,11 +907,15 @@ export class ExtensionDetailView {
     // 3. CLI Binaries, Fonts, and Shell Integration
     if (p.bins?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('CLI Binaries', p.bins.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.cliBinaries'), p.bins.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Executable'), h('th', '', 'Target Path'), h('th', '', 'Scope'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colExecutable')),
+        h('th', '', t('settings.ext.feat.colTargetPath')),
+        h('th', '', t('settings.ext.feat.colScope'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const bin of p.bins) {
@@ -886,7 +923,7 @@ export class ExtensionDetailView {
         tr.append(
           h('td', 'is-mono is-strong', bin),
           h('td', 'is-mono', `packs/bin/${bin}`),
-          h('td', '', 'Integrated Terminal PATH')
+          h('td', '', t('settings.ext.feat.integratedTerminalPath'))
         )
         tbody.append(tr)
       }
@@ -897,11 +934,16 @@ export class ExtensionDetailView {
 
     if (p.fonts?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Font Faces', p.fonts.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.fontFaces'), p.fonts.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Family'), h('th', '', 'Weight'), h('th', '', 'Style'), h('th', '', 'Asset File'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colFamily')),
+        h('th', '', t('settings.ext.feat.colWeight')),
+        h('th', '', t('settings.ext.feat.colStyle')),
+        h('th', '', t('settings.ext.feat.colAssetFile'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const f of p.fonts) {
@@ -910,7 +952,7 @@ export class ExtensionDetailView {
         tr.append(
           h('td', 'is-strong', f.family),
           h('td', 'is-mono', `${w} (${weightName(w)})`),
-          h('td', '', f.style === 'italic' ? 'Italic' : 'Normal'),
+          h('td', '', f.style === 'italic' ? t('settings.ext.feat.styleItalic') : t('settings.ext.feat.styleNormal')),
           h('td', 'is-mono', f.file)
         )
         tbody.append(tr)
@@ -924,29 +966,29 @@ export class ExtensionDetailView {
       const rows: [string, string, string][] = []
       if (p.profiles?.length) {
         for (const pr of p.profiles) {
-          rows.push(['Shell profile', pr, 'Registered as selectable terminal profile'])
+          rows.push([t('settings.ext.feat.shellProfile'), pr, t('settings.ext.feat.shellProfileDesc')])
         }
       }
       if (p.prompt) {
         rows.push([
-          'Prompt engine',
+          t('settings.ext.feat.promptEngine'),
           p.prompt,
-          p.prompt === 'p10k' ? 'Powerlevel10k theme + gitstatusd' : 'Starship cross-shell prompt'
+          p.prompt === 'p10k' ? t('settings.ext.feat.p10kDesc') : t('settings.ext.feat.starshipDesc')
         ])
       }
       if (p.zshPlugins) {
-        rows.push([
-          'Zsh plugins',
-          'zsh-plugins/*',
-          'Autosuggestions, syntax highlighting, completions, history search, Git aliases'
-        ])
+        rows.push([t('settings.ext.feat.zshPlugins'), 'zsh-plugins/*', t('settings.ext.feat.zshPluginsDesc')])
       }
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Shell & Prompt Integration', rows.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.shellPromptIntegration'), rows.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Contribution'), h('th', '', 'Identifier'), h('th', '', 'Description'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colContribution')),
+        h('th', '', t('settings.ext.feat.colIdentifier')),
+        h('th', '', t('settings.ext.feat.colDescription'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const [k, id, desc] of rows) {
@@ -963,11 +1005,15 @@ export class ExtensionDetailView {
     const commands = deriveContributedCommands(m)
     if (commands.length > 0) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Commands', commands.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.commands'), commands.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Command'), h('th', '', 'Title'), h('th', '', 'Trigger'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colCommand')),
+        h('th', '', t('settings.ext.feat.colTitle')),
+        h('th', '', t('settings.ext.feat.colTrigger'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const cmd of commands) {
@@ -991,11 +1037,15 @@ export class ExtensionDetailView {
     const settingsRows = deriveContributedSettings(m)
     if (settingsRows.length > 0) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Settings', settingsRows.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.settings'), settingsRows.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Setting'), h('th', '', 'Description'), h('th', '', 'Navigate'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colSetting')),
+        h('th', '', t('settings.ext.feat.colDescription')),
+        h('th', '', t('settings.ext.feat.colNavigate'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const row of settingsRows) {
@@ -1004,7 +1054,7 @@ export class ExtensionDetailView {
         const actTd = h('td', 'is-nowrap')
         const btn = h('button', 'by-ext-text-link')
         btn.type = 'button'
-        btn.append(h('span', '', row.actionLabel || 'Open Settings'), svgIcon('arrowUpRight', 'ic'))
+        btn.append(h('span', '', row.actionLabel || t('settings.ext.feat.openSettings')), svgIcon('arrowUpRight', 'ic'))
         btn.addEventListener('click', () => this.openSettingsTarget(row.section, row.query))
         actTd.append(btn)
         tr.append(actTd)
@@ -1017,11 +1067,15 @@ export class ExtensionDetailView {
 
     if (main.childElementCount === 0 && status.installedItems?.length) {
       const sec = h('section', 'by-ext-sec')
-      sec.append(buildSectionHeading('Provided Items', status.installedItems.length))
+      sec.append(buildSectionHeading(t('settings.ext.feat.providedItems'), status.installedItems.length))
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Kind'), h('th', '', 'Item'), h('th', '', 'Details'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colKind')),
+        h('th', '', t('settings.ext.feat.colItem')),
+        h('th', '', t('settings.ext.feat.colDetails'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const it of status.installedItems) {
@@ -1052,11 +1106,14 @@ export class ExtensionDetailView {
     // 1. Operational Diagnostics Table
     const diagSec = h('section', 'by-ext-sec')
     const headRow = h('div', 'by-ext-sec-head-row')
-    headRow.append(h('h2', 'by-ext-h2', 'Operational Diagnostics'))
+    headRow.append(h('h2', 'by-ext-h2', t('settings.ext.runtime.heading')))
     const refreshBtn = h('button', 'vs-btn vs-btn-xs')
     refreshBtn.type = 'button'
     refreshBtn.disabled = this.verifying
-    refreshBtn.append(svgIcon('refresh', 'ic'), h('span', '', this.verifying ? 'Checking…' : 'Re-check'))
+    refreshBtn.append(
+      svgIcon('refresh', 'ic'),
+      h('span', '', this.verifying ? t('settings.ext.runtime.checking') : t('settings.ext.runtime.recheck'))
+    )
     refreshBtn.addEventListener('click', () => void this.verifyIntegrity())
     headRow.append(refreshBtn)
     diagSec.append(headRow)
@@ -1069,11 +1126,14 @@ export class ExtensionDetailView {
 
     const versionCell = h('span', 'by-ext-mono-val')
     const installedAtBit = isValidTimestamp(status.installedAt)
-      ? ` · installed ${formatRelativeTime(status.installedAt)} (${new Date(status.installedAt).toISOString().slice(0, 10)})`
+      ? t('settings.ext.runtime.installedAt', {
+          relative: formatRelativeTime(status.installedAt),
+          date: new Date(status.installedAt).toISOString().slice(0, 10)
+        })
       : ''
     versionCell.textContent = status.installed
       ? `v${status.installedVersion || m.version}${installedAtBit}`
-      : `v${m.version} (not installed)`
+      : t('settings.ext.runtime.notInstalledVersion', { version: m.version })
 
     const locationCell = h('div', 'by-ext-path-cell')
     if (status.installed && status.installPath) {
@@ -1083,70 +1143,74 @@ export class ExtensionDetailView {
 
       const copyIconBtn = h('button', 'by-ext-icon-btn')
       copyIconBtn.type = 'button'
-      copyIconBtn.title = 'Copy disk path'
-      copyIconBtn.setAttribute('aria-label', 'Copy disk path')
+      copyIconBtn.title = t('settings.ext.runtime.copyDiskPath')
+      copyIconBtn.setAttribute('aria-label', t('settings.ext.runtime.copyDiskPath'))
       copyIconBtn.append(svgIcon('copy', 'ic'))
       copyIconBtn.addEventListener('click', () => {
         api.clipboard.write(nativePath)
-        showToast('Copied install path', 'info', { durationMs: 1400 })
+        showToast(t('settings.ext.runtime.copiedInstallPath'), 'info', { durationMs: 1400 })
       })
 
       const openIconBtn = h('button', 'by-ext-icon-btn')
       openIconBtn.type = 'button'
-      openIconBtn.title = 'Open folder in file manager'
-      openIconBtn.setAttribute('aria-label', 'Open folder in file manager')
+      openIconBtn.title = t('settings.ext.runtime.openFolderTitle')
+      openIconBtn.setAttribute('aria-label', t('settings.ext.runtime.openFolderTitle'))
       openIconBtn.append(svgIcon('folderOpen', 'ic'))
       openIconBtn.addEventListener('click', () => api.fs.reveal(status.installPath!))
 
       locationCell.append(pathCode, copyIconBtn, openIconBtn)
     } else {
-      locationCell.append(h('span', 'by-ext-muted', 'Not installed on disk'))
+      locationCell.append(h('span', 'by-ext-muted', t('settings.ext.runtime.notInstalledOnDisk')))
     }
 
     const archiveFootprint =
-      dlBytes > 0 ? formatByteSize(dlBytes) : m.runtimeMode === 'offline-config' ? '0 B (embedded offline)' : '0 B'
+      dlBytes > 0
+        ? formatByteSize(dlBytes)
+        : m.runtimeMode === 'offline-config'
+          ? t('settings.ext.runtime.embeddedOfflineBytes')
+          : '0 B'
     const diskFootprint =
       status.installed && typeof status.installedSizeBytes === 'number' && status.installedSizeBytes > 0
         ? formatByteSize(status.installedSizeBytes)
         : status.installed
-          ? 'Minimal (< 1 KB)'
+          ? t('settings.ext.runtime.minimalBytes', { limit: '< 1 KB' })
           : '—'
 
     const shaCell = h('div', 'by-ext-sha-cell')
     const verifyText = status.installed
       ? status.healthy
-        ? 'Verified'
-        : `${status.missing.length} missing file${status.missing.length === 1 ? '' : 's'}`
+        ? t('settings.ext.runtime.verified')
+        : t('settings.ext.runtime.missingFilesCount', { count: status.missing.length })
       : primarySha
-        ? 'SHA-256 pinned in manifest'
-        : 'Release sidecar SHA-256'
+        ? t('settings.ext.runtime.shaPinned')
+        : t('settings.ext.runtime.shaSidecar')
     shaCell.append(h('span', '', verifyText))
     if (primarySha) {
       const shaBtn = h('button', 'by-ext-sha-btn')
       shaBtn.type = 'button'
-      shaBtn.title = `Copy SHA-256: ${primarySha}`
+      shaBtn.title = t('settings.ext.runtime.copyShaTitle', { sha: primarySha })
       shaBtn.append(h('code', '', shortenSha(primarySha)), svgIcon('copy', 'ic'))
       shaBtn.addEventListener('click', () => {
         api.clipboard.write(primarySha)
-        showToast('Copied SHA-256 digest', 'info', { durationMs: 1400 })
+        showToast(t('settings.ext.runtime.copiedSha'), 'info', { durationMs: 1400 })
       })
       shaCell.append(shaBtn)
     }
     if (this.lastVerification) {
       shaCell.append(
-        h('span', 'by-ext-muted', `checked ${formatClockTime(this.lastVerification.timestamp)}`)
+        h('span', 'by-ext-muted', t('settings.ext.runtime.checkedAt', { time: formatClockTime(this.lastVerification.timestamp) }))
       )
     }
 
     diagSec.append(
       buildKvTable([
-        ['Install status', statusCell],
-        ['Runtime mode', formatRuntimeModeLabel(m.runtimeMode)],
-        ['Version', versionCell],
-        ['Disk location', locationCell],
-        ['Archive footprint', h('code', 'by-ext-mono-val', archiveFootprint)],
-        ['On-disk footprint', h('code', 'by-ext-mono-val', diskFootprint)],
-        ['SHA-256 verification', shaCell]
+        [t('settings.ext.runtime.kvInstallStatus'), statusCell],
+        [t('settings.ext.runtime.kvRuntimeMode'), formatRuntimeModeLabel(m.runtimeMode)],
+        [t('settings.ext.runtime.kvVersion'), versionCell],
+        [t('settings.ext.runtime.kvDiskLocation'), locationCell],
+        [t('settings.ext.runtime.kvArchiveFootprint'), h('code', 'by-ext-mono-val', archiveFootprint)],
+        [t('settings.ext.runtime.kvDiskFootprint'), h('code', 'by-ext-mono-val', diskFootprint)],
+        [t('settings.ext.runtime.kvShaVerification'), shaCell]
       ])
     )
     main.append(diagSec)
@@ -1157,8 +1221,8 @@ export class ExtensionDetailView {
       const box = h('div', 'by-ext-missing-box')
       const top = h('div', 'by-ext-missing-top')
       const left = h('div', 'by-ext-missing-title')
-      left.append(svgIcon('warning', 'ic'), h('strong', '', 'Missing or Damaged Files'))
-      const repairBtn = h('button', 'by-ext-btn is-warn', 'Repair')
+      left.append(svgIcon('warning', 'ic'), h('strong', '', t('settings.ext.runtime.missingDamaged')))
+      const repairBtn = h('button', 'by-ext-btn is-warn', t('common.repair'))
       repairBtn.type = 'button'
       repairBtn.disabled = busy
       repairBtn.addEventListener('click', () => void this.runInstallOrRepair(true))
@@ -1184,12 +1248,17 @@ export class ExtensionDetailView {
     // 4. Verified On-Disk Inventory Table
     if (status.installed && status.installedItems?.length) {
       const itemsSec = h('section', 'by-ext-sec')
-      itemsSec.append(buildSectionHeading('Installed Inventory', status.installedItems.length))
+      itemsSec.append(buildSectionHeading(t('settings.ext.runtime.installedInventory'), status.installedItems.length))
 
       const table = h('table', 'by-ext-table')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Kind'), h('th', '', 'Item'), h('th', '', 'Status'), h('th', '', 'Path'))
+      htr.append(
+        h('th', '', t('settings.ext.feat.colKind')),
+        h('th', '', t('settings.ext.feat.colItem')),
+        h('th', '', t('settings.ext.runtime.colStatus')),
+        h('th', '', t('settings.ext.runtime.colPath'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
 
@@ -1209,7 +1278,7 @@ export class ExtensionDetailView {
         const stInline = h('span', `by-ext-status-inline ${active ? 'is-ok' : 'is-warn'}`)
         const d = h('span', 'by-ext-status-indicator-dot')
         d.setAttribute('aria-hidden', 'true')
-        stInline.append(d, h('span', '', active ? 'Active' : 'Missing'))
+        stInline.append(d, h('span', '', active ? t('settings.ext.runtime.itemActive') : t('settings.ext.runtime.itemMissing')))
         stTd.append(stInline)
         tr.append(stTd)
 
@@ -1218,11 +1287,11 @@ export class ExtensionDetailView {
           const osPath = toOsPath(item.path)
           const pathBtn = h('button', 'by-hist-path-btn')
           pathBtn.type = 'button'
-          pathBtn.title = `Copy path: ${osPath}`
+          pathBtn.title = t('settings.ext.runtime.copyPathTitle', { path: osPath })
           pathBtn.append(h('code', 'by-hist-path-text', osPath), svgIcon('copy', 'ic by-hist-path-copy'))
           pathBtn.addEventListener('click', () => {
             api.clipboard.write(osPath)
-            showToast('Copied item path', 'info', { durationMs: 1400 })
+            showToast(t('settings.ext.runtime.copiedItemPath'), 'info', { durationMs: 1400 })
           })
           pathTd.append(pathBtn)
         } else {
@@ -1241,8 +1310,8 @@ export class ExtensionDetailView {
     if (status.extraPackages?.length) {
       const extraSec = h('section', 'by-ext-sec')
       extraSec.append(
-        buildSectionHeading('Preserved User Packages', status.extraPackages.length),
-        h('p', 'by-ext-prose-muted', 'Extra packages installed inside this environment are preserved during Reinstall and Repair.')
+        buildSectionHeading(t('settings.ext.runtime.preservedPackages'), status.extraPackages.length),
+        h('p', 'by-ext-prose-muted', t('settings.ext.runtime.preservedPackagesDesc'))
       )
       const tags = h('div', 'by-ext-tag-list')
       for (const pkg of status.extraPackages) {
@@ -1258,7 +1327,7 @@ export class ExtensionDetailView {
 
   private buildLspProbesSection(st: SettingsState, lspStates: LspStatePair[]): HTMLElement {
     const sec = h('section', 'by-ext-sec')
-    sec.append(buildSectionHeading('Language Server Probes', lspStates.length))
+    sec.append(buildSectionHeading(t('settings.ext.runtime.lspProbes'), lspStates.length))
 
     const stack = h('div', 'by-ext-probe-list')
     for (const { spec, live } of lspStates) {
@@ -1271,7 +1340,11 @@ export class ExtensionDetailView {
         h('code', 'by-ext-inline-code', [spec.command, ...(spec.args ?? [])].join(' '))
       )
       const tone = live?.running || live?.available ? 'is-ok' : 'is-warn'
-      const label = live?.running ? 'Running' : live?.available ? 'Binary Ready' : 'Not Found'
+      const label = live?.running
+        ? t('settings.ext.runtime.lspRunning')
+        : live?.available
+          ? t('settings.ext.runtime.lspBinaryReady')
+          : t('settings.ext.runtime.lspNotFound')
       const stEl = h('span', `by-ext-status-inline ${tone}`)
       const dot = h('span', 'by-ext-status-indicator-dot')
       dot.setAttribute('aria-hidden', 'true')
@@ -1282,14 +1355,14 @@ export class ExtensionDetailView {
       if (live?.resolvedPath) {
         const osPath = toOsPath(live.resolvedPath)
         const pathRow = h('div', 'by-ext-probe-row')
-        pathRow.append(h('span', 'by-ext-probe-key', 'Resolved binary'))
+        pathRow.append(h('span', 'by-ext-probe-key', t('settings.ext.runtime.resolvedBinary')))
         const pathBtn = h('button', 'by-hist-path-btn')
         pathBtn.type = 'button'
-        pathBtn.title = `Copy binary path: ${osPath}`
+        pathBtn.title = t('settings.ext.runtime.copyBinaryTitle', { path: osPath })
         pathBtn.append(h('code', 'by-hist-path-text', osPath), svgIcon('copy', 'ic by-hist-path-copy'))
         pathBtn.addEventListener('click', () => {
           api.clipboard.write(osPath)
-          showToast('Copied binary path', 'info', { durationMs: 1400 })
+          showToast(t('settings.ext.runtime.copiedBinaryPath'), 'info', { durationMs: 1400 })
         })
         pathRow.append(pathBtn)
         block.append(pathRow)
@@ -1297,15 +1370,15 @@ export class ExtensionDetailView {
         const instRow = h('div', 'by-ext-probe-install')
         instRow.append(h('code', 'by-lsp-install-code', `$ ${spec.installCommand}`))
         const btns = h('div', 'by-lsp-install-btns')
-        const copyBtn = h('button', 'vs-btn vs-btn-xs', 'Copy')
+        const copyBtn = h('button', 'vs-btn vs-btn-xs', t('common.copy'))
         copyBtn.type = 'button'
         copyBtn.addEventListener('click', () => {
           api.clipboard.write(spec.installCommand!)
-          showToast('Copied install command', 'success', { durationMs: 1500 })
+          showToast(t('settings.ext.runtime.copiedInstallCmd'), 'success', { durationMs: 1500 })
         })
         const runBtn = h('button', 'vs-btn vs-btn-primary vs-btn-xs')
         runBtn.type = 'button'
-        runBtn.append(svgIcon('play', 'ic'), h('span', '', 'Run'))
+        runBtn.append(svgIcon('play', 'ic'), h('span', '', t('settings.ext.runtime.run')))
         runBtn.addEventListener('click', () => {
           window.dispatchEvent(
             new CustomEvent('byndery:run-command', { detail: { command: spec.installCommand!, run: true } })
@@ -1321,7 +1394,7 @@ export class ExtensionDetailView {
       const ovRow = h('div', 'by-lsp-override-row')
       const ovIn = h('input', 'vs-input by-lsp-override-in')
       ovIn.type = 'text'
-      ovIn.placeholder = `Custom binary override for ${spec.command} (optional)`
+      ovIn.placeholder = t('settings.ext.runtime.overridePlaceholder', { command: spec.command })
       ovIn.value = curOverride
       ovIn.spellcheck = false
 
@@ -1336,7 +1409,7 @@ export class ExtensionDetailView {
         if (e.key === 'Enter') void saveOv(ovIn.value)
       })
 
-      const browseBtn = h('button', 'vs-btn vs-btn-xs', 'Browse…')
+      const browseBtn = h('button', 'vs-btn vs-btn-xs', t('settings.browse'))
       browseBtn.type = 'button'
       browseBtn.addEventListener('click', async () => {
         const picked = await api.workspace.pickFile()
@@ -1348,7 +1421,7 @@ export class ExtensionDetailView {
 
       ovRow.append(ovIn, browseBtn)
       if (curOverride) {
-        const resetBtn = h('button', 'vs-btn vs-btn-xs', 'Reset')
+        const resetBtn = h('button', 'vs-btn vs-btn-xs', t('common.reset'))
         resetBtn.type = 'button'
         resetBtn.addEventListener('click', () => void saveOv(''))
         ovRow.append(resetBtn)
@@ -1376,7 +1449,7 @@ export class ExtensionDetailView {
     const summary = h('summary', 'by-ext-diag-summary')
     summary.append(
       svgIcon('chevronRight', 'ic by-ext-diag-chev'),
-      h('span', '', 'Custom Mirror & Offline Manifest Diagnostics')
+      h('span', '', t('settings.ext.runtime.diagDrawer'))
     )
     details.append(summary)
 
@@ -1388,34 +1461,38 @@ export class ExtensionDetailView {
     const mirrorVal = st.effective.packs.mirror || 'auto'
     const customUrl = st.effective.packs.customMirrorUrl?.trim()
     mirrorInfo.append(
-      h('span', 'by-ext-diag-k', 'Mirror source'),
+      h('span', 'by-ext-diag-k', t('settings.ext.runtime.mirrorSource')),
       h('code', 'by-ext-inline-code', mirrorVal),
       ...(mirrorVal === 'custom' && customUrl ? [h('code', 'by-ext-inline-code', customUrl)] : [])
     )
     const mirrorActions = h('div', 'by-ext-diag-actions')
-    const probeBtn = h('button', 'vs-btn vs-btn-xs', this.mirrorProbing ? 'Probing…' : 'Test Mirror Latency')
+    const probeBtn = h(
+      'button',
+      'vs-btn vs-btn-xs',
+      this.mirrorProbing ? t('settings.ext.runtime.probing') : t('settings.ext.runtime.testMirrorLatency')
+    )
     probeBtn.type = 'button'
     probeBtn.disabled = this.mirrorProbing
     probeBtn.addEventListener('click', async () => {
       this.mirrorProbing = true
-      this.mirrorProbeResult = 'Probing mirrors…'
+      this.mirrorProbeResult = t('settings.ext.runtime.probingMirrors')
       this.render()
       try {
         const results: MirrorProbeResult[] = await api.packs.probeMirrors()
         this.mirrorProbeResult = results
           .map(
             (r) =>
-              `${r.preset === 'china' ? 'China' : 'Global'}: ${r.latencyMs != null ? `${r.latencyMs}ms` : 'Unreachable'}${r.recommended ? ' (fastest)' : ''}`
+              `${r.preset === 'china' ? t('settings.packs.mirrorChina') : t('settings.packs.mirrorGlobal')}: ${r.latencyMs != null ? `${r.latencyMs}ms` : t('settings.ext.runtime.unreachable')}${r.recommended ? t('settings.ext.runtime.fastestLower') : ''}`
           )
           .join('  ·  ')
       } catch (err) {
-        this.mirrorProbeResult = `Probe failed: ${String(err)}`
+        this.mirrorProbeResult = t('settings.ext.runtime.probeFailed', { error: String(err) })
       } finally {
         this.mirrorProbing = false
         this.render()
       }
     })
-    const cfgLink = h('button', 'by-ext-text-link', 'Mirror Settings')
+    const cfgLink = h('button', 'by-ext-text-link', t('settings.ext.runtime.mirrorSettings'))
     cfgLink.type = 'button'
     cfgLink.addEventListener('click', () => this.openSettingsTarget('integrations-mirrors', 'mirror'))
     mirrorActions.append(probeBtn, cfgLink)
@@ -1428,11 +1505,16 @@ export class ExtensionDetailView {
 
     // 2. Platform artifact manifest table
     if (artifacts.length > 0) {
-      const subHead = h('div', 'by-ext-diag-subhead', `Declared artifacts (${platformKey})`)
+      const subHead = h('div', 'by-ext-diag-subhead', t('settings.ext.runtime.declaredArtifacts', { platform: platformKey }))
       const table = h('table', 'by-ext-table is-compact')
       const thead = h('thead')
       const htr = h('tr')
-      htr.append(h('th', '', 'Filename'), h('th', '', 'Format'), h('th', '', 'Size'), h('th', '', 'SHA-256'))
+      htr.append(
+        h('th', '', t('settings.ext.runtime.colFilename')),
+        h('th', '', t('settings.ext.feat.colFormat')),
+        h('th', '', t('settings.ext.runtime.colSize')),
+        h('th', '', t('settings.ext.runtime.colSha256'))
+      )
       thead.append(htr)
       const tbody = h('tbody')
       for (const a of artifacts) {
@@ -1446,15 +1528,15 @@ export class ExtensionDetailView {
         if (a.sha256 && a.sha256.length >= 32) {
           const btn = h('button', 'by-ext-sha-btn')
           btn.type = 'button'
-          btn.title = `Copy SHA-256: ${a.sha256}`
+          btn.title = t('settings.ext.runtime.copyShaTitle', { sha: a.sha256 })
           btn.append(h('code', '', shortenSha(a.sha256)), svgIcon('copy', 'ic'))
           btn.addEventListener('click', () => {
             api.clipboard.write(a.sha256)
-            showToast('Copied artifact SHA-256', 'info', { durationMs: 1400 })
+            showToast(t('settings.ext.runtime.copiedArtifactSha'), 'info', { durationMs: 1400 })
           })
           shaTd.append(btn)
         } else {
-          shaTd.append(h('span', 'by-ext-muted', 'sidecar'))
+          shaTd.append(h('span', 'by-ext-muted', t('settings.ext.runtime.sidecar')))
         }
         tr.append(shaTd)
         tbody.append(tr)
@@ -1464,27 +1546,29 @@ export class ExtensionDetailView {
     }
 
     // 3. Offline / Custom Manifest registration
-    const customLabel = h('div', 'by-ext-diag-subhead', 'Register offline or custom extension manifest')
+    const customLabel = h('div', 'by-ext-diag-subhead', t('settings.ext.runtime.registerCustomManifest'))
     const customRow = h('div', 'by-ext-diag-custom-row')
     const customIn = h('input', 'vs-input by-ext-diag-input')
     customIn.type = 'text'
-    customIn.placeholder = 'https://example.com/extension.json or local .json path'
+    customIn.placeholder = t('settings.ext.runtime.manifestPlaceholder')
     customIn.spellcheck = false
 
-    const browseBtn = h('button', 'vs-btn vs-btn-xs', 'Browse…')
+    const browseBtn = h('button', 'vs-btn vs-btn-xs', t('settings.browse'))
     browseBtn.type = 'button'
     browseBtn.addEventListener('click', async () => {
-      const picked = await api.workspace.pickFile([{ name: 'Extension Manifest', extensions: ['json'] }])
+      const picked = await api.workspace.pickFile([
+        { name: t('settings.ext.runtime.manifestFilterName'), extensions: ['json'] }
+      ])
       if (picked) customIn.value = picked
     })
 
-    const addBtn = h('button', 'vs-btn vs-btn-primary vs-btn-xs', 'Add Manifest')
+    const addBtn = h('button', 'vs-btn vs-btn-primary vs-btn-xs', t('settings.ext.runtime.addManifest'))
     addBtn.type = 'button'
     addBtn.addEventListener('click', async () => {
       const src = customIn.value.trim()
       if (!src) return
       if (/^http:\/\//i.test(src)) {
-        showToast('Use https:// or a local .json file.', 'warn')
+        showToast(t('settings.ext.runtime.httpsOrLocalWarn'), 'warn')
         return
       }
       addBtn.disabled = true
@@ -1493,9 +1577,9 @@ export class ExtensionDetailView {
         customIn.value = ''
         this.cb.onPacksChanged?.()
         window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-        showToast(`Added "${added.manifest.name}".`, 'success')
+        showToast(t('settings.ext.runtime.addedManifestToast', { name: added.manifest.name }), 'success')
       } catch (err) {
-        showToast('Could not add custom manifest', 'error', { detail: String(err) })
+        showToast(t('settings.ext.runtime.addManifestError'), 'error', { detail: String(err) })
       } finally {
         addBtn.disabled = false
       }
@@ -1509,7 +1593,7 @@ export class ExtensionDetailView {
         h(
           'div',
           'by-ext-diag-footnote',
-          `Manifest ID: ${status.manifest.id} · Target platform key: ${platformKey}`
+          t('settings.ext.runtime.diagFootnote', { id: status.manifest.id, platform: platformKey })
         )
       )
     }
@@ -1523,26 +1607,26 @@ export class ExtensionDetailView {
   private buildMetadataRail(status: PackStatus, hasMissingLsp: boolean): HTMLElement {
     const m = status.manifest
     const identifier = formatExtensionIdentifier(m)
-    const publisher = m.publisher?.trim() || (m.official ? 'Byndery' : 'Third-Party')
+    const publisher = m.publisher?.trim() || (m.official ? 'Byndery' : t('settings.ext.publisherThirdParty'))
     const stateInfo = resolveStatusIndicator(status, hasMissingLsp)
     const { artifacts } = selectPlatformArtifacts(m)
     const primarySha = artifacts.find((a) => a.sha256 && a.sha256.length >= 32)?.sha256 ?? ''
 
     const rail = h('aside', 'by-ext-rail')
-    rail.setAttribute('aria-label', 'Extension metadata')
+    rail.setAttribute('aria-label', t('settings.ext.rail.aria'))
 
     // Section 1: Installation
     const instSec = h('section', 'by-ext-rail-sec')
-    instSec.append(h('h3', 'by-ext-rail-title', 'Installation'))
+    instSec.append(h('h3', 'by-ext-rail-title', t('settings.ext.rail.installation')))
     const instDl = h('dl', 'by-ext-rail-dl')
 
     const stVal = h('span', `by-ext-status-inline is-${stateInfo.tone}`)
     const stDot = h('span', 'by-ext-status-indicator-dot')
     stDot.setAttribute('aria-hidden', 'true')
     stVal.append(stDot, h('span', '', stateInfo.label))
-    appendRailRow(instDl, 'Status', stVal)
-    appendRailRow(instDl, 'Version', h('code', 'by-ext-rail-mono', `v${status.installedVersion || m.version}`))
-    appendRailRow(instDl, 'Size', h('code', 'by-ext-rail-mono', formatCompactFootprint(status)))
+    appendRailRow(instDl, t('settings.ext.rail.status'), stVal)
+    appendRailRow(instDl, t('settings.ext.rail.version'), h('code', 'by-ext-rail-mono', `v${status.installedVersion || m.version}`))
+    appendRailRow(instDl, t('settings.ext.rail.size'), h('code', 'by-ext-rail-mono', formatCompactFootprint(status)))
 
     if (status.installed && status.installPath) {
       const nativePath = toOsPath(status.installPath)
@@ -1553,32 +1637,32 @@ export class ExtensionDetailView {
 
       const copyBtn = h('button', 'by-ext-icon-btn')
       copyBtn.type = 'button'
-      copyBtn.title = `Copy path: ${nativePath}`
-      copyBtn.setAttribute('aria-label', 'Copy install path')
+      copyBtn.title = t('settings.ext.runtime.copyPathTitle', { path: nativePath })
+      copyBtn.setAttribute('aria-label', t('settings.ext.rail.copyInstallPathAria'))
       copyBtn.append(svgIcon('copy', 'ic'))
       copyBtn.addEventListener('click', () => {
         api.clipboard.write(nativePath)
-        showToast('Copied install path', 'info', { durationMs: 1400 })
+        showToast(t('settings.ext.runtime.copiedInstallPath'), 'info', { durationMs: 1400 })
       })
 
       const openBtn = h('button', 'by-ext-icon-btn')
       openBtn.type = 'button'
-      openBtn.title = 'Open install folder'
-      openBtn.setAttribute('aria-label', 'Open install folder')
+      openBtn.title = t('settings.ext.rail.openInstallFolder')
+      openBtn.setAttribute('aria-label', t('settings.ext.rail.openInstallFolder'))
       openBtn.append(svgIcon('folderOpen', 'ic'))
       openBtn.addEventListener('click', () => api.fs.reveal(status.installPath!))
 
       locWrap.append(code, copyBtn, openBtn)
-      appendRailRow(instDl, 'Location', locWrap)
+      appendRailRow(instDl, t('settings.ext.rail.location'), locWrap)
     } else {
-      appendRailRow(instDl, 'Location', h('span', 'by-ext-muted', '—'))
+      appendRailRow(instDl, t('settings.ext.rail.location'), h('span', 'by-ext-muted', '—'))
     }
     instSec.append(instDl)
     rail.append(instSec)
 
     // Section 2: Categories
     const catSec = h('section', 'by-ext-rail-sec')
-    catSec.append(h('h3', 'by-ext-rail-title', 'Categories'))
+    catSec.append(h('h3', 'by-ext-rail-title', t('settings.ext.rail.categories')))
     const catList = h('div', 'by-ext-rail-tags')
     const seenCat = new Set<string>()
     const pushCat = (label: string) => {
@@ -1597,7 +1681,7 @@ export class ExtensionDetailView {
 
     // Section 3: Resources
     const resSec = h('section', 'by-ext-rail-sec')
-    resSec.append(h('h3', 'by-ext-rail-title', 'Resources'))
+    resSec.append(h('h3', 'by-ext-rail-title', t('settings.ext.rail.resources')))
     const resList = h('div', 'by-ext-rail-links')
 
     if (m.homepage && /^https?:\/\//i.test(m.homepage.trim())) {
@@ -1608,7 +1692,7 @@ export class ExtensionDetailView {
       const isRepo = /github\.com|gitlab\.com|codeberg\.org/i.test(url)
       repoBtn.append(
         svgIcon('externalLink', 'ic'),
-        h('span', 'by-ext-rail-link-text', isRepo ? 'Upstream Repository' : 'Project Homepage')
+        h('span', 'by-ext-rail-link-text', isRepo ? t('settings.ext.rail.upstreamRepo') : t('settings.ext.rail.projectHomepage'))
       )
       repoBtn.addEventListener('click', () => api.fs.openExternal(url))
       resList.append(repoBtn)
@@ -1616,10 +1700,10 @@ export class ExtensionDetailView {
 
     const licBtn = h('button', 'by-ext-rail-link')
     licBtn.type = 'button'
-    licBtn.title = `View license details (${m.license || 'Unspecified'})`
+    licBtn.title = t('settings.ext.rail.viewLicenseTitle', { license: m.license || t('settings.ext.unspecified') })
     licBtn.append(
       svgIcon('fileCert', 'ic'),
-      h('span', 'by-ext-rail-link-text', 'License'),
+      h('span', 'by-ext-rail-link-text', t('settings.ext.rail.license')),
       h('code', 'by-ext-rail-link-meta', m.license?.trim() || '—')
     )
     licBtn.addEventListener('click', () => this.switchTab('details', '#by-ext-license-sec'))
@@ -1628,22 +1712,22 @@ export class ExtensionDetailView {
     const shaBtn = h('button', 'by-ext-rail-link')
     shaBtn.type = 'button'
     if (primarySha) {
-      shaBtn.title = `Copy SHA-256: ${primarySha}`
+      shaBtn.title = t('settings.ext.runtime.copyShaTitle', { sha: primarySha })
       shaBtn.append(
         svgIcon('shield', 'ic'),
-        h('span', 'by-ext-rail-link-text', 'Checksum'),
+        h('span', 'by-ext-rail-link-text', t('settings.ext.rail.checksum')),
         h('code', 'by-ext-rail-link-meta', primarySha.slice(0, 8))
       )
       shaBtn.addEventListener('click', () => {
         api.clipboard.write(primarySha)
-        showToast('Copied SHA-256 checksum', 'info', { durationMs: 1400 })
+        showToast(t('settings.ext.rail.copiedChecksum'), 'info', { durationMs: 1400 })
       })
     } else {
-      shaBtn.title = 'Inspect verification details in Runtime Status'
+      shaBtn.title = t('settings.ext.rail.inspectVerificationTitle')
       shaBtn.append(
         svgIcon('shield', 'ic'),
-        h('span', 'by-ext-rail-link-text', 'Checksum'),
-        h('code', 'by-ext-rail-link-meta', m.runtimeMode === 'offline-config' ? 'offline' : 'sidecar')
+        h('span', 'by-ext-rail-link-text', t('settings.ext.rail.checksum')),
+        h('code', 'by-ext-rail-link-meta', m.runtimeMode === 'offline-config' ? t('settings.ext.rail.offline') : t('settings.ext.runtime.sidecar'))
       )
       shaBtn.addEventListener('click', () => {
         this.diagDrawerOpen = true
@@ -1657,23 +1741,23 @@ export class ExtensionDetailView {
 
     // Section 4: More Info
     const infoSec = h('section', 'by-ext-rail-sec')
-    infoSec.append(h('h3', 'by-ext-rail-title', 'More Info'))
+    infoSec.append(h('h3', 'by-ext-rail-title', t('settings.ext.rail.moreInfo')))
     const infoDl = h('dl', 'by-ext-rail-dl')
 
     const idValBtn = h('button', 'by-ext-rail-copy-val')
     idValBtn.type = 'button'
-    idValBtn.title = `Copy identifier: ${identifier}`
+    idValBtn.title = t('settings.ext.rail.copyIdentifierTitle', { id: identifier })
     idValBtn.append(h('code', '', identifier))
     idValBtn.addEventListener('click', () => {
       api.clipboard.write(identifier)
-      showToast(`Copied identifier ${identifier}`, 'info', { durationMs: 1400 })
+      showToast(t('settings.ext.copiedId', { id: identifier }), 'info', { durationMs: 1400 })
     })
 
-    appendRailRow(infoDl, 'Identifier', idValBtn)
-    appendRailRow(infoDl, 'Publisher', h('span', 'by-ext-rail-text', publisher))
-    appendRailRow(infoDl, 'Runtime', h('span', 'by-ext-rail-text', formatShortRuntimeMode(m.runtimeMode)))
-    appendRailRow(infoDl, 'Platforms', h('span', 'by-ext-rail-text', formatPlatforms(m)))
-    appendRailRow(infoDl, 'Source', h('span', 'by-ext-rail-text', m.official ? 'Official' : 'Custom'))
+    appendRailRow(infoDl, t('settings.ext.rail.identifier'), idValBtn)
+    appendRailRow(infoDl, t('settings.ext.rail.publisher'), h('span', 'by-ext-rail-text', publisher))
+    appendRailRow(infoDl, t('settings.ext.rail.runtime'), h('span', 'by-ext-rail-text', formatShortRuntimeMode(m.runtimeMode)))
+    appendRailRow(infoDl, t('settings.ext.rail.platforms'), h('span', 'by-ext-rail-text', formatPlatforms(m)))
+    appendRailRow(infoDl, t('settings.ext.rail.source'), h('span', 'by-ext-rail-text', m.official ? t('settings.ext.rail.official') : t('settings.ext.rail.custom')))
 
     infoSec.append(infoDl)
     rail.append(infoSec)
@@ -1689,24 +1773,24 @@ export class ExtensionDetailView {
       const family = m.provides.fonts[0].family
       const isSymbols = m.id === 'nerd-symbols' || /\bsymbols\b/i.test(family)
       if (!isSymbols && st.effective.profileDefaults.fontFamily.toLowerCase() !== family.toLowerCase()) {
-        const btn = h('button', 'by-ext-btn is-primary', 'Set as Terminal Font')
+        const btn = h('button', 'by-ext-btn is-primary', t('settings.ext.setTerminalFont'))
         btn.type = 'button'
         btn.addEventListener('click', async () => {
           await api.settings.set(['profileDefaults', 'fontFamily'], family)
-          showToast(`Terminal font set to ${family}.`, 'success')
+          showToast(t('settings.ext.terminalFontSetToast', { family }), 'success')
           this.render()
         })
         bar.append(btn)
       }
     } else if (m.kind === 'theme-bundle' && this.cb.onOpenSchemes) {
-      const btn = h('button', 'by-ext-btn is-primary', 'Color Schemes')
+      const btn = h('button', 'by-ext-btn is-primary', t('settings.toc.colorSchemes'))
       btn.type = 'button'
       btn.addEventListener('click', () => this.cb.onOpenSchemes?.())
       bar.append(btn)
     } else if (m.kind === 'shell-env') {
       const prof = findMatchingProfile(status, st.profiles)
       if (prof && this.cb.onOpenNewWindow) {
-        const btn = h('button', 'by-ext-btn is-primary', `Launch ${prof.name}`)
+        const btn = h('button', 'by-ext-btn is-primary', t('settings.ext.launchProfile', { name: prof.name }))
         btn.type = 'button'
         btn.addEventListener('click', () => this.cb.onOpenNewWindow?.(prof.id))
         bar.append(btn)
@@ -1732,23 +1816,23 @@ export class ExtensionDetailView {
         const ok = next.installed ? next.healthy && next.missing.length === 0 && missingLsps.length === 0 : true
         let summary: string
         if (!next.installed) {
-          summary = 'Extension is not installed on disk.'
+          summary = t('settings.ext.verifyNotInstalled')
         } else if (!next.healthy || next.missing.length > 0) {
-          summary = `Integrity check failed: ${next.missing.length} missing file${next.missing.length === 1 ? '' : 's'}.`
+          summary = t('settings.ext.verifyMissingFiles', { count: next.missing.length })
         } else if (missingLsps.length > 0) {
-          summary = `Files verified; external binary not on PATH: ${missingLsps.join(', ')}.`
+          summary = t('settings.ext.verifyMissingLsp', { commands: missingLsps.join(', ') })
         } else {
           const itemCount = next.installedItems?.length ?? 0
           summary =
             itemCount > 0
-              ? `Integrity verified: ${itemCount} installed item${itemCount === 1 ? '' : 's'} healthy.`
-              : 'Integrity verified: all health checks passed.'
+              ? t('settings.ext.verifyHealthyItems', { count: itemCount })
+              : t('settings.ext.verifyHealthyAll')
         }
         this.lastVerification = { ok, summary, timestamp: Date.now() }
         showToast(summary, ok ? 'success' : 'warn', { durationMs: 2200 })
       }
     } catch (err) {
-      showToast('Integrity verification failed', 'error', { detail: String(err) })
+      showToast(t('settings.ext.verifyFailed'), 'error', { detail: String(err) })
     } finally {
       this.verifying = false
       this.render()
@@ -1766,11 +1850,11 @@ export class ExtensionDetailView {
       if (notice || isCopyleft) {
         const detail =
           notice ||
-          `${m.name} is distributed under ${m.license}. It installs as an optional standalone extension in your local data directory.`
+          t('settings.ext.licenseConfirmDetail', { name: m.name, license: m.license || t('settings.ext.thirdPartyLicense') })
         const choice = await api.confirm(
-          `Install ${m.name} (${m.license || 'Third-Party License'})?`,
+          t('settings.ext.licenseConfirmTitle', { name: m.name, license: m.license || t('settings.ext.thirdPartyLicense') }),
           detail,
-          ['Accept & Install', 'Cancel']
+          [t('settings.ext.acceptAndInstall'), t('common.cancel')]
         )
         if (choice !== 0) return
       }
@@ -1794,7 +1878,10 @@ export class ExtensionDetailView {
       this.render()
       this.cb.onPacksChanged?.()
       window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-      showToast(`${isRepair ? 'Reinstalled' : 'Installed'} "${m.name}".`, 'success')
+      showToast(
+        isRepair ? t('settings.ext.reinstalledToast', { name: m.name }) : t('settings.ext.installedToast', { name: m.name }),
+        'success'
+      )
     } catch (err) {
       const wasCanceled = this.canceling || /cancel/i.test(String(err))
       this.job = null
@@ -1810,9 +1897,9 @@ export class ExtensionDetailView {
     const status = this.status
     if (!status) return
     const choice = await api.confirm(
-      `Uninstall "${status.manifest.name}"?`,
-      'Installed extension files will be deleted from disk.',
-      ['Uninstall', 'Cancel']
+      t('settings.ext.uninstallConfirmTitle', { name: status.manifest.name }),
+      t('settings.ext.uninstallConfirmDetail'),
+      [t('common.uninstall'), t('common.cancel')]
     )
     if (choice !== 0) return
     try {
@@ -1821,9 +1908,9 @@ export class ExtensionDetailView {
       this.render()
       this.cb.onPacksChanged?.()
       window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-      showToast(`Uninstalled "${status.manifest.name}".`, 'info')
+      showToast(t('settings.ext.uninstalledToast', { name: status.manifest.name }), 'info')
     } catch (err) {
-      showToast('Uninstall failed', 'error', { detail: String(err) })
+      showToast(t('settings.ext.uninstallFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -1831,9 +1918,9 @@ export class ExtensionDetailView {
     const status = this.status
     if (!status || status.manifest.official) return
     const choice = await api.confirm(
-      `Remove custom manifest "${status.manifest.name}"?`,
-      'This removes the custom manifest from your local extension catalog.',
-      ['Remove', 'Cancel']
+      t('settings.ext.removeCustomConfirmTitle', { name: status.manifest.name }),
+      t('settings.ext.removeCustomConfirmDetail'),
+      [t('common.remove'), t('common.cancel')]
     )
     if (choice !== 0) return
     try {
@@ -1842,9 +1929,9 @@ export class ExtensionDetailView {
       this.render()
       this.cb.onPacksChanged?.()
       window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-      showToast(`Removed "${status.manifest.name}".`, 'info')
+      showToast(t('settings.ext.removedToast', { name: status.manifest.name }), 'info')
     } catch (err) {
-      showToast('Could not remove manifest', 'error', { detail: String(err) })
+      showToast(t('settings.ext.removeCustomFailed'), 'error', { detail: String(err) })
     }
   }
 }
@@ -1863,34 +1950,31 @@ export function buildMirrorProbeAndCustomManifestWidget(onPacksChanged?: () => v
   const titleRow = h('div', 'vs-setting-title-row')
   const title = h('div', 'vs-setting-title')
   title.append(
-    h('span', 'vs-setting-cat', 'Extensions › '),
-    h('span', 'vs-setting-name', 'Mirror Diagnostics & Custom Manifest')
+    h('span', 'vs-setting-cat', `${t('settings.cat.extensions')} › `),
+    h('span', 'vs-setting-name', t('settings.mirrorWidget.name'))
   )
   titleRow.append(title)
-  infoEl.append(
-    titleRow,
-    h('div', 'vs-setting-desc', 'Test mirror latency or register an external HTTPS / local .json extension manifest.')
-  )
+  infoEl.append(titleRow, h('div', 'vs-setting-desc', t('settings.mirrorWidget.desc')))
 
   const body = h('div', 'by-setting-stacked-body')
 
   const probeRow = h('div', 'vs-setting-control-row')
-  const probeBtn = h('button', 'vs-btn', 'Test Mirror Latency')
+  const probeBtn = h('button', 'vs-btn', t('settings.ext.runtime.testMirrorLatency'))
   probeBtn.type = 'button'
   const probeOut = h('span', 'vs-inline-note')
   probeBtn.addEventListener('click', async () => {
     probeBtn.disabled = true
-    probeOut.textContent = 'Testing…'
+    probeOut.textContent = t('settings.mirrorWidget.testing')
     try {
       const results: MirrorProbeResult[] = await api.packs.probeMirrors()
       probeOut.textContent = results
         .map(
           (r) =>
-            `${r.preset === 'china' ? 'China' : 'Global'}: ${r.latencyMs != null ? `${r.latencyMs}ms` : 'Unreachable'}${r.recommended ? ' (Fastest)' : ''}`
+            `${r.preset === 'china' ? t('settings.packs.mirrorChina') : t('settings.packs.mirrorGlobal')}: ${r.latencyMs != null ? `${r.latencyMs}ms` : t('settings.ext.runtime.unreachable')}${r.recommended ? t('settings.ext.runtime.fastestTitle') : ''}`
         )
         .join('  ·  ')
     } catch (err) {
-      probeOut.textContent = `Test failed: ${String(err)}`
+      probeOut.textContent = t('settings.mirrorWidget.testFailed', { error: String(err) })
     } finally {
       probeBtn.disabled = false
     }
@@ -1900,23 +1984,25 @@ export function buildMirrorProbeAndCustomManifestWidget(onPacksChanged?: () => v
   const customRow = h('div', 'vs-setting-control-row is-wide')
   const customIn = h('input', 'vs-input by-setting-text-wide')
   customIn.type = 'text'
-  customIn.placeholder = 'https://example.com/extension.json or local .json path'
+  customIn.placeholder = t('settings.ext.runtime.manifestPlaceholder')
   customIn.spellcheck = false
 
-  const browseBtn = h('button', 'vs-btn', 'Browse…')
+  const browseBtn = h('button', 'vs-btn', t('settings.browse'))
   browseBtn.type = 'button'
   browseBtn.addEventListener('click', async () => {
-    const f = await api.workspace.pickFile([{ name: 'Extension Manifest', extensions: ['json'] }])
+    const f = await api.workspace.pickFile([
+      { name: t('settings.ext.runtime.manifestFilterName'), extensions: ['json'] }
+    ])
     if (f) customIn.value = f
   })
 
-  const addBtn = h('button', 'vs-btn vs-btn-primary', 'Add Manifest')
+  const addBtn = h('button', 'vs-btn vs-btn-primary', t('settings.ext.runtime.addManifest'))
   addBtn.type = 'button'
   addBtn.addEventListener('click', async () => {
     const src = customIn.value.trim()
     if (!src) return
     if (/^http:\/\//i.test(src)) {
-      showToast('Use https:// or a local .json file.', 'warn')
+      showToast(t('settings.ext.runtime.httpsOrLocalWarn'), 'warn')
       return
     }
     addBtn.disabled = true
@@ -1925,9 +2011,9 @@ export function buildMirrorProbeAndCustomManifestWidget(onPacksChanged?: () => v
       customIn.value = ''
       onPacksChanged?.()
       window.dispatchEvent(new CustomEvent('byndery:packs-changed'))
-      showToast(`Added "${added.manifest.name}".`, 'success')
+      showToast(t('settings.ext.runtime.addedManifestToast', { name: added.manifest.name }), 'success')
     } catch (err) {
-      showToast('Could not add custom manifest', 'error', { detail: String(err) })
+      showToast(t('settings.ext.runtime.addManifestError'), 'error', { detail: String(err) })
     } finally {
       addBtn.disabled = false
     }
@@ -1948,24 +2034,47 @@ function formatExtensionIdentifier(m: PackManifest): string {
   return m.official ? `byndery.${m.id}` : `custom.${m.id}`
 }
 
+function formatStageLabel(stage: string): string {
+  switch (stage) {
+    case 'downloading':
+      return t('settings.ext.stage.downloading')
+    case 'verifying':
+      return t('settings.ext.stage.verifying')
+    case 'extracting':
+      return t('settings.ext.stage.extracting')
+    case 'installing':
+      return t('settings.ext.stage.installing')
+    case 'configuring':
+      return t('settings.ext.stage.configuring')
+    case 'done':
+      return t('settings.ext.stage.done')
+    case 'error':
+      return t('settings.ext.stage.error')
+    case 'cancelled':
+      return t('settings.ext.stage.cancelled')
+    default:
+      return stage ? stage.charAt(0).toUpperCase() + stage.slice(1) : ''
+  }
+}
+
 function shortCategoryLabel(kind: PackKind): string {
   switch (kind) {
     case 'office-editor':
-      return 'Office'
+      return t('settings.ext.shortCat.office')
     case 'language':
-      return 'Language'
+      return t('settings.ext.shortCat.language')
     case 'cli-tools':
-      return 'CLI'
+      return t('settings.ext.shortCat.cli')
     case 'shell-env':
-      return 'Shell'
+      return t('settings.ext.shortCat.shell')
     case 'prompt':
-      return 'Prompt'
+      return t('settings.ext.shortCat.prompt')
     case 'font':
-      return 'Font'
+      return t('settings.ext.shortCat.font')
     case 'theme-bundle':
-      return 'Theme'
+      return t('settings.ext.shortCat.theme')
     default:
-      return 'Extension'
+      return t('settings.ext.shortCat.extension')
   }
 }
 
@@ -1974,29 +2083,48 @@ function resolveStatusIndicator(
   hasMissingLsp: boolean
 ): { tone: 'ok' | 'warn' | 'accent' | 'muted'; label: string; detail: string } {
   if (!status.supported) {
-    return { tone: 'muted', label: 'Unsupported OS', detail: 'Not available for this operating system' }
+    return {
+      tone: 'muted',
+      label: t('settings.ext.unsupportedOs'),
+      detail: t('settings.ext.status.unsupportedDetail')
+    }
   }
   if (!status.installed) {
-    return { tone: 'muted', label: 'Available', detail: 'Available in catalog (not installed)' }
+    return {
+      tone: 'muted',
+      label: t('settings.ext.status.available'),
+      detail: t('settings.ext.status.availableDetail')
+    }
   }
   if (!status.healthy || status.missing.length > 0) {
     return {
       tone: 'warn',
-      label: 'Needs Repair',
-      detail: `Installed — ${status.missing.length || 1} missing or damaged file${status.missing.length === 1 ? '' : 's'}`
+      label: t('settings.ext.status.needsRepair'),
+      detail: t('settings.ext.status.needsRepairDetail', { count: status.missing.length || 1 })
     }
   }
   if (status.updateAvailable) {
     return {
       tone: 'accent',
-      label: `Update v${status.manifest.version}`,
-      detail: `Installed v${status.installedVersion || '—'} · Update v${status.manifest.version} available`
+      label: t('settings.ext.status.updateLabel', { version: status.manifest.version }),
+      detail: t('settings.ext.status.updateDetail', {
+        installed: status.installedVersion || '—',
+        available: status.manifest.version
+      })
     }
   }
   if (hasMissingLsp) {
-    return { tone: 'warn', label: 'Binary Required', detail: 'Installed — external language server binary not found on PATH' }
+    return {
+      tone: 'warn',
+      label: t('settings.ext.status.binaryRequired'),
+      detail: t('settings.ext.status.binaryRequiredDetail')
+    }
   }
-  return { tone: 'ok', label: 'Installed', detail: 'Installed and healthy' }
+  return {
+    tone: 'ok',
+    label: t('settings.ext.status.installed'),
+    detail: t('settings.ext.status.installedDetail')
+  }
 }
 
 function selectPlatformArtifacts(m: PackManifest): { platformKey: string; artifacts: PackArtifact[] } {
@@ -2092,61 +2220,61 @@ function appendRailRow(dl: HTMLElement, key: string, val: HTMLElement): void {
 function buildChecksumValueCell(m: PackManifest, sha: string): HTMLElement | string {
   if (sha) {
     const wrap = h('span', 'by-ext-sha-inline')
-    wrap.append(h('span', '', 'SHA-256 verified · '))
+    wrap.append(h('span', '', t('settings.ext.checksum.verifiedPrefix')))
     const btn = h('button', 'by-ext-sha-btn')
     btn.type = 'button'
-    btn.title = `Copy SHA-256: ${sha}`
+    btn.title = t('settings.ext.runtime.copyShaTitle', { sha })
     btn.append(h('code', '', shortenSha(sha)), svgIcon('copy', 'ic'))
     btn.addEventListener('click', () => {
       api.clipboard.write(sha)
-      showToast('Copied SHA-256 digest', 'info', { durationMs: 1400 })
+      showToast(t('settings.ext.runtime.copiedSha'), 'info', { durationMs: 1400 })
     })
     wrap.append(btn)
     return wrap
   }
   if (m.runtimeMode === 'offline-config' || m.runtimeMode === 'external-binary') {
-    return 'Embedded declarative manifest (no archive download)'
+    return t('settings.ext.checksum.declarative')
   }
-  return 'Verified against release sidecar SHA-256 checksum on install'
+  return t('settings.ext.checksum.sidecarVerify')
 }
 
 function describeExecutionModel(m: PackManifest): string {
   if (m.kind === 'office-editor') {
-    return 'Isolated local iframe served over authenticated 127.0.0.1 loopback with strict offline CSP'
+    return t('settings.ext.exec.office')
   }
   if (m.runtimeMode === 'external-binary') {
-    return 'Local stdio JSON-RPC subprocess communicating with external language server binary'
+    return t('settings.ext.exec.externalBinary')
   }
   if (m.runtimeMode === 'offline-config') {
-    return 'Pure declarative JSON grammar loaded in-process with zero subprocesses'
+    return t('settings.ext.exec.offlineConfig')
   }
   if (m.kind === 'font') {
-    return 'Local font face files registered in-process via CSS FontFace (no OS registry mutation)'
+    return t('settings.ext.exec.font')
   }
   if (m.kind === 'cli-tools') {
-    return 'Standalone native executables prepended to integrated terminal PATH'
+    return t('settings.ext.exec.cliTools')
   }
   if (m.kind === 'shell-env' || m.kind === 'prompt') {
-    return 'Isolated shell/prompt runtime launched inside integrated PTY sessions'
+    return t('settings.ext.exec.shellPrompt')
   }
-  return 'Local declarative extension bundle'
+  return t('settings.ext.exec.default')
 }
 
 function describeNetworkPolicy(m: PackManifest): string {
   if (m.runtimeMode === 'offline-config') {
-    return 'Zero network access at install or runtime (embedded offline assets)'
+    return t('settings.ext.net.offline')
   }
   if (m.runtimeMode === 'external-binary') {
-    return 'Zero Byndery runtime network access; relies on locally installed toolchain binary'
+    return t('settings.ext.net.externalBinary')
   }
-  return 'Network access during install/update only; 100% offline during normal execution'
+  return t('settings.ext.net.installOnly')
 }
 
 function describeIsolationScope(m: PackManifest): string {
   if (m.id === 'msys2-zsh') {
-    return 'Local data directory (<local>/packs/msys2-zsh); user-installed pacman packages preserved on repair'
+    return t('settings.ext.iso.msys2', { path: '<local>/packs/msys2-zsh' })
   }
-  return `Local data directory (<local>/packs/${m.id}); clean removal via Uninstall`
+  return t('settings.ext.iso.default', { path: `<local>/packs/${m.id}` })
 }
 
 function buildCapabilitiesSpecTable(
@@ -2168,40 +2296,40 @@ function buildCapabilitiesSpecTable(
     const rows: [string, string, string, string][] = []
     if (docExts.length) {
       rows.push([
-        'Documents',
+        t('settings.ext.cap.documents'),
         docExts.map(dotExt).join(' '),
         eng.name,
-        eng.id === 'onlyoffice' ? 'Read / Write · Lossless OOXML · Track Changes' : 'Read / Write · Paginated & Web layout'
+        eng.id === 'onlyoffice' ? t('settings.ext.cap.documentsOnlyOffice') : t('settings.ext.cap.documentsDefault')
       ])
     }
     if (sheetExts.length) {
       rows.push([
-        'Spreadsheets',
+        t('settings.ext.cap.spreadsheets'),
         sheetExts.map(dotExt).join(' '),
         eng.name,
-        eng.id === 'univer-sheets' ? 'Read / Write · 400+ Formulas · Surgical OOXML' : 'Read / Write · Formulas & Charts'
+        eng.id === 'univer-sheets' ? t('settings.ext.cap.spreadsheetsUniver') : t('settings.ext.cap.spreadsheetsDefault')
       ])
     }
     if (slideExts.length) {
       rows.push([
-        'Presentations',
+        t('settings.ext.cap.presentations'),
         slideExts.map(dotExt).join(' '),
         eng.name,
-        eng.id === 'pptist' ? 'Read / Write · Slide Canvas · Presenter Mode' : 'Read / Write · Slide Fidelity'
+        eng.id === 'pptist' ? t('settings.ext.cap.presentationsPptist') : t('settings.ext.cap.presentationsDefault')
       ])
     }
     if (otherExts.length) {
-      rows.push(['Additional formats', otherExts.map(dotExt).join(' '), eng.name, 'Read / Write'])
+      rows.push([t('settings.ext.cap.additionalFormats'), otherExts.map(dotExt).join(' '), eng.name, t('settings.ext.cap.readWrite')])
     }
 
     const table = h('table', 'by-ext-table')
     const thead = h('thead')
     const htr = h('tr')
     htr.append(
-      h('th', '', 'Format Group'),
-      h('th', '', 'Extensions'),
-      h('th', '', 'Editor Mode'),
-      h('th', '', 'Capabilities')
+      h('th', '', t('settings.ext.cap.colFormatGroup')),
+      h('th', '', t('settings.ext.cap.colExtensions')),
+      h('th', '', t('settings.ext.cap.colEditorMode')),
+      h('th', '', t('settings.ext.cap.colCapabilities'))
     )
     thead.append(htr)
     const tbody = h('tbody')
@@ -2211,7 +2339,7 @@ function buildCapabilitiesSpecTable(
       tbody.append(tr)
     }
     table.append(thead, tbody)
-    return { heading: 'Supported File Formats & Capabilities', table: wrapTable(table) }
+    return { heading: t('settings.ext.cap.headingFormats'), table: wrapTable(table) }
   }
 
   if (p.lsp?.length || p.grammars?.length || p.linters?.length) {
@@ -2219,10 +2347,10 @@ function buildCapabilitiesSpecTable(
     const thead = h('thead')
     const htr = h('tr')
     htr.append(
-      h('th', '', 'Component'),
-      h('th', '', 'Extensions / Files'),
-      h('th', '', 'Mode'),
-      h('th', '', 'Capabilities')
+      h('th', '', t('settings.ext.cap.colComponent')),
+      h('th', '', t('settings.ext.cap.colExtensionsFiles')),
+      h('th', '', t('settings.ext.feat.colMode')),
+      h('th', '', t('settings.ext.cap.colCapabilities'))
     )
     thead.append(htr)
     const tbody = h('tbody')
@@ -2232,8 +2360,8 @@ function buildCapabilitiesSpecTable(
       tr.append(
         h('td', 'is-strong', l.name),
         h('td', 'is-mono', l.extensions.map(dotExt).join(' ')),
-        h('td', '', 'LSP (stdio JSON-RPC)'),
-        h('td', '', 'Diagnostics, Hover, Completion, Definition, References, Rename')
+        h('td', '', t('settings.ext.cap.lspMode')),
+        h('td', '', t('settings.ext.cap.lspCaps'))
       )
       tbody.append(tr)
     }
@@ -2243,8 +2371,8 @@ function buildCapabilitiesSpecTable(
       tr.append(
         h('td', 'is-strong', g.name),
         h('td', 'is-mono', files),
-        h('td', '', 'Declarative Grammar'),
-        h('td', '', 'Syntax highlighting, lexical tokenization')
+        h('td', '', t('settings.ext.cap.grammarMode')),
+        h('td', '', t('settings.ext.cap.grammarCaps'))
       )
       tbody.append(tr)
     }
@@ -2253,21 +2381,26 @@ function buildCapabilitiesSpecTable(
       tr.append(
         h('td', 'is-strong', l.name),
         h('td', 'is-mono', l.extensions.map(dotExt).join(' ')),
-        h('td', '', `Linter (${l.format})`),
-        h('td', '', 'Inline diagnostics & quick fixes')
+        h('td', '', t('settings.ext.cap.linterMode', { format: l.format })),
+        h('td', '', t('settings.ext.cap.linterCaps'))
       )
       tbody.append(tr)
     }
 
     table.append(thead, tbody)
-    return { heading: 'Supported File Formats & Capabilities', table: wrapTable(table) }
+    return { heading: t('settings.ext.cap.headingFormats'), table: wrapTable(table) }
   }
 
   if (p.fonts?.length) {
     const table = h('table', 'by-ext-table')
     const thead = h('thead')
     const htr = h('tr')
-    htr.append(h('th', '', 'Font Family'), h('th', '', 'Asset'), h('th', '', 'Weight / Style'), h('th', '', 'Scope'))
+    htr.append(
+      h('th', '', t('settings.ext.cap.colFontFamily')),
+      h('th', '', t('settings.ext.cap.colAsset')),
+      h('th', '', t('settings.ext.cap.colWeightStyle')),
+      h('th', '', t('settings.ext.feat.colScope'))
+    )
     thead.append(htr)
     const tbody = h('tbody')
     for (const f of p.fonts) {
@@ -2276,72 +2409,81 @@ function buildCapabilitiesSpecTable(
       tr.append(
         h('td', 'is-strong', f.family),
         h('td', 'is-mono', f.file),
-        h('td', 'is-mono', `${weightName(w)} ${w}${f.style === 'italic' ? ' Italic' : ''}`),
-        h('td', '', 'Terminal & Code Editor')
+        h('td', 'is-mono', `${weightName(w)} ${w}${f.style === 'italic' ? ` ${t('settings.ext.feat.styleItalic')}` : ''}`),
+        h('td', '', t('settings.ext.cap.terminalCodeEditor'))
       )
       tbody.append(tr)
     }
     table.append(thead, tbody)
-    return { heading: 'Declared Font Faces & Capabilities', table: wrapTable(table) }
+    return { heading: t('settings.ext.cap.headingFonts'), table: wrapTable(table) }
   }
 
   if (p.bins?.length || p.profiles?.length || p.prompt || p.zshPlugins) {
     const table = h('table', 'by-ext-table')
     const thead = h('thead')
     const htr = h('tr')
-    htr.append(h('th', '', 'Component'), h('th', '', 'Identifier'), h('th', '', 'Mode'), h('th', '', 'Capabilities'))
+    htr.append(
+      h('th', '', t('settings.ext.cap.colComponent')),
+      h('th', '', t('settings.ext.feat.colIdentifier')),
+      h('th', '', t('settings.ext.feat.colMode')),
+      h('th', '', t('settings.ext.cap.colCapabilities'))
+    )
     thead.append(htr)
     const tbody = h('tbody')
 
     for (const b of p.bins ?? []) {
       const tr = h('tr')
       tr.append(
-        h('td', 'is-strong', 'CLI executable'),
+        h('td', 'is-strong', t('settings.ext.cap.cliExecutable')),
         h('td', 'is-mono', b),
-        h('td', '', 'Terminal PATH'),
-        h('td', '', 'Available across integrated terminal sessions')
+        h('td', '', t('settings.ext.cap.terminalPath')),
+        h('td', '', t('settings.ext.cap.cliCaps'))
       )
       tbody.append(tr)
     }
     for (const pr of p.profiles ?? []) {
       const tr = h('tr')
       tr.append(
-        h('td', 'is-strong', 'Shell profile'),
+        h('td', 'is-strong', t('settings.ext.feat.shellProfile')),
         h('td', 'is-mono', pr),
-        h('td', '', 'Integrated PTY'),
-        h('td', '', 'OSC 133/7 shell integration, command history, folder sync')
+        h('td', '', t('settings.ext.cap.integratedPty')),
+        h('td', '', t('settings.ext.cap.ptyCaps'))
       )
       tbody.append(tr)
     }
     if (p.prompt) {
       const tr = h('tr')
       tr.append(
-        h('td', 'is-strong', 'Prompt engine'),
+        h('td', 'is-strong', t('settings.ext.feat.promptEngine')),
         h('td', 'is-mono', p.prompt),
-        h('td', '', 'Shell Prompt'),
-        h('td', '', p.prompt === 'p10k' ? 'Powerlevel10k + gitstatusd prompt theme' : 'Cross-shell Starship prompt')
+        h('td', '', t('settings.ext.cap.shellPrompt')),
+        h('td', '', p.prompt === 'p10k' ? t('settings.ext.cap.p10kCaps') : t('settings.ext.cap.starshipCaps'))
       )
       tbody.append(tr)
     }
     if (p.zshPlugins) {
       const tr = h('tr')
       tr.append(
-        h('td', 'is-strong', 'Zsh plugins'),
+        h('td', 'is-strong', t('settings.ext.feat.zshPlugins')),
         h('td', 'is-mono', 'zsh-plugins'),
-        h('td', '', 'Zsh Runtime'),
-        h('td', '', 'Autosuggestions, syntax highlighting, completions, history search')
+        h('td', '', t('settings.ext.cap.zshRuntime')),
+        h('td', '', t('settings.ext.cap.zshCaps'))
       )
       tbody.append(tr)
     }
     table.append(thead, tbody)
-    return { heading: 'Capabilities & Runtime Integration', table: wrapTable(table) }
+    return { heading: t('settings.ext.cap.headingRuntime'), table: wrapTable(table) }
   }
 
   if (status.installedItems?.length) {
     const table = h('table', 'by-ext-table')
     const thead = h('thead')
     const htr = h('tr')
-    htr.append(h('th', '', 'Kind'), h('th', '', 'Item'), h('th', '', 'Details'))
+    htr.append(
+      h('th', '', t('settings.ext.feat.colKind')),
+      h('th', '', t('settings.ext.feat.colItem')),
+      h('th', '', t('settings.ext.feat.colDetails'))
+    )
     thead.append(htr)
     const tbody = h('tbody')
     for (const it of status.installedItems) {
@@ -2350,7 +2492,7 @@ function buildCapabilitiesSpecTable(
       tbody.append(tr)
     }
     table.append(thead, tbody)
-    return { heading: 'Capabilities & Provided Items', table: wrapTable(table) }
+    return { heading: t('settings.ext.cap.headingProvided'), table: wrapTable(table) }
   }
 
   return null
@@ -2364,53 +2506,53 @@ function deriveContributedCommands(
 
   if (p.editorEngine) {
     out.push(
-      { id: 'office.saveDocument', title: `Save file via ${p.editorEngine.name}`, keybinding: 'Ctrl+S', surface: 'Editor' },
-      { id: 'office.switchEngine', title: 'Switch active Office editor engine', surface: 'Editor Toolbar' },
-      { id: 'office.toggleWatermarks', title: 'Toggle Office watermark visibility', surface: 'Editor Toolbar' }
+      { id: 'office.saveDocument', title: t('settings.ext.cmd.saveVia', { engine: p.editorEngine.name }), keybinding: 'Ctrl+S', surface: t('settings.ext.surface.editor') },
+      { id: 'office.switchEngine', title: t('settings.ext.cmd.switchOfficeEngine'), surface: t('settings.ext.surface.editorToolbar') },
+      { id: 'office.toggleWatermarks', title: t('settings.ext.cmd.toggleWatermarks'), surface: t('settings.ext.surface.editorToolbar') }
     )
   }
   if (p.lsp?.length) {
     out.push(
-      { id: 'editor.action.goToDefinition', title: 'Go to Definition', keybinding: 'F12', surface: 'Editor' },
-      { id: 'editor.action.findReferences', title: 'Find All References', keybinding: 'Shift+F12', surface: 'Editor' },
-      { id: 'editor.action.rename', title: 'Rename Symbol', keybinding: 'F2', surface: 'Editor' },
-      { id: 'editor.action.nextDiagnostic', title: 'Go to Next Problem', keybinding: 'F8', surface: 'Editor' }
+      { id: 'editor.action.goToDefinition', title: t('settings.ext.cmd.goToDefinition'), keybinding: 'F12', surface: t('settings.ext.surface.editor') },
+      { id: 'editor.action.findReferences', title: t('settings.ext.cmd.findReferences'), keybinding: 'Shift+F12', surface: t('settings.ext.surface.editor') },
+      { id: 'editor.action.rename', title: t('settings.ext.cmd.renameSymbol'), keybinding: 'F2', surface: t('settings.ext.surface.editor') },
+      { id: 'editor.action.nextDiagnostic', title: t('settings.ext.cmd.nextProblem'), keybinding: 'F8', surface: t('settings.ext.surface.editor') }
     )
   } else if (p.grammars?.length) {
     out.push({
       id: 'editor.action.gotoSymbol',
-      title: 'Go to Symbol in Editor',
+      title: t('settings.ext.cmd.gotoSymbol'),
       keybinding: 'Ctrl+Shift+O',
-      surface: 'Editor'
+      surface: t('settings.ext.surface.editor')
     })
   }
   if (p.profiles?.length) {
     out.push({
       id: `terminal.newTab.${p.profiles[0]}`,
-      title: `New ${p.profiles[0]} terminal tab`,
+      title: t('settings.ext.cmd.newProfileTab', { profile: p.profiles[0] }),
       keybinding: 'Ctrl+T',
-      surface: 'Terminal'
+      surface: t('settings.ext.surface.terminal')
     })
   }
   if (p.fonts?.length && m.id !== 'nerd-symbols') {
     out.push({
       id: 'terminal.applyExtensionFont',
-      title: `Set ${p.fonts[0].family} as terminal font`,
-      surface: 'Extension Action Bar'
+      title: t('settings.ext.cmd.setTerminalFont', { family: p.fonts[0].family }),
+      surface: t('settings.ext.surface.actionBar')
     })
   }
   if (p.bins?.length && m.kind === 'cli-tools') {
     out.push({
       id: 'terminal.exposePackBins',
-      title: `Prepend ${p.bins.join(', ')} to integrated terminal PATH`,
-      surface: 'Terminal Environment'
+      title: t('settings.ext.cmd.exposeBins', { bins: p.bins.join(', ') }),
+      surface: t('settings.ext.surface.terminalEnv')
     })
   }
   if (p.prompt) {
     out.push({
       id: 'terminal.selectPromptEngine',
-      title: `Use ${p.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship'} prompt engine`,
-      surface: 'Shell Profile'
+      title: t('settings.ext.cmd.usePromptEngine', { engine: p.prompt === 'p10k' ? 'Powerlevel10k' : 'Starship' }),
+      surface: t('settings.ext.surface.shellProfile')
     })
   }
 
@@ -2431,57 +2573,57 @@ function deriveContributedSettings(
   if (m.provides.editorEngine) {
     push({
       key: 'editor.hideOfficeWatermarks',
-      description: 'Hide embedded Office watermarks non-destructively when viewing or editing documents.',
+      description: t('settings.ext.setting.officeWatermarksDesc'),
       section: 'editor-office',
-      actionLabel: 'Office Settings'
+      actionLabel: t('settings.ext.setting.officeSettings')
     })
   }
   for (const lsp of m.provides.lsp ?? []) {
     push({
       key: `packs.languageBinOverrides.${lsp.command}`,
-      description: `Optional explicit executable path override for ${lsp.name}.`,
+      description: t('settings.ext.setting.lspOverrideDesc', { server: lsp.name }),
       section: 'editor-intelligence',
-      actionLabel: 'Intelligence Settings'
+      actionLabel: t('settings.ext.setting.intelligenceSettings')
     })
   }
   if (m.kind === 'language') {
     push({
       key: 'editor.lspEnabled',
-      description: 'Enable Language Server Protocol intelligence and diagnostics in the editor.',
+      description: t('settings.ext.setting.lspEnabledDesc'),
       section: 'editor-intelligence',
-      actionLabel: 'Intelligence Settings'
+      actionLabel: t('settings.ext.setting.intelligenceSettings')
     })
   }
   if (m.kind === 'font') {
     push({
       key: 'profileDefaults.fontFamily',
-      description: 'Primary monospace font family used by integrated terminal profiles.',
+      description: t('settings.ext.setting.terminalFontDesc'),
       section: 'terminal-defaults',
       query: 'font',
-      actionLabel: 'Terminal Font'
+      actionLabel: t('settings.ext.setting.terminalFont')
     })
     push({
       key: 'editor.fontFamily',
-      description: 'Source typeface used by the code editor.',
+      description: t('settings.ext.setting.editorFontDesc'),
       section: 'editor-font',
-      actionLabel: 'Editor Font'
+      actionLabel: t('settings.ext.setting.editorFont')
     })
   }
   if (m.kind === 'cli-tools') {
     push({
       key: 'packs.addBinsToPath',
-      description: 'Prepend installed extension binary directories to integrated terminal PATH.',
+      description: t('settings.ext.setting.addBinsDesc'),
       section: 'integrations-mirrors',
       query: 'PATH',
-      actionLabel: 'PATH Settings'
+      actionLabel: t('settings.ext.setting.pathSettings')
     })
   }
   if (m.kind === 'shell-env' || m.kind === 'prompt') {
     push({
       key: 'profileDefaults.promptStyle',
-      description: 'Prompt engine preference inherited by terminal profiles.',
+      description: t('settings.ext.setting.promptStyleDesc'),
       section: 'terminal-shell',
-      actionLabel: 'Shell Settings'
+      actionLabel: t('settings.ext.setting.shellSettings')
     })
   }
 
@@ -2490,7 +2632,7 @@ function deriveContributedSettings(
     if (out.some((x) => x.section === rel.section && x.query === rel.query)) continue
     push({
       key,
-      description: `Configure ${rel.label.toLowerCase()} in Byndery Settings.`,
+      description: t('settings.ext.setting.configureRelated', { label: rel.label.toLowerCase() }),
       section: rel.section,
       query: rel.query,
       actionLabel: rel.label
@@ -2500,10 +2642,10 @@ function deriveContributedSettings(
   if (m.runtimeMode === 'bundled') {
     push({
       key: 'packs.mirror',
-      description: 'Download mirror region used when installing or updating extension packages.',
+      description: t('settings.ext.setting.mirrorDesc'),
       section: 'integrations-mirrors',
       query: 'mirror',
-      actionLabel: 'Mirror Settings'
+      actionLabel: t('settings.ext.runtime.mirrorSettings')
     })
   }
 
@@ -2547,19 +2689,21 @@ function formatCompactFootprint(status: PackStatus): string {
   }
   const dl = estimateDownloadBytes(status)
   if (dl > 0) return formatByteSize(dl)
-  return status.manifest.runtimeMode === 'offline-config' ? 'Offline' : 'External'
+  return status.manifest.runtimeMode === 'offline-config'
+    ? t('settings.ext.footprint.offline')
+    : t('settings.ext.footprint.external')
 }
 
 function formatRuntimeModeLabel(mode?: PackManifest['runtimeMode']): string {
-  if (mode === 'offline-config') return 'Offline Declarative'
-  if (mode === 'external-binary') return 'External Binary (PATH)'
-  return 'Bundled Local Pack'
+  if (mode === 'offline-config') return t('settings.ext.mode.offlineFull')
+  if (mode === 'external-binary') return t('settings.ext.mode.externalFull')
+  return t('settings.ext.mode.bundledFull')
 }
 
 function formatShortRuntimeMode(mode?: PackManifest['runtimeMode']): string {
-  if (mode === 'offline-config') return 'Offline'
-  if (mode === 'external-binary') return 'External binary'
-  return 'Bundled'
+  if (mode === 'offline-config') return t('settings.ext.mode.offlineShort')
+  if (mode === 'external-binary') return t('settings.ext.mode.externalShort')
+  return t('settings.ext.mode.bundledShort')
 }
 
 function formatPlatforms(m: PackManifest): string {
@@ -2576,26 +2720,26 @@ function resolvePrimarySetting(m: PackManifest): PackRelatedSetting | null {
   if (m.relatedSettings?.length) return m.relatedSettings[0]
   switch (m.kind) {
     case 'language':
-      return { label: 'Extension Settings', section: 'editor-intelligence' }
+      return { label: t('settings.ext.extensionSettings'), section: 'editor-intelligence' }
     case 'office-editor':
-      return { label: 'Extension Settings', section: 'editor-office' }
+      return { label: t('settings.ext.extensionSettings'), section: 'editor-office' }
     case 'font':
-      return { label: 'Extension Settings', section: 'terminal-defaults' }
+      return { label: t('settings.ext.extensionSettings'), section: 'terminal-defaults' }
     case 'shell-env':
     case 'prompt':
-      return { label: 'Extension Settings', section: 'terminal-shell' }
+      return { label: t('settings.ext.extensionSettings'), section: 'terminal-shell' }
     case 'cli-tools':
-      return { label: 'Extension Settings', section: 'integrations-mirrors' }
+      return { label: t('settings.ext.extensionSettings'), section: 'integrations-mirrors' }
     default:
       return null
   }
 }
 
 function weightName(w: number): string {
-  if (w <= 300) return 'Light'
-  if (w === 400) return 'Regular'
-  if (w === 500) return 'Medium'
-  if (w === 600) return 'Semibold'
-  if (w === 700) return 'Bold'
-  return 'Heavy'
+  if (w <= 300) return t('settings.ext.weight.light')
+  if (w === 400) return t('settings.ext.weight.regular')
+  if (w === 500) return t('settings.ext.weight.medium')
+  if (w === 600) return t('settings.ext.weight.semibold')
+  if (w === 700) return t('settings.ext.weight.bold')
+  return t('settings.ext.weight.heavy')
 }

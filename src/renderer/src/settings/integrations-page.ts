@@ -8,6 +8,7 @@ import {
   isValidTimestamp,
   type HistoryEntry
 } from '../../../shared/history'
+import { formatDate, onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import { api, h } from '../bridge'
 import { svgIcon } from '../icons'
 import { toOsPath } from '../pathbar'
@@ -25,6 +26,9 @@ export class HistoryOutputView {
   private truncated = false
   private wrapLines = true
   private deleted = false
+  private loaded = false
+  private loadError: string | null = null
+  private unsubLocale: (() => void) | null = null
 
   constructor(
     private readonly entryId: number,
@@ -32,8 +36,21 @@ export class HistoryOutputView {
     private readonly onPasteToTerminal?: (cmd: string) => void,
     private readonly onRunCommand?: (cmd: string) => void
   ) {
-    this.el.append(h('div', 'vs-ext-loading', 'Loading command details…'))
+    this.el.append(h('div', 'vs-ext-loading', t('settings.historyView.loading')))
+    this.unsubLocale = onUiLocaleChange(() => {
+      if (this.loaded) this.render()
+      else if (this.loadError) {
+        this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.historyView.loadError', { error: this.loadError })))
+      } else {
+        this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.historyView.loading')))
+      }
+    })
     void this.load()
+  }
+
+  dispose(): void {
+    this.unsubLocale?.()
+    this.unsubLocale = null
   }
 
   private runInTerminal(cmd: string): void {
@@ -75,9 +92,12 @@ export class HistoryOutputView {
         const short = firstLine.length > 30 ? `${firstLine.slice(0, 29)}…` : firstLine
         this.onTitleResolved?.(short || `#${this.entryId}`)
       }
+      this.loaded = true
+      this.loadError = null
       this.render()
     } catch (err) {
-      this.el.replaceChildren(h('div', 'vs-ext-loading', `Could not load command details: ${String(err)}`))
+      this.loadError = String(err)
+      this.el.replaceChildren(h('div', 'vs-ext-loading', t('settings.historyView.loadError', { error: this.loadError })))
     }
   }
 
@@ -90,8 +110,8 @@ export class HistoryOutputView {
       icWrap.append(svgIcon('trash', 'ic'))
       empty.append(
         icWrap,
-        h('div', 'by-hist-empty-title', 'Command removed from history'),
-        h('p', 'by-hist-empty-desc', 'This history entry and any captured output have been deleted.')
+        h('div', 'by-hist-empty-title', t('settings.historyView.removedTitle')),
+        h('p', 'by-hist-empty-desc', t('settings.historyView.removedDesc'))
       )
       this.el.append(empty)
       return
@@ -99,7 +119,7 @@ export class HistoryOutputView {
 
     const entry = this.entry
     const imported = isImportedEntry(entry)
-    const cmd = entry?.command ?? `Command #${this.entryId}`
+    const cmd = entry?.command ?? t('settings.historyView.fallbackCmd', { id: this.entryId })
     const shellLabel = formatShellName(entry?.shell)
     const hasOutput = this.outputText.length > 0
     const lineCount = hasOutput ? this.outputText.split(/\r?\n/).length : 0
@@ -119,23 +139,23 @@ export class HistoryOutputView {
     if (entry) {
       const runBtn = h('button', 'vs-btn vs-btn-primary')
       runBtn.type = 'button'
-      runBtn.title = 'Run command in active terminal'
-      runBtn.append(svgIcon('play', 'ic'), h('span', '', 'Run in Terminal'))
+      runBtn.title = t('settings.historyView.runTitle')
+      runBtn.append(svgIcon('play', 'ic'), h('span', '', t('settings.historyView.runInTerminal')))
       runBtn.addEventListener('click', () => this.runInTerminal(entry.command))
 
       const pasteBtn = h('button', 'vs-btn')
       pasteBtn.type = 'button'
-      pasteBtn.title = 'Paste command into active terminal without running'
-      pasteBtn.append(svgIcon('terminal', 'ic'), h('span', '', 'Paste'))
+      pasteBtn.title = t('settings.historyView.pasteTitle')
+      pasteBtn.append(svgIcon('terminal', 'ic'), h('span', '', t('common.paste')))
       pasteBtn.addEventListener('click', () => this.pasteInTerminal(entry.command))
 
       const copyCmdBtn = h('button', 'vs-btn')
       copyCmdBtn.type = 'button'
-      copyCmdBtn.title = 'Copy command to clipboard'
-      copyCmdBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy Command'))
+      copyCmdBtn.title = t('settings.historyView.copyCommandTitle')
+      copyCmdBtn.append(svgIcon('copy', 'ic'), h('span', '', t('settings.historyView.copyCommand')))
       copyCmdBtn.addEventListener('click', () => {
         api.clipboard.write(entry.command)
-        showToast('Copied command', 'info', { durationMs: 1500 })
+        showToast(t('settings.historyView.copiedCommand'), 'info', { durationMs: 1500 })
       })
 
       toolbar.append(runBtn, pasteBtn, copyCmdBtn)
@@ -145,39 +165,39 @@ export class HistoryOutputView {
     copyOutBtn.type = 'button'
     copyOutBtn.disabled = !hasOutput
     copyOutBtn.title = hasOutput
-      ? 'Copy captured output to clipboard'
+      ? t('settings.historyView.copyOutputTitle')
       : imported
-        ? 'Imported shell history does not include command output'
-        : 'No captured output to copy'
-    copyOutBtn.append(svgIcon('clipboard', 'ic'), h('span', '', 'Copy Output'))
+        ? t('settings.historyView.copyOutputImportedHint')
+        : t('settings.historyView.copyOutputEmptyHint')
+    copyOutBtn.append(svgIcon('clipboard', 'ic'), h('span', '', t('settings.historyView.copyOutput')))
     copyOutBtn.addEventListener('click', () => {
       if (!this.outputText) return
       api.clipboard.write(this.outputText)
-      showToast('Copied output', 'success', { durationMs: 1500 })
+      showToast(t('settings.historyView.copiedOutput'), 'success', { durationMs: 1500 })
     })
     toolbar.append(copyOutBtn)
 
     if (entry) {
       const delBtn = h('button', 'vs-btn vs-btn-danger by-hist-del-btn')
       delBtn.type = 'button'
-      delBtn.title = 'Delete entry from command history'
-      delBtn.setAttribute('aria-label', 'Delete entry from command history')
-      delBtn.append(svgIcon('trash', 'ic'), h('span', '', 'Delete'))
+      delBtn.title = t('settings.historyView.deleteTitle')
+      delBtn.setAttribute('aria-label', t('settings.historyView.deleteTitle'))
+      delBtn.append(svgIcon('trash', 'ic'), h('span', '', t('common.delete')))
       delBtn.addEventListener('click', async () => {
         const res = await api.confirm(
-          'Delete command from history?',
-          'This removes the command and its captured output from local history.',
-          ['Delete', 'Cancel']
+          t('settings.historyView.deleteConfirmTitle'),
+          t('settings.historyView.deleteConfirmDetail'),
+          [t('common.delete'), t('common.cancel')]
         )
         if (res !== 0) return
         try {
           await api.history.remove(this.entryId)
           this.deleted = true
           window.dispatchEvent(new CustomEvent('byndery:history-changed'))
-          showToast('Deleted command from history', 'info', { durationMs: 1600 })
+          showToast(t('settings.historyView.deletedToast'), 'info', { durationMs: 1600 })
           this.render()
         } catch (err) {
-          showToast('Could not delete command', 'error', { detail: String(err) })
+          showToast(t('settings.historyView.deleteError'), 'error', { detail: String(err) })
         }
       })
       toolbar.append(delBtn)
@@ -192,22 +212,22 @@ export class HistoryOutputView {
 
       // Status cell
       const statusCell = h('div', 'by-hist-meta-cell')
-      statusCell.append(h('span', 'by-hist-meta-label', 'Status'))
+      statusCell.append(h('span', 'by-hist-meta-label', t('settings.historyView.metaStatus')))
       if (imported) {
-        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Imported'))
+        statusCell.append(h('span', 'by-hist-status-pill is-muted', t('settings.historyView.statusImported')))
       } else if (entry.exit === 0) {
-        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Exit 0'))
+        statusCell.append(h('span', 'by-hist-status-pill is-muted', t('settings.historyView.statusExit', { code: 0 })))
       } else if (entry.exit != null) {
-        statusCell.append(h('span', 'by-hist-status-pill is-fail', `Exit ${entry.exit}`))
+        statusCell.append(h('span', 'by-hist-status-pill is-fail', t('settings.historyView.statusExit', { code: entry.exit })))
       } else {
-        statusCell.append(h('span', 'by-hist-status-pill is-muted', 'Unknown'))
+        statusCell.append(h('span', 'by-hist-status-pill is-muted', t('common.unknown')))
       }
       strip.append(statusCell)
 
       // Shell cell
       if (shellLabel) {
         const cell = h('div', 'by-hist-meta-cell')
-        cell.append(h('span', 'by-hist-meta-label', 'Shell'), h('span', 'by-hist-meta-val', shellLabel))
+        cell.append(h('span', 'by-hist-meta-label', t('settings.historyView.metaShell')), h('span', 'by-hist-meta-val', shellLabel))
         strip.append(cell)
       }
 
@@ -215,14 +235,14 @@ export class HistoryOutputView {
       if (entry.cwd) {
         const osCwd = toOsPath(entry.cwd)
         const cell = h('div', 'by-hist-meta-cell is-path')
-        cell.append(h('span', 'by-hist-meta-label', 'Directory'))
+        cell.append(h('span', 'by-hist-meta-label', t('settings.historyView.metaDirectory')))
         const pathBtn = h('button', 'by-hist-path-btn')
         pathBtn.type = 'button'
-        pathBtn.title = `Click to copy directory path: ${osCwd}`
+        pathBtn.title = t('settings.historyView.copyDirectoryTitle', { path: osCwd })
         pathBtn.append(h('span', 'by-hist-path-text', osCwd), svgIcon('copy', 'ic by-hist-path-copy'))
         pathBtn.addEventListener('click', () => {
           api.clipboard.write(osCwd)
-          showToast('Copied directory path', 'info', { durationMs: 1500 })
+          showToast(t('settings.historyView.copiedDirectory'), 'info', { durationMs: 1500 })
         })
         cell.append(pathBtn)
         strip.append(cell)
@@ -232,17 +252,17 @@ export class HistoryOutputView {
       const dur = formatDurationMs(entry.durationMs)
       if (dur) {
         const cell = h('div', 'by-hist-meta-cell')
-        cell.append(h('span', 'by-hist-meta-label', 'Duration'), h('span', 'by-hist-meta-val is-mono', dur))
+        cell.append(h('span', 'by-hist-meta-label', t('settings.historyView.metaDuration')), h('span', 'by-hist-meta-val is-mono', dur))
         strip.append(cell)
       }
 
       // Ran timestamp cell (ONLY when timestamp is valid — NEVER 1/1/1970!)
       if (isValidTimestamp(entry.startedAt)) {
         const rel = formatRelativeTime(entry.startedAt)
-        const exact = new Date(entry.startedAt).toLocaleString()
+        const exact = formatDate(entry.startedAt, { dateStyle: 'medium', timeStyle: 'short' })
         const cell = h('div', 'by-hist-meta-cell')
         cell.append(
-          h('span', 'by-hist-meta-label', 'Ran'),
+          h('span', 'by-hist-meta-label', t('settings.historyView.metaRan')),
           h('span', 'by-hist-meta-val', rel ? `${rel} · ${exact}` : exact)
         )
         strip.append(cell)
@@ -251,11 +271,10 @@ export class HistoryOutputView {
       // Output cell
       if (hasOutput) {
         const sizeTxt = formatByteSize(outSizeBytes)
-        const outLabel = sizeTxt
-          ? `${lineCount.toLocaleString()} line${lineCount === 1 ? '' : 's'} · ${sizeTxt}`
-          : `${lineCount.toLocaleString()} line${lineCount === 1 ? '' : 's'}`
+        const linesText = t('settings.historyView.lineCount', { count: lineCount })
+        const outLabel = sizeTxt ? `${linesText} · ${sizeTxt}` : linesText
         const cell = h('div', 'by-hist-meta-cell')
-        cell.append(h('span', 'by-hist-meta-label', 'Output'), h('span', 'by-hist-meta-val is-mono', outLabel))
+        cell.append(h('span', 'by-hist-meta-label', t('settings.historyView.metaOutput')), h('span', 'by-hist-meta-val is-mono', outLabel))
         strip.append(cell)
       }
 
@@ -269,11 +288,11 @@ export class HistoryOutputView {
       const outBar = h('div', 'by-hist-out-bar')
       const outLeft = h('div', 'by-hist-out-bar-left')
       outLeft.append(
-        h('span', 'by-hist-out-title', 'Output'),
-        h('span', 'vs-count-badge', `${lineCount.toLocaleString()} ${lineCount === 1 ? 'line' : 'lines'}`)
+        h('span', 'by-hist-out-title', t('settings.historyView.metaOutput')),
+        h('span', 'vs-count-badge', t('settings.historyView.lineCount', { count: lineCount }))
       )
 
-      const wrapBtn = h('button', `by-chip-btn${this.wrapLines ? ' is-active' : ''}`, 'Wrap lines')
+      const wrapBtn = h('button', `by-chip-btn${this.wrapLines ? ' is-active' : ''}`, t('settings.historyView.wrapLines'))
       wrapBtn.type = 'button'
       wrapBtn.setAttribute('aria-pressed', String(this.wrapLines))
       wrapBtn.addEventListener('click', () => {
@@ -289,7 +308,7 @@ export class HistoryOutputView {
         const banner = h('div', 'by-hist-trunc')
         banner.append(
           svgIcon('warning', 'ic'),
-          h('span', '', 'Output was truncated to stay within your configured history storage limit.')
+          h('span', '', t('settings.historyView.truncatedNotice'))
         )
         canvas.append(banner)
       }
@@ -304,17 +323,19 @@ export class HistoryOutputView {
         icWrap.append(svgIcon('history', 'ic'))
         empty.append(
           icWrap,
-          h('div', 'by-hist-empty-title', `Imported from ${shellLabel || 'shell'} history`),
           h(
-            'p',
-            'by-hist-empty-desc',
-            'External history files do not include command output, duration, or working directory.'
-          )
+            'div',
+            'by-hist-empty-title',
+            t('settings.historyView.importedTitle', {
+              shell: shellLabel || t('settings.historyView.importedShellFallback')
+            })
+          ),
+          h('p', 'by-hist-empty-desc', t('settings.historyView.importedDesc'))
         )
         if (entry) {
           const runNowBtn = h('button', 'vs-btn vs-btn-primary')
           runNowBtn.type = 'button'
-          runNowBtn.append(svgIcon('play', 'ic'), h('span', '', 'Run in Terminal'))
+          runNowBtn.append(svgIcon('play', 'ic'), h('span', '', t('settings.historyView.runInTerminal')))
           runNowBtn.addEventListener('click', () => this.runInTerminal(entry.command))
           empty.append(runNowBtn)
         }
@@ -322,15 +343,15 @@ export class HistoryOutputView {
         icWrap.append(svgIcon('warning', 'ic'))
         empty.append(
           icWrap,
-          h('div', 'by-hist-empty-title', 'Output pruned'),
-          h('p', 'by-hist-empty-desc', 'Output exceeded the configured history size limit.')
+          h('div', 'by-hist-empty-title', t('settings.historyView.prunedTitle')),
+          h('p', 'by-hist-empty-desc', t('settings.historyView.prunedDesc'))
         )
       } else {
         icWrap.append(svgIcon('terminal', 'ic'))
         empty.append(
           icWrap,
-          h('div', 'by-hist-empty-title', 'No output captured'),
-          h('p', 'by-hist-empty-desc', 'Command completed with no captured stdout or stderr.')
+          h('div', 'by-hist-empty-title', t('settings.historyView.noOutputTitle')),
+          h('p', 'by-hist-empty-desc', t('settings.historyView.noOutputDesc'))
         )
       }
 
@@ -357,11 +378,11 @@ export function buildLiveIntegrationsStatusWidget(
   const titleRow = h('div', 'vs-setting-title-row')
   const title = h('div', 'vs-setting-title')
   title.append(
-    h('span', 'vs-setting-cat', 'Integrations › '),
-    h('span', 'vs-setting-name', 'Agent Bridges & Client Configs')
+    h('span', 'vs-setting-cat', `${t('settings.cat.integrations')} › `),
+    h('span', 'vs-setting-name', t('settings.integrationsWidget.name'))
   )
   titleRow.append(title)
-  const statusLine = h('div', 'vs-setting-desc', 'Checking loopback endpoints…')
+  const statusLine = h('div', 'vs-setting-desc', t('settings.integrationsWidget.checking'))
   infoEl.append(titleRow, statusLine)
 
   const body = h('div', 'by-setting-stacked-body')
@@ -402,8 +423,12 @@ export function buildLiveIntegrationsStatusWidget(
     const claudePort = st?.claudeBridgePort ?? null
     const mcpPort = st?.mcpServerPort ?? null
     const summaryParts: string[] = [
-      claudePort ? `Claude IDE :${claudePort}` : 'Claude IDE off',
-      mcpPort ? `MCP :${mcpPort}` : 'MCP off'
+      claudePort
+        ? t('settings.integrationsWidget.claudePort', { port: claudePort })
+        : t('settings.integrationsWidget.claudeOff'),
+      mcpPort
+        ? t('settings.integrationsWidget.mcpPort', { port: mcpPort })
+        : t('settings.integrationsWidget.mcpOff')
     ]
     statusLine.textContent = summaryParts.join(' · ')
 
@@ -411,25 +436,31 @@ export function buildLiveIntegrationsStatusWidget(
 
     tableContainer.append(
       makeTableRow(
-        'Claude Code IDE',
+        t('settings.integrationsWidget.claudeLabel'),
         claudePort
-          ? `127.0.0.1:${claudePort}${st?.claudeClients ? ` (${st.claudeClients} connected)` : ''}`
-          : 'Off',
+          ? `127.0.0.1:${claudePort}${st?.claudeClients ? ` (${t('settings.integrationsWidget.connectedCount', { count: st.claudeClients })})` : ''}`
+          : t('settings.integrationsWidget.off'),
         claudePort
-          ? { text: `127.0.0.1:${claudePort}`, label: 'Copy', toast: 'Copied Claude bridge endpoint' }
+          ? {
+              text: `127.0.0.1:${claudePort}`,
+              label: t('common.copy'),
+              toast: t('settings.integrationsWidget.copiedClaudeEndpoint')
+            }
           : undefined,
         claudePort ? 'live' : 'off'
       ),
       makeTableRow(
-        'MCP Server',
-        mcpPort ? `http://127.0.0.1:${mcpPort}/mcp` : 'Off',
+        t('settings.integrationsWidget.mcpLabel'),
+        mcpPort ? `http://127.0.0.1:${mcpPort}/mcp` : t('settings.integrationsWidget.off'),
         mcpPort
           ? {
               text: st?.mcpToken
                 ? `http://127.0.0.1:${mcpPort}/mcp\nAuthorization: Bearer ${st.mcpToken}`
                 : `http://127.0.0.1:${mcpPort}/mcp`,
-              label: st?.mcpToken ? 'Copy Token' : 'Copy',
-              toast: st?.mcpToken ? 'Copied MCP endpoint and token' : 'Copied MCP endpoint'
+              label: st?.mcpToken ? t('settings.integrationsWidget.copyToken') : t('common.copy'),
+              toast: st?.mcpToken
+                ? t('settings.integrationsWidget.copiedMcpWithToken')
+                : t('settings.integrationsWidget.copiedMcp')
             }
           : undefined,
         mcpPort ? 'live' : 'off'
@@ -442,8 +473,8 @@ export function buildLiveIntegrationsStatusWidget(
       tableContainer.append(
         makeTableRow(s.agent, targetVal, {
           text: s.snippet,
-          label: 'Copy',
-          toast: `Copied ${s.agent} config`
+          label: t('common.copy'),
+          toast: t('settings.integrationsWidget.copiedAgentConfig', { agent: s.agent })
         })
       )
     }
@@ -459,7 +490,7 @@ export function buildLiveIntegrationsStatusWidget(
       renderData(st, snips)
     } catch {
       if (disposed) return
-      statusLine.textContent = 'Bridge status unavailable.'
+      statusLine.textContent = t('settings.integrationsWidget.unavailable')
     }
   }
 

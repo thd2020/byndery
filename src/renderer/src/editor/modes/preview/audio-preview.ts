@@ -3,6 +3,7 @@
 // graceful progress bar fallback), transport controls, playback rate, loop,
 // volume/mute, and probe/ID3 metadata strip.
 
+import { formatBytes, formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -28,11 +29,9 @@ interface StashedAudioState {
   loop: boolean
 }
 
-function formatBytes(bytes: number | undefined): string {
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
 }
 
 function formatTime(sec: number): string {
@@ -66,10 +65,10 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
   let duration = 0
   let peaks: Float32Array | null = null
   let waveStatus: 'loading' | 'ready' | 'fallback' = 'loading'
-  let waveNote = 'Decoding waveform…'
+  let waveNoteKind: 'decoding' | 'largeStreaming' | 'clickToSeek' | null = 'decoding'
   let hoverRatio: number | null = null
   let scrubbing = false
-  let errorMsg: string | null = null
+  let hasAudioError = false
 
   let audioCtx: AudioContext | null = null
   let decodeAbort: AbortController | null = null
@@ -85,7 +84,11 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
   let waveWrapEl: HTMLDivElement | null = null
   let waveNoteEl: HTMLDivElement | null = null
   let hoverTimeEl: HTMLDivElement | null = null
+  let backBtnEl: HTMLButtonElement | null = null
+  let backBtnLabelEl: HTMLSpanElement | null = null
   let playBtnEl: HTMLButtonElement | null = null
+  let fwdBtnEl: HTMLButtonElement | null = null
+  let fwdBtnLabelEl: HTMLSpanElement | null = null
   let timeEl: HTMLSpanElement | null = null
   let muteBtnEl: HTMLButtonElement | null = null
   let volSliderEl: HTMLInputElement | null = null
@@ -101,7 +104,42 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
   function formatLabel(): string {
     if (doc.probe?.magicLabel) return doc.probe.magicLabel
     const ext = extensionOf(doc.path).toUpperCase()
-    return ext || 'Audio'
+    return ext || t('modes.preview.audio.fallbackLabel')
+  }
+
+  function renderWaveNote(): void {
+    if (!waveNoteEl) return
+    if (!waveNoteKind || waveStatus === 'ready') {
+      waveNoteEl.hidden = true
+      waveNoteEl.textContent = ''
+      return
+    }
+    waveNoteEl.hidden = false
+    waveNoteEl.textContent =
+      waveNoteKind === 'decoding'
+        ? t('modes.preview.audio.decodingWaveform')
+        : waveNoteKind === 'largeStreaming'
+          ? t('modes.preview.audio.largeStreamingMode')
+          : t('modes.preview.audio.clickBarToSeek')
+  }
+
+  function renderAudioError(): void {
+    if (!errorEl) return
+    if (!hasAudioError) {
+      errorEl.hidden = true
+      return
+    }
+    errorEl.hidden = false
+    errorEl.replaceChildren(
+      svgIcon('alertCircle', 'pv-ic'),
+      h('span', '', t('modes.preview.audio.codecUnsupported'))
+    )
+    const openBtn = h('button', 'pv-btn')
+    openBtn.type = 'button'
+    openBtn.textContent = t('modes.preview.audio.openExternally')
+    openBtn.style.marginLeft = 'auto'
+    openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
+    errorEl.append(openBtn)
   }
 
   function metaString(keys: string[]): string | null {
@@ -146,8 +184,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
     if (!playBtnEl) return
     const playing = !!audioEl && !audioEl.paused && !audioEl.ended
     playBtnEl.replaceChildren(svgIcon(playing ? 'pause' : 'play'))
-    playBtnEl.title = playing ? 'Pause (Space)' : 'Play (Space)'
-    playBtnEl.setAttribute('aria-label', playing ? 'Pause' : 'Play')
+    playBtnEl.title = playing ? t('modes.preview.audio.pauseTooltip') : t('modes.preview.audio.playTooltip')
+    playBtnEl.setAttribute('aria-label', playing ? t('modes.preview.audio.pause') : t('modes.preview.audio.play'))
   }
 
   function updateLoopButtons(): void {
@@ -158,14 +196,15 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
   function updateMuteButton(): void {
     if (!muteBtnEl) return
     muteBtnEl.setAttribute('aria-pressed', String(muted || volume === 0))
-    muteBtnEl.title = muted ? 'Unmute (M)' : 'Mute (M)'
+    muteBtnEl.title = muted ? t('modes.preview.audio.unmuteTooltip') : t('modes.preview.audio.muteTooltip')
+    muteBtnEl.setAttribute('aria-label', muted ? t('modes.preview.audio.unmute') : t('modes.preview.audio.mute'))
   }
 
   function togglePlay(): void {
-    if (!audioEl || errorMsg) return
+    if (!audioEl || hasAudioError) return
     if (audioEl.paused || audioEl.ended) {
       void audioEl.play().catch((err) => {
-        ctx.notify(`Playback failed: ${String(err)}`, 'error')
+        ctx.notify(t('modes.preview.audio.playbackFailed', { error: String(err) }), 'error')
       })
     } else {
       audioEl.pause()
@@ -310,21 +349,15 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
     if (fileSize > MAX_WAVEFORM_BYTES) {
       peaks = null
       waveStatus = 'fallback'
-      waveNote = 'Large file (>25 MB) — streaming mode'
-      if (waveNoteEl) {
-        waveNoteEl.textContent = waveNote
-        waveNoteEl.hidden = false
-      }
+      waveNoteKind = 'largeStreaming'
+      renderWaveNote()
       drawWaveform()
       return
     }
 
     waveStatus = 'loading'
-    waveNote = 'Decoding waveform…'
-    if (waveNoteEl) {
-      waveNoteEl.textContent = waveNote
-      waveNoteEl.hidden = false
-    }
+    waveNoteKind = 'decoding'
+    renderWaveNote()
 
     try {
       const resp = await fetch(url, { signal: ctrl.signal })
@@ -369,8 +402,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
         duration = decoded.duration
       }
       waveStatus = 'ready'
-      waveNote = ''
-      if (waveNoteEl) waveNoteEl.hidden = true
+      waveNoteKind = null
+      renderWaveNote()
       drawWaveform()
       updateTimeReadout()
       updateStatus()
@@ -378,19 +411,16 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       if (seq !== decodeSeq || disposed || ctrl.signal.aborted) return
       peaks = null
       waveStatus = 'fallback'
-      waveNote = 'Click bar to seek'
-      if (waveNoteEl) {
-        waveNoteEl.textContent = waveNote
-        waveNoteEl.hidden = false
-      }
+      waveNoteKind = 'clickToSeek'
+      renderWaveNote()
       drawWaveform()
     }
   }
 
   function loadAudioSource(): void {
     if (!audioEl) return
-    errorMsg = null
-    if (errorEl) errorEl.hidden = true
+    hasAudioError = false
+    renderAudioError()
     const url = mediaUrl(doc.path, doc.mtime, reloadNonce)
     audioEl.src = url
     audioEl.volume = volume
@@ -406,8 +436,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const lp = h('button', 'ed-tb-btn ed-tb-icon')
     lp.type = 'button'
-    lp.title = 'Toggle Loop (L)'
-    lp.setAttribute('aria-label', 'Toggle Loop')
+    lp.title = t('modes.preview.audio.toggleLoopTooltip')
+    lp.setAttribute('aria-label', t('modes.preview.audio.toggleLoop'))
     lp.setAttribute('aria-pressed', String(loop))
     lp.append(svgIcon('refresh', 'ed-tb-ic'))
     lp.addEventListener('click', () => toggleLoop())
@@ -415,8 +445,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open in External Player'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.audio.openExternalPlayer')
+    extBtn.setAttribute('aria-label', t('modes.preview.audio.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -432,14 +462,34 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
     const ch = doc.probe?.metadata?.channels
     if (sr != null) {
       const n = Number(sr)
-      items.append(h('span', 'ed-status-item', Number.isFinite(n) && n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)} kHz` : `${sr} Hz`))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          Number.isFinite(n) && n >= 1000
+            ? t('modes.preview.audio.sampleRateKhz', {
+                rate: formatNumber(n / 1000, { maximumFractionDigits: n % 1000 === 0 ? 0 : 1 })
+              })
+            : t('modes.preview.audio.sampleRateHz', { rate: Number.isFinite(n) ? n : String(sr) })
+        )
+      )
     }
     if (ch != null) {
       const c = Number(ch)
-      items.append(h('span', 'ed-status-item', c === 1 ? 'Mono' : c === 2 ? 'Stereo' : `${ch} ch`))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          c === 1
+            ? t('modes.preview.audio.mono')
+            : c === 2
+              ? t('modes.preview.audio.stereo')
+              : t('modes.preview.audio.channelsShort', { count: Number.isFinite(c) ? c : String(ch) })
+        )
+      )
     }
     if (playbackRate !== 1) items.append(h('span', 'ed-status-item', `${playbackRate}×`))
-    items.append(h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size)))
+    items.append(h('span', 'ed-status-item', fmtBytes(doc.size ?? doc.probe?.size)))
     slots.status.replaceChildren(items)
   }
 
@@ -451,23 +501,37 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       strip.append(chip)
     }
 
-    addChip('Format', formatLabel())
+    addChip(t('modes.preview.audio.metaFormat'), formatLabel())
     const meta = doc.probe?.metadata ?? {}
     if (meta.sampleRate != null) {
       const n = Number(meta.sampleRate)
-      addChip('Sample Rate', Number.isFinite(n) ? `${n.toLocaleString()} Hz` : String(meta.sampleRate))
+      addChip(
+        t('modes.preview.audio.metaSampleRate'),
+        t('modes.preview.audio.sampleRateHz', { rate: Number.isFinite(n) ? n : String(meta.sampleRate) })
+      )
     }
     if (meta.channels != null) {
       const c = Number(meta.channels)
-      addChip('Channels', c === 1 ? 'Mono (1)' : c === 2 ? 'Stereo (2)' : String(meta.channels))
+      addChip(
+        t('modes.preview.audio.metaChannels'),
+        c === 1
+          ? t('modes.preview.audio.channelsMono')
+          : c === 2
+            ? t('modes.preview.audio.channelsStereo')
+            : String(meta.channels)
+      )
     }
     const bitDepth = meta.bitDepth ?? meta.bitsPerSample
-    if (bitDepth != null) addChip('Bit Depth', `${bitDepth}-bit`)
-    if (meta.bitrate != null) addChip('Bitrate', `${meta.bitrate} kbps`)
-    if (meta.artist) addChip('Artist', String(meta.artist))
-    if (meta.album) addChip('Album', String(meta.album))
-    if (meta.year) addChip('Year', String(meta.year))
-    addChip('Size', formatBytes(doc.size ?? doc.probe?.size))
+    if (bitDepth != null) {
+      addChip(t('modes.preview.audio.metaBitDepth'), t('modes.preview.audio.bitDepthValue', { bits: String(bitDepth) }))
+    }
+    if (meta.bitrate != null) {
+      addChip(t('modes.preview.audio.metaBitrate'), t('modes.preview.audio.bitrateValue', { rate: String(meta.bitrate) }))
+    }
+    if (meta.artist) addChip(t('modes.preview.audio.metaArtist'), String(meta.artist))
+    if (meta.album) addChip(t('modes.preview.audio.metaAlbum'), String(meta.album))
+    if (meta.year) addChip(t('modes.preview.audio.metaYear'), String(meta.year))
+    addChip(t('modes.preview.audio.metaSize'), fmtBytes(doc.size ?? doc.probe?.size))
   }
 
   function renderHeaderAndMeta(): void {
@@ -479,7 +543,7 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       const subParts = [id3Artist, id3Album].filter(Boolean)
       audioSubEl.textContent = subParts.length
         ? subParts.join(' · ')
-        : `${formatLabel()} · ${formatBytes(doc.size ?? doc.probe?.size)}`
+        : `${formatLabel()} · ${fmtBytes(doc.size ?? doc.probe?.size)}`
     }
     if (metaStripEl) renderMetaStrip(metaStripEl)
   }
@@ -532,11 +596,10 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
       // Waveform
       const waveWrap = h('div', 'pv-wave-wrap')
-      waveWrap.title = 'Click or drag to seek'
+      waveWrap.title = t('modes.preview.audio.seekTooltip')
       const canvas = document.createElement('canvas')
       canvas.className = 'pv-wave-canvas'
-      const note = h('div', 'pv-wave-note', waveNote)
-      note.hidden = waveStatus === 'ready'
+      const note = h('div', 'pv-wave-note', '')
       const hoverTime = h('div', 'pv-wave-hover-time')
       hoverTime.hidden = true
       waveWrap.append(canvas, note, hoverTime)
@@ -544,15 +607,19 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       canvasEl = canvas
       waveNoteEl = note
       hoverTimeEl = hoverTime
+      renderWaveNote()
 
       // Controls row
       const controls = h('div', 'pv-audio-controls')
 
       const backBtn = h('button', 'pv-btn pv-btn-ghost')
       backBtn.type = 'button'
-      backBtn.title = 'Back 5 seconds (Left Arrow)'
-      backBtn.append(svgIcon('rotateCcw', 'pv-ic-xs'), h('span', '', '-5s'))
+      backBtn.title = t('modes.preview.audio.back5Tooltip')
+      const backLbl = h('span', '', t('modes.preview.audio.skipBack5Label'))
+      backBtn.append(svgIcon('rotateCcw', 'pv-ic-xs'), backLbl)
       backBtn.addEventListener('click', () => skipBy(-5))
+      backBtnEl = backBtn
+      backBtnLabelEl = backLbl
 
       const playBtn = h('button', 'pv-audio-play-btn')
       playBtn.type = 'button'
@@ -562,15 +629,19 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
       const fwdBtn = h('button', 'pv-btn pv-btn-ghost')
       fwdBtn.type = 'button'
-      fwdBtn.title = 'Forward 5 seconds (Right Arrow)'
-      fwdBtn.append(h('span', '', '+5s'), svgIcon('rotateCw', 'pv-ic-xs'))
+      fwdBtn.title = t('modes.preview.audio.fwd5Tooltip')
+      const fwdLbl = h('span', '', t('modes.preview.audio.skipFwd5Label'))
+      fwdBtn.append(fwdLbl, svgIcon('rotateCw', 'pv-ic-xs'))
       fwdBtn.addEventListener('click', () => skipBy(5))
+      fwdBtnEl = fwdBtn
+      fwdBtnLabelEl = fwdLbl
 
       const timeReadout = h('span', 'pv-audio-time', '00:00 / 00:00')
       timeEl = timeReadout
 
       const rateSel = h('select', 'pv-select')
-      rateSel.title = 'Playback speed'
+      rateSel.title = t('modes.preview.audio.playbackSpeed')
+      rateSel.setAttribute('aria-label', t('modes.preview.audio.playbackSpeed'))
       rateSel.setAttribute('data-own-keys', '1')
       for (const r of RATES) {
         const opt = document.createElement('option')
@@ -584,7 +655,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
 
       const lpBtn = h('button', 'pv-icon-btn')
       lpBtn.type = 'button'
-      lpBtn.title = 'Loop playback (L)'
+      lpBtn.title = t('modes.preview.audio.loopPlaybackTooltip')
+      lpBtn.setAttribute('aria-label', t('modes.preview.audio.toggleLoop'))
       lpBtn.setAttribute('aria-pressed', String(loop))
       lpBtn.append(svgIcon('refresh', 'pv-ic'))
       lpBtn.addEventListener('click', () => toggleLoop())
@@ -604,7 +676,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       volSlider.max = '1'
       volSlider.step = '0.02'
       volSlider.value = muted ? '0' : String(volume)
-      volSlider.title = 'Volume'
+      volSlider.title = t('modes.preview.audio.volume')
+      volSlider.setAttribute('aria-label', t('modes.preview.audio.volume'))
       volSlider.setAttribute('data-own-keys', '1')
       volSlider.addEventListener('input', () => {
         const next = Number(volSlider.value)
@@ -670,18 +743,8 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
         }
       }
       const onAudioError = (): void => {
-        errorMsg = 'This audio codec is not supported by the embedded player.'
-        errBanner.hidden = false
-        errBanner.replaceChildren(
-          svgIcon('alertCircle', 'pv-ic'),
-          h('span', '', errorMsg)
-        )
-        const openBtn = h('button', 'pv-btn')
-        openBtn.type = 'button'
-        openBtn.textContent = 'Open Externally'
-        openBtn.style.marginLeft = 'auto'
-        openBtn.addEventListener('click', () => ctx.openExternal(doc.path))
-        errBanner.append(openBtn)
+        hasAudioError = true
+        renderAudioError()
       }
 
       audio.addEventListener('loadedmetadata', onLoadedMeta)
@@ -804,7 +867,11 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
       waveWrapEl = null
       waveNoteEl = null
       hoverTimeEl = null
+      backBtnEl = null
+      backBtnLabelEl = null
       playBtnEl = null
+      fwdBtnEl = null
+      fwdBtnLabelEl = null
       timeEl = null
       muteBtnEl = null
       volSliderEl = null
@@ -883,18 +950,50 @@ export function createAudioPreviewMode(ctx: ModeHostContext): EditorModeInstance
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.audio.category')
       return [
-        { id: 'audio.togglePlay', label: 'Audio: Play / Pause', category: 'Preview', shortcut: 'Space', run: () => togglePlay() },
-        { id: 'audio.back5', label: 'Audio: Skip Back 5s', category: 'Preview', run: () => skipBy(-5) },
-        { id: 'audio.fwd5', label: 'Audio: Skip Forward 5s', category: 'Preview', run: () => skipBy(5) },
-        { id: 'audio.toggleLoop', label: 'Audio: Toggle Loop', category: 'Preview', shortcut: 'L', run: () => toggleLoop() },
-        { id: 'audio.toggleMute', label: 'Audio: Toggle Mute', category: 'Preview', shortcut: 'M', run: () => toggleMute() },
-        { id: 'audio.openExternal', label: 'Audio: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'audio.togglePlay', label: t('modes.preview.audio.cmdTogglePlay'), category, shortcut: 'Space', run: () => togglePlay() },
+        { id: 'audio.back5', label: t('modes.preview.audio.cmdBack5'), category, run: () => skipBy(-5) },
+        { id: 'audio.fwd5', label: t('modes.preview.audio.cmdFwd5'), category, run: () => skipBy(5) },
+        { id: 'audio.toggleLoop', label: t('modes.preview.audio.cmdToggleLoop'), category, shortcut: 'L', run: () => toggleLoop() },
+        { id: 'audio.toggleMute', label: t('modes.preview.audio.cmdToggleMute'), category, shortcut: 'M', run: () => toggleMute() },
+        { id: 'audio.openExternal', label: t('modes.preview.audio.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {
       drawWaveform()
+    },
+
+    refreshLocale(): void {
+      if (!slots) return
+      if (waveWrapEl) waveWrapEl.title = t('modes.preview.audio.seekTooltip')
+      renderWaveNote()
+      if (backBtnEl) backBtnEl.title = t('modes.preview.audio.back5Tooltip')
+      if (backBtnLabelEl) backBtnLabelEl.textContent = t('modes.preview.audio.skipBack5Label')
+      if (fwdBtnEl) fwdBtnEl.title = t('modes.preview.audio.fwd5Tooltip')
+      if (fwdBtnLabelEl) fwdBtnLabelEl.textContent = t('modes.preview.audio.skipFwd5Label')
+      updatePlayButton()
+      updateMuteButton()
+      if (rateSelectEl) {
+        const speedLbl = t('modes.preview.audio.playbackSpeed')
+        rateSelectEl.title = speedLbl
+        rateSelectEl.setAttribute('aria-label', speedLbl)
+      }
+      if (loopBtnEl) {
+        loopBtnEl.title = t('modes.preview.audio.loopPlaybackTooltip')
+        loopBtnEl.setAttribute('aria-label', t('modes.preview.audio.toggleLoop'))
+      }
+      if (volSliderEl) {
+        const volLbl = t('modes.preview.audio.volume')
+        volSliderEl.title = volLbl
+        volSliderEl.setAttribute('aria-label', volLbl)
+      }
+      renderHeaderAndMeta()
+      renderAudioError()
+      renderToolbar(slots.toolbar)
+      updateStatus()
+      ctx.onCommandsChange()
     },
 
     dispose(): void {

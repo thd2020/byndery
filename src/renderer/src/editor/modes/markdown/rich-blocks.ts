@@ -1,10 +1,26 @@
 import type { Text } from '@codemirror/state'
 import { EditorView, WidgetType } from '@codemirror/view'
 import { parse as parseYaml, parseDocument as parseYamlDoc, stringify as stringifyYaml } from 'yaml'
+import { t, uiLocale, type MessageKey } from '../../../../../shared/i18n/index.ts'
 import { dirname, isWindowsPath, join, normalize } from '../../../../../shared/paths'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 import { commitSurgicalRange } from './table-widget'
+
+const CALLOUT_TYPE_KEYS: Record<string, MessageKey> = {
+  NOTE: 'modes.markdown.callout.typeNote',
+  TIP: 'modes.markdown.callout.typeTip',
+  IMPORTANT: 'modes.markdown.callout.typeImportant',
+  WARNING: 'modes.markdown.callout.typeWarning',
+  CAUTION: 'modes.markdown.callout.typeCaution',
+  QUOTE: 'modes.markdown.callout.typeQuote'
+}
+
+export function localizeCalloutType(rawType: string): string {
+  const key = CALLOUT_TYPE_KEYS[rawType.toUpperCase()]
+  if (key) return t(key)
+  return rawType ? rawType[0].toUpperCase() + rawType.slice(1).toLowerCase() : ''
+}
 
 // ---------------------------------------------------------------------------
 // Lazy loaders & LRU caches (KaTeX, Mermaid, DOMPurify)
@@ -237,8 +253,8 @@ export function openMathEditorPopover(
   pop.setAttribute('data-own-keys', '1')
   const header = h('div', 'md-math-pop-head')
   header.append(
-    h('span', 'md-math-pop-title', displayMode ? 'Display Equation (LaTeX)' : 'Inline Equation (LaTeX)'),
-    h('span', 'md-math-pop-hint', 'Ctrl+Enter to save · Esc to cancel')
+    h('span', 'md-math-pop-title', displayMode ? t('modes.markdown.math.displayTitle') : t('modes.markdown.math.inlineTitle')),
+    h('span', 'md-math-pop-hint', t('modes.markdown.math.editorHint'))
   )
 
   const area = h('textarea', 'md-math-pop-input')
@@ -249,9 +265,9 @@ export function openMathEditorPopover(
 
   const preview = h('div', 'md-math-pop-preview')
   const actions = h('div', 'md-math-pop-actions')
-  const cancelBtn = h('button', 'md-pop-btn', 'Cancel')
+  const cancelBtn = h('button', 'md-pop-btn', t('common.cancel'))
   cancelBtn.type = 'button'
-  const saveBtn = h('button', 'md-pop-btn md-pop-btn-primary', 'Apply')
+  const saveBtn = h('button', 'md-pop-btn md-pop-btn-primary', t('common.apply'))
   saveBtn.type = 'button'
   actions.append(cancelBtn, saveBtn)
 
@@ -272,7 +288,7 @@ export function openMathEditorPopover(
     const seq = ++renderSeq
     const tex = area.value.trim()
     if (!tex) {
-      preview.textContent = 'Type LaTeX equation…'
+      preview.textContent = t('modes.markdown.math.placeholder')
       return
     }
     void renderKatexHtml(tex, displayMode).then((html) => {
@@ -322,18 +338,24 @@ export class InlineMathWidget extends WidgetType {
   constructor(
     readonly tex: string,
     readonly from: number,
-    readonly to: number
+    readonly to: number,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
 
   eq(other: InlineMathWidget): boolean {
-    return other.tex === this.tex && other.from === this.from && other.to === this.to
+    return (
+      other.tex === this.tex &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.locale === this.locale
+    )
   }
 
   toDOM(view: EditorView): HTMLElement {
     const span = h('span', 'md-math-inline')
-    span.title = 'Click to edit equation'
+    span.title = t('modes.markdown.math.clickToEdit')
     const cached = getCachedKatex(this.tex, false)
     if (cached) {
       span.innerHTML = cached
@@ -370,7 +392,8 @@ export class BlockMathWidget extends WidgetType {
     readonly to: number,
     readonly startLine: number,
     readonly style: 'dollar' | 'fence',
-    readonly onEditRaw: (startLine: number) => void
+    readonly onEditRaw: (startLine: number) => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
@@ -380,7 +403,8 @@ export class BlockMathWidget extends WidgetType {
       other.tex === this.tex &&
       other.from === this.from &&
       other.to === this.to &&
-      other.style === this.style
+      other.style === this.style &&
+      other.locale === this.locale
     )
   }
 
@@ -392,7 +416,7 @@ export class BlockMathWidget extends WidgetType {
     const badge = h('span', 'md-block-badge', 'LaTeX')
     const copyBtn = h('button', 'md-block-tool-btn')
     copyBtn.type = 'button'
-    copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', 'Copy'))
+    copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', t('common.copy')))
     copyBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -402,7 +426,7 @@ export class BlockMathWidget extends WidgetType {
 
     const editBtn = h('button', 'md-block-tool-btn')
     editBtn.type = 'button'
-    editBtn.append(svgIcon('code', 'ic-xs'), h('span', '', 'Source'))
+    editBtn.append(svgIcon('code', 'ic-xs'), h('span', '', t('modes.markdown.block.source')))
     editBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -464,7 +488,7 @@ function openMermaidZoomModal(svgHtml: string, dark: boolean): void {
   let panY = 0
 
   const bar = h('div', 'md-mermaid-modal-bar')
-  const title = h('span', 'md-mermaid-modal-title', 'Mermaid Diagram')
+  const title = h('span', 'md-mermaid-modal-title', t('modes.markdown.mermaid.title'))
   const zoomLabel = h('span', 'md-mermaid-zoom-val', '100%')
 
   const applyTransform = (): void => {
@@ -474,7 +498,7 @@ function openMermaidZoomModal(svgHtml: string, dark: boolean): void {
 
   const btnOut = h('button', 'md-block-tool-btn', '−')
   btnOut.type = 'button'
-  btnOut.title = 'Zoom out'
+  btnOut.title = t('modes.markdown.mermaid.zoomOut')
   btnOut.addEventListener('click', () => {
     zoom = Math.max(0.25, Math.round((zoom - 0.2) * 100) / 100)
     applyTransform()
@@ -482,13 +506,13 @@ function openMermaidZoomModal(svgHtml: string, dark: boolean): void {
 
   const btnIn = h('button', 'md-block-tool-btn', '+')
   btnIn.type = 'button'
-  btnIn.title = 'Zoom in'
+  btnIn.title = t('modes.markdown.mermaid.zoomIn')
   btnIn.addEventListener('click', () => {
     zoom = Math.min(4, Math.round((zoom + 0.2) * 100) / 100)
     applyTransform()
   })
 
-  const btnReset = h('button', 'md-block-tool-btn', 'Reset')
+  const btnReset = h('button', 'md-block-tool-btn', t('common.reset'))
   btnReset.type = 'button'
   btnReset.addEventListener('click', () => {
     zoom = 1
@@ -499,7 +523,7 @@ function openMermaidZoomModal(svgHtml: string, dark: boolean): void {
 
   const btnCopy = h('button', 'md-block-tool-btn')
   btnCopy.type = 'button'
-  btnCopy.append(svgIcon('copy', 'ic-xs'), h('span', '', 'Copy SVG'))
+  btnCopy.append(svgIcon('copy', 'ic-xs'), h('span', '', t('modes.markdown.mermaid.copySvg')))
   btnCopy.addEventListener('click', () => {
     api.clipboard.write(svgHtml)
     flashButtonCopied(btnCopy)
@@ -507,13 +531,14 @@ function openMermaidZoomModal(svgHtml: string, dark: boolean): void {
 
   const btnPng = h('button', 'md-block-tool-btn')
   btnPng.type = 'button'
+  btnPng.title = t('modes.markdown.mermaid.downloadPng')
   btnPng.append(svgIcon('download', 'ic-xs'), h('span', '', 'PNG'))
   btnPng.addEventListener('click', () => void downloadSvgAsPng(svgHtml, dark))
 
   const btnClose = h('button', 'md-block-tool-btn')
   btnClose.type = 'button'
   btnClose.append(svgIcon('close', 'ic-xs'))
-  btnClose.title = 'Close (Esc)'
+  btnClose.title = t('modes.markdown.mermaid.closeModal')
 
   const spacer = h('span', 'md-tbl-spacer')
   bar.append(title, spacer, btnOut, zoomLabel, btnIn, btnReset, btnCopy, btnPng, btnClose)
@@ -638,6 +663,12 @@ async function downloadSvgAsPng(svgHtml: string, dark: boolean): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+const MERMAID_MODE_KEYS: Record<MermaidViewMode, MessageKey> = {
+  preview: 'modes.markdown.mermaid.modePreview',
+  code: 'modes.markdown.mermaid.modeCode',
+  split: 'modes.markdown.mermaid.modeSplit'
+}
+
 function buildMermaidHeader(
   code: string,
   dark: boolean,
@@ -652,7 +683,7 @@ function buildMermaidHeader(
 
   const seg = h('div', 'md-mini-seg')
   for (const m of ['preview', 'code', 'split'] as const) {
-    const btn = h('button', `md-mini-seg-btn${mode === m ? ' is-active' : ''}`, m[0].toUpperCase() + m.slice(1))
+    const btn = h('button', `md-mini-seg-btn${mode === m ? ' is-active' : ''}`, t(MERMAID_MODE_KEYS[m]))
     btn.type = 'button'
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -666,7 +697,7 @@ function buildMermaidHeader(
 
   const btnZoom = h('button', 'md-block-tool-btn')
   btnZoom.type = 'button'
-  btnZoom.title = 'Zoom diagram'
+  btnZoom.title = t('modes.markdown.mermaid.zoomTip')
   btnZoom.append(svgIcon('zoom', 'ic-xs'))
   btnZoom.addEventListener('mousedown', (e) => {
     e.preventDefault()
@@ -677,7 +708,7 @@ function buildMermaidHeader(
 
   const btnSvg = h('button', 'md-block-tool-btn')
   btnSvg.type = 'button'
-  btnSvg.title = 'Copy SVG'
+  btnSvg.title = t('modes.markdown.mermaid.copySvg')
   btnSvg.append(svgIcon('copy', 'ic-xs'), h('span', '', 'SVG'))
   btnSvg.addEventListener('mousedown', (e) => {
     e.preventDefault()
@@ -689,7 +720,7 @@ function buildMermaidHeader(
 
   const btnPng = h('button', 'md-block-tool-btn')
   btnPng.type = 'button'
-  btnPng.title = 'Download PNG'
+  btnPng.title = t('modes.markdown.mermaid.downloadPng')
   btnPng.append(svgIcon('download', 'ic-xs'), h('span', '', 'PNG'))
   btnPng.addEventListener('mousedown', (e) => {
     e.preventDefault()
@@ -708,7 +739,8 @@ export class MermaidBlockWidget extends WidgetType {
     readonly dark: boolean,
     readonly mode: MermaidViewMode,
     readonly startLine: number,
-    readonly onSetMode: (startLine: number, next: MermaidViewMode) => void
+    readonly onSetMode: (startLine: number, next: MermaidViewMode) => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
@@ -718,7 +750,8 @@ export class MermaidBlockWidget extends WidgetType {
       other.code === this.code &&
       other.dark === this.dark &&
       other.mode === this.mode &&
-      other.startLine === this.startLine
+      other.startLine === this.startLine &&
+      other.locale === this.locale
     )
   }
 
@@ -735,7 +768,7 @@ export class MermaidBlockWidget extends WidgetType {
       if (currentSvg) {
         canvas.innerHTML = currentSvg
       } else {
-        canvas.append(h('span', 'md-mermaid-loading', 'Rendering diagram…'))
+        canvas.append(h('span', 'md-mermaid-loading', t('modes.markdown.mermaid.rendering')))
         void renderMermaidSvg(this.code, this.dark).then((res) => {
           if (!canvas.isConnected) return
           if (res.svg) {
@@ -743,7 +776,7 @@ export class MermaidBlockWidget extends WidgetType {
             canvas.innerHTML = res.svg
           } else {
             canvas.textContent = ''
-            canvas.append(h('div', 'md-mermaid-error', res.error ?? 'Mermaid syntax error'))
+            canvas.append(h('div', 'md-mermaid-error', res.error ?? t('modes.markdown.mermaid.syntaxError')))
           }
         })
       }
@@ -762,13 +795,14 @@ export class MermaidBlockWidget extends WidgetType {
 export class MermaidSplitPreviewWidget extends WidgetType {
   constructor(
     readonly code: string,
-    readonly dark: boolean
+    readonly dark: boolean,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
 
   eq(other: MermaidSplitPreviewWidget): boolean {
-    return other.code === this.code && other.dark === this.dark
+    return other.code === this.code && other.dark === this.dark && other.locale === this.locale
   }
 
   toDOM(): HTMLElement {
@@ -778,13 +812,13 @@ export class MermaidSplitPreviewWidget extends WidgetType {
     if (cached) {
       wrap.innerHTML = cached
     } else {
-      wrap.append(h('span', 'md-mermaid-loading', 'Rendering diagram…'))
+      wrap.append(h('span', 'md-mermaid-loading', t('modes.markdown.mermaid.rendering')))
       void renderMermaidSvg(this.code, this.dark).then((res) => {
         if (!wrap.isConnected) return
         if (res.svg) wrap.innerHTML = res.svg
         else {
           wrap.textContent = ''
-          wrap.append(h('div', 'md-mermaid-error', res.error ?? 'Mermaid syntax error'))
+          wrap.append(h('div', 'md-mermaid-error', res.error ?? t('modes.markdown.mermaid.syntaxError')))
         }
       })
     }
@@ -870,7 +904,7 @@ function inspectFrontmatter(fm: FrontmatterBlock): ParsedFrontmatter {
     return {
       entries: Object.entries(obj).map(([key, value]) => ({ key, value })),
       editable: false,
-      readOnlyReason: 'TOML frontmatter'
+      readOnlyReason: t('modes.markdown.frontmatter.roToml')
     }
   }
 
@@ -878,7 +912,7 @@ function inspectFrontmatter(fm: FrontmatterBlock): ParsedFrontmatter {
     const doc = parseYamlDoc(fm.rawBody)
     const parsed = parseYaml(fm.rawBody)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { entries: [], editable: false, readOnlyReason: 'Non-mapping YAML' }
+      return { entries: [], editable: false, readOnlyReason: t('modes.markdown.frontmatter.roNonMappingYaml') }
     }
     const obj = parsed as Record<string, unknown>
     const entries = Object.entries(obj).map(([key, value]) => ({ key, value }))
@@ -910,13 +944,13 @@ function inspectFrontmatter(fm: FrontmatterBlock): ParsedFrontmatter {
       readOnlyReason: roundTripSafe
         ? undefined
         : hasComments
-          ? 'Contains YAML comments'
+          ? t('modes.markdown.frontmatter.roYamlComments')
           : hasAnchorsOrTags
-            ? 'Contains YAML anchors/tags'
-            : 'Complex YAML'
+            ? t('modes.markdown.frontmatter.roYamlAnchors')
+            : t('modes.markdown.frontmatter.roComplexYaml')
     }
   } catch {
-    return { entries: [], editable: false, readOnlyReason: 'Invalid YAML' }
+    return { entries: [], editable: false, readOnlyReason: t('modes.markdown.frontmatter.roInvalidYaml') }
   }
 }
 
@@ -925,7 +959,8 @@ export class FrontmatterWidget extends WidgetType {
     readonly fm: FrontmatterBlock,
     readonly onEditRaw: () => void,
     readonly collapsed = false,
-    readonly onToggleCollapse?: () => void
+    readonly onToggleCollapse?: () => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
@@ -935,7 +970,8 @@ export class FrontmatterWidget extends WidgetType {
       other.fm.rawBody === this.fm.rawBody &&
       other.fm.format === this.fm.format &&
       other.fm.to === this.fm.to &&
-      other.collapsed === this.collapsed
+      other.collapsed === this.collapsed &&
+      other.locale === this.locale
     )
   }
 
@@ -948,11 +984,7 @@ export class FrontmatterWidget extends WidgetType {
     const toggleBtn = h('button', 'md-fm-toggle')
     toggleBtn.type = 'button'
     const chev = svgIcon('chevronDown', 'ic-xs md-fm-chev')
-    const titleText = h(
-      'span',
-      'md-fm-title',
-      `Properties · ${info.entries.length} ${info.entries.length === 1 ? 'field' : 'fields'}`
-    )
+    const titleText = h('span', 'md-fm-title', t('modes.markdown.frontmatter.title', { count: info.entries.length }))
     toggleBtn.append(chev, titleText)
 
     const formatBadge = h('span', 'md-fm-badge', this.fm.format.toUpperCase())
@@ -960,7 +992,7 @@ export class FrontmatterWidget extends WidgetType {
 
     const rawBtn = h('button', 'md-block-tool-btn')
     rawBtn.type = 'button'
-    rawBtn.append(svgIcon('code', 'ic-xs'), h('span', '', 'Edit Raw'))
+    rawBtn.append(svgIcon('code', 'ic-xs'), h('span', '', t('modes.markdown.frontmatter.editRaw')))
     rawBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -969,8 +1001,8 @@ export class FrontmatterWidget extends WidgetType {
 
     header.append(toggleBtn, formatBadge)
     if (!info.editable && info.readOnlyReason) {
-      const ro = h('span', 'md-fm-ro', 'Read-only')
-      ro.title = `${info.readOnlyReason} — use Edit Raw to preserve exact bytes`
+      const ro = h('span', 'md-fm-ro', t('modes.markdown.frontmatter.readOnly'))
+      ro.title = t('modes.markdown.frontmatter.readOnlyTip', { reason: info.readOnlyReason })
       header.append(ro)
     }
     header.append(spacer, rawBtn)
@@ -998,7 +1030,7 @@ export class FrontmatterWidget extends WidgetType {
     }
 
     if (info.entries.length === 0) {
-      body.append(h('div', 'md-fm-empty', 'Empty frontmatter block'))
+      body.append(h('div', 'md-fm-empty', t('modes.markdown.frontmatter.empty')))
     } else {
       for (const { key, value } of info.entries) {
         const row = h('div', 'md-fm-row')
@@ -1152,7 +1184,7 @@ function openLanguagePicker(anchor: HTMLElement, current: string, onPick: (lang:
   const search = h('input', 'md-lang-search')
   search.setAttribute('data-own-keys', '1')
   search.type = 'text'
-  search.placeholder = 'Filter language…'
+  search.placeholder = t('modes.markdown.code.filterLanguage')
   search.value = ''
 
   const list = h('div', 'md-lang-list')
@@ -1164,6 +1196,7 @@ function openLanguagePicker(anchor: HTMLElement, current: string, onPick: (lang:
   const below = window.innerHeight - rect.bottom
   pop.style.top = `${below > 240 ? rect.bottom + 4 : Math.max(8, rect.top - 244)}px`
 
+  const plainLabel = t('modes.markdown.code.plainText')
   let filtered: string[] = [...COMMON_LANGUAGES]
   let selectedIdx = Math.max(0, filtered.indexOf(current.toLowerCase() || 'plain text'))
 
@@ -1185,12 +1218,17 @@ function openLanguagePicker(anchor: HTMLElement, current: string, onPick: (lang:
 
   const render = (): void => {
     const q = search.value.trim().toLowerCase()
-    filtered = q ? COMMON_LANGUAGES.filter((l) => l.includes(q)) : [...COMMON_LANGUAGES]
-    if (q && !filtered.includes(q)) filtered.push(q)
+    filtered = q
+      ? COMMON_LANGUAGES.filter(
+          (l) => l.includes(q) || (l === 'plain text' && plainLabel.toLowerCase().includes(q))
+        )
+      : [...COMMON_LANGUAGES]
+    if (q && !filtered.includes(q) && q !== plainLabel.toLowerCase()) filtered.push(q)
     if (selectedIdx >= filtered.length) selectedIdx = 0
     list.textContent = ''
     filtered.forEach((lang, idx) => {
-      const btn = h('button', `md-lang-opt${idx === selectedIdx ? ' is-selected' : ''}`, lang)
+      const display = lang === 'plain text' ? plainLabel : lang
+      const btn = h('button', `md-lang-opt${idx === selectedIdx ? ' is-selected' : ''}`, display)
       btn.type = 'button'
       btn.addEventListener('mousedown', (e) => {
         e.preventDefault()
@@ -1237,7 +1275,8 @@ export class CodeBlockHeaderWidget extends WidgetType {
     readonly startLine: number,
     readonly infoFrom: number,
     readonly infoTo: number,
-    readonly onToggleCollapse: (startLine: number) => void
+    readonly onToggleCollapse: (startLine: number) => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
@@ -1250,7 +1289,8 @@ export class CodeBlockHeaderWidget extends WidgetType {
       other.collapsed === this.collapsed &&
       other.startLine === this.startLine &&
       other.infoFrom === this.infoFrom &&
-      other.infoTo === this.infoTo
+      other.infoTo === this.infoTo &&
+      other.locale === this.locale
     )
   }
 
@@ -1260,8 +1300,8 @@ export class CodeBlockHeaderWidget extends WidgetType {
 
     const langBtn = h('button', 'md-code-lang-btn')
     langBtn.type = 'button'
-    langBtn.title = 'Change code language'
-    langBtn.append(h('span', '', this.lang || 'plain text'), svgIcon('chevronDown', 'ic-xs'))
+    langBtn.title = t('modes.markdown.code.changeLanguageTip')
+    langBtn.append(h('span', '', this.lang || t('modes.markdown.code.plainText')), svgIcon('chevronDown', 'ic-xs'))
     langBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1284,7 +1324,13 @@ export class CodeBlockHeaderWidget extends WidgetType {
       colBtn.type = 'button'
       colBtn.append(
         svgIcon(this.collapsed ? 'chevronRight' : 'chevronDown', 'ic-xs'),
-        h('span', '', this.collapsed ? `Expand (${this.lineCount} lines)` : `Collapse (${this.lineCount})`)
+        h(
+          'span',
+          '',
+          this.collapsed
+            ? t('modes.markdown.code.expandLines', { count: this.lineCount })
+            : t('modes.markdown.code.collapseLines', { count: this.lineCount })
+        )
       )
       colBtn.addEventListener('mousedown', (e) => {
         e.preventDefault()
@@ -1296,8 +1342,8 @@ export class CodeBlockHeaderWidget extends WidgetType {
 
     const copyBtn = h('button', 'md-block-tool-btn')
     copyBtn.type = 'button'
-    copyBtn.title = 'Copy code'
-    copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', 'Copy'))
+    copyBtn.title = t('modes.markdown.code.copyCodeTip')
+    copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', t('common.copy')))
     copyBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1318,17 +1364,26 @@ export class CollapsedCodePlaceholderWidget extends WidgetType {
   constructor(
     readonly hiddenLines: number,
     readonly startLine: number,
-    readonly onExpand: (startLine: number) => void
+    readonly onExpand: (startLine: number) => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
 
   eq(other: CollapsedCodePlaceholderWidget): boolean {
-    return other.hiddenLines === this.hiddenLines && other.startLine === this.startLine
+    return (
+      other.hiddenLines === this.hiddenLines &&
+      other.startLine === this.startLine &&
+      other.locale === this.locale
+    )
   }
 
   toDOM(): HTMLElement {
-    const btn = h('button', 'md-code-collapsed-pill', `Show ${this.hiddenLines} hidden lines`)
+    const btn = h(
+      'button',
+      'md-code-collapsed-pill',
+      t('modes.markdown.code.showHiddenLines', { count: this.hiddenLines })
+    )
     btn.type = 'button'
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -1380,7 +1435,8 @@ export class MarkdownImageWidget extends WidgetType {
     readonly docPath: string,
     readonly from: number,
     readonly to: number,
-    readonly isHtmlTag: boolean
+    readonly isHtmlTag: boolean,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
@@ -1393,7 +1449,8 @@ export class MarkdownImageWidget extends WidgetType {
       other.docPath === this.docPath &&
       other.from === this.from &&
       other.to === this.to &&
-      other.isHtmlTag === this.isHtmlTag
+      other.isHtmlTag === this.isHtmlTag &&
+      other.locale === this.locale
     )
   }
 
@@ -1417,13 +1474,13 @@ export class MarkdownImageWidget extends WidgetType {
 
     const broken = h('span', 'md-image-broken')
     broken.hidden = true
-    broken.append(svgIcon('image', 'ic-xs'), h('span', '', `Image not found: ${this.rawSrc}`))
+    broken.append(svgIcon('image', 'ic-xs'), h('span', '', t('modes.markdown.image.notFound', { src: this.rawSrc })))
 
     const toolbar = h('span', 'md-image-toolbar')
     for (const pct of ['25%', '50%', '75%', '100%'] as const) {
       const btn = h('button', `md-img-btn${this.width === pct ? ' is-active' : ''}`, pct)
       btn.type = 'button'
-      btn.title = `Resize image to ${pct}`
+      btn.title = t('modes.markdown.image.resizeTip', { size: pct })
       btn.addEventListener('mousedown', (e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -1441,7 +1498,7 @@ export class MarkdownImageWidget extends WidgetType {
 
     const copyBtn = h('button', 'md-img-btn')
     copyBtn.type = 'button'
-    copyBtn.title = 'Copy image path'
+    copyBtn.title = t('modes.markdown.image.copyPathTip')
     copyBtn.append(svgIcon('copy', 'ic-xs'))
     copyBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -1454,7 +1511,7 @@ export class MarkdownImageWidget extends WidgetType {
     if (localAbs) {
       const revBtn = h('button', 'md-img-btn')
       revBtn.type = 'button'
-      revBtn.title = 'Reveal image in folder'
+      revBtn.title = t('modes.markdown.image.revealTip')
       revBtn.append(svgIcon('folder', 'ic-xs'))
       revBtn.addEventListener('mousedown', (e) => {
         e.preventDefault()
@@ -1466,7 +1523,7 @@ export class MarkdownImageWidget extends WidgetType {
 
     const delBtn = h('button', 'md-img-btn md-img-btn-danger')
     delBtn.type = 'button'
-    delBtn.title = 'Delete image'
+    delBtn.title = t('modes.markdown.image.deleteTip')
     delBtn.append(svgIcon('trash', 'ic-xs'))
     delBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
@@ -1505,13 +1562,14 @@ export class DetailsBlockWidget extends WidgetType {
     readonly rawHtml: string,
     readonly startLine: number,
     readonly onEditRaw: (startLine: number) => void,
-    readonly onOpenLink?: (href: string) => void
+    readonly onOpenLink?: (href: string) => void,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
 
   eq(other: DetailsBlockWidget): boolean {
-    return other.rawHtml === this.rawHtml && other.startLine === this.startLine
+    return other.rawHtml === this.rawHtml && other.startLine === this.startLine && other.locale === this.locale
   }
 
   toDOM(): HTMLElement {
@@ -1520,7 +1578,7 @@ export class DetailsBlockWidget extends WidgetType {
 
     const editBtn = h('button', 'md-block-tool-btn md-details-edit')
     editBtn.type = 'button'
-    editBtn.append(svgIcon('code', 'ic-xs'), h('span', '', 'Source'))
+    editBtn.append(svgIcon('code', 'ic-xs'), h('span', '', t('modes.markdown.block.source')))
     editBtn.addEventListener('mousedown', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1564,7 +1622,7 @@ export class DetailsBlockWidget extends WidgetType {
 function flashButtonCopied(btn: HTMLElement): void {
   const prevHtml = btn.innerHTML
   btn.textContent = ''
-  btn.append(svgIcon('check', 'ic-xs'), h('span', '', 'Copied'))
+  btn.append(svgIcon('check', 'ic-xs'), h('span', '', t('common.copied')))
   btn.classList.add('is-copied')
   setTimeout(() => {
     if (!btn.isConnected) return

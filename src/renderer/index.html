@@ -10,7 +10,7 @@
   <body data-layout="workspace">
     <header id="titlebar" data-tauri-drag-region>
       <div class="tb-left" data-tauri-drag-region>
-        <button id="ws-button" type="button" class="tb-item" title="Open folder">
+        <button id="ws-button" type="button" class="tb-item" title="Open folder" data-i18n-attr="title:workbench.openFolder">
           <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M8.6 3.5 6.2 20.5h2.7L11.3 3.5z" fill="var(--logo-stem)" stroke="none" />
             <path
@@ -25,32 +25,32 @@
       </div>
 
       <div class="tb-center" data-tauri-drag-region>
-        <button id="search-button" type="button" class="tb-search" title="Go to file">
+        <button id="search-button" type="button" class="tb-search" title="Go to file" data-i18n-attr="title:workbench.goToFile">
           <svg class="ms-ic ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
             <path d="M10 17a7 7 0 1 1 4.18-1.39L21 20.4 19.4 22l-6.81-6.82A6.96 6.96 0 0 1 10 17zm0-12a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/>
           </svg>
-          <span class="tb-search-label">Search files…</span>
+          <span class="tb-search-label" data-i18n="workbench.searchFiles">Search files…</span>
           <kbd id="search-kbd"></kbd>
         </button>
       </div>
 
       <div class="tb-right" data-tauri-drag-region>
         <div class="tb-action-group">
-          <button id="sidebar-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Primary Sidebar" title="Toggle Primary Sidebar"></button>
-          <button id="terminal-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Terminal Panel" title="Toggle Terminal Panel"></button>
-          <button id="editor-toggle" type="button" class="icon-btn tb-action" aria-pressed="false" aria-label="Toggle Editor Area" title="Toggle Editor Area"></button>
+          <button id="sidebar-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Primary Sidebar" title="Toggle Primary Sidebar" data-i18n-attr="aria-label:workbench.toggleSidebar; title:workbench.toggleSidebar"></button>
+          <button id="terminal-toggle" type="button" class="icon-btn tb-action" aria-pressed="true" aria-label="Toggle Terminal Panel" title="Toggle Terminal Panel" data-i18n-attr="aria-label:workbench.toggleTerminal; title:workbench.toggleTerminal"></button>
+          <button id="editor-toggle" type="button" class="icon-btn tb-action" aria-pressed="false" aria-label="Toggle Editor Area" title="Toggle Editor Area" data-i18n-attr="aria-label:workbench.toggleEditor; title:workbench.toggleEditor"></button>
         </div>
-        <button id="notifications-toggle" type="button" class="icon-btn tb-action tb-notif-btn" aria-expanded="false" aria-haspopup="dialog" aria-label="Notifications" title="Notifications">
+        <button id="notifications-toggle" type="button" class="icon-btn tb-action tb-notif-btn" aria-expanded="false" aria-haspopup="dialog" aria-label="Notifications" title="Notifications" data-i18n-attr="aria-label:workbench.notifications; title:workbench.notifications">
           <span id="notifications-badge" class="notif-badge" hidden></span>
         </button>
         <div id="caption" hidden>
-          <button id="cap-min" type="button" class="cap-btn" title="Minimize" aria-label="Minimize" tabindex="-1">
+          <button id="cap-min" type="button" class="cap-btn" title="Minimize" aria-label="Minimize" data-i18n-attr="title:workbench.minimize; aria-label:workbench.minimize" tabindex="-1">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M1.5 6h9" /></svg>
           </button>
-          <button id="cap-max" type="button" class="cap-btn" title="Maximize" aria-label="Maximize" tabindex="-1">
+          <button id="cap-max" type="button" class="cap-btn" title="Maximize" aria-label="Maximize" data-i18n-attr="title:workbench.maximize; aria-label:workbench.maximize" tabindex="-1">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1" /></svg>
           </button>
-          <button id="cap-close" type="button" class="cap-btn close" title="Close" aria-label="Close" tabindex="-1">
+          <button id="cap-close" type="button" class="cap-btn close" title="Close" aria-label="Close" data-i18n-attr="title:common.close; aria-label:common.close" tabindex="-1">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="m2 2 8 8m0-8-8 8" /></svg>
           </button>
         </div>
@@ -58,23 +58,23 @@
     </header>
 
     <main id="layout">
-      <nav id="activitybar" aria-label="Activity Bar">
+      <nav id="activitybar" aria-label="Activity Bar" data-i18n-attr="aria-label:workbench.activityBar">
         <div class="ab-top">
-          <button type="button" class="ab-btn active" data-ab-view="files" aria-pressed="true" aria-label="Explorer" title="Explorer"></button>
-          <button type="button" class="ab-btn" data-ab-view="search" aria-pressed="false" aria-label="Search" title="Search"></button>
-          <button type="button" class="ab-btn" data-ab-view="changes" aria-pressed="false" aria-label="Source Control" title="Source Control">
+          <button type="button" class="ab-btn active" data-ab-view="files" aria-pressed="true" aria-label="Explorer" title="Explorer" data-i18n-attr="aria-label:workbench.explorer; title:workbench.explorer"></button>
+          <button type="button" class="ab-btn" data-ab-view="search" aria-pressed="false" aria-label="Search" title="Search" data-i18n-attr="aria-label:workbench.search; title:workbench.search"></button>
+          <button type="button" class="ab-btn" data-ab-view="changes" aria-pressed="false" aria-label="Source Control" title="Source Control" data-i18n-attr="aria-label:workbench.sourceControl; title:workbench.sourceControl">
             <span id="ab-changes-badge" class="ab-badge" hidden>0</span>
           </button>
-          <button type="button" class="ab-btn" data-ab-view="history" aria-pressed="false" aria-label="Command History" title="Command History"></button>
-          <button type="button" class="ab-btn" data-ab-view="extensions" aria-pressed="false" aria-label="Extensions" title="Extensions">
+          <button type="button" class="ab-btn" data-ab-view="history" aria-pressed="false" aria-label="Command History" title="Command History" data-i18n-attr="aria-label:workbench.commandHistory; title:workbench.commandHistory"></button>
+          <button type="button" class="ab-btn" data-ab-view="extensions" aria-pressed="false" aria-label="Extensions" title="Extensions" data-i18n-attr="aria-label:workbench.extensions; title:workbench.extensions">
             <span id="ab-extensions-badge" class="ab-badge" hidden>0</span>
           </button>
-          <button type="button" class="ab-btn" data-ab-view="integrations" aria-pressed="false" aria-label="Integrations" title="Integrations">
+          <button type="button" class="ab-btn" data-ab-view="integrations" aria-pressed="false" aria-label="Integrations" title="Integrations" data-i18n-attr="aria-label:workbench.integrations; title:workbench.integrations">
             <span id="ab-bridge-dot" class="ab-dot" hidden></span>
           </button>
         </div>
         <div class="ab-bottom">
-          <button id="ab-manage-btn" type="button" class="ab-btn" aria-label="Manage" title="Manage">
+          <button id="ab-manage-btn" type="button" class="ab-btn" aria-label="Manage" title="Manage" data-i18n-attr="aria-label:workbench.manage; title:workbench.manage">
             <span id="ab-update-dot" class="ab-dot warn" hidden></span>
           </button>
         </div>
@@ -82,26 +82,26 @@
 
       <aside id="sidebar" data-tab="files">
         <div class="sidebar-head">
-          <span id="sidebar-title" class="sidebar-title">Explorer</span>
+          <span id="sidebar-title" class="sidebar-title" data-i18n="workbench.explorer">Explorer</span>
           <div id="sidebar-actions-host" class="sidebar-actions"></div>
         </div>
 
         <div id="sidebar-files-pane" class="sidebar-pane">
           <div class="pane-head tree-nav" id="tree-head">
-            <button id="tree-up" type="button" class="icon-btn" title="Parent folder" aria-label="Parent folder">
+            <button id="tree-up" type="button" class="icon-btn" title="Parent folder" aria-label="Parent folder" data-i18n-attr="title:explorer.parentFolder; aria-label:explorer.parentFolder">
               <svg class="ms-ic ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
                 <path d="M11 20V7.8l-5.1 5.1-1.4-1.4L12 4l7.5 7.5-1.4 1.4L13 7.8V20h-2z"/>
               </svg>
             </button>
-            <nav id="tree-path" class="crumbs" aria-label="Folder"></nav>
-            <button id="tree-cd" type="button" class="icon-btn" title="Go to folder in terminal" aria-label="Go to folder in terminal"></button>
-            <button id="follow-button" type="button" class="icon-btn" title="Follow terminal folder" aria-label="Follow terminal folder" aria-pressed="false">
+            <nav id="tree-path" class="crumbs" aria-label="Folder" data-i18n-attr="aria-label:explorer.folder"></nav>
+            <button id="tree-cd" type="button" class="icon-btn" title="Go to folder in terminal" aria-label="Go to folder in terminal" data-i18n-attr="title:explorer.goToFolderInTerminal; aria-label:explorer.goToFolderInTerminal"></button>
+            <button id="follow-button" type="button" class="icon-btn" title="Follow terminal folder" aria-label="Follow terminal folder" data-i18n-attr="title:explorer.followTerminalFolder; aria-label:explorer.followTerminalFolder" aria-pressed="false">
               <svg class="ms-ic ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
                 <path d="M11 17H7a5 5 0 0 1 0-10h4v2H7a3 3 0 0 0 0 6h4v2zm-3-4v-2h8v2H8zm5 4v-2h4a3 3 0 0 0 0-6h-4V7h4a5 5 0 0 1 0 10h-4z"/>
               </svg>
             </button>
           </div>
-          <div id="tree" tabindex="0" role="tree" aria-label="Files"></div>
+          <div id="tree" tabindex="0" role="tree" aria-label="Files" data-i18n-attr="aria-label:explorer.files"></div>
         </div>
 
         <div id="sidebar-search-pane" class="sidebar-pane" hidden></div>
@@ -110,27 +110,27 @@
         <div id="sidebar-extensions-pane" class="sidebar-pane" hidden></div>
         <div id="sidebar-integrations-pane" class="sidebar-pane" hidden></div>
       </aside>
-      <div class="sash" data-sash="sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+      <div class="sash" data-sash="sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" data-i18n-attr="aria-label:workbench.resizeSidebar"></div>
 
-      <section id="terminals" aria-label="Terminals">
+      <section id="terminals" aria-label="Terminals" data-i18n-attr="aria-label:workbench.terminals">
         <div class="pane-head" id="term-tabs"></div>
         <div id="term-host"></div>
       </section>
-      <div class="sash" data-sash="editor" role="separator" aria-orientation="vertical" aria-label="Resize editor"></div>
+      <div class="sash" data-sash="editor" role="separator" aria-orientation="vertical" aria-label="Resize editor" data-i18n-attr="aria-label:workbench.resizeEditor"></div>
 
-      <section id="editor" aria-label="Editor" hidden>
+      <section id="editor" aria-label="Editor" data-i18n-attr="aria-label:workbench.editor" hidden>
         <div class="pane-head" id="editor-tabs">
-          <div class="tabs" role="tablist" aria-label="Open files"></div>
+          <div class="tabs" role="tablist" aria-label="Open files" data-i18n-attr="aria-label:workbench.openFiles"></div>
           <div id="editor-toolbar" class="editor-toolbar"></div>
         </div>
         <div id="editor-body" class="editor-body">
           <div id="editor-host"></div>
-          <aside id="editor-rail" class="editor-rail" aria-label="Document outline" hidden></aside>
+          <aside id="editor-rail" class="editor-rail" aria-label="Document outline" data-i18n-attr="aria-label:workbench.documentOutline" hidden></aside>
         </div>
       </section>
     </main>
 
-    <footer id="statusbar" role="contentinfo" aria-label="Status bar"></footer>
+    <footer id="statusbar" role="contentinfo" aria-label="Status bar" data-i18n-attr="aria-label:workbench.statusBar"></footer>
 
     <div id="palette-backdrop" class="modal-backdrop" hidden></div>
     <div id="palette" hidden>

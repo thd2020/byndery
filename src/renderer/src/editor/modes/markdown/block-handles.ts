@@ -1,6 +1,7 @@
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { t, type MessageKey } from '../../../../../shared/i18n/index.ts'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 import { detectFrontmatter } from './rich-blocks'
@@ -161,12 +162,12 @@ export class BlockHandlesController {
 
     this.addBtn = h('button', 'md-bh-btn')
     this.addBtn.type = 'button'
-    this.addBtn.title = 'Insert block below'
+    this.addBtn.title = t('modes.markdown.blockHandles.insertBelow')
     this.addBtn.append(svgIcon('plus', 'ic-xs'))
 
     this.gripBtn = h('button', 'md-bh-btn md-bh-grip')
     this.gripBtn.type = 'button'
-    this.gripBtn.title = 'Drag to reorder · Click for block actions'
+    this.gripBtn.title = t('modes.markdown.blockHandles.gripTip')
     this.gripBtn.append(svgIcon('grip', 'ic-xs'))
 
     this.handleEl.append(this.addBtn, this.gripBtn)
@@ -209,11 +210,18 @@ export class BlockHandlesController {
     this.detach()
     this.paneEl = paneEl
     this.view = view
+    this.refreshLocale()
     paneEl.append(this.handleEl)
     paneEl.addEventListener('mousemove', this.onMouseMove)
     paneEl.addEventListener('mouseleave', this.onMouseLeave)
     view.scrollDOM.addEventListener('scroll', this.onScroll, { passive: true })
     document.addEventListener('mousedown', this.onDocDown, true)
+  }
+
+  refreshLocale(): void {
+    this.addBtn.title = t('modes.markdown.blockHandles.insertBelow')
+    this.gripBtn.title = t('modes.markdown.blockHandles.gripTip')
+    if (this.menuOpen) this.closeMenu()
   }
 
   detach(): void {
@@ -442,20 +450,20 @@ export class BlockHandlesController {
     }
 
     // Turn Into quick strip
-    const turnHead = h('div', 'md-bm-section', 'Turn into')
+    const turnHead = h('div', 'md-bm-section', t('modes.markdown.turnInto'))
     const turnGrid = h('div', 'md-bm-turn-grid')
-    const quickTurns: Array<[TurnIntoKind, string]> = [
-      ['paragraph', 'Text'],
-      ['h1', 'H1'],
-      ['h2', 'H2'],
-      ['h3', 'H3'],
-      ['bullet', 'List'],
-      ['task', 'Task'],
-      ['quote', 'Quote'],
-      ['callout', 'Callout']
+    const quickTurns: ReadonlyArray<[TurnIntoKind, MessageKey]> = [
+      ['paragraph', 'modes.markdown.blockHandles.turnText'],
+      ['h1', 'modes.markdown.blockHandles.turnH1'],
+      ['h2', 'modes.markdown.blockHandles.turnH2'],
+      ['h3', 'modes.markdown.blockHandles.turnH3'],
+      ['bullet', 'modes.markdown.blockHandles.turnList'],
+      ['task', 'modes.markdown.blockHandles.turnTask'],
+      ['quote', 'modes.markdown.blockHandles.turnQuote'],
+      ['callout', 'modes.markdown.block.callout']
     ]
-    for (const [kind, lbl] of quickTurns) {
-      const b = h('button', 'md-bm-chip', lbl)
+    for (const [kind, lblKey] of quickTurns) {
+      const b = h('button', 'md-bm-chip', t(lblKey))
       b.type = 'button'
       b.addEventListener('mousedown', (e) => {
         e.preventDefault()
@@ -468,7 +476,7 @@ export class BlockHandlesController {
     }
     menu.append(turnHead, turnGrid, h('div', 'md-bm-sep'))
 
-    addAction('Duplicate', 'copy', () => {
+    addAction(t('modes.markdown.blockHandles.duplicate'), 'copy', () => {
       const live = this.resolveLiveBlock(view, block)
       if (!live) return
       const text = view.state.doc.sliceString(live.from, live.to)
@@ -479,17 +487,17 @@ export class BlockHandlesController {
       view.focus()
     })
 
-    addAction('Copy Markdown', 'code', () => {
+    addAction(t('modes.markdown.blockHandles.copyMarkdown'), 'code', () => {
       const live = this.resolveLiveBlock(view, block)
       if (!live) return
       api.clipboard.write(view.state.doc.sliceString(live.from, live.to))
-      this.opts.notify('Copied block Markdown', 'info')
+      this.opts.notify(t('modes.markdown.blockHandles.copiedMarkdown'), 'info')
     })
 
     const allBlocks = listTopLevelBlocks(view.state)
     const idx = allBlocks.findIndex((b) => b.from === block.from && b.to === block.to)
     if (idx > 0) {
-      addAction('Move Up', 'arrowUp', () => {
+      addAction(t('modes.markdown.blockHandles.moveUp'), 'arrowUp', () => {
         const curBlocks = listTopLevelBlocks(view.state)
         const live = this.resolveLiveBlock(view, block)
         if (!live) return
@@ -498,7 +506,7 @@ export class BlockHandlesController {
       })
     }
     if (idx >= 0 && idx < allBlocks.length - 1) {
-      addAction('Move Down', 'chevronDown', () => {
+      addAction(t('modes.markdown.blockHandles.moveDown'), 'chevronDown', () => {
         const curBlocks = listTopLevelBlocks(view.state)
         const live = this.resolveLiveBlock(view, block)
         if (!live) return
@@ -510,7 +518,7 @@ export class BlockHandlesController {
     menu.append(h('div', 'md-bm-sep'))
 
     addAction(
-      'Delete Block',
+      t('modes.markdown.blockHandles.deleteBlock'),
       'trash',
       () => {
         const live = this.resolveLiveBlock(view, block)

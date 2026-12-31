@@ -58,6 +58,7 @@ import {
   rectangularSelection
 } from '@codemirror/view'
 import type { GitDiffLineMarker, LspDocumentSymbol } from '../../../../shared/api'
+import { formatNumber, t } from '../../../../shared/i18n/index.ts'
 import { normalize } from '../../../../shared/paths'
 import type { EditorSettings } from '../../../../shared/settings'
 import { api, h } from '../../bridge'
@@ -166,10 +167,10 @@ class GitDiffGutterMarker extends GutterMarker {
     el.className = `cm-git-gutter-bar cm-git-gutter-${this.kind}`
     el.title =
       this.kind === 'added'
-        ? 'Added line (Git)'
+        ? t('editor.code.gitGutterAdded')
         : this.kind === 'modified'
-          ? 'Modified line (Git)'
-          : 'Deleted lines below (Git)'
+          ? t('editor.code.gitGutterModified')
+          : t('editor.code.gitGutterDeleted')
     return el
   }
 }
@@ -407,7 +408,7 @@ interface StashedCodeState {
   wordWrapOverridden: boolean
   outlineOpen: boolean
   outlineOverridden: boolean
-  languageName: string
+  languageName: string | null
 }
 
 export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
@@ -434,7 +435,9 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let outlineOpen = !!currentSettings.codeOutline
   let outlineOverridden = false
 
-  let languageName = 'Plain Text'
+  let languageName: string | null = null
+  const displayLanguageName = (): string =>
+    !languageName || languageName === 'Plain Text' ? t('editor.code.plainText') : languageName
   let languageId = detectLanguageId(ctx.doc.path, (ctx.doc.text ?? '').split('\n', 1)[0])
   let loadedLangPath = ''
   let loadedSupport: LanguageSupport | null = null
@@ -479,6 +482,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
   let outlineFromLsp = false
   let outlineFilter = ''
   let outlineTimer: ReturnType<typeof setTimeout> | null = null
+  let outlinePanelEl: HTMLElement | null = null
+  let outlineTitleEl: HTMLElement | null = null
+  let outlineCloseBtn: HTMLButtonElement | null = null
+  let outlineFilterInput: HTMLInputElement | null = null
   let outlineListEl: HTMLElement | null = null
   let outlineCountEl: HTMLElement | null = null
   let outlineSourceEl: HTMLElement | null = null
@@ -740,7 +747,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
   function renderOutlineItems(): void {
     if (!outlineListEl || !outlineCountEl) return
-    outlineCountEl.textContent = String(outlineSymbols.length)
+    outlineCountEl.textContent = formatNumber(outlineSymbols.length)
     if (outlineSourceEl) {
       outlineSourceEl.hidden = !outlineFromLsp
     }
@@ -758,7 +765,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         h(
           'div',
           'code-outline-empty',
-          outlineSymbols.length === 0 ? 'No symbols in file' : 'No matching symbols'
+          t(outlineSymbols.length === 0 ? 'editor.outline.empty' : 'editor.outline.noMatches')
         )
       )
       return
@@ -770,8 +777,15 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       btn.style.setProperty('--indent', String(Math.min(3, Math.max(0, sym.depth))))
       if (sym.line === activeOutlineLine) btn.classList.add('is-active')
       btn.title = sym.detail
-        ? `${sym.name} (${sym.detail}) — Line ${sym.line}`
-        : `${sym.name} — Line ${sym.line}`
+        ? t('editor.outline.symbolTitleWithDetail', {
+            name: sym.name,
+            detail: sym.detail,
+            line: String(sym.line)
+          })
+        : t('editor.outline.symbolTitle', {
+            name: sym.name,
+            line: String(sym.line)
+          })
 
       const badge = h('span', `code-outline-kind code-outline-kind-${sym.kind}`, KIND_BADGE[sym.kind])
       const text = h('span', 'code-outline-text', sym.name)
@@ -791,6 +805,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     if (!outlineOpen) {
       slots.rail.hidden = true
       slots.rail.replaceChildren()
+      outlinePanelEl = null
+      outlineTitleEl = null
+      outlineCloseBtn = null
+      outlineFilterInput = null
       outlineListEl = null
       outlineCountEl = null
       outlineSourceEl = null
@@ -799,21 +817,26 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     }
 
     const panel = h('aside', 'code-outline')
-    panel.setAttribute('aria-label', 'Code Outline')
+    panel.setAttribute('aria-label', t('editor.outline.ariaLabel'))
+    outlinePanelEl = panel
 
     const head = h('div', 'code-outline-head')
     const titleWrap = h('div', 'code-outline-title-wrap')
-    titleWrap.append(svgIcon('outline', 'ic-xs'), h('span', 'code-outline-title', 'Outline'))
-    outlineCountEl = h('span', 'code-outline-count', '0')
+    outlineTitleEl = h('span', 'code-outline-title', t('editor.outline.title'))
+    titleWrap.append(svgIcon('outline', 'ic-xs'), outlineTitleEl)
+    outlineCountEl = h('span', 'code-outline-count', formatNumber(0))
     outlineSourceEl = h('span', 'code-outline-source', 'LSP')
     outlineSourceEl.hidden = !outlineFromLsp
     titleWrap.append(outlineCountEl, outlineSourceEl)
 
     const closeBtn = h('button', 'code-outline-close')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Outline'
+    const hideOutlineLabel = t('editor.outline.hide')
+    closeBtn.title = hideOutlineLabel
+    closeBtn.setAttribute('aria-label', hideOutlineLabel)
     closeBtn.append(svgIcon('close', 'ic-xs'))
     closeBtn.addEventListener('click', () => toggleOutline(false))
+    outlineCloseBtn = closeBtn
 
     head.append(titleWrap, closeBtn)
 
@@ -821,12 +844,13 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     const filterInput = h('input', 'code-outline-filter')
     filterInput.setAttribute('data-own-keys', '1')
     filterInput.type = 'search'
-    filterInput.placeholder = 'Filter symbols…'
+    filterInput.placeholder = t('editor.outline.filterPlaceholder')
     filterInput.value = outlineFilter
     filterInput.addEventListener('input', () => {
       outlineFilter = filterInput.value
       renderOutlineItems()
     })
+    outlineFilterInput = filterInput
     searchWrap.append(svgIcon('search', 'ic-xs'), filterInput)
 
     outlineListEl = h('div', 'code-outline-list')
@@ -844,8 +868,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     outlineOpen = next
     outlineOverridden = true
     if (outlineBtn) {
+      const label = t(outlineOpen ? 'editor.outline.hideCodeOutline' : 'editor.outline.showCodeOutline')
       outlineBtn.setAttribute('aria-pressed', String(outlineOpen))
-      outlineBtn.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+      outlineBtn.title = label
+      outlineBtn.setAttribute('aria-label', label)
     }
     mountOutlineRail()
     ctx.onCommandsChange()
@@ -863,7 +889,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       return false
     }
     if (!res.changed) {
-      if (!silent) ctx.notify('Document is already formatted', 'info')
+      if (!silent) ctx.notify(t('editor.code.alreadyFormatted'), 'info')
       return true
     }
     const selHead = Math.min(view.state.selection.main.head, res.formatted.length)
@@ -873,7 +899,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     })
     triggerLintNow(true)
     if (outlineOpen) scheduleOutlineRefresh(true)
-    if (!silent) ctx.notify('Document formatted', 'success')
+    if (!silent) ctx.notify(t('editor.code.formatted'), 'success')
     return true
   }
 
@@ -886,7 +912,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       return false
     }
     if (!res.changed) {
-      ctx.notify('Document is already minified', 'info')
+      ctx.notify(t('editor.code.alreadyMinified'), 'info')
       return true
     }
     view.dispatch({
@@ -895,7 +921,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     })
     triggerLintNow(true)
     if (outlineOpen) scheduleOutlineRefresh(true)
-    ctx.notify('Document minified', 'success')
+    ctx.notify(t('editor.code.minified'), 'success')
     return true
   }
 
@@ -942,7 +968,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     if (!view) return false
     const moved = nextDiagnostic(view)
     if (!moved) {
-      ctx.notify('No problems in current file', 'info')
+      ctx.notify(t('editor.problems.noneInFile'), 'info')
     }
     view.focus()
     return true
@@ -1091,13 +1117,13 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       const curFirst = (view?.state.doc.line(1).text ?? currentText.split('\n', 1)[0]) || ''
       languageId = detectLanguageId(targetPath, curFirst)
       if (!res) {
-        languageName = 'Plain Text'
+        languageName = null
         loadedSupport = null
         const effects = langSlot.reconfigure([])
         if (view) view.dispatch({ effects })
         else if (stashedState) stashedState = stashedState.update({ effects }).state
       } else {
-        languageName = res.name
+        languageName = res.name === 'Plain Text' ? null : res.name
         loadedSupport = res.support
         const effects = langSlot.reconfigure(res.support)
         if (view) view.dispatch({ effects })
@@ -1159,8 +1185,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       const insp = h('button', 'ed-tb-btn ed-tb-icon')
       insp.type = 'button'
       insp.setAttribute('aria-pressed', String(inspectorOpen))
-      insp.setAttribute('aria-label', 'Toggle Structured Config Inspector')
-      insp.title = 'Toggle Structured Config Inspector (Ctrl+E)'
+      insp.setAttribute('aria-label', t('editor.code.toggleConfigInspector'))
+      insp.title = t('editor.code.toggleConfigInspectorTooltip')
       insp.append(svgIcon('table', 'ed-tb-ic'))
       insp.addEventListener('click', () => {
         void toggleConfigInspector()
@@ -1171,9 +1197,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     const outline = h('button', 'ed-tb-btn ed-tb-icon')
     outline.type = 'button'
+    const outlineLabel = t(outlineOpen ? 'editor.outline.hideCodeOutline' : 'editor.outline.showCodeOutline')
     outline.setAttribute('aria-pressed', String(outlineOpen))
-    outline.setAttribute('aria-label', outlineOpen ? 'Hide Code Outline' : 'Show Code Outline')
-    outline.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
+    outline.setAttribute('aria-label', outlineLabel)
+    outline.title = outlineLabel
     outline.append(svgIcon('outline', 'ed-tb-ic'))
     outline.addEventListener('click', () => {
       toggleOutline()
@@ -1191,13 +1218,24 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 
     statusProblemsBtn.replaceChildren()
     if (errorCount === 0 && warningCount === 0) {
-      statusProblemsBtn.append(h('span', 'ed-status-prob-ok', '✓ 0'))
-      statusProblemsBtn.title = 'No problems detected — click to toggle Problems panel'
+      statusProblemsBtn.append(h('span', 'ed-status-prob-ok', `✓ ${formatNumber(0)}`))
+      statusProblemsBtn.title = t('editor.problems.noneTooltip')
     } else {
-      const errSpan = h('span', errorCount > 0 ? 'ed-status-prob-err' : '', `✕ ${errorCount}`)
-      const warnSpan = h('span', warningCount > 0 ? 'ed-status-prob-warn' : '', `⚠ ${warningCount}`)
+      const errSpan = h(
+        'span',
+        errorCount > 0 ? 'ed-status-prob-err' : '',
+        `✕ ${formatNumber(errorCount)}`
+      )
+      const warnSpan = h(
+        'span',
+        warningCount > 0 ? 'ed-status-prob-warn' : '',
+        `⚠ ${formatNumber(warningCount)}`
+      )
       statusProblemsBtn.append(errSpan, warnSpan)
-      statusProblemsBtn.title = `${errorCount} error(s), ${warningCount} warning(s) — click to inspect Problems`
+      statusProblemsBtn.title = t('editor.problems.summaryTooltip', {
+        errors: t('editor.problems.errorCount', { count: errorCount }),
+        warnings: t('editor.problems.warningCount', { count: warningCount })
+      })
     }
   }
 
@@ -1212,9 +1250,9 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     statusLspEl.hidden = false
     statusLspEl.replaceChildren(
       h('span', 'ed-status-lsp-dot'),
-      h('span', '', `LSP: ${server.label}`)
+      h('span', '', t('editor.code.lspStatus', { label: server.label }))
     )
-    statusLspEl.title = `Language server active (${server.command})`
+    statusLspEl.title = t('editor.code.lspActiveTooltip', { command: server.command })
   }
 
   function renderStatusBar(status: HTMLElement, state: EditorState): void {
@@ -1263,7 +1301,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       const sel = state.selection.main
       const headLine = state.doc.lineAt(sel.head)
       const col = sel.head - headLine.from + 1
-      let posText = `Ln ${headLine.number}, Col ${col}`
+      let posText = t('editor.code.statusCursor', {
+        line: String(headLine.number),
+        col: String(col)
+      })
       if (!sel.empty) {
         const chars = sel.to - sel.from
         const startL = state.doc.lineAt(sel.from).number
@@ -1271,13 +1312,23 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
           sel.to > sel.from && sel.to === state.doc.lineAt(sel.to).from ? sel.to - 1 : sel.to
         const endL = state.doc.lineAt(endPos).number
         const lineCount = endL - startL + 1
-        posText += lineCount > 1 ? ` (${lineCount} lines, ${chars} chars)` : ` (${chars} selected)`
+        posText =
+          lineCount > 1
+            ? t('editor.code.statusCursorSelectionLines', {
+                cursor: posText,
+                lines: t('editor.code.lineCount', { count: lineCount }),
+                chars: t('editor.code.charCount', { count: chars })
+              })
+            : t('editor.code.statusCursorSelection', {
+                cursor: posText,
+                count: chars
+              })
       }
       statusPosEl.textContent = posText
     }
     const tabSize = Math.max(1, Math.min(16, Math.round(currentSettings.tabSize || 4)))
-    statusIndentEl.textContent = `Spaces: ${tabSize}`
-    statusLangEl.textContent = languageName
+    statusIndentEl.textContent = t('editor.code.statusSpaces', { count: String(tabSize) })
+    statusLangEl.textContent = displayLanguageName()
   }
 
   function applyGoto(v: EditorView, line: number, col: number): void {
@@ -1380,6 +1431,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         slots = null
       }
       outlineBtn = null
+      outlinePanelEl = null
+      outlineTitleEl = null
+      outlineCloseBtn = null
+      outlineFilterInput = null
       outlineListEl = null
       outlineCountEl = null
       outlineSourceEl = null
@@ -1423,7 +1478,9 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       if (typeof s.wordWrapOverridden === 'boolean') wordWrapOverridden = s.wordWrapOverridden
       if (typeof s.outlineOpen === 'boolean') outlineOpen = s.outlineOpen
       if (typeof s.outlineOverridden === 'boolean') outlineOverridden = s.outlineOverridden
-      if (typeof s.languageName === 'string') languageName = s.languageName
+      if (typeof s.languageName === 'string' || s.languageName === null) {
+        languageName = s.languageName === 'Plain Text' ? null : s.languageName
+      }
       if (view) {
         const targetTop = scrollTop
         const targetLeft = scrollLeft
@@ -1524,11 +1581,12 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const editorCat = t('editor.code.categoryEditor')
       const cmds: ModeCommand[] = [
         {
           id: 'code.formatDocument',
-          label: 'Format Document',
-          category: 'Editor',
+          label: t('editor.code.cmd.formatDocument'),
+          category: editorCat,
           shortcut: 'Alt+Shift+F',
           run: () => {
             formatDocument()
@@ -1536,16 +1594,16 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.minifyDocument',
-          label: 'Minify Document',
-          category: 'Editor',
+          label: t('editor.code.cmd.minifyDocument'),
+          category: editorCat,
           run: () => {
             minifyDocument()
           }
         },
         {
           id: 'code.nextProblem',
-          label: 'Go to Next Problem',
-          category: 'Editor',
+          label: t('editor.problems.cmd.nextProblem'),
+          category: editorCat,
           shortcut: 'F8',
           run: () => {
             nextProblem()
@@ -1553,8 +1611,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.toggleProblems',
-          label: 'Toggle Problems Panel',
-          category: 'Editor',
+          label: t('editor.problems.cmd.togglePanel'),
+          category: editorCat,
           shortcut: 'Mod+Shift+M',
           run: () => {
             toggleProblems()
@@ -1562,14 +1620,14 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.toggleOutline',
-          label: outlineOpen ? 'Hide Code Outline' : 'Show Code Outline',
-          category: 'Editor',
+          label: t(outlineOpen ? 'editor.outline.hideCodeOutline' : 'editor.outline.showCodeOutline'),
+          category: editorCat,
           run: () => toggleOutline()
         },
         {
           id: 'code.gotoDefinition',
-          label: 'Go to Definition',
-          category: 'Editor',
+          label: t('editor.code.cmd.gotoDefinition'),
+          category: editorCat,
           shortcut: 'F12',
           run: () => {
             gotoDefinition()
@@ -1577,8 +1635,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.peekDefinition',
-          label: 'Peek Definition',
-          category: 'Editor',
+          label: t('editor.code.cmd.peekDefinition'),
+          category: editorCat,
           shortcut: 'Alt+F12',
           run: () => {
             if (view) void intelligence.peekDefinition(view)
@@ -1586,8 +1644,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.peekReferences',
-          label: 'Peek References',
-          category: 'Editor',
+          label: t('editor.code.cmd.peekReferences'),
+          category: editorCat,
           shortcut: 'Shift+F12',
           run: () => {
             if (view) void intelligence.peekReferences(view)
@@ -1595,8 +1653,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.renameSymbol',
-          label: 'Rename Symbol',
-          category: 'Editor',
+          label: t('editor.code.cmd.renameSymbol'),
+          category: editorCat,
           shortcut: 'F2',
           run: () => {
             if (view) intelligence.renameSymbol(view)
@@ -1604,8 +1662,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.quickFix',
-          label: 'Quick Fix…',
-          category: 'Editor',
+          label: t('editor.code.cmd.quickFix'),
+          category: editorCat,
           shortcut: 'Mod+.',
           run: () => {
             if (view) intelligence.quickFix(view)
@@ -1613,14 +1671,14 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.toggleWrap',
-          label: wordWrap ? 'Disable Word Wrap' : 'Enable Word Wrap',
-          category: 'Editor',
+          label: t(wordWrap ? 'editor.code.cmd.disableWordWrap' : 'editor.code.cmd.enableWordWrap'),
+          category: editorCat,
           run: () => toggleWrap()
         },
         {
           id: 'code.find',
-          label: 'Find & Replace in File',
-          category: 'Editor',
+          label: t('editor.code.cmd.find'),
+          category: editorCat,
           shortcut: 'Mod+F',
           run: () => {
             if (view) {
@@ -1631,32 +1689,40 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
         },
         {
           id: 'code.foldAll',
-          label: 'Fold All Regions',
-          category: 'Editor',
+          label: t('editor.code.cmd.foldAll'),
+          category: editorCat,
           run: () => {
             if (view) foldAll(view)
           }
         },
         {
           id: 'code.unfoldAll',
-          label: 'Unfold All Regions',
-          category: 'Editor',
+          label: t('editor.code.cmd.unfoldAll'),
+          category: editorCat,
           run: () => {
             if (view) unfoldAll(view)
           }
         },
         {
           id: 'code.toggleEol',
-          label: ctx.doc.eol === '\r\n' ? 'Convert Line Endings to LF' : 'Convert Line Endings to CRLF',
-          category: 'Editor',
+          label: t(
+            ctx.doc.eol === '\r\n'
+              ? 'editor.code.cmd.convertEolLf'
+              : 'editor.code.cmd.convertEolCrlf'
+          ),
+          category: editorCat,
           run: () => toggleEol()
         }
       ]
       if (detectConfigFormat(ctx.doc.path, languageId) !== null) {
         cmds.push({
           id: 'code.toggleInspector',
-          label: inspectorOpen ? 'Hide Structured Config Inspector' : 'Open Structured Config Inspector',
-          category: 'Editor',
+          label: t(
+            inspectorOpen
+              ? 'editor.code.cmd.hideConfigInspector'
+              : 'editor.code.cmd.openConfigInspector'
+          ),
+          category: editorCat,
           shortcut: 'Mod+E',
           run: () => {
             void toggleConfigInspector()
@@ -1666,8 +1732,8 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       if (!ctx.doc.untitled) {
         cmds.push({
           id: 'code.openInIde',
-          label: 'Open File in External IDE',
-          category: 'Editor',
+          label: t('editor.code.cmd.openInIde'),
+          category: editorCat,
           run: () => openInIde()
         })
       }
@@ -1719,9 +1785,10 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       }
 
       if (outlineBtn) {
+        const label = t(outlineOpen ? 'editor.outline.hideCodeOutline' : 'editor.outline.showCodeOutline')
         outlineBtn.setAttribute('aria-pressed', String(outlineOpen))
-        outlineBtn.title = outlineOpen ? 'Hide Code Outline' : 'Show Code Outline'
-        outlineBtn.setAttribute('aria-label', outlineOpen ? 'Hide Code Outline' : 'Show Code Outline')
+        outlineBtn.title = label
+        outlineBtn.setAttribute('aria-label', label)
       }
       mountOutlineRail()
       updateProblemsBadge()
@@ -1781,6 +1848,39 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
       return false
     },
 
+    refreshLocale(): void {
+      if (disposed) return
+      if (slots) {
+        renderToolbar(slots.toolbar)
+      }
+      if (outlineOpen) {
+        if (outlinePanelEl) outlinePanelEl.setAttribute('aria-label', t('editor.outline.ariaLabel'))
+        if (outlineTitleEl) outlineTitleEl.textContent = t('editor.outline.title')
+        if (outlineCloseBtn) {
+          const hideLabel = t('editor.outline.hide')
+          outlineCloseBtn.title = hideLabel
+          outlineCloseBtn.setAttribute('aria-label', hideLabel)
+        }
+        if (outlineFilterInput) outlineFilterInput.placeholder = t('editor.outline.filterPlaceholder')
+        renderOutlineItems()
+      }
+      updateProblemsBadge()
+      updateLspPill()
+      updateStatusBar(view?.state ?? stashedState ?? undefined)
+      if (view) {
+        view.dom.querySelectorAll<HTMLElement>('.cm-git-gutter-added').forEach((el) => {
+          el.title = t('editor.code.gitGutterAdded')
+        })
+        view.dom.querySelectorAll<HTMLElement>('.cm-git-gutter-modified').forEach((el) => {
+          el.title = t('editor.code.gitGutterModified')
+        })
+        view.dom.querySelectorAll<HTMLElement>('.cm-git-gutter-deleted').forEach((el) => {
+          el.title = t('editor.code.gitGutterDeleted')
+        })
+      }
+      ctx.onCommandsChange()
+    },
+
     dispose(): void {
       if (disposed) return
       disposed = true
@@ -1803,6 +1903,7 @@ export function createCodeMode(ctx: ModeHostContext): EditorModeInstance {
 export const codeMode: EditorModeContribution = {
   id: 'code',
   label: 'Source Code',
+  getLabel: () => t('editor.code.modeLabel'),
   kind: 'text',
   priority: 0,
   matches: (_path, _ext, doc) => doc?.kind !== 'binary',

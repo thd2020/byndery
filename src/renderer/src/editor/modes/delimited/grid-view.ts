@@ -4,6 +4,7 @@
 // point-and-click/drag formula reference insertion, column/row resize + double-click auto-fit,
 // header auto-filter dropdowns, cell note hover/edit popovers, and floating Find & Replace.
 
+import { formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
 import { formatCellDisplay, getCellEditText } from './format.ts'
@@ -205,7 +206,7 @@ export class SpreadsheetGridView {
     this.el = h('div', 'wb-grid-host')
     this.el.tabIndex = 0
     this.el.setAttribute('role', 'grid')
-    this.el.setAttribute('aria-label', 'Spreadsheet grid')
+    this.el.setAttribute('aria-label', t('modes.delimited.gridAria'))
 
     this.scrollerEl = h('div', 'wb-scroller')
     this.scrollerEl.tabIndex = -1
@@ -213,7 +214,7 @@ export class SpreadsheetGridView {
     this.sizerEl = h('div', 'wb-scroll-sizer')
 
     this.cornerEl = h('div', 'wb-corner-all')
-    this.cornerEl.title = 'Select entire sheet (Ctrl+A)'
+    this.cornerEl.title = t('modes.delimited.selectEntireSheetTip')
 
     this.colHdrFrozenEl = h('div', 'wb-col-hdr-pane')
     this.colHdrScrollEl = h('div', 'wb-col-hdr-pane')
@@ -346,6 +347,12 @@ export class SpreadsheetGridView {
 
   invalidateLayout(): void {
     this.layoutDirty = true
+  }
+
+  refreshLocale(): void {
+    this.el.setAttribute('aria-label', t('modes.delimited.gridAria'))
+    this.cornerEl.title = t('modes.delimited.selectEntireSheetTip')
+    this.render()
   }
 
   setSearchHighlights(matches: readonly WorkbookSearchMatch[], currentIndex: number, activeSheetIndex: number): void {
@@ -1021,7 +1028,9 @@ export class SpreadsheetGridView {
         const isFiltered = af.allowedValues.has(c)
         const fBtn = h('button', `wb-filter-btn${isFiltered ? ' is-filtered' : ''}`)
         fBtn.type = 'button'
-        fBtn.title = isFiltered ? 'Edit active column filter' : 'Filter or sort column'
+        fBtn.title = isFiltered
+          ? t('modes.delimited.editActiveColumnFilter')
+          : t('modes.delimited.filterOrSortColumn')
         fBtn.append(svgIcon('filter', 'ic'))
         fBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation())
         fBtn.addEventListener('click', (ev) => {
@@ -1179,7 +1188,7 @@ export class SpreadsheetGridView {
           const hx = this.colOffsets[Math.min(sr.endCol + 1, sheet.colCount)] - offsetX
           const hy = this.rowOffsets[Math.min(sr.endRow + 1, sheet.rowCount)] - offsetY
           const handle = h('div', 'wb-fill-handle')
-          handle.title = 'Drag to autofill series or formulas'
+          handle.title = t('modes.delimited.autofillHandleTip')
           handle.style.left = `${hx}px`
           handle.style.top = `${hy}px`
           handle.dataset.fillHandle = '1'
@@ -2056,14 +2065,14 @@ export class SpreadsheetGridView {
 
     // Quick Sort buttons
     const sortRow = h('div', 'wb-find-row')
-    const ascBtn = h('button', 'wb-mini-btn', 'Sort A → Z')
+    const ascBtn = h('button', 'wb-mini-btn', t('modes.delimited.sortAscShort'))
     ascBtn.type = 'button'
     ascBtn.style.flex = '1'
     ascBtn.addEventListener('click', () => {
       this.closeActivePopover()
       this.cb.onSortColumn(col, 'asc')
     })
-    const descBtn = h('button', 'wb-mini-btn', 'Sort Z → A')
+    const descBtn = h('button', 'wb-mini-btn', t('modes.delimited.sortDescShort'))
     descBtn.type = 'button'
     descBtn.style.flex = '1'
     descBtn.addEventListener('click', () => {
@@ -2091,12 +2100,12 @@ export class SpreadsheetGridView {
 
     const searchInput = h('input', 'wb-find-input')
     searchInput.type = 'text'
-    searchInput.placeholder = 'Filter values…'
+    searchInput.placeholder = t('modes.delimited.filterValuesPlaceholder')
 
     const bulkRow = h('div', 'wb-find-row')
-    const selAllBtn = h('button', 'wb-mini-btn', 'Select All')
+    const selAllBtn = h('button', 'wb-mini-btn', t('modes.delimited.selectAll'))
     selAllBtn.type = 'button'
-    const clearBtn = h('button', 'wb-mini-btn', 'Clear')
+    const clearBtn = h('button', 'wb-mini-btn', t('common.clear'))
     clearBtn.type = 'button'
     bulkRow.append(selAllBtn, clearBtn)
 
@@ -2105,7 +2114,7 @@ export class SpreadsheetGridView {
       const q = searchInput.value.trim().toLowerCase()
       listEl.replaceChildren()
       for (const [val, cnt] of allValues) {
-        const labelText = val === '' ? '(Blanks)' : val
+        const labelText = val === '' ? t('modes.delimited.filterBlanks') : val
         if (q && !labelText.toLowerCase().includes(q)) continue
         const row = h('label', 'wb-filter-row')
         const cb = document.createElement('input')
@@ -2115,7 +2124,7 @@ export class SpreadsheetGridView {
           if (cb.checked) checked.add(val)
           else checked.delete(val)
         })
-        row.append(cb, h('span', 'wb-filter-val', labelText), h('span', 'wb-filter-cnt', String(cnt)))
+        row.append(cb, h('span', 'wb-filter-val', labelText), h('span', 'wb-filter-cnt', formatNumber(cnt)))
         listEl.append(row)
       }
     }
@@ -2133,13 +2142,13 @@ export class SpreadsheetGridView {
 
     const footRow = h('div', 'wb-find-row')
     footRow.style.justifyContent = 'flex-end'
-    const resetBtn = h('button', 'wb-mini-btn', 'Reset')
+    const resetBtn = h('button', 'wb-mini-btn', t('common.reset'))
     resetBtn.type = 'button'
     resetBtn.addEventListener('click', () => {
       this.closeActivePopover()
       this.cb.onUpdateColumnFilter(col, null)
     })
-    const applyBtn = h('button', 'wb-legacy-save-btn', 'Apply')
+    const applyBtn = h('button', 'wb-legacy-save-btn', t('common.apply'))
     applyBtn.type = 'button'
     applyBtn.addEventListener('click', () => {
       this.closeActivePopover()
@@ -2183,16 +2192,16 @@ export class SpreadsheetGridView {
 
     const pop = h('div', 'wb-popover wb-note-popover')
     pop.dataset.ownKeys = '1'
-    pop.append(h('div', 'wb-pop-label', `Note · ${colIndexToLetter(c)}${r + 1}`))
+    pop.append(h('div', 'wb-pop-label', t('modes.delimited.noteHeader', { cell: `${colIndexToLetter(c)}${r + 1}` })))
 
     const ta = h('textarea', 'wb-note-textarea')
     ta.value = existing
-    ta.placeholder = 'Write a cell note…'
+    ta.placeholder = t('modes.delimited.notePlaceholder')
 
     const actions = h('div', 'wb-find-row')
     actions.style.justifyContent = 'flex-end'
     if (existing) {
-      const delBtn = h('button', 'wb-mini-btn', 'Delete Note')
+      const delBtn = h('button', 'wb-mini-btn', t('modes.delimited.deleteNote'))
       delBtn.type = 'button'
       delBtn.addEventListener('click', () => {
         this.closeActivePopover()
@@ -2200,7 +2209,7 @@ export class SpreadsheetGridView {
       })
       actions.append(delBtn)
     }
-    const saveBtn = h('button', 'wb-legacy-save-btn', 'Save')
+    const saveBtn = h('button', 'wb-legacy-save-btn', t('common.save'))
     saveBtn.type = 'button'
     saveBtn.addEventListener('click', () => {
       const val = ta.value.trim()

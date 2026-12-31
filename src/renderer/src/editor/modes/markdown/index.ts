@@ -27,6 +27,7 @@ import {
   lineNumbers,
   rectangularSelection
 } from '@codemirror/view'
+import { t, uiLocale } from '../../../../../shared/i18n/index.ts'
 import { basename, dirname, relativeFrom } from '../../../../../shared/paths'
 import type { EditorSettings, MarkdownViewMode, ProseFontMode } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -59,7 +60,8 @@ import {
   setMdDocPathEffect,
   setMdDragFreezeEffect,
   setMdFocusModeEffect,
-  setMdFocusedEffect
+  setMdFocusedEffect,
+  setMdLocaleEffect
 } from './live-preview'
 import './markdown.css'
 import { OutlinePanel, updateTocInView } from './outline'
@@ -96,10 +98,6 @@ function eolLabel(eol: '\n' | '\r\n' | '\r'): string {
   if (eol === '\r\n') return 'CRLF'
   if (eol === '\r') return 'CR'
   return 'LF'
-}
-
-function formatNumber(n: number): string {
-  return n.toLocaleString()
 }
 
 export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
@@ -589,24 +587,43 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     const sel = state.selection.main
     if (!sel.empty) {
       const st = computeTextStats(state.doc.sliceString(sel.from, sel.to))
-      statusStatsEl.textContent = `Selected: ${formatNumber(st.words)} words · ${formatNumber(st.chars)} chars`
+      statusStatsEl.textContent = t('modes.markdown.status.selectedStats', {
+        words: t('modes.markdown.wordCount', { count: st.words }),
+        chars: t('modes.markdown.charCount', { count: st.chars })
+      })
       return
     }
     const st = computeDocStats(state.doc)
-    const timeStr = st.readingMinutes > 0 ? ` · ~${st.readingMinutes} min read` : ''
-    statusStatsEl.textContent = `${formatNumber(st.words)} words · ${formatNumber(st.chars)} chars${timeStr}`
+    const words = t('modes.markdown.wordCount', { count: st.words })
+    const chars = t('modes.markdown.charCount', { count: st.chars })
+    statusStatsEl.textContent =
+      st.readingMinutes > 0
+        ? t('modes.markdown.status.docStatsWithTime', {
+            words,
+            chars,
+            readingTime: t('modes.markdown.readingTime', { count: st.readingMinutes })
+          })
+        : t('modes.markdown.status.docStats', { words, chars })
   }
 
   function updateCursorStatus(state: EditorState): void {
     if (!statusPosEl) return
     const head = state.selection.main.head
     const line = state.doc.lineAt(head)
-    statusPosEl.textContent = `Ln ${line.number}, Col ${head - line.from + 1}`
+    statusPosEl.textContent = t('modes.markdown.status.cursorPosition', {
+      line: String(line.number),
+      col: String(head - line.from + 1)
+    })
   }
 
   function updateModeStatusLabel(): void {
     if (!statusModeBtn) return
-    statusModeBtn.textContent = viewMode === 'visual' ? 'Visual' : viewMode === 'split' ? 'Split' : 'Source'
+    statusModeBtn.textContent =
+      viewMode === 'visual'
+        ? t('modes.markdown.view.visual')
+        : viewMode === 'split'
+          ? t('modes.markdown.view.split')
+          : t('modes.markdown.view.source')
   }
 
   function syncToolbarState(): void {
@@ -625,7 +642,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   function runUpdateToc(): void {
     if (!view) return
     const changed = updateTocInView(view, true)
-    ctx.notify(changed ? 'Updated Table of Contents' : 'Table of Contents is already up to date', 'info')
+    ctx.notify(changed ? t('modes.markdown.toc.updated') : t('modes.markdown.toc.upToDate'), 'info')
   }
 
   async function runExportHtml(): Promise<void> {
@@ -662,17 +679,17 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     const pop = h('div', 'md-aa-popover')
     pop.setAttribute('role', 'dialog')
-    pop.setAttribute('aria-label', 'Markdown Display Settings')
+    pop.setAttribute('aria-label', t('modes.markdown.display.title'))
     pop.setAttribute('data-own-keys', '1')
 
     // 1. Prose Font
     const fontSec = h('div', 'md-aa-group')
-    fontSec.append(h('div', 'md-aa-label', 'Typography'))
+    fontSec.append(h('div', 'md-aa-label', t('modes.markdown.display.typography')))
     const fontSeg = h('div', 'md-aa-seg')
     for (const [val, label] of [
-      ['serif', 'Serif'],
-      ['sans', 'Sans'],
-      ['mono', 'Mono']
+      ['serif', t('modes.markdown.display.fontSerif')],
+      ['sans', t('modes.markdown.display.fontSans')],
+      ['mono', t('modes.markdown.display.fontMono')]
     ] as const) {
       const b = h('button', `md-aa-seg-btn${proseFont === val ? ' is-active' : ''}`, label)
       b.type = 'button'
@@ -691,7 +708,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     const sizeSec = h('div', 'md-aa-group')
     const sizeRow = h('div', 'md-aa-row-head')
     const sizeVal = h('span', 'md-aa-val', `${proseFontSize}px`)
-    sizeRow.append(h('span', 'md-aa-label', 'Font size'), sizeVal)
+    sizeRow.append(h('span', 'md-aa-label', t('modes.markdown.display.fontSize')), sizeVal)
     const slider = h('input', 'md-aa-slider')
     slider.type = 'range'
     slider.min = '13'
@@ -710,13 +727,13 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     // 3. Reading Width
     const widthSec = h('div', 'md-aa-group')
-    widthSec.append(h('div', 'md-aa-label', 'Reading width'))
+    widthSec.append(h('div', 'md-aa-label', t('modes.markdown.display.readingWidth')))
     const widthSeg = h('div', 'md-aa-seg')
     for (const [val, label] of [
       [680, '680'],
       [820, '820'],
       [1040, '1040'],
-      [0, 'Full']
+      [0, t('modes.markdown.display.widthFull')]
     ] as const) {
       const active = (val === 0 && proseMaxWidth <= 0) || proseMaxWidth === val
       const b = h('button', `md-aa-seg-btn${active ? ' is-active' : ''}`, label)
@@ -747,19 +764,19 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     }
 
     togglesSec.append(
-      makeToggle('Typewriter mode', typewriterMode, (next) => {
+      makeToggle(t('modes.markdown.display.typewriterMode'), typewriterMode, (next) => {
         typewriterMode = next
         applyVisualTokens()
         if (next && view && viewMode === 'visual') centerCaretTypewriter(view)
         void api.settings.set(['editor', 'markdownTypewriter'], next)
       }),
-      makeToggle('Focus mode', focusMode, (next) => {
+      makeToggle(t('modes.markdown.display.focusMode'), focusMode, (next) => {
         focusMode = next
         applyVisualTokens()
         if (view && viewMode === 'visual') view.dispatch({ effects: setMdFocusModeEffect.of(next) })
         void api.settings.set(['editor', 'markdownFocus'], next)
       }),
-      makeToggle('Always-dark code blocks', alwaysDarkCode, (next) => {
+      makeToggle(t('modes.markdown.display.alwaysDarkCode'), alwaysDarkCode, (next) => {
         alwaysDarkCode = next
         applyVisualTokens()
         void api.settings.set(['editor', 'markdownAlwaysDarkCode'], next)
@@ -779,9 +796,9 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       actionsSec.append(btn)
     }
 
-    addAct('Update Table of Contents', 'list', runUpdateToc)
-    addAct('Export HTML…', 'export', () => void runExportHtml())
-    addAct('Print / Export PDF…', 'fileMd', () => void runExportPdf())
+    addAct(t('modes.markdown.display.updateToc'), 'list', runUpdateToc)
+    addAct(t('modes.markdown.display.exportHtml'), 'export', () => void runExportHtml())
+    addAct(t('modes.markdown.display.exportPdf'), 'fileMd', () => void runExportPdf())
 
     pop.append(fontSec, sizeSec, widthSec, h('div', 'md-aa-sep'), togglesSec, h('div', 'md-aa-sep'), actionsSec)
     document.body.append(pop)
@@ -809,11 +826,11 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     const seg = h('div', 'md-seg')
     seg.setAttribute('role', 'group')
-    seg.setAttribute('aria-label', 'Markdown view mode')
+    seg.setAttribute('aria-label', t('modes.markdown.toolbar.viewModeAria'))
     const modes: Array<[MarkdownViewMode, string, string]> = [
-      ['visual', 'Visual', 'WYSIWYG live view (Ctrl+E)'],
-      ['split', 'Split', 'Side-by-side preview (Ctrl+\\)'],
-      ['source', 'Source', 'Raw Markdown source (Ctrl+E)']
+      ['visual', t('modes.markdown.view.visual'), t('modes.markdown.toolbar.visualTip')],
+      ['split', t('modes.markdown.view.split'), t('modes.markdown.toolbar.splitTip')],
+      ['source', t('modes.markdown.view.source'), t('modes.markdown.toolbar.sourceTip')]
     ]
     for (const [id, label, tip] of modes) {
       const btn = h('button', `md-seg-btn${viewMode === id ? ' is-active' : ''}`, label)
@@ -827,7 +844,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     const outBtn = h('button', 'ed-tb-btn md-tb-icon')
     outBtn.type = 'button'
-    outBtn.title = 'Toggle Document Outline'
+    outBtn.title = t('modes.markdown.toolbar.toggleOutlineTip')
     outBtn.setAttribute('aria-pressed', String(outlineOpen))
     outBtn.append(svgIcon('outline', 'ed-tb-ic'))
     outBtn.addEventListener('click', () => {
@@ -837,7 +854,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     const aaBtn = h('button', 'ed-tb-btn md-aa-btn', 'Aa')
     aaBtn.type = 'button'
-    aaBtn.title = 'Display, writing modes & export'
+    aaBtn.title = t('modes.markdown.toolbar.displaySettingsTip')
     aaBtn.setAttribute('aria-haspopup', 'dialog')
     aaBtn.setAttribute('aria-expanded', 'false')
     aaBtn.addEventListener('click', () => toggleAaPopover())
@@ -858,11 +875,11 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     statusPosEl = h('span', 'md-status-item')
     statusEolEl = h('button', 'md-status-item md-status-btn md-status-muted', eolLabel(ctx.doc.eol))
     statusEolEl.type = 'button'
-    statusEolEl.title = 'Click to switch line endings (LF / CRLF)'
+    statusEolEl.title = t('modes.markdown.status.eolTip')
     statusEolEl.addEventListener('click', toggleEol)
     statusModeBtn = h('button', 'md-status-item md-status-mode-btn')
     statusModeBtn.type = 'button'
-    statusModeBtn.title = 'Cycle Visual / Split / Source'
+    statusModeBtn.title = t('modes.markdown.status.cycleViewTip')
     statusModeBtn.addEventListener('click', () => {
       const next: MarkdownViewMode = viewMode === 'visual' ? 'split' : viewMode === 'split' ? 'source' : 'visual'
       setViewMode(next)
@@ -972,6 +989,9 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 
     // Guarantee modeSlot and wrapSlot agree with viewMode on every mount / tab return!
     syncModeSlot(false)
+    if (viewMode === 'visual') {
+      view.dispatch({ effects: setMdLocaleEffect.of(uiLocale()) })
+    }
     view.requestMeasure()
 
     blockHandles.attach(editorPane, view)
@@ -1352,25 +1372,27 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function getCommands(): ModeCommand[] {
+    const category = t('modes.markdown.label')
     return [
       {
         id: 'markdown.toggleView',
-        label: viewMode === 'visual' ? 'Markdown: Switch to Source View' : 'Markdown: Switch to Visual WYSIWYG View',
-        category: 'Markdown',
+        label:
+          viewMode === 'visual' ? t('modes.markdown.cmd.switchToSource') : t('modes.markdown.cmd.switchToVisual'),
+        category,
         shortcut: 'Mod+E',
         run: toggleVisualSource
       },
       {
         id: 'markdown.toggleSplit',
-        label: viewMode === 'split' ? 'Markdown: Close Split Preview' : 'Markdown: Open Split Live Preview',
-        category: 'Markdown',
+        label: viewMode === 'split' ? t('modes.markdown.cmd.closeSplit') : t('modes.markdown.cmd.openSplit'),
+        category,
         shortcut: 'Mod+\\',
         run: toggleSplitView
       },
       {
         id: 'markdown.find',
-        label: 'Markdown: Find / Replace',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.findReplace'),
+        category,
         shortcut: 'Mod+F',
         run: () => {
           if (view) openSearchPanel(view)
@@ -1379,21 +1401,23 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       {
         id: 'markdown.toggleOutline',
         label: (slots ? !slots.rail.hidden : outlineOpen)
-          ? 'Markdown: Hide Document Outline'
-          : 'Markdown: Show Document Outline',
-        category: 'Markdown',
+          ? t('modes.markdown.cmd.hideOutline')
+          : t('modes.markdown.cmd.showOutline'),
+        category,
         run: toggleOutline
       },
       {
         id: 'markdown.toggleEol',
-        label: `Markdown: Switch Line Endings (${ctx.doc.eol === '\r\n' ? 'CRLF → LF' : 'LF → CRLF'})`,
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.switchEol', {
+          direction: ctx.doc.eol === '\r\n' ? 'CRLF → LF' : 'LF → CRLF'
+        }),
+        category,
         run: toggleEol
       },
       {
         id: 'markdown.slashMenu',
-        label: 'Markdown: Insert Block (Slash Menu)',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.slashMenu'),
+        category,
         shortcut: 'Mod+/',
         run: () => {
           if (!view) return
@@ -1403,8 +1427,8 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       },
       {
         id: 'markdown.formatTable',
-        label: 'Markdown: Format Table at Cursor',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.formatTable'),
+        category,
         shortcut: 'Alt+Shift+F',
         run: () => {
           if (view) formatTableAtCursor(view)
@@ -1412,8 +1436,8 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       },
       {
         id: 'markdown.toggleTask',
-        label: 'Markdown: Toggle Task Checkbox',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.toggleTask'),
+        category,
         shortcut: 'Alt+C',
         run: () => {
           if (view) toggleTaskCommand(view)
@@ -1421,51 +1445,98 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
       },
       {
         id: 'markdown.updateToc',
-        label: 'Markdown: Insert / Update Table of Contents',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.updateToc'),
+        category,
         run: runUpdateToc
       },
       {
         id: 'markdown.toggleTypewriter',
-        label: typewriterMode ? 'Markdown: Disable Typewriter Mode' : 'Markdown: Enable Typewriter Mode',
-        category: 'Markdown',
+        label: typewriterMode
+          ? t('modes.markdown.cmd.disableTypewriter')
+          : t('modes.markdown.cmd.enableTypewriter'),
+        category,
         run: () => void handleAction('markdown.toggleTypewriter')
       },
       {
         id: 'markdown.toggleFocus',
-        label: focusMode ? 'Markdown: Disable Focus Mode' : 'Markdown: Enable Focus Mode',
-        category: 'Markdown',
+        label: focusMode ? t('modes.markdown.cmd.disableFocus') : t('modes.markdown.cmd.enableFocus'),
+        category,
         run: () => void handleAction('markdown.toggleFocus')
       },
       {
         id: 'markdown.foldAll',
-        label: 'Markdown: Fold All Sections',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.foldAll'),
+        category,
         run: () => {
           if (view) foldAll(view)
         }
       },
       {
         id: 'markdown.unfoldAll',
-        label: 'Markdown: Unfold All Sections',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.unfoldAll'),
+        category,
         run: () => {
           if (view) unfoldAll(view)
         }
       },
       {
         id: 'markdown.exportHtml',
-        label: 'Markdown: Export Standalone HTML…',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.exportHtml'),
+        category,
         run: () => void runExportHtml()
       },
       {
         id: 'markdown.exportPdf',
-        label: 'Markdown: Print / Export PDF…',
-        category: 'Markdown',
+        label: t('modes.markdown.cmd.exportPdf'),
+        category,
         run: () => void runExportPdf()
       }
     ]
+  }
+
+  function refreshLocale(): void {
+    if (disposed) return
+    const wasAaOpen = aaPopoverEl !== null
+    closeAaPopover()
+    closeAllRichBlockOverlays()
+    hideFootnoteTooltip()
+    slashMenu.close()
+    bubbleToolbar.hide()
+    blockHandles.refreshLocale()
+
+    if (slots) {
+      buildToolbar(slots.toolbar)
+      syncToolbarState()
+      if (statusEolEl) statusEolEl.title = t('modes.markdown.status.eolTip')
+      if (statusModeBtn) statusModeBtn.title = t('modes.markdown.status.cycleViewTip')
+    }
+
+    outlinePanel?.refreshLocale()
+
+    const state = view?.state ?? stashedState
+    if (state) {
+      renderStatsNow(state)
+      updateCursorStatus(state)
+    }
+    updateModeStatusLabel()
+
+    if (viewMode === 'visual') {
+      if (view) {
+        flushActiveWidgets(false)
+        view.dispatch({ effects: setMdLocaleEffect.of(uiLocale()) })
+      } else if (stashedState) {
+        stashedState = stashedState.update({ effects: setMdLocaleEffect.of(uiLocale()) }).state
+      }
+    }
+
+    if (viewMode === 'split' && previewPane) {
+      previewPane.scheduleRender(currentText, true)
+    }
+
+    if (wasAaOpen && aaBtnEl?.isConnected) {
+      toggleAaPopover()
+    }
+    ctx.onCommandsChange()
   }
 
   function dispose(): void {
@@ -1493,6 +1564,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
     getCommands,
     configure,
     handleAction,
+    refreshLocale,
     dispose
   }
 }
@@ -1500,6 +1572,7 @@ export function createMarkdownMode(ctx: ModeHostContext): EditorModeInstance {
 export const markdownMode: EditorModeContribution = {
   id: 'markdown',
   label: 'Markdown',
+  getLabel: () => t('modes.markdown.label'),
   kind: 'text',
   priority: 100,
   matches: (_path, ext) => /^(md|markdown|mdx)$/i.test(ext),

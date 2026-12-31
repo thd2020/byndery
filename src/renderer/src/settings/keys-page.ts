@@ -1,4 +1,5 @@
 import type { MenuItem } from '../../../shared/api'
+import { onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import type { SettingsState } from '../../../shared/settings'
 import { api, h } from '../bridge'
 import { svgIcon } from '../icons'
@@ -7,11 +8,17 @@ import { showToast } from '../toast'
 
 type SortField = 'command' | 'keybinding' | 'scope' | 'source'
 
-const SCOPE_LABELS: Record<Scope, string> = {
-  window: 'Global',
-  terminal: 'Terminal',
-  editor: 'Editor',
-  tree: 'Explorer'
+function scopeLabel(scope: Scope): string {
+  switch (scope) {
+    case 'window':
+      return t('settings.keys.scopeGlobal')
+    case 'terminal':
+      return t('settings.keys.scopeTerminal')
+    case 'editor':
+      return t('settings.keys.scopeEditor')
+    case 'tree':
+      return t('settings.keys.scopeExplorer')
+  }
 }
 
 export interface KeybindingsViewCallbacks {
@@ -45,11 +52,36 @@ export class KeybindingsView {
   private recordBtn!: HTMLButtonElement
   private clearBtn!: HTMLButtonElement
   private resetAllBtn!: HTMLButtonElement
+  private tableWrap!: HTMLDivElement
   private tbody!: HTMLTableSectionElement
   private sortHeaders = new Map<SortField, HTMLTableCellElement>()
+  private unsubLocale: (() => void) | null = null
 
   constructor(private readonly cb: KeybindingsViewCallbacks) {
     this.build()
+    this.unsubLocale = onUiLocaleChange(() => this.rebuildForLocale())
+  }
+
+  dispose(): void {
+    this.closeChordModal()
+    this.unsubLocale?.()
+    this.unsubLocale = null
+  }
+
+  private rebuildForLocale(): void {
+    const savedScroll = this.tableWrap?.scrollTop ?? 0
+    const savedQuery = this.query
+    const savedRecord = this.recordFilterMode
+    this.closeChordModal()
+    this.el.replaceChildren()
+    this.sortHeaders.clear()
+    this.build()
+    this.query = savedQuery
+    this.searchInput.value = savedQuery
+    this.clearBtn.hidden = !savedQuery
+    this.setRecordFilterMode(savedRecord)
+    this.sync(this.cb.getState())
+    if (this.tableWrap) this.tableWrap.scrollTop = savedScroll
   }
 
   private build(): void {
@@ -60,7 +92,7 @@ export class KeybindingsView {
 
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Type to search in keybindings'
+    this.searchInput.placeholder = t('settings.keys.searchPlaceholder')
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
 
@@ -91,8 +123,8 @@ export class KeybindingsView {
 
     this.recordBtn = h('button', 'vs-inline-toggle')
     this.recordBtn.type = 'button'
-    this.recordBtn.title = 'Record Keys to Filter'
-    this.recordBtn.setAttribute('aria-label', 'Record Keys')
+    this.recordBtn.title = t('settings.keys.recordTitle')
+    this.recordBtn.setAttribute('aria-label', t('settings.keys.recordAria'))
     this.recordBtn.setAttribute('aria-pressed', 'false')
     this.recordBtn.append(svgIcon('recordKeys', 'ic'))
     this.recordBtn.addEventListener('click', () => {
@@ -103,7 +135,7 @@ export class KeybindingsView {
     this.clearBtn = h('button', 'vs-inline-toggle')
     this.clearBtn.type = 'button'
     this.clearBtn.hidden = true
-    this.clearBtn.title = 'Clear Search'
+    this.clearBtn.title = t('settings.clearSearch')
     this.clearBtn.append(svgIcon('close', 'ic'))
     this.clearBtn.addEventListener('click', () => {
       this.searchInput.value = ''
@@ -117,18 +149,18 @@ export class KeybindingsView {
     searchBox.append(this.searchInput, this.recordBtn, this.clearBtn)
 
     const rightActions = h('div', 'vs-top-actions')
-    this.resetAllBtn = h('button', 'vs-btn', 'Reset All')
+    this.resetAllBtn = h('button', 'vs-btn', t('settings.keys.resetAll'))
     this.resetAllBtn.type = 'button'
     this.resetAllBtn.hidden = true
     this.resetAllBtn.addEventListener('click', async () => {
       const choice = await api.confirm(
-        'Reset all keyboard shortcuts?',
-        'All user shortcut overrides will be restored to defaults.',
-        ['Reset All', 'Cancel']
+        t('settings.keys.resetAllConfirmTitle'),
+        t('settings.keys.resetAllConfirmDetail'),
+        [t('settings.keys.resetAll'), t('common.cancel')]
       )
       if (choice === 0) {
         this.cb.resetAllKeys()
-        showToast('Restored default keyboard shortcuts.', 'info')
+        showToast(t('settings.keys.resetAllToast'), 'info')
       }
     })
     rightActions.append(this.resetAllBtn)
@@ -136,8 +168,8 @@ export class KeybindingsView {
     if (this.cb.onOpenJson) {
       const jsonBtn = h('button', 'vs-btn')
       jsonBtn.type = 'button'
-      jsonBtn.title = 'Open Settings (JSON)'
-      jsonBtn.append(svgIcon('json', 'ic'), h('span', '', 'Open Settings (JSON)'))
+      jsonBtn.title = t('settings.openSettingsJson')
+      jsonBtn.append(svgIcon('json', 'ic'), h('span', '', t('settings.openSettingsJson')))
       jsonBtn.addEventListener('click', () => this.cb.onOpenJson?.())
       rightActions.append(jsonBtn)
     }
@@ -145,16 +177,16 @@ export class KeybindingsView {
     header.append(searchBox, rightActions)
 
     // Flat Sortable Data Grid Table
-    const tableWrap = h('div', 'vs-keys-table-wrap')
+    this.tableWrap = h('div', 'vs-keys-table-wrap')
     const table = h('table', 'vs-keys-table')
     const thead = h('thead')
     const headRow = h('tr')
 
     const cols: [SortField, string, string][] = [
-      ['command', 'Command', 'col-cmd'],
-      ['keybinding', 'Keybinding', 'col-key'],
-      ['scope', 'When / Scope', 'col-scope'],
-      ['source', 'Source', 'col-source']
+      ['command', t('settings.keys.colCommand'), 'col-cmd'],
+      ['keybinding', t('settings.keys.colKeybinding'), 'col-key'],
+      ['scope', t('settings.keys.colScope'), 'col-scope'],
+      ['source', t('settings.keys.colSource'), 'col-source']
     ]
 
     for (const [field, label, cls] of cols) {
@@ -179,9 +211,9 @@ export class KeybindingsView {
 
     this.tbody = h('tbody')
     table.append(thead, this.tbody)
-    tableWrap.append(table)
+    this.tableWrap.append(table)
 
-    this.el.append(header, tableWrap)
+    this.el.append(header, this.tableWrap)
     this.syncSortIndicators()
     this.sync(this.cb.getState())
   }
@@ -202,8 +234,8 @@ export class KeybindingsView {
     this.recordBtn.classList.toggle('active', on)
     this.recordBtn.setAttribute('aria-pressed', String(on))
     this.searchInput.placeholder = on
-      ? 'Press keys to filter matching shortcuts (Esc to exit)…'
-      : 'Type to search in keybindings'
+      ? t('settings.keys.recordPlaceholder')
+      : t('settings.keys.searchPlaceholder')
   }
 
   private syncSortIndicators(): void {
@@ -240,10 +272,10 @@ export class KeybindingsView {
         const keys = this.cb.keymap.keysOf(action.id)
         const formattedKeys = keys.map(formatKey)
         const isUser = this.cb.isModified(st, action.id)
-        const sourceLabel = isUser ? 'User' : 'Default'
-        const scopeLabel = SCOPE_LABELS[action.scope] ?? action.scope
+        const sourceLabel = isUser ? t('settings.keys.sourceUser') : t('settings.keys.sourceDefault')
+        const scopeStr = scopeLabel(action.scope) ?? action.scope
         const fullCommand = action.category ? `${action.category}: ${action.label}` : action.label
-        return { action, keys, formattedKeys, isUser, sourceLabel, scopeLabel, fullCommand }
+        return { action, keys, formattedKeys, isUser, sourceLabel, scopeLabel: scopeStr, fullCommand }
       })
       .filter((item) => {
         if (!rawQ) return true
@@ -267,7 +299,7 @@ export class KeybindingsView {
     this.tbody.replaceChildren()
     if (!rows.length) {
       const tr = h('tr', 'vs-keys-empty-row')
-      const td = h('td', '', 'No matching keyboard shortcuts found.')
+      const td = h('td', '', t('settings.keys.empty'))
       td.colSpan = 4
       tr.append(td)
       this.tbody.append(tr)
@@ -288,7 +320,7 @@ export class KeybindingsView {
       const editBtn = h('button', 'icon-btn vs-keys-edit-btn')
       editBtn.type = 'button'
       editBtn.tabIndex = -1
-      editBtn.title = 'Change Keybinding (Enter)'
+      editBtn.title = t('settings.keys.changeTitle')
       editBtn.append(svgIcon('edit', 'ic'))
       editBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -301,7 +333,7 @@ export class KeybindingsView {
       const conflicts = this.cb.keymap.conflicts(item.action.id)
       if (conflicts.length > 0) {
         const warn = h('span', 'vs-keys-conflict')
-        warn.title = `Conflicts with: ${conflicts.map((c) => c.label).join(', ')}`
+        warn.title = t('settings.keys.conflictsWith', { names: conflicts.map((c) => c.label).join(', ') })
         warn.append(svgIcon('warning', 'ic'))
         cmdCell.append(warn)
       }
@@ -377,12 +409,12 @@ export class KeybindingsView {
     y: number
   ): Promise<void> {
     const items: MenuItem[] = [
-      { id: 'change', label: 'Change Keybinding…', accel: 'Enter', icon: 'edit' },
-      { id: 'remove', label: 'Remove Keybinding', accel: 'Delete', icon: 'trash', enabled: hasKey },
-      { id: 'reset', label: 'Reset Keybinding', icon: 'reset', enabled: isUser },
+      { id: 'change', label: t('settings.keys.menuChange'), accel: 'Enter', icon: 'edit' },
+      { id: 'remove', label: t('settings.keys.menuRemove'), accel: 'Delete', icon: 'trash', enabled: hasKey },
+      { id: 'reset', label: t('settings.keys.menuReset'), icon: 'reset', enabled: isUser },
       { separator: true },
-      { id: 'copy-cmd', label: 'Copy Command Title', icon: 'copy' },
-      { id: 'copy-id', label: 'Copy Command ID', icon: 'copy' }
+      { id: 'copy-cmd', label: t('settings.keys.menuCopyTitle'), icon: 'copy' },
+      { id: 'copy-id', label: t('settings.keys.menuCopyId'), icon: 'copy' }
     ]
     const picked = await api.menu(items, { x, y })
     if (!picked) return
@@ -405,19 +437,16 @@ export class KeybindingsView {
     modal.dataset.ownKeys = ''
     modal.tabIndex = -1
 
-    const title = h(
-      'div',
-      'vs-chord-title',
-      `Press desired key combination and then press Enter (${action.category ? `${action.category}: ` : ''}${action.label})`
-    )
+    const cmdFull = `${action.category ? `${action.category}: ` : ''}${action.label}`
+    const title = h('div', 'vs-chord-title', t('settings.keys.chordPrompt', { command: cmdFull }))
 
     const displayInput = h('input', 'vs-input vs-chord-input')
     displayInput.type = 'text'
     displayInput.readOnly = true
     const currentKeys = this.cb.keymap.keysOf(action.id)
-    displayInput.placeholder = currentKeys[0] ? formatKey(currentKeys[0]) : 'Press keys…'
+    displayInput.placeholder = currentKeys[0] ? formatKey(currentKeys[0]) : t('settings.keys.pressKeysPlaceholder')
 
-    const statusLine = h('div', 'vs-chord-status', 'Escape cancels · Backspace clears binding')
+    const statusLine = h('div', 'vs-chord-status', t('settings.keys.chordStatusIdle'))
 
     modal.append(title, displayInput, statusLine)
     backdrop.append(modal)
@@ -430,7 +459,7 @@ export class KeybindingsView {
       if (!recordedChords.length) {
         displayInput.value = ''
         statusLine.className = 'vs-chord-status'
-        statusLine.textContent = 'Escape cancels · Backspace clears binding'
+        statusLine.textContent = t('settings.keys.chordStatusIdle')
         return
       }
       const candidate = normalizeChord(recordedChords.join(' '))
@@ -447,13 +476,16 @@ export class KeybindingsView {
         )
       if (clashes.length > 0) {
         statusLine.className = 'vs-chord-status is-conflict'
-        statusLine.textContent = `Already bound to "${clashes.map((c) => c.label).join(', ')}" in ${SCOPE_LABELS[action.scope]} — press Enter to assign anyway`
+        statusLine.textContent = t('settings.keys.chordConflict', {
+          names: clashes.map((c) => c.label).join(', '),
+          scope: scopeLabel(action.scope)
+        })
       } else {
         statusLine.className = 'vs-chord-status'
         statusLine.textContent =
           recordedChords.length === 1
-            ? 'Press Enter to save, or press a second chord for a 2-step sequence'
-            : 'Press Enter to save 2-chord shortcut'
+            ? t('settings.keys.chordSaveOrSecond')
+            : t('settings.keys.chordSaveTwoStep')
       }
     }
 

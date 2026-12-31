@@ -1,5 +1,15 @@
 import './settings.css'
 import type { DefaultTerminalState, DetectedIde, MenuItem, SystemFont, UpdateState } from '../../../shared/api'
+import {
+  UI_LOCALES,
+  UI_LOCALE_NAMES,
+  applyLanguagePref,
+  onUiLocaleChange,
+  resolveUiLocale,
+  systemLanguages,
+  t,
+  type MessageKey
+} from '../../../shared/i18n/index.ts'
 import type { PackMirrorPreset } from '../../../shared/packs'
 import {
   allSchemes,
@@ -24,6 +34,7 @@ import {
   type ProseFontMode,
   type Settings,
   type SettingsState,
+  type ShellPlugin,
   type TabBarDensity,
   type UiFontMode,
   type WindowMaterial
@@ -99,136 +110,166 @@ const MODIFIED_TOKEN_RE = /@modified\b/gi
 
 interface TocSectionDef {
   id: string
-  label: string
+  labelKey: MessageKey
   icon: IconName
-  children?: { id: string; label: string; icon?: IconName }[]
+  children?: { id: string; labelKey: MessageKey; icon?: IconName }[]
 }
 
 const TOC_TREE: TocSectionDef[] = [
-  { id: 'commonly-used', label: 'Commonly Used', icon: 'sparkle' },
+  { id: 'commonly-used', labelKey: 'settings.toc.commonlyUsed', icon: 'sparkle' },
   {
     id: 'workbench',
-    label: 'Workbench',
+    labelKey: 'settings.toc.workbench',
     icon: 'layoutWorkspace',
     children: [
-      { id: 'workbench-appearance', label: 'Appearance', icon: 'palette' },
-      { id: 'workbench-window', label: 'Window & Material', icon: 'layers' },
-      { id: 'workbench-tabs', label: 'Tabs & Session', icon: 'sliders' }
+      { id: 'workbench-appearance', labelKey: 'settings.toc.appearance', icon: 'palette' },
+      { id: 'workbench-window', labelKey: 'settings.toc.windowMaterial', icon: 'layers' },
+      { id: 'workbench-tabs', labelKey: 'settings.toc.tabsSession', icon: 'sliders' }
     ]
   },
   {
     id: 'terminal',
-    label: 'Terminal',
+    labelKey: 'settings.toc.terminal',
     icon: 'terminal',
     children: [
-      { id: 'terminal-defaults', label: 'Profile Defaults' },
-      { id: 'terminal-profiles-slot', label: 'Profiles' },
-      { id: 'terminal-shell', label: 'Shell Environment' },
-      { id: 'terminal-history', label: 'Command History', icon: 'history' }
+      { id: 'terminal-defaults', labelKey: 'settings.toc.profileDefaults' },
+      { id: 'terminal-profiles-slot', labelKey: 'settings.toc.profiles' },
+      { id: 'terminal-shell', labelKey: 'settings.toc.shellEnvironment' },
+      { id: 'terminal-history', labelKey: 'settings.toc.commandHistory', icon: 'history' }
     ]
   },
   {
     id: 'editor',
-    label: 'Text Editor',
+    labelKey: 'settings.toc.textEditor',
     icon: 'code',
     children: [
-      { id: 'editor-font', label: 'Font & Formatting' },
-      { id: 'editor-intelligence', label: 'Intelligence & Lint' },
-      { id: 'editor-markdown', label: 'Markdown & Prose', icon: 'fileMd' },
-      { id: 'editor-office', label: 'Office Documents', icon: 'fileDoc' }
+      { id: 'editor-font', labelKey: 'settings.toc.fontFormatting' },
+      { id: 'editor-intelligence', labelKey: 'settings.toc.intelligenceLint' },
+      { id: 'editor-markdown', labelKey: 'settings.toc.markdownProse', icon: 'fileMd' },
+      { id: 'editor-office', labelKey: 'settings.toc.officeDocuments', icon: 'fileDoc' }
     ]
   },
-  { id: 'files-git', label: 'Files & Git', icon: 'gitBranch' },
-  { id: 'integrations-mirrors', label: 'Integrations & Mirrors', icon: 'plug' }
+  { id: 'files-git', labelKey: 'settings.toc.filesGit', icon: 'gitBranch' },
+  { id: 'integrations-mirrors', labelKey: 'settings.toc.integrationsMirrors', icon: 'plug' }
 ]
 
 interface SectionMeta {
   id: string
-  eyebrow: string
-  title: string
-  subtitle?: string
+  eyebrowKey: MessageKey
+  titleKey: MessageKey
+  subtitleKey?: MessageKey
 }
 
 const SECTION_META: SectionMeta[] = [
   {
     id: 'commonly-used',
-    eyebrow: 'Essentials',
-    title: 'Commonly Used',
-    subtitle: 'Most frequently adjusted workbench, editor, and shell preferences.'
+    eyebrowKey: 'settings.section.commonlyUsed.eyebrow',
+    titleKey: 'settings.toc.commonlyUsed',
+    subtitleKey: 'settings.section.commonlyUsed.subtitle'
   },
   {
     id: 'workbench-appearance',
-    eyebrow: 'Workbench',
-    title: 'Appearance',
-    subtitle: 'Theme, accent color, interface typography, and startup layout.'
+    eyebrowKey: 'settings.toc.workbench',
+    titleKey: 'settings.toc.appearance',
+    subtitleKey: 'settings.section.appearance.subtitle'
   },
   {
     id: 'workbench-window',
-    eyebrow: 'Workbench',
-    title: 'Window & Material',
-    subtitle: 'Native backdrop translucency, focus dimming, and OS window behavior.'
+    eyebrowKey: 'settings.toc.workbench',
+    titleKey: 'settings.toc.windowMaterial',
+    subtitleKey: 'settings.section.window.subtitle'
   },
   {
     id: 'workbench-tabs',
-    eyebrow: 'Workbench',
-    title: 'Tabs & Confirmation',
-    subtitle: 'Chrome density, session restore, close confirmation, and updates.'
+    eyebrowKey: 'settings.toc.workbench',
+    titleKey: 'settings.section.tabs.title',
+    subtitleKey: 'settings.section.tabs.subtitle'
   },
   {
     id: 'terminal-defaults',
-    eyebrow: 'Terminal',
-    title: 'Profile Defaults',
-    subtitle: 'Baseline typography, colors, cursor, and interaction settings inherited by every profile.'
+    eyebrowKey: 'settings.toc.terminal',
+    titleKey: 'settings.toc.profileDefaults',
+    subtitleKey: 'settings.section.terminalDefaults.subtitle'
   },
   {
     id: 'terminal-shell',
-    eyebrow: 'Terminal',
-    title: 'Shell Environment',
-    subtitle: 'Shared Zsh plugins, command aliases, environment variables, and PATH additions.'
+    eyebrowKey: 'settings.toc.terminal',
+    titleKey: 'settings.toc.shellEnvironment',
+    subtitleKey: 'settings.section.terminalShell.subtitle'
   },
   {
     id: 'terminal-history',
-    eyebrow: 'Terminal',
-    title: 'Command History',
-    subtitle: 'Local command recording, stdout/stderr capture, and disk storage budget.'
+    eyebrowKey: 'settings.toc.terminal',
+    titleKey: 'settings.toc.commandHistory',
+    subtitleKey: 'settings.section.terminalHistory.subtitle'
   },
   {
     id: 'editor-font',
-    eyebrow: 'Text Editor',
-    title: 'Font & Formatting',
-    subtitle: 'Source typeface, indentation, wrapping, line numbers, and save behavior.'
+    eyebrowKey: 'settings.toc.textEditor',
+    titleKey: 'settings.toc.fontFormatting',
+    subtitleKey: 'settings.section.editorFont.subtitle'
   },
   {
     id: 'editor-intelligence',
-    eyebrow: 'Text Editor',
-    title: 'Language Intelligence & Lint',
-    subtitle: 'Language servers, inline diagnostics, inlay hints, breadcrumbs, and symbol outlines.'
+    eyebrowKey: 'settings.toc.textEditor',
+    titleKey: 'settings.section.editorIntelligence.title',
+    subtitleKey: 'settings.section.editorIntelligence.subtitle'
   },
   {
     id: 'editor-markdown',
-    eyebrow: 'Text Editor',
-    title: 'Markdown & Prose',
-    subtitle: 'Reading typography, default editor mode, pasted image storage, and writing aids.'
+    eyebrowKey: 'settings.toc.textEditor',
+    titleKey: 'settings.toc.markdownProse',
+    subtitleKey: 'settings.section.editorMarkdown.subtitle'
   },
   {
     id: 'editor-office',
-    eyebrow: 'Text Editor',
-    title: 'Office Documents',
-    subtitle: 'Rendering preferences for Word, Excel, and PowerPoint files.'
+    eyebrowKey: 'settings.toc.textEditor',
+    titleKey: 'settings.toc.officeDocuments',
+    subtitleKey: 'settings.section.editorOffice.subtitle'
   },
   {
     id: 'files-git',
-    eyebrow: 'Workspace',
-    title: 'Files & Git',
-    subtitle: 'Explorer visibility, terminal folder sync, background fetch, and diff layout.'
+    eyebrowKey: 'settings.section.filesGit.eyebrow',
+    titleKey: 'settings.toc.filesGit',
+    subtitleKey: 'settings.section.filesGit.subtitle'
   },
   {
     id: 'integrations-mirrors',
-    eyebrow: 'Ecosystem',
-    title: 'Integrations & Mirrors',
-    subtitle: 'External IDEs, coding agent bridges, OS shell hooks, and extension download mirrors.'
+    eyebrowKey: 'settings.section.integrations.eyebrow',
+    titleKey: 'settings.toc.integrationsMirrors',
+    subtitleKey: 'settings.section.integrations.subtitle'
   }
 ]
+
+const GLASS_PRESET_KEYS: Record<GlassPreset['id'], { name: MessageKey; desc: MessageKey }> = {
+  solid: { name: 'settings.glassPreset.solid', desc: 'settings.glassPreset.solidDesc' },
+  tinted: { name: 'settings.glassPreset.tinted', desc: 'settings.glassPreset.tintedDesc' },
+  frosted: { name: 'settings.glassPreset.frosted', desc: 'settings.glassPreset.frostedDesc' },
+  clear: { name: 'settings.glassPreset.clear', desc: 'settings.glassPreset.clearDesc' }
+}
+
+const SHELL_PLUGIN_KEYS: Record<ShellPlugin, { name: MessageKey; desc: MessageKey }> = {
+  autosuggestions: {
+    name: 'settings.shellPlugin.autosuggestions.name',
+    desc: 'settings.shellPlugin.autosuggestions.desc'
+  },
+  syntaxHighlighting: {
+    name: 'settings.shellPlugin.syntaxHighlighting.name',
+    desc: 'settings.shellPlugin.syntaxHighlighting.desc'
+  },
+  completions: {
+    name: 'settings.shellPlugin.completions.name',
+    desc: 'settings.shellPlugin.completions.desc'
+  },
+  historySubstringSearch: {
+    name: 'settings.shellPlugin.historySubstringSearch.name',
+    desc: 'settings.shellPlugin.historySubstringSearch.desc'
+  },
+  gitAliases: {
+    name: 'settings.shellPlugin.gitAliases.name',
+    desc: 'settings.shellPlugin.gitAliases.desc'
+  }
+}
 
 const SECTION_ALIASES: Record<string, string> = {
   general: 'commonly-used',
@@ -333,6 +374,7 @@ export class SettingsEditorView {
   private updatesMount = h('div', 'by-custom-group-slot')
   private defTermMount = h('div', 'by-custom-group-slot')
   private cleanups: Array<() => void> = []
+  private buildCleanups: Array<() => void> = []
   private disposed = false
 
   // Optional embedded subviews when running inside standalone ?view=settings window
@@ -342,6 +384,16 @@ export class SettingsEditorView {
   private bodyGrid!: HTMLDivElement
 
   constructor(private readonly cb: SettingsEditorCallbacks) {
+    this.streamWrap.addEventListener('scroll', () => this.onStreamScroll())
+    // Ctrl+F focuses search inside Settings editor
+    this.el.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        e.stopPropagation()
+        this.searchInput.focus()
+        this.searchInput.select()
+      }
+    })
     this.build()
     this.bindBackendEvents()
     this.hydrateAsyncMetadata()
@@ -375,8 +427,75 @@ export class SettingsEditorView {
         this.updateState = u
         this.renderUpdatesWidget()
         this.applyFilter()
+      }),
+      onUiLocaleChange(() => {
+        if (this.disposed) return
+        this.rebuildForLocale()
       })
     )
+  }
+
+  private disposeBuildCleanups(): void {
+    for (const cleanup of this.buildCleanups.splice(0)) {
+      try {
+        cleanup()
+      } catch {
+        // Ignore teardown failures on rebuilt child widgets
+      }
+    }
+  }
+
+  private rebuildForLocale(): void {
+    const savedScrollTop = this.streamWrap.scrollTop
+    const savedQuery = this.rawQuery
+    const savedModified = this.modifiedOnly
+    const savedProfileId = this.activeProfilePageId
+    const savedSection = this.activeSection
+    const savedSubmode = this.standaloneSubmode
+    const focusWasSearch = document.activeElement === this.searchInput
+    const selStart = focusWasSearch ? this.searchInput.selectionStart : null
+    const selEnd = focusWasSearch ? this.searchInput.selectionEnd : null
+
+    this.disposeBuildCleanups()
+    this.tocEl.replaceChildren()
+    this.tocButtons.clear()
+    this.profilesTocSlot.replaceChildren()
+    this.lastProfilesSig = ''
+    this.emptySearchEl.replaceChildren()
+    this.streamWrap.replaceChildren()
+    this.el.replaceChildren()
+
+    this.build()
+    this.renderUpdatesWidget()
+    this.renderDefaultTerminalWidget()
+
+    this.rawQuery = savedQuery
+    this.searchInput.value = savedQuery
+    this.modifiedOnly = savedModified
+    this.activeSection = savedSection
+
+    if (savedProfileId) {
+      this.openProfilePage(savedProfileId, true)
+    } else {
+      this.syncAll()
+    }
+
+    if (savedSubmode !== 'settings') {
+      this.switchStandaloneSubmode(savedSubmode)
+    }
+
+    this.suppressScrollSpy = true
+    this.streamWrap.scrollTop = savedScrollTop
+    window.setTimeout(() => {
+      this.suppressScrollSpy = false
+    }, 60)
+
+    if (focusWasSearch) {
+      this.searchInput.focus()
+      if (selStart != null && selEnd != null) {
+        this.searchInput.setSelectionRange(selStart, selEnd)
+      }
+    }
   }
 
   private hydrateAsyncMetadata(): void {
@@ -436,7 +555,7 @@ export class SettingsEditorView {
           !Object.prototype.hasOwnProperty.call(userPd, 'colorScheme') &&
           prof
         ) {
-          return { source: 'Defaults', value: defaultSchemeForShell(prof.shellKind) }
+          return { source: t('settings.sourceDefaults'), value: defaultSchemeForShell(prof.shellKind) }
         }
         if (
           rest.length === 1 &&
@@ -444,19 +563,19 @@ export class SettingsEditorView {
           !Object.prototype.hasOwnProperty.call(userPd, 'cursorStyle') &&
           prof
         ) {
-          return { source: 'Defaults', value: defaultCursorForShell(prof.shellKind) }
+          return { source: t('settings.sourceDefaults'), value: defaultCursorForShell(prof.shellKind) }
         }
-        return { source: 'Profile Defaults', value: getPath(st.effective.profileDefaults, rest) }
+        return { source: t('settings.sourceProfileDefaults'), value: getPath(st.effective.profileDefaults, rest) }
       }
       if (rest.length === 1) {
-        if (topKey === 'command' || topKey === 'startIn') return { source: 'default', value: '' }
-        if (topKey === 'args') return { source: 'default', value: [] }
-        if (topKey === 'hidden') return { source: 'default', value: false }
-        if (topKey === 'env') return { source: 'default', value: {} }
+        if (topKey === 'command' || topKey === 'startIn') return { source: t('settings.sourceDefault'), value: '' }
+        if (topKey === 'args') return { source: t('settings.sourceDefault'), value: [] }
+        if (topKey === 'hidden') return { source: t('settings.sourceDefault'), value: false }
+        if (topKey === 'env') return { source: t('settings.sourceDefault'), value: {} }
       }
-      return { source: 'default', value: undefined }
+      return { source: t('settings.sourceDefault'), value: undefined }
     }
-    return { source: 'default', value: getPath(DEFAULT_SETTINGS, path) }
+    return { source: t('settings.sourceDefault'), value: getPath(DEFAULT_SETTINGS, path) }
   }
 
   private isModified(st: SettingsState, path: SettingPath): boolean {
@@ -523,6 +642,9 @@ export class SettingsEditorView {
     if (this.disposed) return
     this.disposed = true
     this.flushPendingWrites()
+    this.disposeBuildCleanups()
+    this.embeddedKeysView?.dispose()
+    this.embeddedSchemesView?.dispose()
     for (const cleanup of this.cleanups.splice(0)) {
       try {
         cleanup()
@@ -535,18 +657,24 @@ export class SettingsEditorView {
   private async commitSet(path: SettingPath, value: unknown): Promise<void> {
     try {
       this.localState = await api.settings.set(path, value)
+      if (path[0] === 'general' && path[1] === 'language') {
+        void applyLanguagePref(this.localState.effective.general.language)
+      }
       this.syncAll()
     } catch (err) {
-      showToast('Could not save setting', 'error', { detail: String(err) })
+      showToast(t('settings.saveFailed'), 'error', { detail: String(err) })
     }
   }
 
   private async commitReset(path: SettingPath): Promise<void> {
     try {
       this.localState = await api.settings.reset(path)
+      if (path[0] === 'general' && path[1] === 'language') {
+        void applyLanguagePref(this.localState.effective.general.language)
+      }
       this.syncAll()
     } catch (err) {
-      showToast('Could not reset setting', 'error', { detail: String(err) })
+      showToast(t('settings.resetFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -562,7 +690,7 @@ export class SettingsEditorView {
             const top = p[2]
             if (top && TERMINAL_KEY_SET.has(top)) {
               const { source } = this.inheritedDefault(st, p)
-              return `Inherited from ${source}`
+              return t('settings.inheritedFrom', { source })
             }
             return null
           }
@@ -582,15 +710,15 @@ export class SettingsEditorView {
 
     this.searchInput = h('input', 'vs-input-inner')
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search settings… (Ctrl+F)'
+    this.searchInput.placeholder = t('settings.searchPlaceholder')
     this.searchInput.spellcheck = false
     this.searchInput.dataset.ownKeys = ''
 
     this.countBadge = h('span', 'vs-search-count')
 
-    this.modBtn = h('button', 'vs-inline-tag-btn', '@modified')
+    this.modBtn = h('button', 'vs-inline-tag-btn', t('settings.modifiedToken'))
     this.modBtn.type = 'button'
-    this.modBtn.title = 'Filter to Modified Settings'
+    this.modBtn.title = t('settings.filterModifiedTitle')
     this.modBtn.setAttribute('aria-pressed', 'false')
     this.modBtn.addEventListener('click', () => {
       const hasTok = /@modified\b/i.test(this.rawQuery)
@@ -608,7 +736,7 @@ export class SettingsEditorView {
     this.clearBtn = h('button', 'vs-inline-toggle')
     this.clearBtn.type = 'button'
     this.clearBtn.hidden = true
-    this.clearBtn.title = 'Clear Search'
+    this.clearBtn.title = t('settings.clearSearch')
     this.clearBtn.append(svgIcon('close', 'ic'))
     this.clearBtn.addEventListener('click', () => {
       this.searchInput.value = ''
@@ -637,8 +765,8 @@ export class SettingsEditorView {
     const rightActions = h('div', 'vs-top-actions')
     const openJsonBtn = h('button', 'vs-btn')
     openJsonBtn.type = 'button'
-    openJsonBtn.title = 'Open Settings (JSON)'
-    openJsonBtn.append(svgIcon('json', 'ic'), h('span', '', 'Open JSON'))
+    openJsonBtn.title = t('settings.openSettingsJson')
+    openJsonBtn.append(svgIcon('json', 'ic'), h('span', '', t('settings.openJson')))
     openJsonBtn.addEventListener('click', () => {
       const file = this.state().file
       if (file) this.cb.onOpenFile(file)
@@ -657,24 +785,13 @@ export class SettingsEditorView {
     this.emptySearchEl.hidden = true
     this.emptySearchEl.append(
       svgIcon('search', 'ic by-empty-search-ic'),
-      h('div', 'by-empty-search-title', 'No matching settings'),
-      h('div', 'by-empty-search-sub', 'Try a broader keyword or clear the @modified filter.')
+      h('div', 'by-empty-search-title', t('settings.noMatchingSettings')),
+      h('div', 'by-empty-search-sub', t('settings.noMatchingSettingsHint'))
     )
 
     this.buildGlobalStream()
 
     this.streamWrap.append(this.globalStreamEl, this.profileStreamEl, this.emptySearchEl)
-    this.streamWrap.addEventListener('scroll', () => this.onStreamScroll())
-
-    // Ctrl+F focuses search inside Settings editor
-    this.el.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault()
-        e.stopPropagation()
-        this.searchInput.focus()
-        this.searchInput.select()
-      }
-    })
 
     this.bodyGrid.append(this.tocEl, this.streamWrap)
     this.el.append(topBar, this.errorBanner, this.bodyGrid)
@@ -687,12 +804,12 @@ export class SettingsEditorView {
   }
 
   private buildToc(): void {
-    this.tocEl.setAttribute('aria-label', 'Settings Categories')
+    this.tocEl.setAttribute('aria-label', t('settings.tocAria'))
     const list = h('div', 'vs-toc-list')
 
     for (const node of TOC_TREE) {
       if (!node.children) {
-        const btn = this.makeTocBtn(node.id, node.label, false, node.icon)
+        const btn = this.makeTocBtn(node.id, t(node.labelKey), false, node.icon)
         list.append(btn)
         continue
       }
@@ -703,7 +820,7 @@ export class SettingsEditorView {
       headBtn.append(
         svgIcon('chevronDown', 'vs-toc-chev'),
         svgIcon(node.icon, 'ic by-toc-cat-ic'),
-        h('span', 'by-toc-label', node.label)
+        h('span', 'by-toc-label', t(node.labelKey))
       )
       const childrenBox = h('div', 'vs-toc-children')
 
@@ -718,10 +835,11 @@ export class SettingsEditorView {
 
       for (const child of node.children) {
         if (child.id === 'terminal-profiles-slot') {
-          const profGroup = h('div', 'vs-toc-subgroup is-open')
+          const profGroup = h('div', `vs-toc-subgroup${this.profilesExpanded ? ' is-open' : ''}`)
           const profToggle = h('button', 'vs-toc-item vs-toc-sub-toggle')
           profToggle.type = 'button'
-          profToggle.append(svgIcon('chevronDown', 'vs-toc-chev'), h('span', 'by-toc-label', 'Profiles'))
+          profToggle.append(svgIcon('chevronDown', 'vs-toc-chev'), h('span', 'by-toc-label', t('settings.toc.profiles')))
+          this.profilesTocSlot.hidden = !this.profilesExpanded
           profToggle.addEventListener('click', () => {
             this.profilesExpanded = !this.profilesExpanded
             profGroup.classList.toggle('is-open', this.profilesExpanded)
@@ -730,7 +848,7 @@ export class SettingsEditorView {
           profGroup.append(profToggle, this.profilesTocSlot)
           childrenBox.append(profGroup)
         } else {
-          childrenBox.append(this.makeTocBtn(child.id, child.label, true, child.icon))
+          childrenBox.append(this.makeTocBtn(child.id, t(child.labelKey), true, child.icon))
         }
       }
 
@@ -744,7 +862,7 @@ export class SettingsEditorView {
     keysLink.type = 'button'
     keysLink.append(
       svgIcon('keyboard', 'ic by-toc-cat-ic'),
-      h('span', 'by-toc-label', 'Keyboard Shortcuts'),
+      h('span', 'by-toc-label', t('settings.toc.keyboardShortcuts')),
       svgIcon('arrowUpRight', 'ic by-toc-ext-ic')
     )
     keysLink.addEventListener('click', () => {
@@ -756,7 +874,7 @@ export class SettingsEditorView {
     schemesLink.type = 'button'
     schemesLink.append(
       svgIcon('palette', 'ic by-toc-cat-ic'),
-      h('span', 'by-toc-label', 'Color Schemes'),
+      h('span', 'by-toc-label', t('settings.toc.colorSchemes')),
       svgIcon('arrowUpRight', 'ic by-toc-ext-ic')
     )
     schemesLink.addEventListener('click', () => {
@@ -806,14 +924,14 @@ export class SettingsEditorView {
 
       const addBtn = h('button', 'vs-toc-item is-profile vs-toc-action')
       addBtn.type = 'button'
-      addBtn.append(svgIcon('plus', 'ic'), h('span', 'by-toc-label', 'New Profile'))
+      addBtn.append(svgIcon('plus', 'ic'), h('span', 'by-toc-label', t('settings.newProfile')))
       addBtn.addEventListener('click', () => void this.createProfile())
       this.profilesTocSlot.append(addBtn)
 
       if (api.platform === 'win32') {
         const wtBtn = h('button', 'vs-toc-item is-profile vs-toc-action')
         wtBtn.type = 'button'
-        wtBtn.append(svgIcon('download', 'ic'), h('span', 'by-toc-label', 'Import WT Schemes'))
+        wtBtn.append(svgIcon('download', 'ic'), h('span', 'by-toc-label', t('settings.importWtSchemes')))
         wtBtn.addEventListener('click', () => void this.importFromWindowsTerminal())
         this.profilesTocSlot.append(wtBtn)
       }
@@ -835,14 +953,14 @@ export class SettingsEditorView {
     const st = this.state()
     const isDef = st.effective.general.defaultProfile === profile.id
     const items: MenuItem[] = [
-      { id: 'tab', label: 'Open New Tab', icon: 'terminal' },
-      { id: 'win', label: 'Open in New Window', icon: 'windowNew' },
+      { id: 'tab', label: t('settings.profileMenu.openNewTab'), icon: 'terminal' },
+      { id: 'win', label: t('settings.profileMenu.openNewWindow'), icon: 'windowNew' },
       { separator: true },
-      { id: 'default', label: 'Set as Default Profile', icon: 'check', checked: isDef },
-      { id: 'dup', label: 'Duplicate Profile', icon: 'copy' }
+      { id: 'default', label: t('settings.profileMenu.setDefault'), icon: 'check', checked: isDef },
+      { id: 'dup', label: t('settings.profileMenu.duplicate'), icon: 'copy' }
     ]
     if (!profile.detected) {
-      items.push({ separator: true }, { id: 'del', label: 'Delete Profile', icon: 'trash', danger: true })
+      items.push({ separator: true }, { id: 'del', label: t('settings.profileMenu.delete'), icon: 'trash', danger: true })
     }
     const picked = await api.menu(items, { x, y })
     if (picked === 'tab') {
@@ -862,15 +980,16 @@ export class SettingsEditorView {
 
   private buildGlassPresetStrip(isMac: boolean): HTMLElement {
     const wrap = h('div', 'by-group-wrap by-glass-strip-wrap')
-    wrap.append(h('div', 'by-group-label', 'Backdrop Presets'))
+    wrap.append(h('div', 'by-group-label', t('settings.group.backdropPresets')))
 
     const grid = h('div', 'by-glass-grid')
     this.glassPresetBtns.clear()
 
     for (const preset of GLASS_PRESETS) {
+      const keys = GLASS_PRESET_KEYS[preset.id]
       const btn = h('button', 'by-glass-card')
       btn.type = 'button'
-      btn.title = preset.description
+      btn.title = t(keys.desc)
 
       const preview = h('div', `by-glass-swatch is-${preset.id}`)
       const cardPane = h('div', 'by-glass-swatch-pane')
@@ -878,7 +997,7 @@ export class SettingsEditorView {
 
       const head = h('div', 'by-glass-card-head')
       head.append(
-        h('span', 'by-glass-card-name', preset.name),
+        h('span', 'by-glass-card-name', t(keys.name)),
         h('span', 'by-glass-card-pct', `${Math.round(preset.opacity * 100)}%`)
       )
 
@@ -931,11 +1050,11 @@ export class SettingsEditorView {
 
       const header = h('div', 'by-section-header')
       header.append(
-        h('div', 'by-section-eyebrow', meta.eyebrow),
-        h('h2', 'by-section-title', meta.title)
+        h('div', 'by-section-eyebrow', t(meta.eyebrowKey)),
+        h('h2', 'by-section-title', t(meta.titleKey))
       )
-      if (meta.subtitle) {
-        header.append(h('p', 'by-section-subtitle', meta.subtitle))
+      if (meta.subtitleKey) {
+        header.append(h('p', 'by-section-subtitle', t(meta.subtitleKey)))
       }
       wrap.append(header)
 
@@ -959,17 +1078,55 @@ export class SettingsEditorView {
       block.wrap.append(el)
     }
 
+    const makeLanguageSetting = (sectionId: string) =>
+      createSelectSetting(ctx, {
+        sectionId,
+        path: ['general', 'language'],
+        category: t('settings.cat.workbench'),
+        name: t('settings.language'),
+        description: t('settings.languageDesc'),
+        options: () => {
+          const sysLoc = resolveUiLocale('system', systemLanguages())
+          return [
+            ['system', t('settings.languageSystemWithLocale', { locale: UI_LOCALE_NAMES[sysLoc] })],
+            ...UI_LOCALES.map((loc): [string, string] => [loc, UI_LOCALE_NAMES[loc]])
+          ]
+        },
+        keywords: [
+          'language',
+          'locale',
+          'i18n',
+          'translation',
+          'english',
+          '中文',
+          '简体中文',
+          '繁體中文',
+          '日本語',
+          '한국어',
+          'español',
+          'français',
+          'deutsch',
+          'русский',
+          'português'
+        ]
+      })
+
     const makeDefaultProfileSetting = (sectionId: string) =>
       createSelectSetting(ctx, {
         sectionId,
         path: ['general', 'defaultProfile'],
-        category: 'Terminal',
-        name: 'Default Profile',
-        description: 'Default shell profile launched for new terminal tabs and windows.',
+        category: t('settings.cat.terminal'),
+        name: t('settings.general.defaultProfile'),
+        description: t('settings.general.defaultProfileDesc'),
         options: (st) => {
           const vis = st.profiles.filter((p) => !p.hidden)
           return [
-            ['', vis[0] ? `Auto (${vis[0].name})` : 'Auto'],
+            [
+              '',
+              vis[0]
+                ? t('settings.general.defaultProfileAutoNamed', { name: vis[0].name })
+                : t('settings.general.defaultProfileAuto')
+            ],
             ...vis.map((p): [string, string] => [p.id, p.name])
           ]
         }
@@ -979,24 +1136,24 @@ export class SettingsEditorView {
       createSegmentedSetting(ctx, {
         sectionId,
         path: ['general', 'theme'],
-        category: 'Workbench',
-        name: 'Color Theme',
-        description: 'Color mode applied across the workbench chrome and editors.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.general.theme'),
+        description: t('settings.general.themeDesc'),
         options: [
-          { value: 'system', label: 'System' },
-          { value: 'dark', label: 'Dark' },
-          { value: 'light', label: 'Light' }
+          { value: 'system', label: t('settings.general.themeSystem') },
+          { value: 'dark', label: t('settings.general.themeDark') },
+          { value: 'light', label: t('settings.general.themeLight') }
         ],
-        keywords: ['dark', 'light', 'mode', 'appearance']
+        keywords: ['dark', 'light', 'mode', 'appearance', 'theme']
       })
 
     const makeEditorFontFamily = (sectionId: string) =>
       createTextSetting(ctx, {
         sectionId,
         path: ['editor', 'fontFamily'],
-        category: 'Editor',
-        name: 'Font Family',
-        description: 'Font family stack for source code editors.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.fontFamily'),
+        description: t('settings.editor.fontFamilyDesc'),
         fontPicker: 'mono'
       })
 
@@ -1004,9 +1161,9 @@ export class SettingsEditorView {
       createNumberSetting(ctx, {
         sectionId,
         path: ['editor', 'fontSize'],
-        category: 'Editor',
-        name: 'Font Size',
-        description: 'Font size in pixels for code and source editors.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.fontSize'),
+        description: t('settings.editor.fontSizeDesc'),
         min: 10,
         max: 28,
         unit: 'px'
@@ -1016,9 +1173,9 @@ export class SettingsEditorView {
       createSegmentedSetting(ctx, {
         sectionId,
         path: ['editor', 'tabSize'],
-        category: 'Editor',
-        name: 'Tab Size',
-        description: 'Number of spaces per indentation level.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.tabSize'),
+        description: t('settings.editor.tabSizeDesc'),
         options: [
           { value: 2, label: '2' },
           { value: 4, label: '4' },
@@ -1031,22 +1188,23 @@ export class SettingsEditorView {
       createToggleSetting(ctx, {
         sectionId,
         path: ['editor', 'wordWrap'],
-        category: 'Editor',
-        name: 'Word Wrap',
-        description: 'Wrap long lines at the editor viewport edge.'
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.wordWrap'),
+        description: t('settings.editor.wordWrapDesc')
       })
 
     const makeShowHidden = (sectionId: string) =>
       createToggleSetting(ctx, {
         sectionId,
         path: ['files', 'showHidden'],
-        category: 'Files',
-        name: 'Show Hidden Files',
-        description: 'Show dotfiles and hidden directories in Explorer.'
+        category: t('settings.cat.files'),
+        name: t('settings.files.showHidden'),
+        description: t('settings.files.showHiddenDesc')
       })
 
     // ── 1. Commonly Used (synced mirrors, deduplicated during search) ────────
     addGroup('commonly-used', undefined, [
+      makeLanguageSetting('commonly-used'),
       makeThemeSetting('commonly-used'),
       makeDefaultProfileSetting('commonly-used'),
       makeEditorFontSize('commonly-used'),
@@ -1057,37 +1215,38 @@ export class SettingsEditorView {
     ])
 
     // ── 2. Workbench › Appearance ────────────────────────────────────────────
-    addGroup('workbench-appearance', 'Theme & Accent', [
+    addGroup('workbench-appearance', t('settings.group.languageTheme'), [
+      makeLanguageSetting('workbench-appearance'),
       makeThemeSetting('workbench-appearance'),
       createColorSetting(ctx, {
         sectionId: 'workbench-appearance',
         path: ['general', 'accentColor'],
-        category: 'Workbench',
-        name: 'Accent Color',
-        description: 'Highlight color for active tabs, modified indicators, focus rings, and primary buttons.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.general.accentColor'),
+        description: t('settings.general.accentColorDesc'),
         presets: VS_ACCENT_PRESETS
       })
     ])
 
-    addGroup('workbench-appearance', 'Typography & Layout', [
+    addGroup('workbench-appearance', t('settings.group.typographyLayout'), [
       createSegmentedSetting(ctx, {
         sectionId: 'workbench-appearance',
         path: ['general', 'uiFont'],
-        category: 'Workbench',
-        name: 'Interface Font',
-        description: 'Typeface mode for workbench chrome, menus, and sidebars.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.general.uiFont'),
+        description: t('settings.general.uiFontDesc'),
         options: [
-          { value: 'sans' satisfies UiFontMode, label: 'System' },
-          { value: 'mono' satisfies UiFontMode, label: 'Mono' },
-          { value: 'custom' satisfies UiFontMode, label: 'Custom' }
+          { value: 'sans' satisfies UiFontMode, label: t('settings.general.uiFontSystem') },
+          { value: 'mono' satisfies UiFontMode, label: t('settings.general.uiFontMono') },
+          { value: 'custom' satisfies UiFontMode, label: t('settings.general.uiFontCustom') }
         ]
       }),
       createTextSetting(ctx, {
         sectionId: 'workbench-appearance',
         path: ['general', 'uiFontFamily'],
-        category: 'Workbench',
-        name: 'Custom Interface Font',
-        description: 'Font family used when Interface Font is set to Custom.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.general.uiFontFamily'),
+        description: t('settings.general.uiFontFamilyDesc'),
         placeholder: 'Segoe UI Variable',
         fontPicker: 'any',
         onCommitValue: (val) => {
@@ -1099,13 +1258,13 @@ export class SettingsEditorView {
       createSegmentedSetting(ctx, {
         sectionId: 'workbench-appearance',
         path: ['general', 'defaultLayout'],
-        category: 'Workbench',
-        name: 'Startup Layout',
-        description: 'Initial pane arrangement when opening a new workspace window.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.general.defaultLayout'),
+        description: t('settings.general.defaultLayoutDesc'),
         options: [
-          { value: 'workspace' satisfies LayoutMode, label: 'Workspace' },
-          { value: 'terminal' satisfies LayoutMode, label: 'Terminal' },
-          { value: 'reader' satisfies LayoutMode, label: 'Reader' }
+          { value: 'workspace' satisfies LayoutMode, label: t('settings.general.layoutWorkspace') },
+          { value: 'terminal' satisfies LayoutMode, label: t('settings.general.layoutTerminal') },
+          { value: 'reader' satisfies LayoutMode, label: t('settings.general.layoutReader') }
         ]
       })
     ])
@@ -1122,36 +1281,36 @@ export class SettingsEditorView {
       const materialOpts: { value: WindowMaterial; label: string }[] = isWin
         ? isWin10
           ? [
-              { value: 'solid', label: 'Solid' },
-              { value: 'acrylic', label: 'Acrylic' }
+              { value: 'solid', label: t('settings.window.materialSolid') },
+              { value: 'acrylic', label: t('settings.window.materialAcrylic') }
             ]
           : [
-              { value: 'solid', label: 'Solid' },
-              { value: 'mica', label: 'Mica' },
-              { value: 'tabbed', label: 'Mica Alt' },
-              { value: 'acrylic', label: 'Acrylic' }
+              { value: 'solid', label: t('settings.window.materialSolid') },
+              { value: 'mica', label: t('settings.window.materialMica') },
+              { value: 'tabbed', label: t('settings.window.materialMicaAlt') },
+              { value: 'acrylic', label: t('settings.window.materialAcrylic') }
             ]
         : [
-            { value: 'solid', label: 'Solid' },
-            { value: 'vibrancy', label: 'Vibrancy' }
+            { value: 'solid', label: t('settings.window.materialSolid') },
+            { value: 'vibrancy', label: t('settings.window.materialVibrancy') }
           ]
 
-      addGroup('workbench-window', 'Surface & Translucency', [
+      addGroup('workbench-window', t('settings.group.surfaceTranslucency'), [
         createSegmentedSetting(ctx, {
           sectionId: 'workbench-window',
           path: ['window', 'material'],
-          category: 'Window',
-          name: 'Backdrop Material',
-          description: 'OS backdrop material rendered behind translucent window chrome.',
+          category: t('settings.cat.window'),
+          name: t('settings.window.material'),
+          description: t('settings.window.materialDesc'),
           options: materialOpts,
           keywords: ['mica', 'acrylic', 'vibrancy', 'glass']
         }),
         createRangeSetting(ctx, {
           sectionId: 'workbench-window',
           path: ['window', 'opacity'],
-          category: 'Window',
-          name: 'Surface Opacity',
-          description: 'Window surface alpha (text and controls always stay sharp and opaque).',
+          category: t('settings.cat.window'),
+          name: t('settings.window.opacity'),
+          description: t('settings.window.opacityDesc'),
           min: 0.4,
           max: 1.0,
           step: 0.05,
@@ -1160,20 +1319,20 @@ export class SettingsEditorView {
         createToggleSetting(ctx, {
           sectionId: 'workbench-window',
           path: ['window', 'glassSheen'],
-          category: 'Window',
-          name: 'Specular Edge Highlight',
-          description: 'Render subtle 1px hairline highlights when translucent materials are active.'
+          category: t('settings.cat.window'),
+          name: t('settings.window.glassSheen'),
+          description: t('settings.window.glassSheenDesc')
         })
       ])
     }
 
-    addGroup('workbench-window', 'Focus & Window Behavior', [
+    addGroup('workbench-window', t('settings.group.focusWindowBehavior'), [
       createRangeSetting(ctx, {
         sectionId: 'workbench-window',
         path: ['window', 'unfocusedDim'],
-        category: 'Window',
-        name: 'Unfocused Dimming',
-        description: 'Subtle dimming applied when the window loses OS focus.',
+        category: t('settings.cat.window'),
+        name: t('settings.window.unfocusedDim'),
+        description: t('settings.window.unfocusedDimDesc'),
         min: 0,
         max: 0.35,
         step: 0.05,
@@ -1182,16 +1341,16 @@ export class SettingsEditorView {
       createToggleSetting(ctx, {
         sectionId: 'workbench-window',
         path: ['window', 'opaqueInAltScreen'],
-        category: 'Window',
-        name: 'Opaque Full-Screen Terminal Apps',
-        description: 'Switch terminal panes to an opaque background while running Vim, htop, or other TUI apps.'
+        category: t('settings.cat.window'),
+        name: t('settings.window.opaqueInAltScreen'),
+        description: t('settings.window.opaqueInAltScreenDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'workbench-window',
         path: ['window', 'alwaysOnTop'],
-        category: 'Window',
-        name: 'Always On Top',
-        description: 'Keep this window floating above other desktop windows.'
+        category: t('settings.cat.window'),
+        name: t('settings.window.alwaysOnTop'),
+        description: t('settings.window.alwaysOnTopDesc')
       })
     ])
     this.defTermMount.dataset.searchHint = 'windows default terminal console start run'
@@ -1202,34 +1361,34 @@ export class SettingsEditorView {
       createSegmentedSetting(ctx, {
         sectionId: 'workbench-tabs',
         path: ['window', 'tabBarDensity'],
-        category: 'Workbench',
-        name: 'Tab Bar Density',
-        description: 'Vertical density of titlebar, tab bars, and tree rows.',
+        category: t('settings.cat.workbench'),
+        name: t('settings.window.tabBarDensity'),
+        description: t('settings.window.tabBarDensityDesc'),
         options: [
-          { value: 'comfortable' satisfies TabBarDensity, label: 'Standard' },
-          { value: 'compact' satisfies TabBarDensity, label: 'Compact' }
+          { value: 'comfortable' satisfies TabBarDensity, label: t('settings.window.densityStandard') },
+          { value: 'compact' satisfies TabBarDensity, label: t('settings.window.densityCompact') }
         ]
       }),
       createToggleSetting(ctx, {
         sectionId: 'workbench-tabs',
         path: ['general', 'singleTabBarHide'],
-        category: 'Terminal',
-        name: 'Hide Tab Bar When Single Tab',
-        description: 'Collapse the terminal tab strip when only a single terminal tab is open.'
+        category: t('settings.cat.terminal'),
+        name: t('settings.general.singleTabBarHide'),
+        description: t('settings.general.singleTabBarHideDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'workbench-tabs',
         path: ['general', 'restoreSession'],
-        category: 'Window',
-        name: 'Restore Session',
-        description: 'Reopen previous workspace folders and open editors on launch.'
+        category: t('settings.cat.window'),
+        name: t('settings.general.restoreSession'),
+        description: t('settings.general.restoreSessionDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'workbench-tabs',
         path: ['general', 'confirmClose'],
-        category: 'Window',
-        name: 'Confirm Before Close',
-        description: 'Prompt before closing a window with unsaved editors or active terminal processes.'
+        category: t('settings.cat.window'),
+        name: t('settings.general.confirmClose'),
+        description: t('settings.general.confirmCloseDesc')
       })
     ]
     if (isWin) {
@@ -1237,105 +1396,111 @@ export class SettingsEditorView {
         createSegmentedSetting(ctx, {
           sectionId: 'workbench-tabs',
           path: ['general', 'handoffWindowing'],
-          category: 'Window',
-          name: 'Default Terminal Launch Target',
-          description: 'Where delegated Windows console applications open.',
+          category: t('settings.cat.window'),
+          name: t('settings.general.handoffWindowing'),
+          description: t('settings.general.handoffWindowingDesc'),
           options: [
-            { value: 'newWindow' satisfies HandoffWindowing, label: 'New Window' },
-            { value: 'reuseSameShell' satisfies HandoffWindowing, label: 'Reuse Window' }
+            { value: 'newWindow' satisfies HandoffWindowing, label: t('settings.general.handoffNewWindow') },
+            { value: 'reuseSameShell' satisfies HandoffWindowing, label: t('settings.general.handoffReuseWindow') }
           ]
         })
       )
     }
-    addGroup('workbench-tabs', 'Tabs & Session', tabItems)
+    addGroup('workbench-tabs', t('settings.group.tabsSession'), tabItems)
     this.updatesMount.dataset.searchHint = 'application updates version check automatic download'
     addWidget('workbench-tabs', this.updatesMount)
 
     // ── 5. Terminal › Profile Defaults ───────────────────────────────────────
-    addGroup('terminal-defaults', 'Default Shell', [makeDefaultProfileSetting('terminal-defaults')])
+    addGroup('terminal-defaults', t('settings.group.defaultShell'), [makeDefaultProfileSetting('terminal-defaults')])
 
-    const sharedTerminal = buildGroupedTerminalItems(ctx, ['profileDefaults'], 'terminal-defaults', 'Terminal')
+    const sharedTerminal = buildGroupedTerminalItems(
+      ctx,
+      ['profileDefaults'],
+      'terminal-defaults',
+      t('settings.cat.terminal')
+    )
     for (const g of sharedTerminal.groups) {
       addGroup('terminal-defaults', g.label, g.items)
     }
 
     // ── 6. Terminal › Shell Environment ──────────────────────────────────────
-    addGroup('terminal-shell', 'Zsh Plugins & Suggestions', [
-      ...SHELL_PLUGINS.map(([key, label, hint]) =>
-        createToggleSetting(ctx, {
+    addGroup('terminal-shell', t('settings.group.zshPlugins'), [
+      ...SHELL_PLUGINS.map(([key]) => {
+        const keys = SHELL_PLUGIN_KEYS[key]
+        return createToggleSetting(ctx, {
           sectionId: 'terminal-shell',
           path: ['shell', 'plugins', key],
-          category: 'Shell',
-          name: `Zsh ${label}`,
-          description: hint,
+          category: t('settings.cat.shell'),
+          name: t(keys.name),
+          description: t(keys.desc),
           keywords: ['zsh', 'plugin', key]
         })
-      ),
+      }),
       createToggleSetting(ctx, {
         sectionId: 'terminal-shell',
         path: ['shell', 'offerInstall'],
-        category: 'Shell',
-        name: 'Suggest Missing Package Installation',
-        description: 'Offer package installation hints when an unknown command is entered in Zsh.'
+        category: t('settings.cat.shell'),
+        name: t('settings.shell.offerInstall'),
+        description: t('settings.shell.offerInstallDesc')
       })
     ])
 
-    addGroup('terminal-shell', 'Aliases, Environment & PATH', [
+    addGroup('terminal-shell', t('settings.group.aliasesEnvPath'), [
       createKeyValueSetting(ctx, {
         sectionId: 'terminal-shell',
         path: ['shell', 'aliases'],
-        category: 'Shell',
-        name: 'Shared Aliases',
-        description: 'Command aliases defined in new Zsh and Bash sessions.',
-        keyPlaceholder: 'Alias (e.g. gst)',
-        valuePlaceholder: 'Command (e.g. git status)',
+        category: t('settings.cat.shell'),
+        name: t('settings.shell.aliases'),
+        description: t('settings.shell.aliasesDesc'),
+        keyPlaceholder: t('settings.shell.aliasesKeyPlaceholder'),
+        valuePlaceholder: t('settings.shell.aliasesValPlaceholder'),
         validateKey: (k) => /^[\w.+-]+$/.test(k),
-        keyError: 'Aliases may contain letters, digits, and _ . + -'
+        keyError: t('settings.shell.aliasesKeyError')
       }),
       createKeyValueSetting(ctx, {
         sectionId: 'terminal-shell',
         path: ['shell', 'env'],
-        category: 'Shell',
-        name: 'Shared Environment Variables',
-        description: 'Environment variables exported into all new shell sessions.',
-        keyPlaceholder: 'VARIABLE_NAME',
-        valuePlaceholder: 'Value',
+        category: t('settings.cat.shell'),
+        name: t('settings.shell.env'),
+        description: t('settings.shell.envDesc'),
+        keyPlaceholder: t('settings.shell.envKeyPlaceholder'),
+        valuePlaceholder: t('settings.shell.envValPlaceholder'),
         validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
-        keyError: 'Variable names must start with a letter or underscore.'
+        keyError: t('settings.shell.envKeyError')
       }),
       createStringListSetting(ctx, {
         sectionId: 'terminal-shell',
         path: ['shell', 'path'],
-        category: 'Shell',
-        name: 'Additional PATH Directories',
-        description: 'Directories appended to PATH in new interactive shell sessions.',
+        category: t('settings.cat.shell'),
+        name: t('settings.shell.path'),
+        description: t('settings.shell.pathDesc'),
         placeholder: isWin ? 'C:\\Tools\\bin' : '/usr/local/bin',
-        addLabel: 'Add Directory'
+        addLabel: t('settings.shell.addDirectory')
       })
     ])
 
     // ── 7. Terminal › Command History ────────────────────────────────────────
-    addGroup('terminal-history', 'Capture & Retention', [
+    addGroup('terminal-history', t('settings.group.captureRetention'), [
       createToggleSetting(ctx, {
         sectionId: 'terminal-history',
         path: ['history', 'enabled'],
-        category: 'History',
-        name: 'Record Command History',
-        description: 'Record terminal commands, exit codes, and durations locally.'
+        category: t('settings.cat.history'),
+        name: t('settings.history.enabled'),
+        description: t('settings.history.enabledDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'terminal-history',
         path: ['history', 'captureOutput'],
-        category: 'History',
-        name: 'Capture Output',
-        description: 'Store terminal stdout/stderr snapshots alongside command history entries.'
+        category: t('settings.cat.history'),
+        name: t('settings.history.captureOutput'),
+        description: t('settings.history.captureOutputDesc')
       }),
       createNumberSetting(ctx, {
         sectionId: 'terminal-history',
         path: ['history', 'maxOutputMb'],
-        category: 'History',
-        name: 'Max Output Storage',
-        description: 'Maximum disk budget reserved for captured command outputs.',
+        category: t('settings.cat.history'),
+        name: t('settings.history.maxOutputMb'),
+        description: t('settings.history.maxOutputMbDesc'),
         min: 64,
         max: 2048,
         step: 64,
@@ -1344,164 +1509,164 @@ export class SettingsEditorView {
     ])
 
     // ── 8. Text Editor › Font & Formatting ───────────────────────────────────
-    addGroup('editor-font', 'Typeface', [
+    addGroup('editor-font', t('settings.group.typeface'), [
       makeEditorFontFamily('editor-font'),
       makeEditorFontSize('editor-font')
     ])
 
-    addGroup('editor-font', 'Formatting & Display', [
+    addGroup('editor-font', t('settings.group.formattingDisplay'), [
       makeEditorTabSize('editor-font'),
       makeEditorWordWrap('editor-font'),
       createToggleSetting(ctx, {
         sectionId: 'editor-font',
         path: ['editor', 'lineNumbers'],
-        category: 'Editor',
-        name: 'Line Numbers',
-        description: 'Display line numbers in the editor gutter.'
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.lineNumbers'),
+        description: t('settings.editor.lineNumbersDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-font',
         path: ['editor', 'formatOnSave'],
-        category: 'Editor',
-        name: 'Format On Save',
-        description: 'Format supported source and configuration files automatically when saving.'
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.formatOnSave'),
+        description: t('settings.editor.formatOnSaveDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-font',
         path: ['editor', 'autoReloadFollow'],
-        category: 'Editor',
-        name: 'Auto Reload Follow',
-        description: 'Scroll to modified lines when an external tool updates an open clean file.'
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.autoReloadFollow'),
+        description: t('settings.editor.autoReloadFollowDesc')
       })
     ])
 
     // ── 9. Text Editor › Language Intelligence & Lint ────────────────────────
-    addGroup('editor-intelligence', 'Language Servers & Diagnostics', [
+    addGroup('editor-intelligence', t('settings.group.lspDiagnostics'), [
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'lspEnabled'],
-        category: 'Editor',
-        name: 'Language Servers',
-        description: 'Enable hover types, completions, references, and go-to-definition from installed LSP servers.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.lspEnabled'),
+        description: t('settings.editor.lspEnabledDesc'),
         keywords: ['lsp', 'intellisense', 'hover', 'definition']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'lintEnabled'],
-        category: 'Editor',
-        name: 'Syntax & Format Linting',
-        description: 'Run built-in syntax and structural diagnostics on code and data files.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.lintEnabled'),
+        description: t('settings.editor.lintEnabledDesc'),
         keywords: ['lint', 'diagnostics']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'lintOnType'],
-        category: 'Editor',
-        name: 'Lint On Type',
-        description: 'Recompute syntax diagnostics continuously while typing.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.lintOnType'),
+        description: t('settings.editor.lintOnTypeDesc'),
         disabledWhen: (st) => !st.effective.editor.lintEnabled
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'inlineDiagnostics'],
-        category: 'Editor',
-        name: 'Inline Diagnostics',
-        description: 'Render error and warning messages inline at the end of affected source lines.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.inlineDiagnostics'),
+        description: t('settings.editor.inlineDiagnosticsDesc'),
         keywords: ['error lens', 'inline errors', 'diagnostics']
       })
     ])
 
-    addGroup('editor-intelligence', 'Navigation & Visual Assists', [
+    addGroup('editor-intelligence', t('settings.group.navigationAssists'), [
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'inlayHints'],
-        category: 'Editor',
-        name: 'Inlay Hints',
-        description: 'Display inline parameter name and inferred type hints in code editors.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.inlayHints'),
+        description: t('settings.editor.inlayHintsDesc'),
         keywords: ['types', 'parameters', 'hints']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'codeLens'],
-        category: 'Editor',
-        name: 'Code Lens',
-        description: 'Show reference counts and actionable annotations above symbols.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.codeLens'),
+        description: t('settings.editor.codeLensDesc'),
         keywords: ['references', 'codelens']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'breadcrumbs'],
-        category: 'Editor',
-        name: 'Breadcrumbs',
-        description: 'Show the file path and current symbol hierarchy bar at the top of the editor.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.breadcrumbs'),
+        description: t('settings.editor.breadcrumbsDesc'),
         keywords: ['navigation', 'symbol path']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'stickyScroll'],
-        category: 'Editor',
-        name: 'Sticky Scroll',
-        description: 'Pin enclosing class and function headers to the top of the editor while scrolling.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.stickyScroll'),
+        description: t('settings.editor.stickyScrollDesc'),
         keywords: ['sticky', 'scope']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'colorDecorators'],
-        category: 'Editor',
-        name: 'Color Decorators',
-        description: 'Show inline color swatches next to CSS hex, rgb, and hsl color literals.',
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.colorDecorators'),
+        description: t('settings.editor.colorDecoratorsDesc'),
         keywords: ['swatches', 'css color']
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-intelligence',
         path: ['editor', 'codeOutline'],
-        category: 'Editor',
-        name: 'Show Code Outline By Default',
-        description: 'Open the document symbol outline sidebar automatically for source files.'
+        category: t('settings.cat.editor'),
+        name: t('settings.editor.codeOutline'),
+        description: t('settings.editor.codeOutlineDesc')
       })
     ])
 
     // ── 10. Text Editor › Markdown & Prose ───────────────────────────────────
-    addGroup('editor-markdown', 'View & Typography', [
+    addGroup('editor-markdown', t('settings.group.viewTypography'), [
       createSegmentedSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'defaultMarkdownView'],
-        category: 'Markdown',
-        name: 'Default View Mode',
-        description: 'Initial view when opening Markdown files.',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.defaultMarkdownView'),
+        description: t('settings.editor.defaultMarkdownViewDesc'),
         options: [
-          { value: 'visual' satisfies MarkdownViewMode, label: 'Visual' },
-          { value: 'split' satisfies MarkdownViewMode, label: 'Split' },
-          { value: 'source' satisfies MarkdownViewMode, label: 'Source' }
+          { value: 'visual' satisfies MarkdownViewMode, label: t('settings.editor.markdownVisual') },
+          { value: 'split' satisfies MarkdownViewMode, label: t('settings.editor.markdownSplit') },
+          { value: 'source' satisfies MarkdownViewMode, label: t('settings.editor.markdownSource') }
         ]
       }),
       createSegmentedSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'proseFont'],
-        category: 'Markdown',
-        name: 'Prose Font',
-        description: 'Typeface family used in Markdown Visual reading mode.',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.proseFont'),
+        description: t('settings.editor.proseFontDesc'),
         options: [
-          { value: 'serif' satisfies ProseFontMode, label: 'Serif', fontFamily: 'var(--font-prose)' },
-          { value: 'sans' satisfies ProseFontMode, label: 'Sans', fontFamily: 'var(--font-ui)' },
-          { value: 'mono' satisfies ProseFontMode, label: 'Mono', fontFamily: 'var(--font-mono)' }
+          { value: 'serif' satisfies ProseFontMode, label: t('settings.editor.proseSerif'), fontFamily: 'var(--font-prose)' },
+          { value: 'sans' satisfies ProseFontMode, label: t('settings.editor.proseSans'), fontFamily: 'var(--font-ui)' },
+          { value: 'mono' satisfies ProseFontMode, label: t('settings.editor.proseMono'), fontFamily: 'var(--font-mono)' }
         ]
       }),
       createTextSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'proseFontFamily'],
-        category: 'Markdown',
-        name: 'Custom Prose Font',
-        description: 'Optional custom font family override for Markdown Visual mode.',
-        placeholder: 'Use Prose Font above',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.proseFontFamily'),
+        description: t('settings.editor.proseFontFamilyDesc'),
+        placeholder: t('settings.editor.proseFontFamilyPlaceholder'),
         fontPicker: 'any'
       }),
       createNumberSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'proseFontSize'],
-        category: 'Markdown',
-        name: 'Prose Font Size',
-        description: 'Base font size for rendered Markdown documents.',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.proseFontSize'),
+        description: t('settings.editor.proseFontSizeDesc'),
         min: 12,
         max: 24,
         unit: 'px'
@@ -1509,9 +1674,9 @@ export class SettingsEditorView {
       createRangeSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'proseLineHeight'],
-        category: 'Markdown',
-        name: 'Prose Line Height',
-        description: 'Line height multiplier for rendered Markdown paragraphs.',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.proseLineHeight'),
+        description: t('settings.editor.proseLineHeightDesc'),
         min: 1.2,
         max: 2.2,
         step: 0.04,
@@ -1520,198 +1685,200 @@ export class SettingsEditorView {
       createSegmentedSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'proseMaxWidth'],
-        category: 'Markdown',
-        name: 'Prose Width',
-        description: 'Maximum reading column measure for Markdown Visual mode.',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.proseMaxWidth'),
+        description: t('settings.editor.proseMaxWidthDesc'),
         options: [
           { value: 680, label: '680' },
           { value: 820, label: '820' },
           { value: 1040, label: '1040' },
-          { value: 0, label: 'Full' }
+          { value: 0, label: t('settings.editor.proseWidthFull') }
         ],
         parse: Number
       })
     ])
 
-    addGroup('editor-markdown', 'Writing & Assets', [
+    addGroup('editor-markdown', t('settings.group.writingAssets'), [
       createTextSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'markdownAssetDir'],
-        category: 'Markdown',
-        name: 'Pasted Image Directory',
-        description: 'Relative folder where pasted clipboard images are saved (${doc} expands to filename).',
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.markdownAssetDir'),
+        description: t('settings.editor.markdownAssetDirDesc', { token: '${doc}' }),
         placeholder: './${doc}.assets'
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'markdownTypewriter'],
-        category: 'Markdown',
-        name: 'Typewriter Scrolling',
-        description: 'Keep the active cursor line vertically centered while writing.'
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.markdownTypewriter'),
+        description: t('settings.editor.markdownTypewriterDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'markdownFocus'],
-        category: 'Markdown',
-        name: 'Focus Mode',
-        description: 'Dim inactive paragraphs to highlight the current block.'
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.markdownFocus'),
+        description: t('settings.editor.markdownFocusDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'markdownOutline'],
-        category: 'Markdown',
-        name: 'Show Heading Outline',
-        description: 'Open the heading outline rail automatically for Markdown files.'
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.markdownOutline'),
+        description: t('settings.editor.markdownOutlineDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'editor-markdown',
         path: ['editor', 'markdownAlwaysDarkCode'],
-        category: 'Markdown',
-        name: 'Dark Fenced Code Blocks',
-        description: 'Use a dark code block surface even when the workbench is in Light mode.'
+        category: t('settings.cat.markdown'),
+        name: t('settings.editor.markdownAlwaysDarkCode'),
+        description: t('settings.editor.markdownAlwaysDarkCodeDesc')
       })
     ])
 
     // ── 11. Text Editor › Office Documents ───────────────────────────────────
-    addGroup('editor-office', 'Document Rendering', [
+    addGroup('editor-office', t('settings.group.documentRendering'), [
       createToggleSetting(ctx, {
         sectionId: 'editor-office',
         path: ['editor', 'hideOfficeWatermarks'],
-        category: 'Office',
-        name: 'Hide Office Watermarks',
-        description: 'Strip background watermark shapes and headers when previewing or editing Office documents.',
+        category: t('settings.cat.office'),
+        name: t('settings.editor.hideOfficeWatermarks'),
+        description: t('settings.editor.hideOfficeWatermarksDesc'),
         keywords: ['docx', 'xlsx', 'pptx', 'watermark', 'word']
       })
     ])
 
     // ── 12. Files & Git ──────────────────────────────────────────────────────
-    addGroup('files-git', 'Explorer & Files', [
+    addGroup('files-git', t('settings.group.explorerFiles'), [
       makeShowHidden('files-git'),
       createToggleSetting(ctx, {
         sectionId: 'files-git',
         path: ['files', 'sync'],
-        category: 'Files',
-        name: 'Follow Active Terminal Directory',
-        description: 'Reveal and track the active terminal working directory in Explorer automatically.'
+        category: t('settings.cat.files'),
+        name: t('settings.files.sync'),
+        description: t('settings.files.syncDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'files-git',
         path: ['files', 'confirmDelete'],
-        category: 'Files',
-        name: 'Confirm Delete',
-        description: 'Ask for confirmation before moving files or folders to the system trash.'
+        category: t('settings.cat.files'),
+        name: t('settings.files.confirmDelete'),
+        description: t('settings.files.confirmDeleteDesc')
       })
     ])
 
-    addGroup('files-git', 'Git & Diffs', [
+    addGroup('files-git', t('settings.group.gitDiffs'), [
       createSelectSetting(ctx, {
         sectionId: 'files-git',
         path: ['git', 'autoFetchIntervalMinutes'],
-        category: 'Git',
-        name: 'Autofetch Period',
-        description: 'Background git fetch interval in minutes.',
+        category: t('settings.cat.git'),
+        name: t('settings.git.autoFetch'),
+        description: t('settings.git.autoFetchDesc'),
         options: [
-          [0, 'Off'],
-          [5, 'Every 5 minutes'],
-          [15, 'Every 15 minutes'],
-          [30, 'Every 30 minutes']
+          [0, t('settings.git.autoFetchOff')],
+          [5, t('settings.git.autoFetchEvery', { minutes: 5 })],
+          [15, t('settings.git.autoFetchEvery', { minutes: 15 })],
+          [30, t('settings.git.autoFetchEvery', { minutes: 30 })]
         ],
         parse: Number
       }),
       createSegmentedSetting(ctx, {
         sectionId: 'files-git',
         path: ['git', 'defaultDiffLayout'],
-        category: 'Git',
-        name: 'Diff Layout',
-        description: 'Default comparison layout when opening Git or agent diffs.',
+        category: t('settings.cat.git'),
+        name: t('settings.git.diffLayout'),
+        description: t('settings.git.diffLayoutDesc'),
         options: [
-          { value: 'auto' satisfies DiffLayoutPreference, label: 'Auto' },
-          { value: 'side-by-side' satisfies DiffLayoutPreference, label: 'Side by Side' },
-          { value: 'unified' satisfies DiffLayoutPreference, label: 'Inline' }
+          { value: 'auto' satisfies DiffLayoutPreference, label: t('settings.git.diffAuto') },
+          { value: 'side-by-side' satisfies DiffLayoutPreference, label: t('settings.git.diffSideBySide') },
+          { value: 'unified' satisfies DiffLayoutPreference, label: t('settings.git.diffInline') }
         ]
       }),
       createToggleSetting(ctx, {
         sectionId: 'files-git',
         path: ['git', 'showGutterIndicators'],
-        category: 'Git',
-        name: 'Gutter Diff Decorations',
-        description: 'Show added, modified, and deleted line markers in the editor gutter.'
+        category: t('settings.cat.git'),
+        name: t('settings.git.gutterIndicators'),
+        description: t('settings.git.gutterIndicatorsDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'files-git',
         path: ['git', 'confirmDiscard'],
-        category: 'Git',
-        name: 'Confirm Discard',
-        description: 'Prompt before discarding unstaged working-tree edits.'
+        category: t('settings.cat.git'),
+        name: t('settings.git.confirmDiscard'),
+        description: t('settings.git.confirmDiscardDesc')
       })
     ])
 
     // ── 13. Integrations & Mirrors ───────────────────────────────────────────
-    addGroup('integrations-mirrors', 'External Editor', [
+    addGroup('integrations-mirrors', t('settings.group.externalEditor'), [
       createSelectSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'defaultIde'],
-        category: 'Integrations',
-        name: 'External Editor',
-        description: 'External IDE launched by Open in External IDE and Alt+Click on terminal file paths.',
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.defaultIde'),
+        description: t('settings.integrations.defaultIdeDesc'),
         options: () => {
-          const opts: [string, string][] = [['auto', 'Auto-Detect']]
+          const opts: [string, string][] = [['auto', t('settings.integrations.ideAutoDetect')]]
           for (const ide of this.detectedIdes) {
-            opts.push([ide.id, ide.available ? ide.name : `${ide.name} (Not Found)`])
+            opts.push([ide.id, ide.available ? ide.name : t('settings.integrations.ideNotFound', { name: ide.name })])
           }
           if (!opts.some(([id]) => id === 'vscode')) opts.push(['vscode', 'VS Code'])
           if (!opts.some(([id]) => id === 'cursor')) opts.push(['cursor', 'Cursor'])
           if (!opts.some(([id]) => id === 'zed')) opts.push(['zed', 'Zed'])
-          opts.push(['custom', 'Custom Command Template'])
+          opts.push(['custom', t('settings.integrations.ideCustom')])
           return opts
         }
       }),
       createTextSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'customIdeCommand'],
-        category: 'Integrations',
-        name: 'Custom Editor Command',
-        description: 'Command template used when External Editor is Custom ({file}, {line}, {col}, {workspace}).',
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.customIdeCommand'),
+        description: t('settings.integrations.customIdeCommandDesc', {
+          placeholders: '{file}, {line}, {col}, {workspace}'
+        }),
         placeholder: 'code -g "{file}:{line}:{col}" "{workspace}"',
         stacked: true
       })
     ])
 
-    const agentGroup = addGroup('integrations-mirrors', 'Agent Bridges & Notifications', [
+    const agentGroup = addGroup('integrations-mirrors', t('settings.group.agentBridges'), [
       createToggleSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'claudeIdeBridge'],
-        category: 'Integrations',
-        name: 'Claude Code IDE Bridge',
-        description: 'Start local WebSocket bridge exposing selection context and diff review to Claude Code.'
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.claudeBridge'),
+        description: t('settings.integrations.claudeBridgeDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'claudeRespectFocus'],
-        category: 'Integrations',
-        name: 'Focus Window On Agent Diff',
-        description: 'Bring Byndery to the foreground when Claude Code opens a file or diff.'
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.claudeRespectFocus'),
+        description: t('settings.integrations.claudeRespectFocusDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'mcpServer'],
-        category: 'Integrations',
-        name: 'Local MCP Server',
-        description: 'Run authenticated 127.0.0.1 HTTP MCP endpoint for coding agents.'
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.mcpServer'),
+        description: t('settings.integrations.mcpServerDesc')
       }),
       createToggleSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'agentNotifications'],
-        category: 'Integrations',
-        name: 'Agent & Command Notifications',
-        description: 'Show notifications when background commands or coding agents finish while unfocused.'
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.agentNotifications'),
+        description: t('settings.integrations.agentNotificationsDesc')
       }),
       createNumberSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['integrations', 'longCommandNotifySeconds'],
-        category: 'Integrations',
-        name: 'Long Command Threshold',
-        description: 'Duration in seconds before an unfocused command triggers a completion alert (0 disables).',
+        category: t('settings.cat.integrations'),
+        name: t('settings.integrations.longCommandThreshold'),
+        description: t('settings.integrations.longCommandThresholdDesc'),
         min: 0,
         max: 300,
         step: 5,
@@ -1719,73 +1886,76 @@ export class SettingsEditorView {
         disabledWhen: (st) => !st.effective.integrations.agentNotifications
       })
     ])
-    const liveIntegrations = buildLiveIntegrationsStatusWidget((fn) => this.cleanups.push(fn))
+    const liveIntegrations = buildLiveIntegrationsStatusWidget((fn) => this.buildCleanups.push(fn))
     liveIntegrations.el.dataset.searchHint ||=
       'mcp server claude bridge cli integrations snippet port token live agent endpoints'
     agentGroup.bandEl.append(liveIntegrations.el)
 
     if (isWin) {
-      addGroup('integrations-mirrors', 'Windows System Hooks', [
+      addGroup('integrations-mirrors', t('settings.group.windowsHooks'), [
         createToggleSetting(ctx, {
           sectionId: 'integrations-mirrors',
           path: ['integrations', 'explorerMenu'],
-          category: 'Windows',
-          name: 'Explorer Folder Context Menu',
-          description: 'Register "Open in Byndery" on folders and folder backgrounds in File Explorer.'
+          category: t('settings.cat.windows'),
+          name: t('settings.integrations.explorerMenu'),
+          description: t('settings.integrations.explorerMenuDesc')
         }),
         createToggleSetting(ctx, {
           sectionId: 'integrations-mirrors',
           path: ['integrations', 'explorerFileMenu'],
-          category: 'Windows',
-          name: 'Explorer File Context Menu',
-          description: 'Register "Open with Byndery" on files, Win+R App Paths, and byndery:// protocol links.'
+          category: t('settings.cat.windows'),
+          name: t('settings.integrations.explorerFileMenu'),
+          description: t('settings.integrations.explorerFileMenuDesc')
         }),
         createToggleSetting(ctx, {
           sectionId: 'integrations-mirrors',
           path: ['integrations', 'gitBashForApps'],
-          category: 'Windows',
-          name: 'Export Git Bash Path For Claude',
-          description: 'Set CLAUDE_CODE_GIT_BASH_PATH automatically from installed MSYS2 or Git for Windows.'
+          category: t('settings.cat.windows'),
+          name: t('settings.integrations.gitBashForApps'),
+          description: t('settings.integrations.gitBashForAppsDesc')
         }),
         createToggleSetting(ctx, {
           sectionId: 'integrations-mirrors',
           path: ['integrations', 'toolsOnPath'],
-          category: 'Windows',
-          name: 'Add Extension Binaries To User PATH',
-          description: 'Append installed extension binary directories to your Windows User PATH.'
+          category: t('settings.cat.windows'),
+          name: t('settings.integrations.toolsOnPath'),
+          description: t('settings.integrations.toolsOnPathDesc')
         })
       ])
     }
 
-    const mirrorGroup = addGroup('integrations-mirrors', 'Extension Mirrors & Sources', [
+    const mirrorGroup = addGroup('integrations-mirrors', t('settings.group.extensionMirrors'), [
       createSegmentedSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['packs', 'mirror'],
-        category: 'Extensions',
-        name: 'Mirror Region',
-        description: 'Mirror source used when downloading optional extensions.',
+        category: t('settings.cat.extensions'),
+        name: t('settings.packs.mirror'),
+        description: t('settings.packs.mirrorDesc'),
         options: [
-          { value: 'auto' satisfies PackMirrorPreset, label: 'Auto' },
-          { value: 'global' satisfies PackMirrorPreset, label: 'Global' },
-          { value: 'china' satisfies PackMirrorPreset, label: 'China' },
-          { value: 'custom' satisfies PackMirrorPreset, label: 'Custom' }
+          { value: 'auto' satisfies PackMirrorPreset, label: t('settings.packs.mirrorAuto') },
+          { value: 'global' satisfies PackMirrorPreset, label: t('settings.packs.mirrorGlobal') },
+          { value: 'china' satisfies PackMirrorPreset, label: t('settings.packs.mirrorChina') },
+          { value: 'custom' satisfies PackMirrorPreset, label: t('settings.packs.mirrorCustom') }
         ]
       }),
       createTextSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['packs', 'customMirrorUrl'],
-        category: 'Extensions',
-        name: 'Custom Mirror URL',
-        description: 'HTTPS mirror template ({url} or {filename}) used when Mirror Region is Custom.',
+        category: t('settings.cat.extensions'),
+        name: t('settings.packs.customMirrorUrl'),
+        description: t('settings.packs.customMirrorUrlDesc', {
+          urlToken: '{url}',
+          filenameToken: '{filename}'
+        }),
         placeholder: 'https://mirror.example.com/{url}',
         stacked: true
       }),
       createToggleSetting(ctx, {
         sectionId: 'integrations-mirrors',
         path: ['packs', 'addBinsToPath'],
-        category: 'Extensions',
-        name: 'Add Binaries To Terminal PATH',
-        description: 'Include installed extension binaries on PATH inside integrated terminals.'
+        category: t('settings.cat.extensions'),
+        name: t('settings.packs.addBinsToPath'),
+        description: t('settings.packs.addBinsToPathDesc')
       })
     ])
     const mirrorWidget = buildMirrorProbeAndCustomManifestWidget(() => {
@@ -1803,7 +1973,7 @@ export class SettingsEditorView {
     if (api.platform !== 'win32' || !dt?.available || !dt.supported) return
 
     const wrap = h('div', 'by-group-wrap')
-    wrap.append(h('div', 'by-group-label', 'Operating System Default'))
+    wrap.append(h('div', 'by-group-label', t('settings.group.osDefault')))
     const band = h('div', 'by-setting-group')
 
     const row = h('div', 'vs-setting-item by-setting-row is-split is-last-visible')
@@ -1811,12 +1981,12 @@ export class SettingsEditorView {
     const titleRow = h('div', 'vs-setting-title-row')
     const lbl = h('label', 'vs-setting-title')
     lbl.htmlFor = 'vs-win-def-term'
-    lbl.append(h('span', 'vs-setting-cat', 'Window › '), h('span', 'vs-setting-name', 'Windows Default Terminal'))
-    titleRow.append(lbl)
-    info.append(
-      titleRow,
-      h('div', 'vs-setting-desc', 'Handle Windows console applications launched from Start or Run.')
+    lbl.append(
+      h('span', 'vs-setting-cat', `${t('settings.cat.window')} › `),
+      h('span', 'vs-setting-name', t('settings.winDefaultTerminal'))
     )
+    titleRow.append(lbl)
+    info.append(titleRow, h('div', 'vs-setting-desc', t('settings.winDefaultTerminalDesc')))
 
     const toggle = h('button', `by-toggle${dt.enabled ? ' is-on' : ''}`)
     toggle.type = 'button'
@@ -1837,7 +2007,7 @@ export class SettingsEditorView {
         },
         (err) => {
           toggle.disabled = false
-          showToast('Could not update Default Terminal', 'error', { detail: String(err) })
+          showToast(t('settings.winDefaultTerminalError'), 'error', { detail: String(err) })
         }
       )
     })
@@ -1859,7 +2029,7 @@ export class SettingsEditorView {
     if (!u) return
 
     const wrap = h('div', 'by-group-wrap')
-    wrap.append(h('div', 'by-group-label', 'Application Updates'))
+    wrap.append(h('div', 'by-group-label', t('settings.group.appUpdates')))
     const band = h('div', 'by-setting-group')
 
     if (u.supportsAutoUpdate) {
@@ -1868,9 +2038,12 @@ export class SettingsEditorView {
       const titleRow = h('div', 'vs-setting-title-row')
       const lbl = h('label', 'vs-setting-title')
       lbl.htmlFor = 'vs-auto-updates'
-      lbl.append(h('span', 'vs-setting-cat', 'Application › '), h('span', 'vs-setting-name', 'Automatic Updates'))
+      lbl.append(
+        h('span', 'vs-setting-cat', `${t('settings.cat.application')} › `),
+        h('span', 'vs-setting-name', t('settings.updates.auto'))
+      )
       titleRow.append(lbl)
-      info.append(titleRow, h('div', 'vs-setting-desc', 'Download updates automatically in the background.'))
+      info.append(titleRow, h('div', 'vs-setting-desc', t('settings.updates.autoDesc')))
 
       const toggle = h('button', `by-toggle${u.autoEnabled ? ' is-on' : ''}`)
       toggle.type = 'button'
@@ -1895,25 +2068,31 @@ export class SettingsEditorView {
       band.append(autoRow)
     }
 
-    let statusMsg = `Current version: v${u.currentVersion}`
-    if (u.status === 'checking') statusMsg = 'Checking for updates…'
+    let statusMsg = t('settings.updates.currentVersion', { version: u.currentVersion })
+    if (u.status === 'checking') statusMsg = t('settings.updates.checking')
     else if (u.status === 'downloading') {
-      statusMsg = `Downloading v${u.availableVersion ?? ''} (${Math.round(u.progress * 100)}%)…`
-    } else if (u.status === 'ready') statusMsg = `v${u.availableVersion} is ready to install.`
-    else if (u.availableVersion) statusMsg = `v${u.availableVersion} is available.`
+      statusMsg = t('settings.updates.downloading', {
+        version: u.availableVersion ?? '',
+        percent: Math.round(u.progress * 100)
+      })
+    } else if (u.status === 'ready') statusMsg = t('settings.updates.ready', { version: u.availableVersion ?? '' })
+    else if (u.availableVersion) statusMsg = t('settings.updates.available', { version: u.availableVersion })
 
     const statusRow = h('div', 'vs-setting-item by-setting-row is-split is-last-visible')
     const sInfo = h('div', 'by-setting-info')
     const sTitleRow = h('div', 'vs-setting-title-row')
     const sTitle = h('div', 'vs-setting-title')
-    sTitle.append(h('span', 'vs-setting-cat', 'Application › '), h('span', 'vs-setting-name', 'Byndery Version'))
+    sTitle.append(
+      h('span', 'vs-setting-cat', `${t('settings.cat.application')} › `),
+      h('span', 'vs-setting-name', t('settings.updates.version'))
+    )
     sTitleRow.append(sTitle)
     sInfo.append(sTitleRow, h('div', 'vs-setting-desc', statusMsg))
 
     const right = h('div', 'by-setting-actions-col')
     const ctrl = h('div', 'by-setting-ctrl by-updates-btns')
     if (u.canCheck) {
-      const btn = h('button', 'vs-btn', 'Check for Updates')
+      const btn = h('button', 'vs-btn', t('settings.updates.checkButton'))
       btn.type = 'button'
       btn.disabled = u.status === 'checking' || u.status === 'downloading'
       btn.addEventListener('click', () => {
@@ -1930,7 +2109,11 @@ export class SettingsEditorView {
       const inst = h(
         'button',
         'vs-btn vs-btn-primary',
-        u.installSupported ? (u.canInstall ? 'Install & Restart' : 'Download Update') : 'Release Notes'
+        u.installSupported
+          ? u.canInstall
+            ? t('settings.updates.installRestart')
+            : t('settings.updates.download')
+          : t('settings.updates.releaseNotes')
       )
       inst.type = 'button'
       inst.addEventListener('click', () => {
@@ -1982,7 +2165,8 @@ export class SettingsEditorView {
     const st = this.state()
     const { textQuery, modified } = this.parsedFilter()
     const modCount = this.countModifiedInScope(st)
-    this.modBtn.textContent = modCount > 0 ? `@modified (${modCount})` : '@modified'
+    this.modBtn.textContent =
+      modCount > 0 ? t('settings.modifiedTokenCount', { count: modCount }) : t('settings.modifiedToken')
     this.modBtn.classList.toggle('active', modified)
     this.modBtn.setAttribute('aria-pressed', String(modified))
     this.clearBtn.hidden = !textQuery && !modified
@@ -2000,11 +2184,11 @@ export class SettingsEditorView {
 
     const backBtn = h('button', 'by-scope-back')
     backBtn.type = 'button'
-    backBtn.title = 'Back to all settings'
-    backBtn.append(svgIcon('arrowLeft', 'ic'), h('span', '', 'All Settings'))
+    backBtn.title = t('settings.backToAllSettings')
+    backBtn.append(svgIcon('arrowLeft', 'ic'), h('span', '', t('settings.allSettings')))
     backBtn.addEventListener('click', () => this.jumpToSection('terminal-defaults'))
 
-    const label = h('span', 'by-scope-pill', `Profile: ${prof?.name ?? this.activeProfilePageId}`)
+    const label = h('span', 'by-scope-pill', t('settings.scopeProfile', { name: prof?.name ?? this.activeProfilePageId }))
     this.scopeCrumbEl.append(backBtn, h('span', 'by-scope-sep', '/'), label)
   }
 
@@ -2022,7 +2206,7 @@ export class SettingsEditorView {
       this.profileStreamEl.classList.toggle('is-filtering', isFiltering)
       const count = this.activeProfileController.sync(st, q, modified)
       this.emptySearchEl.hidden = count > 0
-      this.countBadge.textContent = isFiltering ? `${count} matching` : ''
+      this.countBadge.textContent = isFiltering ? t('settings.matchingCount', { count }) : ''
       return
     }
 
@@ -2124,9 +2308,7 @@ export class SettingsEditorView {
     }
 
     this.emptySearchEl.hidden = totalVisible > 0
-    this.countBadge.textContent = isFiltering
-      ? `${totalVisible} setting${totalVisible === 1 ? '' : 's'}`
-      : ''
+    this.countBadge.textContent = isFiltering ? t('settings.settingCount', { count: totalVisible }) : ''
   }
 
   syncAll(): void {
@@ -2136,7 +2318,7 @@ export class SettingsEditorView {
       this.errorBanner.hidden = false
       this.errorBanner.replaceChildren(
         svgIcon('warning', 'ic'),
-        h('span', '', `${st.error} — fix syntax in settings.json.`)
+        h('span', '', t('settings.jsonSyntaxError', { error: st.error }))
       )
     } else {
       this.errorBanner.hidden = true
@@ -2274,7 +2456,7 @@ export class SettingsEditorView {
     }
   }
 
-  private openProfilePage(profileId: string): void {
+  private openProfilePage(profileId: string, preserveScroll = false): void {
     if (this.StandaloneIsSubmode()) {
       this.switchStandaloneSubmode('settings')
     }
@@ -2305,7 +2487,7 @@ export class SettingsEditorView {
     this.syncFilterUI()
     this.syncTocSelection()
     this.applyFilter()
-    this.streamWrap.scrollTop = 0
+    if (!preserveScroll) this.streamWrap.scrollTop = 0
   }
 
   private syncTocSelection(): void {
@@ -2345,7 +2527,7 @@ export class SettingsEditorView {
     const hasPwsh = api.platform === 'win32' && st.profiles.some((p) => p.detected && p.shellKind === 'pwsh')
     const entry: Record<string, unknown> = from
       ? {
-          name: `${from.name} Copy`,
+          name: t('settings.profileCopyName', { name: from.name }),
           icon: from.icon,
           accent: from.accent,
           command: from.command || from.program,
@@ -2355,7 +2537,7 @@ export class SettingsEditorView {
           hidden: false
         }
       : {
-          name: 'New Profile',
+          name: t('settings.newProfile'),
           icon: api.platform === 'win32' ? 'pwsh' : 'terminal',
           accent: VS_ACCENT_PRESETS[n % VS_ACCENT_PRESETS.length],
           command: api.platform === 'win32' ? (hasPwsh ? 'pwsh.exe' : 'powershell.exe') : '/bin/sh',
@@ -2366,14 +2548,14 @@ export class SettingsEditorView {
 
     await this.commitSet(['profiles', id], entry)
     this.openProfilePage(id)
-    showToast(from ? `Duplicated "${from.name}".` : 'Created profile.', 'success')
+    showToast(from ? t('settings.profileDuplicated', { name: from.name }) : t('settings.profileCreated'), 'success')
   }
 
   async importFromWindowsTerminal(): Promise<void> {
     try {
       const res = await api.settings.importWindowsTerminal()
       if (!res || !res.schemes.length) {
-        showToast('No Windows Terminal color schemes found on this machine.', 'info')
+        showToast(t('settings.wtImportNone'), 'info')
         return
       }
       const cur = { ...(this.state().effective.schemes ?? {}) }
@@ -2390,9 +2572,9 @@ export class SettingsEditorView {
         added++
       }
       await this.commitSet(['schemes'], cur)
-      showToast(`Imported ${added} color scheme${added === 1 ? '' : 's'} from Windows Terminal.`, 'success')
+      showToast(t('settings.wtImportSuccess', { count: added }), 'success')
     } catch (err) {
-      showToast('Import failed', 'error', { detail: String(err) })
+      showToast(t('settings.wtImportFailed'), 'error', { detail: String(err) })
     }
   }
 }

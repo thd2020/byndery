@@ -2,6 +2,7 @@
 // Pure-TS parsers + aspect-corrected SVG vector map with pan/zoom, graticule grid,
 // Haversine track distance, clickable feature inspection rail, and Raw Source toggle.
 
+import { formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -45,20 +46,21 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const seg = h('div', 'pv-seg')
     const mapBtn = h('button', 'pv-seg-btn')
     mapBtn.type = 'button'
-    mapBtn.title = 'Vector Map'
-    mapBtn.setAttribute('aria-label', 'Vector Map')
+    const vectorMapLabel = t('modes.preview.geo.vectorMap')
+    mapBtn.title = vectorMapLabel
+    mapBtn.setAttribute('aria-label', vectorMapLabel)
     mapBtn.setAttribute('aria-pressed', String(viewMode === 'map'))
-    mapBtn.append(svgIcon('map', 'pv-ic-xs'), h('span', '', 'Map'))
+    mapBtn.append(svgIcon('map', 'pv-ic-xs'), h('span', '', t('modes.preview.geo.mapTab')))
     mapBtn.addEventListener('click', () => {
       viewMode = 'map'
       render()
     })
     const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
-    rawBtn.title = 'Raw Source (Ctrl+E)'
-    rawBtn.setAttribute('aria-label', 'Raw Source')
+    rawBtn.title = t('modes.preview.geo.rawSourceTooltip')
+    rawBtn.setAttribute('aria-label', t('modes.preview.geo.rawSourceLabel'))
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
-    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', t('modes.preview.geo.sourceTab')))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
@@ -67,8 +69,9 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const zoomIn = h('button', 'ed-tb-btn ed-tb-icon')
     zoomIn.type = 'button'
-    zoomIn.title = 'Zoom In'
-    zoomIn.setAttribute('aria-label', 'Zoom In')
+    const zoomInLabel = t('modes.preview.geo.zoomIn')
+    zoomIn.title = zoomInLabel
+    zoomIn.setAttribute('aria-label', zoomInLabel)
     zoomIn.append(svgIcon('zoomIn', 'ed-tb-ic'))
     zoomIn.addEventListener('click', () => {
       zoom = Math.min(12, zoom * 1.35)
@@ -77,8 +80,9 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const zoomOut = h('button', 'ed-tb-btn ed-tb-icon')
     zoomOut.type = 'button'
-    zoomOut.title = 'Zoom Out'
-    zoomOut.setAttribute('aria-label', 'Zoom Out')
+    const zoomOutLabel = t('modes.preview.geo.zoomOut')
+    zoomOut.title = zoomOutLabel
+    zoomOut.setAttribute('aria-label', zoomOutLabel)
     zoomOut.append(svgIcon('zoomOut', 'ed-tb-ic'))
     zoomOut.addEventListener('click', () => {
       zoom = Math.max(0.5, zoom / 1.35)
@@ -87,8 +91,9 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const resetBtn = h('button', 'ed-tb-btn ed-tb-icon')
     resetBtn.type = 'button'
-    resetBtn.title = 'Fit to Bounds'
-    resetBtn.setAttribute('aria-label', 'Fit to Bounds')
+    const fitLabel = t('modes.preview.geo.fitToBounds')
+    resetBtn.title = fitLabel
+    resetBtn.setAttribute('aria-label', fitLabel)
     resetBtn.append(svgIcon('zoom', 'ed-tb-ic'))
     resetBtn.addEventListener('click', () => {
       zoom = 1
@@ -109,13 +114,22 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     }
     const rail = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
-    head.append(h('div', 'pv-rail-title', 'Features'), h('span', 'pv-badge', String(dataset.features.length)))
+    head.append(
+      h('div', 'pv-rail-title', t('modes.preview.geo.featuresHeading')),
+      h('span', 'pv-badge', formatNumber(dataset.features.length))
+    )
     const body = h('div', 'pv-rail-body')
 
     const selected = dataset.features.find((f) => f.id === selectedId) ?? dataset.features[0]
     if (selected) {
       const sec = h('div', 'pv-rail-section')
-      sec.append(h('div', 'pv-rail-section-title', `${selected.geometryType} Properties`))
+      sec.append(
+        h(
+          'div',
+          'pv-rail-section-title',
+          t('modes.preview.geo.geometryProperties', { type: selected.geometryType })
+        )
+      )
       const kv = h('div', 'pv-kv-list')
       for (const [k, v] of Object.entries(selected.properties)) {
         const r = h('div', 'pv-kv-row')
@@ -127,7 +141,7 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     }
 
     const listSec = h('div', 'pv-rail-section')
-    listSec.append(h('div', 'pv-rail-section-title', 'All Features'))
+    listSec.append(h('div', 'pv-rail-section-title', t('modes.preview.geo.allFeaturesHeading')))
     for (const f of dataset.features.slice(0, 200)) {
       const btn = h('button', `code-outline-item${f.id === selected?.id ? ' is-active' : ''}`)
       btn.type = 'button'
@@ -163,8 +177,12 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('diagram'),
-        h('div', 'pv-center-title', dataset.error ? 'Could not parse geographic data' : 'No plottable geometry found'),
-        h('div', 'pv-center-sub', dataset.error ?? 'File contains no Point, LineString, or Polygon coordinates.')
+        h(
+          'div',
+          'pv-center-title',
+          dataset.error ? t('modes.preview.geo.parseErrorTitle') : t('modes.preview.geo.noGeometryTitle')
+        ),
+        h('div', 'pv-center-sub', dataset.error ?? t('modes.preview.geo.noGeometryHint'))
       )
       root.append(box)
       hostEl.replaceChildren(root)
@@ -314,9 +332,21 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     const st = h('div', 'ed-status-items')
     st.append(
-      h('span', 'ed-status-item ed-status-lang', `${format.toUpperCase()} Map`),
-      h('span', 'ed-status-item', `${dataset.features.length} features`),
-      ...(dataset.totalDistanceKm > 0 ? [h('span', 'ed-status-item', `${dataset.totalDistanceKm} km`)] : []),
+      h(
+        'span',
+        'ed-status-item ed-status-lang',
+        t('modes.preview.geo.statusMapFormat', { format: format.toUpperCase() })
+      ),
+      h('span', 'ed-status-item', t('modes.preview.geo.featuresCount', { count: dataset.features.length })),
+      ...(dataset.totalDistanceKm > 0
+        ? [
+            h(
+              'span',
+              'ed-status-item',
+              t('modes.preview.geo.distanceKm', { distance: dataset.totalDistanceKm })
+            )
+          ]
+        : []),
       h('span', 'ed-status-item', `[${minLat.toFixed(3)}, ${minLon.toFixed(3)}] → [${maxLat.toFixed(3)}, ${maxLon.toFixed(3)}]`)
     )
     slots.status.replaceChildren(st)
@@ -364,8 +394,8 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     getCommands: (): ModeCommand[] => [
       {
         id: 'geo.toggleRaw',
-        label: 'Map: Toggle Raw Source',
-        category: 'Preview',
+        label: t('modes.preview.geo.cmdToggleRaw'),
+        category: t('modes.preview.geo.commandCategory'),
         shortcut: 'Mod+E',
         run: () => {
           viewMode = viewMode === 'map' ? 'raw' : 'map'
@@ -374,6 +404,10 @@ export function createGeoPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       }
     ],
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      render()
+      if (slots) ctx.onCommandsChange()
+    },
     handleAction(actionId: string): boolean {
       if (actionId === 'editor.toggleView') {
         viewMode = viewMode === 'map' ? 'raw' : 'map'

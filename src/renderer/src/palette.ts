@@ -1,5 +1,6 @@
 import type { WorkspaceSymbolMatch } from '../../shared/api'
 import { rank, score } from '../../shared/fuzzy'
+import { onUiLocaleChange, t } from '../../shared/i18n/index.ts'
 import { h, isMac } from './bridge'
 import { fileIconFor, fileIconToneClass, svgIcon, type IconName } from './icons'
 import { formatKey } from './keymap'
@@ -90,7 +91,7 @@ export class Palette {
   ) {
     this.el.setAttribute('role', 'dialog')
     this.el.setAttribute('aria-modal', 'true')
-    this.el.setAttribute('aria-label', 'Quick Open')
+    this.el.setAttribute('aria-label', t('workbench.quickOpen'))
     this.el.dataset.ownKeys = ''
 
     this.input.setAttribute('role', 'combobox')
@@ -99,7 +100,7 @@ export class Palette {
     this.input.setAttribute('aria-expanded', 'false')
 
     this.list.setAttribute('role', 'listbox')
-    this.list.setAttribute('aria-label', 'Results')
+    this.list.setAttribute('aria-label', t('workbench.results'))
 
     this.backdrop = document.getElementById('palette-backdrop') as HTMLDivElement | null
     this.backdrop?.addEventListener('mousedown', () => this.close())
@@ -117,6 +118,15 @@ export class Palette {
       this.index = Number(li.dataset.i)
       const mod = isMac ? e.metaKey : e.ctrlKey
       this.accept(mod || e.button === 1)
+    })
+
+    onUiLocaleChange(() => {
+      this.el.setAttribute('aria-label', t('workbench.quickOpen'))
+      this.list.setAttribute('aria-label', t('workbench.results'))
+      this.syncPlaceholder()
+      if (this.isOpen && !this.activePick) {
+        void this.refresh()
+      }
     })
   }
 
@@ -172,7 +182,7 @@ export class Palette {
       if (this.backdrop) this.backdrop.hidden = false
       this.el.hidden = false
       this.input.value = ''
-      this.input.placeholder = options.placeholder ?? 'Type to filter…'
+      this.input.placeholder = options.placeholder ?? t('workbench.typeToFilter')
       this.input.setAttribute('aria-expanded', 'true')
       this.input.focus()
       void this.refresh()
@@ -219,15 +229,15 @@ export class Palette {
 
   private syncPlaceholder(): void {
     if (this.activePick) {
-      this.input.placeholder = this.activePick.options.placeholder ?? 'Type to filter…'
+      this.input.placeholder = this.activePick.options.placeholder ?? t('workbench.typeToFilter')
       return
     }
     const m = this.mode()
-    if (m === 'commands') this.input.placeholder = 'Type the name of a command to run…'
-    else if (m === 'line') this.input.placeholder = 'Type a line number to go to…'
-    else if (m === 'symbols') this.input.placeholder = 'Type the name of a symbol…'
-    else if (m === 'help') this.input.placeholder = 'Select a Quick Open mode…'
-    else this.input.placeholder = 'Search files by name (type > for commands, @ for symbols, : for line)'
+    if (m === 'commands') this.input.placeholder = t('workbench.palettePlaceholderCommands')
+    else if (m === 'line') this.input.placeholder = t('workbench.palettePlaceholderLine')
+    else if (m === 'symbols') this.input.placeholder = t('workbench.palettePlaceholderSymbols')
+    else if (m === 'help') this.input.placeholder = t('workbench.palettePlaceholderHelp')
+    else this.input.placeholder = t('workbench.palettePlaceholderFiles')
   }
 
   private async refresh(): Promise<void> {
@@ -280,7 +290,7 @@ export class Palette {
         }
       }))
 
-      this.emptyMessage = 'No matching options'
+      this.emptyMessage = t('workbench.paletteNoOptions')
       const activeIdx = !q ? scored.findIndex((s) => s.item.active && !s.item.disabled) : -1
       const firstEnabled = scored.findIndex((s) => !s.item.disabled)
       this.index = activeIdx >= 0 ? activeIdx : firstEnabled >= 0 ? firstEnabled : 0
@@ -292,28 +302,28 @@ export class Palette {
       this.items = [
         {
           label: '…',
-          dir: 'Go to File',
+          dir: t('workbench.cmd.goToFile'),
           icon: 'file',
           stayOpen: true,
           run: () => this.setPrefix('')
         },
         {
           label: '>',
-          dir: 'Show and Run Commands',
+          dir: t('workbench.paletteHelpCommands'),
           icon: 'terminal',
           stayOpen: true,
           run: () => this.setPrefix('>')
         },
         {
           label: '@',
-          dir: 'Go to Symbol in Workspace',
+          dir: t('workbench.paletteHelpSymbols'),
           icon: 'code',
           stayOpen: true,
           run: () => this.setPrefix('@')
         },
         {
           label: ':',
-          dir: 'Go to Line',
+          dir: t('workbench.paletteHelpLine'),
           icon: 'arrowRight',
           stayOpen: true,
           run: () => this.setPrefix(':')
@@ -331,15 +341,15 @@ export class Palette {
       const n = Number(rawLine)
       if (!hasEd) {
         this.items = []
-        this.emptyMessage = 'Open a text editor first to go to a line'
+        this.emptyMessage = t('workbench.paletteLineNoEditor')
       } else if (!rawLine) {
         this.items = []
-        this.emptyMessage = 'Type a line number to jump to (e.g. :42)'
+        this.emptyMessage = t('workbench.paletteLineHint')
       } else if (!Number.isInteger(n) || n <= 0) {
         this.items = []
-        this.emptyMessage = 'Enter a positive line number'
+        this.emptyMessage = t('workbench.paletteLineInvalid')
       } else {
-        this.items = [{ label: `Go to line ${n}`, icon: 'arrowRight', run: () => this.source.gotoLine(n) }]
+        this.items = [{ label: t('workbench.paletteGoToLine', { line: String(n) }), icon: 'arrowRight', run: () => this.source.gotoLine(n) }]
         this.emptyMessage = ''
       }
       this.index = 0
@@ -351,14 +361,14 @@ export class Palette {
       const q = v.slice(1).trim()
       if (!this.source.symbols || !this.source.openSymbol) {
         this.items = []
-        this.emptyMessage = 'Symbol search unavailable'
+        this.emptyMessage = t('workbench.paletteSymbolsUnavailable')
         this.index = 0
         this.render()
         return
       }
       if (!q) {
         this.items = []
-        this.emptyMessage = 'Type to search workspace symbols'
+        this.emptyMessage = t('workbench.paletteSymbolsHint')
         this.index = 0
         this.render()
         return
@@ -372,7 +382,7 @@ export class Palette {
         icon: 'code',
         run: (opts) => this.source.openSymbol?.(sym, opts)
       }))
-      this.emptyMessage = 'No matching workspace symbols'
+      this.emptyMessage = t('workbench.paletteNoSymbols')
       this.index = 0
       this.render()
       return
@@ -403,7 +413,7 @@ export class Palette {
           run: () => c.run()
         }
       })
-      this.emptyMessage = 'No matching commands'
+      this.emptyMessage = t('workbench.paletteNoCommands')
       this.index = 0
       this.render()
       return
@@ -415,7 +425,7 @@ export class Palette {
       this.items = [
         {
           label: toOsPath(abs.path) + (abs.line ? `:${abs.line}` : ''),
-          key: 'Open',
+          key: t('common.open'),
           icon: 'file',
           run: (opts) => this.source.openPath(abs.path, abs.line, opts)
         }
@@ -440,7 +450,7 @@ export class Palette {
         run: (opts) => this.source.openFile(r.item, opts)
       }
     })
-    this.emptyMessage = 'No matching files'
+    this.emptyMessage = t('workbench.paletteNoFiles')
     this.index = 0
     this.render()
   }
@@ -448,7 +458,7 @@ export class Palette {
   private render(): void {
     const frag = document.createDocumentFragment()
     if (!this.items.length) {
-      const fallback = this.mode() === 'files' ? 'No matching files' : 'No matching commands'
+      const fallback = this.mode() === 'files' ? t('workbench.paletteNoFiles') : t('workbench.paletteNoCommands')
       const empty = h('li', 'empty', this.emptyMessage || fallback)
       empty.setAttribute('role', 'option')
       empty.setAttribute('aria-disabled', 'true')

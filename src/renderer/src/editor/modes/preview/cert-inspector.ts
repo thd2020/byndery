@@ -3,6 +3,7 @@
 // Subject, Issuer, Validity & expiration badge, SANs, Key Usage, Public Key algorithm &
 // bit length, SHA-256 / SHA-1 fingerprints, plus Raw PEM source toggle.
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -44,18 +45,18 @@ async function computeDigestHex(algo: 'SHA-256' | 'SHA-1', bytes: Uint8Array): P
 
 function validityBadge(notBefore?: Date | null, notAfter?: Date | null): { text: string; cls: string } {
   const now = Date.now()
-  if (!notAfter) return { text: 'No expiry', cls: 'pv-badge' }
+  if (!notAfter) return { text: t('modes.preview.cert.noExpiry'), cls: 'pv-badge' }
   if (notBefore && now < notBefore.getTime()) {
-    return { text: 'Not Yet Valid', cls: 'pv-badge pv-badge-warn' }
+    return { text: t('modes.preview.cert.notYetValid'), cls: 'pv-badge pv-badge-warn' }
   }
   const diffDays = Math.round((notAfter.getTime() - now) / (86400 * 1000))
   if (diffDays < 0) {
-    return { text: `Expired ${Math.abs(diffDays)}d ago`, cls: 'pv-badge pv-badge-danger' }
+    return { text: t('modes.preview.cert.expiredDaysAgo', { count: Math.abs(diffDays) }), cls: 'pv-badge pv-badge-danger' }
   }
   if (diffDays <= 30) {
-    return { text: `Expires in ${diffDays}d`, cls: 'pv-badge pv-badge-warn' }
+    return { text: t('modes.preview.cert.expiresInDays', { count: diffDays }), cls: 'pv-badge pv-badge-warn' }
   }
-  return { text: `Valid · ${diffDays}d left`, cls: 'pv-badge pv-badge-ok' }
+  return { text: t('modes.preview.cert.validDaysLeft', { count: diffDays }), cls: 'pv-badge pv-badge-ok' }
 }
 
 export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstance {
@@ -65,12 +66,14 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
   let blocks: ParsedCertBlock[] = []
   let activeIdx = 0
   let rawSourceText: string | null = doc.text ?? null
+  let lastLoadError: string | null = null
   let slots: ModeChromeSlots | null = null
   let hostEl: HTMLElement | null = null
   let sha256Cache = new Map<number, { sha256: string; sha1: string }>()
 
   async function loadCert(): Promise<void> {
     sha256Cache.clear()
+    lastLoadError = null
     if (doc.text != null) {
       rawSourceText = doc.text
       blocks = parseCertificateInput(doc.text)
@@ -88,7 +91,8 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
         }
       } catch (err) {
         blocks = []
-        render(String(err))
+        lastLoadError = String(err)
+        render(lastLoadError)
         return
       }
     }
@@ -112,10 +116,11 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     const seg = h('div', 'pv-seg')
     const inspBtn = h('button', 'pv-seg-btn')
     inspBtn.type = 'button'
-    inspBtn.title = 'Certificate Inspector'
-    inspBtn.setAttribute('aria-label', 'Certificate Inspector')
+    const inspectorLabel = t('modes.preview.cert.inspectorView')
+    inspBtn.title = inspectorLabel
+    inspBtn.setAttribute('aria-label', inspectorLabel)
     inspBtn.setAttribute('aria-pressed', String(viewMode === 'inspector'))
-    inspBtn.append(svgIcon('shield', 'pv-ic-xs'), h('span', '', 'Cert'))
+    inspBtn.append(svgIcon('shield', 'pv-ic-xs'), h('span', '', t('modes.preview.cert.certTab')))
     inspBtn.addEventListener('click', () => {
       viewMode = 'inspector'
       render()
@@ -123,10 +128,11 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
     rawBtn.disabled = rawSourceText == null
-    rawBtn.title = 'Raw PEM Source'
-    rawBtn.setAttribute('aria-label', 'Raw PEM Source')
+    const rawPemLabel = t('modes.preview.cert.rawPemSource')
+    rawBtn.title = rawPemLabel
+    rawBtn.setAttribute('aria-label', rawPemLabel)
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
-    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'PEM'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', t('modes.preview.cert.pemTab')))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
@@ -137,6 +143,7 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
 
   function render(loadErr?: string): void {
     if (!hostEl || !slots) return
+    const effectiveErr = loadErr ?? lastLoadError ?? undefined
     renderToolbar()
     slots.rail.hidden = true
     slots.rail.replaceChildren()
@@ -150,12 +157,16 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
       return
     }
 
-    if (loadErr || blocks.length === 0) {
+    if (effectiveErr || blocks.length === 0) {
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('shield'),
-        h('div', 'pv-center-title', loadErr ? 'Could not inspect certificate' : 'No X.509 / PEM blocks found'),
-        h('div', 'pv-center-sub', loadErr ?? 'File does not contain a recognized PEM or DER certificate structure.')
+        h(
+          'div',
+          'pv-center-title',
+          effectiveErr ? t('modes.preview.cert.inspectError') : t('modes.preview.cert.noBlocksFound')
+        ),
+        h('div', 'pv-center-sub', effectiveErr ?? t('modes.preview.cert.noBlocksHint'))
       )
       root.append(box)
       hostEl.replaceChildren(root)
@@ -164,7 +175,9 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
 
     if (blocks.length > 1) {
       const chainBar = h('div', 'pv-bar')
-      chainBar.append(h('span', 'pv-badge pv-badge-accent', `Chain (${blocks.length})`))
+      chainBar.append(
+        h('span', 'pv-badge pv-badge-accent', t('modes.preview.cert.chainCount', { count: blocks.length }))
+      )
       const seg = h('div', 'pv-seg')
       blocks.forEach((b, idx) => {
         const title = b.subject?.CN ?? `${b.pemLabel} #${idx + 1}`
@@ -200,7 +213,7 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
       const vBadge = validityBadge(blk.notBefore, blk.notAfter)
       heroTop.append(h('span', vBadge.cls, vBadge.text))
     } else if (blk.kind === 'private-key') {
-      heroTop.append(h('span', 'pv-badge pv-badge-warn', 'Private Key Material'))
+      heroTop.append(h('span', 'pv-badge pv-badge-warn', t('modes.preview.cert.privateKeyMaterial')))
     }
     hero.append(heroTop)
 
@@ -214,36 +227,65 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
       f.append(h('div', 'pv-struct-field-label', label))
       const val = h('div', copyable ? 'pv-struct-field-val pv-kv-copyable' : 'pv-struct-field-val', value)
       if (copyable) {
-        val.title = 'Click to copy'
+        val.title = t('modes.preview.cert.clickToCopy')
         val.addEventListener('click', () => {
           api.clipboard.write(value)
-          ctx.notify(`Copied ${label}`, 'info')
+          ctx.notify(t('modes.preview.cert.copiedItem', { item: label }), 'info')
         })
       }
       f.append(val)
       grid.append(f)
     }
 
-    if (blk.version) addField(summaryGrid, 'Version', blk.version)
+    if (blk.version) addField(summaryGrid, t('modes.preview.cert.fieldVersion'), blk.version)
     if (blk.publicKeyAlgorithm) {
       addField(
         summaryGrid,
-        'Public Key',
-        blk.publicKeyBits ? `${blk.publicKeyAlgorithm} (${blk.publicKeyBits}-bit)` : blk.publicKeyAlgorithm
+        t('modes.preview.cert.fieldPublicKey'),
+        blk.publicKeyBits
+          ? t('modes.preview.cert.publicKeyWithBits', {
+              algorithm: blk.publicKeyAlgorithm,
+              bits: String(blk.publicKeyBits)
+            })
+          : blk.publicKeyAlgorithm
       )
     }
-    if (blk.signatureAlgorithm) addField(summaryGrid, 'Signature Algorithm', blk.signatureAlgorithm)
-    if (blk.serialNumber) addField(summaryGrid, 'Serial Number', blk.serialNumber, true)
-    if (blk.notBefore) addField(summaryGrid, 'Valid From (UTC)', blk.notBefore.toISOString().replace('T', ' ').slice(0, 19))
-    if (blk.notAfter) addField(summaryGrid, 'Valid Until (UTC)', blk.notAfter.toISOString().replace('T', ' ').slice(0, 19))
-    if (blk.isCa != null) addField(summaryGrid, 'Basic Constraints', blk.isCa ? 'CA: TRUE' : 'End Entity (CA: FALSE)')
+    if (blk.signatureAlgorithm) {
+      addField(summaryGrid, t('modes.preview.cert.fieldSignatureAlgorithm'), blk.signatureAlgorithm)
+    }
+    if (blk.serialNumber) {
+      addField(summaryGrid, t('modes.preview.cert.fieldSerialNumber'), blk.serialNumber, true)
+    }
+    if (blk.notBefore) {
+      addField(
+        summaryGrid,
+        t('modes.preview.cert.fieldValidFrom'),
+        blk.notBefore.toISOString().replace('T', ' ').slice(0, 19)
+      )
+    }
+    if (blk.notAfter) {
+      addField(
+        summaryGrid,
+        t('modes.preview.cert.fieldValidUntil'),
+        blk.notAfter.toISOString().replace('T', ' ').slice(0, 19)
+      )
+    }
+    if (blk.isCa != null) {
+      addField(
+        summaryGrid,
+        t('modes.preview.cert.fieldBasicConstraints'),
+        blk.isCa
+          ? t('modes.preview.cert.basicConstraintsCa')
+          : t('modes.preview.cert.basicConstraintsEndEntity')
+      )
+    }
     hero.append(summaryGrid)
     scroll.append(hero)
 
     // Subject & Issuer Cards
     if (blk.subject && Object.keys(blk.subject).length > 0) {
       const card = h('div', 'pv-struct-card')
-      card.append(h('div', 'pv-font-section-label', 'Subject Distinguished Name'))
+      card.append(h('div', 'pv-font-section-label', t('modes.preview.cert.subjectDn')))
       const grid = h('div', 'pv-struct-grid')
       for (const [k, v] of Object.entries(blk.subject)) addField(grid, k, v, true)
       card.append(grid)
@@ -252,7 +294,7 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
 
     if (blk.issuer && Object.keys(blk.issuer).length > 0) {
       const card = h('div', 'pv-struct-card')
-      card.append(h('div', 'pv-font-section-label', 'Issuer Distinguished Name'))
+      card.append(h('div', 'pv-font-section-label', t('modes.preview.cert.issuerDn')))
       const grid = h('div', 'pv-struct-grid')
       for (const [k, v] of Object.entries(blk.issuer)) addField(grid, k, v, true)
       card.append(grid)
@@ -263,21 +305,23 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     if (blk.sans.length > 0 || blk.keyUsages.length > 0 || blk.extKeyUsages.length > 0) {
       const card = h('div', 'pv-struct-card')
       if (blk.sans.length > 0) {
-        card.append(h('div', 'pv-font-section-label', `Subject Alternative Names (${blk.sans.length})`))
+        card.append(
+          h('div', 'pv-font-section-label', t('modes.preview.cert.sansHeading', { count: blk.sans.length }))
+        )
         const chips = h('div', 'pv-chip-list')
         for (const san of blk.sans) {
           const c = h('button', 'pv-badge pv-badge-accent', san)
           c.type = 'button'
           c.addEventListener('click', () => {
             api.clipboard.write(san.replace(/^[A-Za-z]+:/, ''))
-            ctx.notify(`Copied ${san}`, 'info')
+            ctx.notify(t('modes.preview.cert.copiedItem', { item: san }), 'info')
           })
           chips.append(c)
         }
         card.append(chips)
       }
       if (blk.keyUsages.length > 0 || blk.extKeyUsages.length > 0) {
-        card.append(h('div', 'pv-font-section-label', 'Key Usage & Extensions'))
+        card.append(h('div', 'pv-font-section-label', t('modes.preview.cert.keyUsageHeading')))
         const chips = h('div', 'pv-chip-list')
         for (const ku of [...blk.keyUsages, ...blk.extKeyUsages]) {
           chips.append(h('span', 'pv-badge', ku))
@@ -290,11 +334,16 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     // Fingerprints Card
     const fp = sha256Cache.get(activeIdx)
     const fpCard = h('div', 'pv-struct-card')
-    fpCard.append(h('div', 'pv-font-section-label', 'Fingerprints (Click to Copy)'))
+    fpCard.append(h('div', 'pv-font-section-label', t('modes.preview.cert.fingerprintsHeading')))
     const fpGrid = h('div', 'pv-struct-grid')
-    addField(fpGrid, 'SHA-256', fp?.sha256 ?? 'Computing…', !!fp)
-    addField(fpGrid, 'SHA-1', fp?.sha1 ?? 'Computing…', !!fp)
-    addField(fpGrid, 'DER Size', `${blk.der.byteLength.toLocaleString()} bytes`)
+    const computingText = t('modes.preview.cert.computing')
+    addField(fpGrid, 'SHA-256', fp?.sha256 ?? computingText, !!fp)
+    addField(fpGrid, 'SHA-1', fp?.sha1 ?? computingText, !!fp)
+    addField(
+      fpGrid,
+      t('modes.preview.cert.fieldDerSize'),
+      t('modes.preview.cert.derSizeBytes', { count: blk.der.byteLength })
+    )
     fpCard.append(fpGrid)
     scroll.append(fpCard)
 
@@ -303,9 +352,9 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
 
     const items = h('div', 'ed-status-items')
     items.append(
-      h('span', 'ed-status-item ed-status-lang', 'Certificate Inspector'),
+      h('span', 'ed-status-item ed-status-lang', t('modes.preview.cert.inspectorView')),
       h('span', 'ed-status-item', blk.pemLabel),
-      h('span', 'ed-status-item', `${blocks.length} block${blocks.length === 1 ? '' : 's'}`)
+      h('span', 'ed-status-item', t('modes.preview.cert.blocksCount', { count: blocks.length }))
     )
     slots.status.replaceChildren(items)
   }
@@ -356,8 +405,8 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
     getCommands: (): ModeCommand[] => [
       {
         id: 'cert.toggleRaw',
-        label: 'Certificate: Toggle Raw PEM Source',
-        category: 'Preview',
+        label: t('modes.preview.cert.cmdToggleRaw'),
+        category: t('modes.preview.cert.commandCategory'),
         run: () => {
           if (rawSourceText != null) {
             viewMode = viewMode === 'inspector' ? 'raw' : 'inspector'
@@ -367,6 +416,10 @@ export function createCertInspectorMode(ctx: ModeHostContext): EditorModeInstanc
       }
     ],
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      render()
+      if (slots) ctx.onCommandsChange()
+    },
     dispose(): void {
       if (disposed) return
       disposed = true

@@ -6,6 +6,7 @@
 // Windows support tabs and split panes across any configured shell profile.
 
 import defaults from './default-settings.json' with { type: 'json' }
+import type { UiLanguagePref } from './i18n/locales.ts'
 import type { ColorScheme, TerminalPalette } from './schemes'
 import type { PackMirrorPreset } from './packs'
 
@@ -313,6 +314,7 @@ export interface IntegrationsSettings {
 
 export interface Settings {
   general: {
+    language: UiLanguagePref
     theme: 'system' | 'light' | 'dark'
     uiFont: UiFontMode
     uiFontFamily: string

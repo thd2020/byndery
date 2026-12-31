@@ -26,6 +26,7 @@ import {
   unifiedMergeView,
   updateOriginalDoc
 } from '@codemirror/merge'
+import { formatNumber, t } from '../../../../shared/i18n/index.ts'
 import { basename, relative } from '../../../../shared/paths'
 import type { DiffLayoutPreference, EditorSettings } from '../../../../shared/settings'
 import { api, h } from '../../bridge'
@@ -45,13 +46,21 @@ type DiffLayout = 'side-by-side' | 'unified'
 const SIDE_BY_SIDE_MIN_WIDTH = 760
 const STATS_DEBOUNCE_MS = 80
 
-const SOURCE_LABELS: Record<'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict', string> = {
-  claude: 'Claude Code',
-  mcp: 'MCP',
-  git: 'Git HEAD',
-  session: 'Agent Snapshot',
-  cli: 'CLI Diff',
-  conflict: 'Disk Conflict'
+function sourceLabel(source: 'claude' | 'mcp' | 'cli' | 'git' | 'session' | 'conflict'): string {
+  switch (source) {
+    case 'claude':
+      return t('editor.diff.source.claude')
+    case 'mcp':
+      return t('editor.diff.source.mcp')
+    case 'git':
+      return t('editor.diff.source.git')
+    case 'session':
+      return t('editor.diff.source.session')
+    case 'cli':
+      return t('editor.diff.source.cli')
+    case 'conflict':
+      return t('editor.diff.source.conflict')
+  }
 }
 
 // Live subscription to `settings.git.defaultDiffLayout` without requiring changes to ModeHostContext.
@@ -384,7 +393,9 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
   let currentDark = ctx.isDark()
   let originalText = diff.originalText
   let proposedText = diff.proposedText
-  let languageName = 'Plain Text'
+  let languageName: string | null = null
+  const displayLanguageName = (): string =>
+    !languageName || languageName === 'Plain Text' ? t('editor.code.plainText') : languageName
   let loadedSupport: LanguageSupport | null = null
   let languageLoaded = false
 
@@ -399,6 +410,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
   let stashedSelection: { anchor: number; head: number } | null = null
 
   let rootEl: HTMLElement | null = null
+  let headerEl: HTMLElement | null = null
   let bodyEl: HTMLElement | null = null
   let slots: ModeChromeSlots | null = null
   let resizeObserver: ResizeObserver | null = null
@@ -620,7 +632,9 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.className = 'diff-revert-btn'
-          btn.title = 'Revert chunk to original'
+          const tip = t('editor.diff.revertChunkTooltip')
+          btn.title = tip
+          btn.setAttribute('aria-label', tip)
           btn.textContent = '→'
           return btn
         },
@@ -676,8 +690,12 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
                 const btn = document.createElement('button')
                 btn.type = 'button'
                 btn.className = `diff-chunk-btn diff-chunk-${type}`
-                btn.textContent = type === 'accept' ? 'Accept' : 'Revert'
-                btn.title = type === 'accept' ? 'Accept this chunk' : 'Revert this chunk to original'
+                btn.textContent = t(type === 'accept' ? 'editor.diff.accept' : 'editor.diff.revert')
+                btn.title = t(
+                  type === 'accept'
+                    ? 'editor.diff.acceptChunkTooltip'
+                    : 'editor.diff.revertThisChunkTooltip'
+                )
                 btn.addEventListener('click', action)
                 return btn
               }
@@ -742,7 +760,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     const targetPath = diff.filePath || ctx.doc.path
     void resolveLanguageForPath(targetPath).then((res) => {
       if (disposed || !res) return
-      languageName = res.name
+      languageName = res.name === 'Plain Text' ? null : res.name
       loadedSupport = res.support
       if (mergeView && langSlotA && langSlotB) {
         mergeView.a.dispatch({ effects: langSlotA.reconfigure(res.support) })
@@ -750,7 +768,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       } else if (unifiedView && langSlotB) {
         unifiedView.dispatch({ effects: langSlotB.reconfigure(res.support) })
       }
-      if (statusLangEl) statusLangEl.textContent = languageName
+      if (statusLangEl) statusLangEl.textContent = displayLanguageName()
     })
   }
 
@@ -763,10 +781,12 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     if (!contextToggleBtn) return
     const expanded = !collapseUnchangedContext
     contextToggleBtn.setAttribute('aria-pressed', String(expanded))
-    contextToggleBtn.title = expanded ? 'Collapse unchanged lines' : 'Expand all unchanged lines'
+    contextToggleBtn.title = t(
+      expanded ? 'editor.diff.collapseContextTooltip' : 'editor.diff.expandContextTooltip'
+    )
     contextToggleBtn.replaceChildren(
       svgIcon('collapseAll', 'diff-btn-ic'),
-      h('span', '', expanded ? 'Collapse' : 'Expand All')
+      h('span', '', t(expanded ? 'editor.diff.collapse' : 'editor.diff.expandAll'))
     )
   }
 
@@ -778,16 +798,20 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
   function updateStatsUI(): void {
     const stats = computeDiffStats(currentOriginalText(), currentProposedText())
     lastHunkCount = stats.hunks
-    if (addedBadgeEl) addedBadgeEl.textContent = `+${stats.added}`
-    if (removedBadgeEl) removedBadgeEl.textContent = `-${stats.removed}`
+    if (addedBadgeEl) addedBadgeEl.textContent = `+${formatNumber(stats.added)}`
+    if (removedBadgeEl) removedBadgeEl.textContent = `-${formatNumber(stats.removed)}`
     if (hunksBadgeEl) {
       hunksBadgeEl.textContent =
-        stats.hunks === 0 ? 'No changes' : stats.hunks === 1 ? '1 change' : `${stats.hunks} changes`
+        stats.hunks === 0
+          ? t('editor.diff.noChanges')
+          : t('editor.diff.changeCount', { count: stats.hunks })
     }
     if (statusSummaryEl) {
-      statusSummaryEl.textContent = `Diff · +${stats.added} -${stats.removed} · ${
-        stats.hunks === 1 ? '1 hunk' : `${stats.hunks} hunks`
-      }`
+      statusSummaryEl.textContent = t('editor.diff.statusSummary', {
+        added: stats.added,
+        removed: stats.removed,
+        hunks: t('editor.diff.hunkCount', { count: stats.hunks })
+      })
     }
     updateStageHunkButton()
   }
@@ -856,13 +880,13 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     const orig = currentOriginalText()
     const prop = currentProposedText()
     if (!isStagedDiff && diff.editable && prop !== proposedText) {
-      ctx.notify('Save edits in the diff before staging hunks', 'warn')
+      ctx.notify(t('editor.diff.saveBeforeStagingHunks'), 'warn')
       return
     }
 
     const chunk = findActiveChunk()
     if (!chunk) {
-      ctx.notify('No hunk to apply', 'info')
+      ctx.notify(t('editor.diff.noHunkToApply'), 'info')
       return
     }
 
@@ -873,7 +897,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       eol
     })
     if (!built) {
-      ctx.notify('No changes in selected hunk', 'info')
+      ctx.notify(t('editor.diff.noChangesInHunk'), 'info')
       return
     }
 
@@ -893,12 +917,14 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       if (bodyEl && !disposed) {
         mountMergeWidget(activeLayout)
       }
-      ctx.notify(isStagedDiff ? 'Unstaged hunk' : 'Staged hunk', 'success')
+      ctx.notify(t(isStagedDiff ? 'editor.diff.unstagedHunk' : 'editor.diff.stagedHunk'), 'success')
       ctx.onGitMutated?.()
       window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
     } catch (err) {
       ctx.notify(
-        `${isStagedDiff ? 'Could not unstage hunk' : 'Could not stage hunk'}: ${String(err)}`,
+        t(isStagedDiff ? 'editor.diff.unstageHunkFailed' : 'editor.diff.stageHunkFailed', {
+          error: String(err)
+        }),
         'error'
       )
     } finally {
@@ -918,7 +944,10 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
   function comparisonText(): string | null {
     if (!diff.leftLabel && !diff.rightLabel) return null
-    return `${diff.leftLabel ?? 'Original'} ↔ ${diff.rightLabel ?? 'Modified'}`
+    return t('editor.diff.comparisonPair', {
+      left: diff.leftLabel ?? t('editor.diff.original'),
+      right: diff.rightLabel ?? t('editor.diff.modified')
+    })
   }
 
   function renderHeader(): HTMLElement {
@@ -936,22 +965,24 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     left.append(fileGroup)
 
     if (diff.leftLabel || diff.rightLabel) {
+      const leftText = diff.leftLabel ?? t('editor.diff.original')
+      const rightText = diff.rightLabel ?? t('editor.diff.modified')
       const cmp = h('span', 'diff-compare-pill')
-      cmp.title = `${diff.leftLabel ?? 'Original'} ↔ ${diff.rightLabel ?? 'Modified'}`
+      cmp.title = t('editor.diff.comparisonPair', { left: leftText, right: rightText })
       cmp.append(
-        h('span', '', diff.leftLabel ?? 'Original'),
+        h('span', '', leftText),
         h('span', 'diff-compare-arrow', '↔'),
-        h('span', '', diff.rightLabel ?? 'Modified')
+        h('span', '', rightText)
       )
       left.append(cmp)
     } else {
-      const sourceBadge = h('span', `diff-source diff-source-${diff.source}`, SOURCE_LABELS[diff.source])
+      const sourceBadge = h('span', `diff-source diff-source-${diff.source}`, sourceLabel(diff.source))
       left.append(sourceBadge)
     }
 
     const statsWrap = h('div', 'diff-stats')
-    addedBadgeEl = h('span', 'diff-stat-add', '+0')
-    removedBadgeEl = h('span', 'diff-stat-del', '-0')
+    addedBadgeEl = h('span', 'diff-stat-add', `+${formatNumber(0)}`)
+    removedBadgeEl = h('span', 'diff-stat-del', `-${formatNumber(0)}`)
     hunksBadgeEl = h('span', 'diff-stat-hunks', '')
     statsWrap.append(addedBadgeEl, removedBadgeEl, hunksBadgeEl)
 
@@ -963,15 +994,17 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     const navGroup = h('div', 'diff-nav-group')
     const prevBtn = h('button', 'diff-icon-btn')
     prevBtn.type = 'button'
-    prevBtn.title = 'Previous change'
-    prevBtn.setAttribute('aria-label', 'Previous change')
+    const prevLabel = t('editor.diff.prevChange')
+    prevBtn.title = prevLabel
+    prevBtn.setAttribute('aria-label', prevLabel)
     prevBtn.append(chevronUpIcon('diff-btn-ic'))
     prevBtn.addEventListener('click', () => navigateChunk('prev'))
 
     const nextBtn = h('button', 'diff-icon-btn')
     nextBtn.type = 'button'
-    nextBtn.title = 'Next change'
-    nextBtn.setAttribute('aria-label', 'Next change')
+    const nextLabel = t('editor.diff.nextChange')
+    nextBtn.title = nextLabel
+    nextBtn.setAttribute('aria-label', nextLabel)
     nextBtn.append(svgIcon('chevronDown', 'diff-btn-ic'))
     nextBtn.addEventListener('click', () => navigateChunk('next'))
     navGroup.append(prevBtn, nextBtn)
@@ -983,12 +1016,12 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         `diff-tool-btn ${isStagedDiff ? 'diff-hunk-unstage' : 'diff-hunk-stage'}`
       )
       stageHunkBtn.type = 'button'
-      stageHunkBtn.title = isStagedDiff
-        ? 'Unstage the active hunk from the Git index'
-        : 'Stage the active hunk into the Git index'
+      stageHunkBtn.title = t(
+        isStagedDiff ? 'editor.diff.unstageHunkTooltip' : 'editor.diff.stageHunkTooltip'
+      )
       stageHunkBtn.append(
         isStagedDiff ? minusIcon('diff-btn-ic') : svgIcon('plus', 'diff-btn-ic'),
-        h('span', '', isStagedDiff ? 'Unstage Hunk' : 'Stage Hunk')
+        h('span', '', t(isStagedDiff ? 'editor.diff.unstageHunk' : 'editor.diff.stageHunk'))
       )
       stageHunkBtn.addEventListener('click', () => void stageOrUnstageActiveHunk())
       right.append(stageHunkBtn)
@@ -1004,13 +1037,13 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 
     const seg = h('div', 'diff-seg')
     seg.setAttribute('role', 'group')
-    seg.setAttribute('aria-label', 'Diff layout')
+    seg.setAttribute('aria-label', t('editor.diff.layoutAriaLabel'))
 
-    unifiedBtn = h('button', 'diff-seg-btn', 'Unified')
+    unifiedBtn = h('button', 'diff-seg-btn', t('editor.diff.layoutUnified'))
     unifiedBtn.type = 'button'
     unifiedBtn.addEventListener('click', () => setLayout('unified'))
 
-    sideBySideBtn = h('button', 'diff-seg-btn', 'Side-by-Side')
+    sideBySideBtn = h('button', 'diff-seg-btn', t('editor.diff.layoutSideBySide'))
     sideBySideBtn.type = 'button'
     sideBySideBtn.addEventListener('click', () => setLayout('side-by-side'))
     seg.append(unifiedBtn, sideBySideBtn)
@@ -1023,13 +1056,13 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     if (isStagedDiff && diff.filePath) {
       const unstageFileBtn = h('button', 'diff-act-btn diff-act-reject')
       unstageFileBtn.type = 'button'
-      unstageFileBtn.title = 'Unstage entire file from Git index'
-      unstageFileBtn.append(minusIcon('diff-btn-ic'), h('span', '', 'Unstage File'))
+      unstageFileBtn.title = t('editor.diff.unstageFileTooltip')
+      unstageFileBtn.append(minusIcon('diff-btn-ic'), h('span', '', t('editor.diff.unstageFile')))
       unstageFileBtn.addEventListener('click', () => {
         void api.git
           .unstageFile(diff.filePath)
           .then(() => {
-            ctx.notify(`Unstaged ${fileName}`, 'info')
+            ctx.notify(t('editor.diff.unstagedFile', { name: fileName }), 'info')
             ctx.onGitMutated?.()
             window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
             proposedText = originalText
@@ -1037,7 +1070,10 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
             if (bodyEl && !disposed) mountMergeWidget(activeLayout)
           })
           .catch((err) => {
-            ctx.notify(`Could not unstage ${fileName}: ${String(err)}`, 'error')
+            ctx.notify(
+              t('editor.diff.unstageFileFailed', { name: fileName, error: String(err) }),
+              'error'
+            )
           })
       })
       actions.append(unstageFileBtn)
@@ -1045,8 +1081,8 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       if (diff.filePath) {
         const openCurrentBtn = h('button', 'diff-tool-btn')
         openCurrentBtn.type = 'button'
-        openCurrentBtn.title = `Open current ${fileName}`
-        openCurrentBtn.append(svgIcon('file', 'diff-btn-ic'), h('span', '', 'Open File'))
+        openCurrentBtn.title = t('editor.diff.openCurrentFileTooltip', { name: fileName })
+        openCurrentBtn.append(svgIcon('file', 'diff-btn-ic'), h('span', '', t('editor.diff.openFile')))
         openCurrentBtn.addEventListener('click', () => {
           void ctx.openFile(diff.filePath, { pin: true })
         })
@@ -1056,23 +1092,23 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       const rejectBtn = h('button', 'diff-act-btn diff-act-reject')
       rejectBtn.type = 'button'
       const rejectLabel = isAgentProposal
-        ? 'Reject'
+        ? t('editor.diff.reject')
         : isConflict
-          ? 'Use Disk Version'
+          ? t('editor.diff.useDiskVersion')
           : diff.source === 'git' || diff.source === 'session'
-            ? 'Revert'
-            : 'Close'
+            ? t('editor.diff.revert')
+            : t('common.close')
       const rejectIcon = isAgentProposal || diff.source === 'cli' ? 'close' : 'undo'
       rejectBtn.append(svgIcon(rejectIcon, 'diff-btn-ic'), h('span', '', rejectLabel))
       rejectBtn.title = isAgentProposal
-        ? 'Reject proposed changes'
+        ? t('editor.diff.rejectTooltip')
         : isConflict
-          ? 'Discard unsaved local edits and load disk version'
+          ? t('editor.diff.useDiskVersionTooltip')
           : diff.source === 'git'
-            ? 'Revert file to Git HEAD'
+            ? t('editor.diff.revertGitTooltip')
             : diff.source === 'session'
-              ? 'Revert file to snapshot baseline'
-              : 'Close diff'
+              ? t('editor.diff.revertSessionTooltip')
+              : t('editor.diff.closeDiffTooltip')
       rejectBtn.addEventListener('click', () => {
         ctx.onDiffResolve?.('reject', currentProposedText())
       })
@@ -1081,13 +1117,17 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       if (diff.editable || isAgentProposal) {
         const acceptBtn = h('button', 'diff-act-btn diff-act-accept')
         acceptBtn.type = 'button'
-        const acceptLabel = isAgentProposal ? 'Accept' : isConflict ? 'Keep Mine (Save)' : 'Apply'
+        const acceptLabel = isAgentProposal
+          ? t('editor.diff.accept')
+          : isConflict
+            ? t('editor.diff.keepMineSave')
+            : t('common.apply')
         acceptBtn.append(svgIcon('check', 'diff-btn-ic'), h('span', '', acceptLabel))
         acceptBtn.title = isAgentProposal
-          ? 'Accept changes (Ctrl+S)'
+          ? t('editor.diff.acceptTooltip')
           : isConflict
-            ? 'Save your edits to disk (Ctrl+S)'
-            : 'Save changes to file (Ctrl+S)'
+            ? t('editor.diff.keepMineSaveTooltip')
+            : t('editor.diff.applyTooltip')
         acceptBtn.addEventListener('click', () => {
           ctx.onDiffResolve?.('accept', currentProposedText())
         })
@@ -1104,8 +1144,8 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     status.replaceChildren()
     const wrap = h('div', 'ed-status-items')
     statusSummaryEl = h('span', 'ed-status-item')
-    const sourceItem = h('span', 'ed-status-item', comparisonText() ?? SOURCE_LABELS[diff.source])
-    statusLangEl = h('span', 'ed-status-item ed-status-lang', languageName)
+    const sourceItem = h('span', 'ed-status-item', comparisonText() ?? sourceLabel(diff.source))
+    statusLangEl = h('span', 'ed-status-item ed-status-lang', displayLanguageName())
     wrap.append(statusSummaryEl, sourceItem, statusLangEl)
     status.append(wrap)
     updateStatsUI()
@@ -1128,6 +1168,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       host.replaceChildren(root)
 
       rootEl = root
+      headerEl = header
       bodyEl = body
 
       gitLayoutListeners.add(onGitLayoutPrefChanged)
@@ -1162,6 +1203,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
         rootEl.remove()
         rootEl = null
       }
+      headerEl = null
       bodyEl = null
       if (slots) {
         slots.toolbar.replaceChildren()
@@ -1273,37 +1315,48 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const diffCat = t('editor.diff.categoryDiff')
       const cmds: ModeCommand[] = [
         {
           id: 'diff.nextChange',
-          label: 'Next Diff Change',
-          category: 'Diff',
+          label: t('editor.diff.cmd.nextChange'),
+          category: diffCat,
           run: () => navigateChunk('next')
         },
         {
           id: 'diff.prevChange',
-          label: 'Previous Diff Change',
-          category: 'Diff',
+          label: t('editor.diff.cmd.prevChange'),
+          category: diffCat,
           run: () => navigateChunk('prev')
         },
         {
           id: 'diff.toggleLayout',
-          label: activeLayout === 'side-by-side' ? 'Switch to Unified Diff' : 'Switch to Side-by-Side Diff',
-          category: 'Diff',
+          label: t(
+            activeLayout === 'side-by-side'
+              ? 'editor.diff.cmd.switchToUnified'
+              : 'editor.diff.cmd.switchToSideBySide'
+          ),
+          category: diffCat,
           run: () => setLayout(activeLayout === 'side-by-side' ? 'unified' : 'side-by-side')
         },
         {
           id: 'diff.toggleContext',
-          label: collapseUnchangedContext ? 'Expand All Unchanged Context' : 'Collapse Unchanged Context',
-          category: 'Diff',
+          label: t(
+            collapseUnchangedContext
+              ? 'editor.diff.cmd.expandContext'
+              : 'editor.diff.cmd.collapseContext'
+          ),
+          category: diffCat,
           run: () => toggleContextCollapse()
         }
       ]
       if (canStageOrUnstageHunk) {
         cmds.push({
           id: 'diff.stageOrUnstageHunk',
-          label: isStagedDiff ? 'Unstage Active Hunk' : 'Stage Active Hunk',
-          category: 'Git',
+          label: t(
+            isStagedDiff ? 'editor.diff.cmd.unstageActiveHunk' : 'editor.diff.cmd.stageActiveHunk'
+          ),
+          category: t('editor.diff.categoryGit'),
           run: () => void stageOrUnstageActiveHunk()
         })
       }
@@ -1312,13 +1365,13 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
           id: 'diff.reject',
           label:
             diff.source === 'claude' || diff.source === 'mcp'
-              ? 'Reject Diff'
+              ? t('editor.diff.cmd.rejectDiff')
               : diff.source === 'conflict'
-                ? 'Use Disk Version'
+                ? t('editor.diff.useDiskVersion')
                 : diff.source === 'cli'
-                  ? 'Close Diff'
-                  : 'Revert File',
-          category: 'Diff',
+                  ? t('editor.diff.cmd.closeDiff')
+                  : t('editor.diff.cmd.revertFile'),
+          category: diffCat,
           run: () => ctx.onDiffResolve?.('reject', currentProposedText())
         })
       }
@@ -1327,11 +1380,11 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
           id: 'diff.accept',
           label:
             diff.source === 'claude' || diff.source === 'mcp'
-              ? 'Accept Diff'
+              ? t('editor.diff.cmd.acceptDiff')
               : diff.source === 'conflict'
-                ? 'Keep Mine (Save)'
-                : 'Apply Diff Changes',
-          category: 'Diff',
+                ? t('editor.diff.keepMineSave')
+                : t('editor.diff.cmd.applyChanges'),
+          category: diffCat,
           shortcut: 'Mod+S',
           run: () => ctx.onDiffResolve?.('accept', currentProposedText())
         })
@@ -1383,6 +1436,42 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
       return false
     },
 
+    refreshLocale(): void {
+      if (disposed) return
+      if (rootEl && headerEl) {
+        const nextHeader = renderHeader()
+        headerEl.replaceWith(nextHeader)
+        headerEl = nextHeader
+        updateLayoutButtons()
+        updateContextButton()
+      }
+      if (bodyEl) {
+        const revertChunkTip = t('editor.diff.revertChunkTooltip')
+        bodyEl.querySelectorAll<HTMLButtonElement>('.diff-revert-btn').forEach((btn) => {
+          btn.title = revertChunkTip
+          btn.setAttribute('aria-label', revertChunkTip)
+        })
+        const acceptLabel = t('editor.diff.accept')
+        const acceptTip = t('editor.diff.acceptChunkTooltip')
+        bodyEl.querySelectorAll<HTMLButtonElement>('.diff-chunk-accept').forEach((btn) => {
+          btn.textContent = acceptLabel
+          btn.title = acceptTip
+        })
+        const revertLabel = t('editor.diff.revert')
+        const revertThisTip = t('editor.diff.revertThisChunkTooltip')
+        bodyEl.querySelectorAll<HTMLButtonElement>('.diff-chunk-reject').forEach((btn) => {
+          btn.textContent = revertLabel
+          btn.title = revertThisTip
+        })
+      }
+      if (slots) {
+        renderStatusBar(slots.status)
+      } else {
+        updateStatsUI()
+      }
+      ctx.onCommandsChange()
+    },
+
     dispose(): void {
       if (disposed) return
       disposed = true
@@ -1399,6 +1488,7 @@ export function createDiffMode(ctx: ModeHostContext): EditorModeInstance {
 export const diffMode: EditorModeContribution = {
   id: 'diff',
   label: 'Diff Review',
+  getLabel: () => t('editor.diff.modeLabel'),
   kind: 'text',
   priority: 200,
   matches: (_p, _e, doc) => !!doc?.diff,

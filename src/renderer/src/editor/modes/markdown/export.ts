@@ -1,9 +1,11 @@
+import { escapeHtml, t, uiLocale } from '../../../../../shared/i18n/index.ts'
 import { dirname, isWindowsPath, join } from '../../../../../shared/paths'
 import { h } from '../../../bridge'
 import { slugifyHeading, stripInlineMarkdown } from './outline'
 import {
   findInlineMathSpans,
   loadDomPurify,
+  localizeCalloutType,
   renderKatexHtml,
   renderMermaidSvg,
   resolveImageUrl
@@ -51,14 +53,6 @@ function splitFrontmatterText(raw: string): FrontmatterSplit {
     }
   }
   return { body: raw, startLine: 1, rawFrontmatter: null }
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
 }
 
 /**
@@ -256,7 +250,7 @@ function postProcessPreviewDom(
               : kind === 'quote'
                 ? 'quote'
                 : 'note'
-    const title = customTitle || rawType[0].toUpperCase() + rawType.slice(1).toLowerCase()
+    const title = customTitle || localizeCalloutType(rawType)
     const srcLine = bq.getAttribute('data-source-line')
 
     const restNodes: Node[] = []
@@ -506,7 +500,7 @@ export async function renderMarkdownDocument(
         } else {
           const err = document.createElement('div')
           err.className = 'md-mermaid-error'
-          err.textContent = res.error ?? 'Mermaid diagram error'
+          err.textContent = res.error ?? t('modes.markdown.mermaid.diagramError')
           box.append(err)
         }
         pre.replaceWith(box)
@@ -750,9 +744,7 @@ export async function buildStandaloneHtml(
   const rendered = await renderMarkdownDocument(rawText, { ...opts, forExport: true })
   const inlined = await inlineLocalImagesForExport(rendered.html, opts.docPath)
   if (inlined.failedCount > 0) {
-    opts.onWarning?.(
-      `${inlined.failedCount} local ${inlined.failedCount === 1 ? 'image' : 'images'} could not be embedded in the exported HTML.`
-    )
+    opts.onWarning?.(t('modes.markdown.export.imagesNotEmbedded', { count: inlined.failedCount }))
   }
   const katexCss = rendered.hasMath ? extractLoadedKatexCss() : ''
   const dark = opts.dark
@@ -821,7 +813,7 @@ ${katexCss}
   const safeCss = css.replace(/<\/style/gi, '<\\/style')
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${escapeHtml(uiLocale())}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

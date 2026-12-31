@@ -1,5 +1,6 @@
 // The contract between the renderer and the Rust backend (src-tauri).
 
+import { t } from './i18n/index.ts'
 import type { MsysMounts } from './paths'
 import type { CommandRecord, HistoryEntry, HistoryQuery } from './history'
 import type { LayoutMode, SettingsState, WindowMaterial } from './settings'
@@ -748,9 +749,9 @@ export function describeUpdateNotification(u: UpdateState): UpdateNotification |
   if (u.status === 'ready' && u.canInstall && u.installSupported) {
     return {
       key: `ready:${ver}`,
-      message: `Byndery v${ver} is ready to install`,
-      detail: u.autoEnabled ? 'Installs when you close Byndery, or restart now.' : undefined,
-      actionLabel: 'Restart & Update'
+      message: t('common.updateReady', { version: ver }),
+      detail: u.autoEnabled ? t('common.updateReadyDetail') : undefined,
+      actionLabel: t('common.updateRestartNow')
     }
   }
   if (u.status !== 'idle') return null
@@ -758,15 +759,15 @@ export function describeUpdateNotification(u: UpdateState): UpdateNotification |
     if (u.autoEnabled) return null
     return {
       key: `avail:${ver}`,
-      message: `Byndery v${ver} is available`,
-      actionLabel: 'Download & Install'
+      message: t('common.updateAvailable', { version: ver }),
+      actionLabel: t('common.updateDownloadInstall')
     }
   }
   if (u.releasePage) {
     return {
       key: `manual:${ver}`,
-      message: `Byndery v${ver} is available`,
-      actionLabel: 'Release Notes'
+      message: t('common.updateAvailable', { version: ver }),
+      actionLabel: t('common.updateReleaseNotes')
     }
   }
   return null

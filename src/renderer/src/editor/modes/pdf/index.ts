@@ -4,6 +4,7 @@
 
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from 'pdfjs-dist'
+import { formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import { basename, relativeFrom } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -154,6 +155,23 @@ function nextUid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${(uidCounter++).toString(36)}`
 }
 
+function pdfColorLabel(cid: InkColorId): string {
+  switch (cid) {
+    case 'ink':
+      return t('modes.pdf.color.ink')
+    case 'yellow':
+      return t('modes.pdf.color.yellow')
+    case 'mint':
+      return t('modes.pdf.color.mint')
+    case 'sky':
+      return t('modes.pdf.color.sky')
+    case 'coral':
+      return t('modes.pdf.color.coral')
+    case 'violet':
+      return t('modes.pdf.color.violet')
+  }
+}
+
 export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   ensurePdfWorker()
 
@@ -234,12 +252,29 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   let searchBarEl: HTMLDivElement | null = null
   let searchInputEl: HTMLInputElement | null = null
   let searchCountEl: HTMLSpanElement | null = null
+  let searchPrevBtnEl: HTMLButtonElement | null = null
+  let searchNextBtnEl: HTMLButtonElement | null = null
+  let searchCloseBtnEl: HTMLButtonElement | null = null
   let backPillEl: HTMLButtonElement | null = null
+  let backPillLabelEl: HTMLSpanElement | null = null
+  let backPillPageNumber: number | null = null
   let railPanel: PdfRailPanel | null = null
   let sigPopover: SignaturePadPopover | null = null
   let aaPopoverEl: HTMLDivElement | null = null
   let notePopoverEl: HTMLDivElement | null = null
   let notePopoverCleanup: (() => void) | null = null
+  let notePopoverRefs: {
+    isNote: boolean
+    titleEl: HTMLSpanElement
+    delBtn: HTMLButtonElement
+    closeBtn: HTMLButtonElement
+    ta: HTMLTextAreaElement
+  } | null = null
+  let overlayState:
+    | { kind: 'none' }
+    | { kind: 'password'; incorrect: boolean }
+    | { kind: 'empty' }
+    | { kind: 'openError'; detail: string } = { kind: 'none' }
 
   // Toolbar & Status bar DOM refs
   let prevPageBtn: HTMLButtonElement | null = null
@@ -329,7 +364,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     originalBytes = bytes.slice()
 
     if (originalBytes.byteLength === 0) {
-      showCenteredMessage('Empty PDF file', 'This file contains 0 bytes.')
+      overlayState = { kind: 'empty' }
+      showCenteredMessage(t('modes.pdf.emptyFileTitle'), t('modes.pdf.emptyFileDetail'))
       return
     }
 
@@ -355,7 +391,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         renderPasswordCard(wrong)
         return
       }
-      showCenteredMessage('Could not open PDF', e?.message || String(err))
+      const detail = e?.message || String(err)
+      overlayState = { kind: 'openError', detail }
+      showCenteredMessage(t('modes.pdf.couldNotOpenTitle'), detail)
       return
     }
 
@@ -469,7 +507,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       if (disposed || mainPdfDoc !== doc) return
       const convert = (items: ReadonlyArray<Record<string, unknown>>): PdfOutlineNode[] =>
         items.map((it) => ({
-          title: String(it.title ?? '').trim() || 'Section',
+          title: String(it.title ?? '').trim() || t('modes.pdf.outlineSectionFallback'),
           bold: !!it.bold,
           italic: !!it.italic,
           dest: it.dest ?? null,
@@ -484,8 +522,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     }
   }
 
-  function renderPasswordCard(incorrectPassword: boolean): void {
+  function renderPasswordCard(incorrectPassword: boolean, preserveValue?: string): void {
     if (!stateOverlayEl || !scrollerEl) return
+    overlayState = { kind: 'password', incorrect: incorrectPassword }
     scrollerEl.hidden = true
     stateOverlayEl.hidden = false
 
@@ -495,26 +534,23 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const icWrap = h('div', 'pdf-pw-icon')
     icWrap.append(svgIcon('shield'))
 
-    const title = h('div', 'pdf-pw-title', 'This PDF is password-protected')
-    const sub = h(
-      'div',
-      'pdf-pw-sub',
-      'Enter the document password to unlock viewing, form filling, and annotations.'
-    )
+    const title = h('div', 'pdf-pw-title', t('modes.pdf.password.title'))
+    const sub = h('div', 'pdf-pw-sub', t('modes.pdf.password.sub'))
 
     card.append(icWrap, title, sub)
 
     if (incorrectPassword) {
-      card.append(h('div', 'pdf-pw-error', 'Incorrect password. Please try again.'))
+      card.append(h('div', 'pdf-pw-error', t('modes.pdf.password.incorrect')))
     }
 
     const form = h('form', 'pdf-pw-form')
     const inp = h('input', 'pdf-pw-input')
     inp.type = 'password'
-    inp.placeholder = 'Document password'
+    inp.placeholder = t('modes.pdf.password.placeholder')
     inp.autocomplete = 'off'
+    if (preserveValue) inp.value = preserveValue
 
-    const btn = h('button', 'pdf-btn-primary', 'Unlock')
+    const btn = h('button', 'pdf-btn-primary', t('modes.pdf.password.unlock'))
     btn.type = 'submit'
 
     form.append(inp, btn)
@@ -526,13 +562,15 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         return
       }
       btn.disabled = true
-      btn.textContent = 'Unlocking…'
+      btn.textContent = t('modes.pdf.password.unlocking')
       void loadMainDocument(originalBytes, val, false)
     })
 
     card.append(form)
     stateOverlayEl.replaceChildren(card)
-    requestAnimationFrame(() => inp.focus())
+    if (preserveValue === undefined) {
+      requestAnimationFrame(() => inp.focus())
+    }
   }
 
   function showCenteredMessage(titleText: string, detailText: string): void {
@@ -547,6 +585,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function hideStateOverlay(): void {
+    overlayState = { kind: 'none' }
     if (!stateOverlayEl || !scrollerEl) return
     stateOverlayEl.hidden = true
     stateOverlayEl.replaceChildren()
@@ -662,7 +701,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       slotEl.style.setProperty('--scale-factor', String(viewportScale))
 
       const canvasWrapEl = h('div', 'pdf-page-canvas-wrap')
-      const placeholderEl = h('div', 'pdf-page-placeholder', `Page ${idx + 1}`)
+      const placeholderEl = h('div', 'pdf-page-placeholder', t('modes.pdf.pageNumber', { page: String(idx + 1) }))
       const searchLayerEl = h('div', 'pdf-search-layer')
       const textLayerEl = h('div', 'textLayer')
       const linkLayerEl = h('div', 'pdf-link-layer')
@@ -1026,7 +1065,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
         if (extUrl) {
           spot.href = extUrl
-          spot.title = `Open external link: ${extUrl}`
+          spot.dataset.extUrl = extUrl
+          spot.title = t('modes.pdf.link.openExternal', { url: extUrl })
           spot.addEventListener('click', (e) => {
             e.preventDefault()
             e.stopPropagation()
@@ -1034,7 +1074,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
           })
         } else if (dest) {
           spot.href = '#'
-          spot.title = 'Jump to destination (Alt+Left to return)'
+          spot.title = t('modes.pdf.link.jumpDest')
           spot.addEventListener('click', (e) => {
             e.preventDefault()
             e.stopPropagation()
@@ -1289,7 +1329,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       (p) => p.source === 'original' && p.sourcePageIndex === resolved.origPageIndex
     )
     if (logicalIdx < 0) {
-      ctx.notify('Target page was removed from this document', 'warn')
+      ctx.notify(t('modes.pdf.destPageRemoved'), 'warn')
       return
     }
 
@@ -1319,19 +1359,24 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     const pill = h('button', 'pdf-back-pill')
     pill.type = 'button'
-    pill.title = 'Return to previous position (Alt+Left)'
-    pill.append(svgIcon('arrowLeft'), h('span', '', `Back to Page ${returnPageNumber}`))
+    pill.title = t('modes.pdf.backPillTitle')
+    const labelEl = h('span', '', t('modes.pdf.backToPage', { page: String(returnPageNumber) }))
+    pill.append(svgIcon('arrowLeft'), labelEl)
     pill.addEventListener('click', () => {
       navigateJumpBack()
     })
 
     rootEl.append(pill)
     backPillEl = pill
+    backPillLabelEl = labelEl
+    backPillPageNumber = returnPageNumber
 
     backPillTimer = window.setTimeout(() => {
       backPillTimer = null
       backPillEl?.remove()
       backPillEl = null
+      backPillLabelEl = null
+      backPillPageNumber = null
     }, 6000)
   }
 
@@ -1349,6 +1394,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     }
     backPillEl?.remove()
     backPillEl = null
+    backPillLabelEl = null
+    backPillPageNumber = null
 
     if (layoutMode === 'continuous' && scrollerEl && target.scrollTop >= 0) {
       setCurrentPageIndex(Math.max(0, Math.min(pageSlots.length - 1, target.pageNumber - 1)))
@@ -1557,7 +1604,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
         const ta = h('textarea', 'pdf-freetext-editor')
         ta.value = annot.text
-        ta.placeholder = 'Type text…'
+        ta.placeholder = t('modes.pdf.annot.typeTextPlaceholder')
         ta.setAttribute('data-own-keys', '1')
         ta.style.color = colorDef.hex
         ta.style.fontSize = `${(annot.fontSizePt * ps.viewportScale).toFixed(1)}px`
@@ -1620,7 +1667,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         const img = document.createElement('img')
         img.className = 'pdf-stamp-img'
         img.src = getStampBlobUrl(annot.imageBytes, annot.mimeType)
-        img.alt = annot.label || 'Stamp'
+        img.alt = annot.label || t('modes.pdf.annot.kind.stamp')
         boxEl.append(img)
 
         if (isSelected) {
@@ -1651,7 +1698,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         const colorDef = PDF_MARKUP_COLORS[annot.color] ?? PDF_MARKUP_COLORS.yellow
         const pin = h('button', `pdf-sticky-pin${isSelected ? ' is-selected' : ''}`)
         pin.type = 'button'
-        pin.title = annot.comment.trim() || 'Sticky Note (click to edit)'
+        if (!annot.comment.trim()) pin.dataset.defaultTitle = '1'
+        pin.title = annot.comment.trim() || t('modes.pdf.annot.stickyNoteClickToEdit')
         pin.style.left = `${(visPt.x * 100).toFixed(3)}%`
         pin.style.top = `${(visPt.y * 100).toFixed(3)}%`
         pin.style.background = colorDef.hex
@@ -2286,6 +2334,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     }
     notePopoverEl?.remove()
     notePopoverEl = null
+    notePopoverRefs = null
   }
 
   function openNoteCommentPopover(annotId: string, pos: { x: number; y: number }): void {
@@ -2304,29 +2353,30 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const pop = h('div', 'pdf-note-popover')
     pop.setAttribute('data-own-keys', '1')
 
+    const isNote = annot.kind === 'note'
     const head = h('div', 'pdf-note-pop-head')
-    head.append(
-      h('span', '', annot.kind === 'note' ? 'Sticky Note' : 'Highlight Note')
-    )
+    const titleEl = h('span', '', isNote ? t('modes.pdf.annot.kind.note') : t('modes.pdf.annot.highlightNote'))
+    head.append(titleEl)
     const actions = h('div', 'pdf-sig-actions')
     const delBtn = h('button', 'pdf-icon-btn')
     delBtn.type = 'button'
-    delBtn.title = 'Delete annotation'
+    delBtn.title = t('modes.pdf.annot.deleteTitle')
     delBtn.append(svgIcon('trash', 'ic-xs'))
     delBtn.addEventListener('click', () => {
       deleteAnnotationById(annotId)
     })
     const closeBtn = h('button', 'pdf-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Close'
+    closeBtn.title = t('common.close')
     closeBtn.append(svgIcon('close', 'ic-xs'))
 
     actions.append(delBtn, closeBtn)
     head.append(actions)
 
     const ta = h('textarea', 'pdf-note-pop-ta')
-    ta.placeholder = 'Write a note…'
+    ta.placeholder = t('modes.pdf.annot.writeNotePlaceholder')
     ta.value = annot.comment
+    notePopoverRefs = { isNote, titleEl, delBtn, closeBtn, ta }
 
     const commitAndClose = (): void => {
       const val = ta.value
@@ -2417,7 +2467,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   function deletePageAt(pageIndex: number): void {
     const snap = history.current
     if (snap.pages.length <= 1) {
-      ctx.notify('A PDF document must retain at least one page', 'info')
+      ctx.notify(t('modes.pdf.notify.minOnePage'), 'info')
       return
     }
     if (pageIndex < 0 || pageIndex >= snap.pages.length) return
@@ -2425,7 +2475,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     history.push({ ...snap, pages: nextPages })
     currentPageIndex = Math.min(currentPageIndex, nextPages.length - 1)
     applyStructuralSnapshot()
-    ctx.notify(`Deleted page ${pageIndex + 1} (Ctrl+Z to undo)`, 'info')
+    ctx.notify(t('modes.pdf.notify.deletedPage', { page: String(pageIndex + 1) }), 'info')
   }
 
   function insertBlankPageAfter(pageIndex: number): void {
@@ -2451,7 +2501,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   async function mergeExternalPdfAfter(pageIndex: number): Promise<void> {
-    const picked = await api.workspace.pickFile([{ name: 'PDF Document', extensions: ['pdf'] }])
+    const picked = await api.workspace.pickFile([{ name: t('modes.pdf.filterPdf'), extensions: ['pdf'] }])
     if (!picked) return
     try {
       const extBytes = await api.fs.readBytes(picked)
@@ -2492,11 +2542,14 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       applyStructuralSnapshot()
       jumpToPage(insertIdx, { smooth: true })
       ctx.notify(
-        `Merged ${newDescriptors.length} ${newDescriptors.length === 1 ? 'page' : 'pages'} from ${basename(picked)}`,
+        t('modes.pdf.notify.mergedPages', {
+          count: newDescriptors.length,
+          file: basename(picked)
+        }),
         'success'
       )
     } catch (err) {
-      ctx.notify(`Could not merge PDF: ${String(err)}`, 'error')
+      ctx.notify(t('modes.pdf.notify.mergeFailed', { error: String(err) }), 'error')
     }
   }
 
@@ -2516,10 +2569,10 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       })
       const stem = docStemName()
       await ctx.exportBytes(`${stem}-page-${pageIndex + 1}.pdf`, bytes, [
-        { name: 'PDF Document', extensions: ['pdf'] }
+        { name: t('modes.pdf.filterPdf'), extensions: ['pdf'] }
       ])
     } catch (err) {
-      ctx.notify(`Could not extract page: ${String(err)}`, 'error')
+      ctx.notify(t('modes.pdf.notify.extractFailed', { error: String(err) }), 'error')
     }
   }
 
@@ -2682,8 +2735,14 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         if (searchCountEl) {
           searchCountEl.textContent =
             collected.length > 0
-              ? `${activeSearchMatchIdx + 1} / ${collected.length}…`
-              : `${i + 1}/${pages.length}…`
+              ? t('modes.pdf.search.matchCountProgress', {
+                  current: String(activeSearchMatchIdx + 1),
+                  total: String(collected.length)
+                })
+              : t('modes.pdf.search.scanProgress', {
+                  current: String(i + 1),
+                  total: String(pages.length)
+                })
         }
         await new Promise((r) => setTimeout(r, 0))
       }
@@ -2693,13 +2752,21 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     searchMatches = collected
     if (collected.length === 0) {
       activeSearchMatchIdx = -1
-      if (searchCountEl) searchCountEl.textContent = '0 / 0'
+      if (searchCountEl) {
+        searchCountEl.textContent = t('modes.pdf.search.matchCount', {
+          current: '0',
+          total: '0'
+        })
+      }
     } else {
       if (activeSearchMatchIdx < 0 || activeSearchMatchIdx >= collected.length) {
         activeSearchMatchIdx = 0
       }
       if (searchCountEl) {
-        searchCountEl.textContent = `${activeSearchMatchIdx + 1} / ${collected.length}`
+        searchCountEl.textContent = t('modes.pdf.search.matchCount', {
+          current: String(activeSearchMatchIdx + 1),
+          total: String(collected.length)
+        })
       }
       revealActiveSearchMatch(false)
     }
@@ -2711,7 +2778,10 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     activeSearchMatchIdx =
       (activeSearchMatchIdx + dir + searchMatches.length) % searchMatches.length
     if (searchCountEl) {
-      searchCountEl.textContent = `${activeSearchMatchIdx + 1} / ${searchMatches.length}`
+      searchCountEl.textContent = t('modes.pdf.search.matchCount', {
+        current: String(activeSearchMatchIdx + 1),
+        total: String(searchMatches.length)
+      })
     }
     for (const ps of pageSlots) renderSearchHitsForSlot(ps)
     revealActiveSearchMatch(true)
@@ -2797,14 +2867,14 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     })
     const bytes = new TextEncoder().encode(md)
     await ctx.exportBytes(`${stem}-notes.md`, bytes, [
-      { name: 'Markdown', extensions: ['md'] }
+      { name: t('modes.pdf.filterMarkdown'), extensions: ['md'] }
     ])
   }
 
   async function exportFullPdfTextMarkdown(): Promise<void> {
     const pages = history.current.pages
     if (pages.length === 0) return
-    ctx.notify('Extracting full PDF text…', 'info')
+    ctx.notify(t('modes.pdf.notify.extractingFullText'), 'info')
     const pageTexts: Array<{ pageNumber: number; text: string }> = []
     for (let i = 0; i < pages.length; i++) {
       const raw = await extractPagePlainText(pages[i])
@@ -2813,7 +2883,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const stem = docStemName()
     const md = formatFullTextAsMarkdown({ docTitle: stem, pageTexts })
     const bytes = new TextEncoder().encode(md)
-    await ctx.exportBytes(`${stem}.md`, bytes, [{ name: 'Markdown', extensions: ['md'] }])
+    await ctx.exportBytes(`${stem}.md`, bytes, [
+      { name: t('modes.pdf.filterMarkdown'), extensions: ['md'] }
+    ])
   }
 
   async function exportFlattenedPdfCopy(): Promise<void> {
@@ -2830,10 +2902,10 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         rasterizeTextToPng: browserCanvasRasterizeText
       })
       await ctx.exportBytes(`${docStemName()}-flattened.pdf`, bytes, [
-        { name: 'PDF Document', extensions: ['pdf'] }
+        { name: t('modes.pdf.filterPdf'), extensions: ['pdf'] }
       ])
     } catch (err) {
-      ctx.notify(`Could not export flattened PDF: ${String(err)}`, 'error')
+      ctx.notify(t('modes.pdf.notify.flattenExportFailed', { error: String(err) }), 'error')
     }
   }
 
@@ -2853,16 +2925,16 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       const rawText = sel!.toString()
       const cleaned = cleanPdfExtractedText(rawText)
       const items: RichMenuItem[] = [
-        { id: 'hl', label: 'Highlight Selection', icon: 'highlighter', accel: 'H' },
-        { id: 'ul', label: 'Underline Selection', icon: 'underline', accel: 'U' },
-        { id: 'st', label: 'Strikeout Selection', icon: 'strike' },
-        { id: 'hl-note', label: 'Highlight & Add Note…', icon: 'comment' },
+        { id: 'hl', label: t('modes.pdf.menu.highlightSelection'), icon: 'highlighter', accel: 'H' },
+        { id: 'ul', label: t('modes.pdf.menu.underlineSelection'), icon: 'underline', accel: 'U' },
+        { id: 'st', label: t('modes.pdf.menu.strikeoutSelection'), icon: 'strike' },
+        { id: 'hl-note', label: t('modes.pdf.menu.highlightAndNote'), icon: 'comment' },
         { separator: true },
-        { id: 'copy', label: 'Copy (De-Hyphenated)', icon: 'copy', accel: 'Mod+C' },
-        { id: 'cite', label: 'Copy Citation', icon: 'quote' },
+        { id: 'copy', label: t('modes.pdf.menu.copyDehyphenated'), icon: 'copy', accel: 'Mod+C' },
+        { id: 'cite', label: t('modes.pdf.menu.copyCitation'), icon: 'quote' },
         {
           id: 'send-agent',
-          label: 'Send Passage to Claude / Terminal',
+          label: t('modes.pdf.menu.sendPassage'),
           icon: 'terminal',
           accel: 'Mod+L'
         }
@@ -2876,7 +2948,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         applyTextMarkupFromCurrentSelection('highlight', markupColor, true)
       else if (picked === 'copy') {
         api.clipboard.write(cleaned)
-        ctx.notify('Copied de-hyphenated text', 'info')
+        ctx.notify(t('modes.pdf.notify.copiedDehyphenated'), 'info')
       } else if (picked === 'cite') {
         const cite = buildCitationSnippet(
           basename(ctx.doc.path) || docStemName(),
@@ -2884,7 +2956,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
           cleaned
         )
         api.clipboard.write(cite)
-        ctx.notify('Copied Markdown citation', 'info')
+        ctx.notify(t('modes.pdf.notify.copiedCitation'), 'info')
       } else if (picked === 'send-agent') {
         sendPassageToClaudeOrClipboard(cleaned, ps.pageIndex + 1)
       }
@@ -2896,19 +2968,19 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const clickV = clamp01((anchor.y - slotRect.top) / (slotRect.height || 1))
 
     const items: RichMenuItem[] = [
-      { id: 'add-text', label: 'Add Text Box Here', icon: 'font', accel: 'T' },
-      { id: 'add-note', label: 'Add Sticky Note Here', icon: 'comment', accel: 'N' },
-      { id: 'paste-stamp', label: 'Paste Image Stamp from Clipboard', icon: 'clipboard', accel: 'Mod+V' },
-      { id: 'open-sig', label: 'Signature & Stamp Pad…', icon: 'stamp', accel: 'S' },
+      { id: 'add-text', label: t('modes.pdf.menu.addTextBoxHere'), icon: 'font', accel: 'T' },
+      { id: 'add-note', label: t('modes.pdf.menu.addStickyNoteHere'), icon: 'comment', accel: 'N' },
+      { id: 'paste-stamp', label: t('modes.pdf.menu.pasteImageStamp'), icon: 'clipboard', accel: 'Mod+V' },
+      { id: 'open-sig', label: t('modes.pdf.menu.signatureStampPad'), icon: 'stamp', accel: 'S' },
       { separator: true },
-      { id: 'rot-cw', label: 'Rotate Page Clockwise', icon: 'rotateCw', accel: 'R' },
-      { id: 'rot-ccw', label: 'Rotate Page Counter-Clockwise', icon: 'rotateCcw', accel: 'Shift+R' },
-      { id: 'blank', label: 'Insert Blank Page After', icon: 'plus' },
-      { id: 'extract', label: 'Extract This Page to PDF…', icon: 'export' },
+      { id: 'rot-cw', label: t('modes.pdf.menu.rotatePageCw'), icon: 'rotateCw', accel: 'R' },
+      { id: 'rot-ccw', label: t('modes.pdf.menu.rotatePageCcw'), icon: 'rotateCcw', accel: 'Shift+R' },
+      { id: 'blank', label: t('modes.pdf.menu.insertBlankAfter'), icon: 'plus' },
+      { id: 'extract', label: t('modes.pdf.menu.extractThisPage'), icon: 'export' },
       { separator: true },
       {
         id: 'export-notes',
-        label: 'Export All Notes as Markdown…',
+        label: t('modes.pdf.menu.exportAllNotesMd'),
         icon: 'fileMd',
         enabled: history.current.annotations.length > 0
       }
@@ -2985,7 +3057,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     ) {
       items.push({
         id: 'edit-note',
-        label: annot.comment.trim() ? 'Edit Note…' : 'Add Note…',
+        label: annot.comment.trim() ? t('modes.pdf.menu.editNote') : t('modes.pdf.menu.addNote'),
         icon: 'comment'
       })
     }
@@ -2993,11 +3065,11 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       const palette =
         annot.kind === 'freetext' || annot.kind === 'ink' ? INK_COLOR_ORDER : MARKUP_COLOR_ORDER
       items.push({
-        label: 'Color',
+        label: t('modes.pdf.menu.color'),
         icon: 'palette',
         submenu: palette.map((cid) => ({
           id: `color:${cid}`,
-          label: PDF_INK_COLORS[cid].label,
+          label: pdfColorLabel(cid),
           checked: annot.color === cid
         }))
       })
@@ -3006,12 +3078,12 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       (annot.kind === 'highlight' || annot.kind === 'underline' || annot.kind === 'strikeout') &&
       annot.quotedText.trim()
     ) {
-      items.push({ id: 'copy-quote', label: 'Copy Highlighted Text', icon: 'copy' })
+      items.push({ id: 'copy-quote', label: t('modes.pdf.menu.copyHighlightedText'), icon: 'copy' })
     }
     items.push({ separator: true })
     items.push({
       id: 'delete',
-      label: 'Delete Annotation',
+      label: t('modes.pdf.menu.deleteAnnotation'),
       icon: 'trash',
       accel: 'Delete',
       danger: true
@@ -3066,7 +3138,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       imageBytes: bytes,
       mimeType: 'image/png',
       aspectRatio,
-      label: 'Clipboard Image'
+      label: t('modes.pdf.clipboardImageLabel')
     }
     rememberStamp(payload)
     placeStampOnPage(targetSlot, payload, u, v)
@@ -3087,12 +3159,12 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         .sendAtMention(ctx.doc.path, pageNum, Math.max(pageNum, selectionEndPage))
         .then((sent) => {
           if (sent) {
-            ctx.notify(`Sent Page ${pageNum} reference to Claude / Terminal`, 'success')
+            ctx.notify(t('modes.pdf.notify.sentPageRef', { page: String(pageNum) }), 'success')
           } else {
             const rel = relativeFrom(ctx.root(), ctx.doc.path) ?? basename(ctx.doc.path)
             const ref = buildAgentReference(rel, pageNum, selectionEndPage)
             api.clipboard.write(`${ref}\n\n${cleanedPassage}`)
-            ctx.notify(`Copied ${ref} + passage to clipboard`, 'info')
+            ctx.notify(t('modes.pdf.notify.copiedRefAndPassage', { ref }), 'info')
           }
         })
         .catch(() => {})
@@ -3324,14 +3396,14 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     if (pageInputEl && document.activeElement !== pageInputEl) {
       pageInputEl.value = total > 0 ? String(currentPageIndex + 1) : '0'
     }
-    if (pageTotalEl) pageTotalEl.textContent = `/ ${total}`
+    if (pageTotalEl) pageTotalEl.textContent = t('modes.pdf.toolbar.pageTotal', { total: String(total) })
     if (prevPageBtn) prevPageBtn.disabled = currentPageIndex <= 0
     if (nextPageBtn) nextPageBtn.disabled = currentPageIndex >= total - 1
     syncStatusBar()
   }
 
   function syncZoomUi(): void {
-    const pct = `${Math.round(effectiveZoom * 100)}%`
+    const pct = formatPercent(effectiveZoom)
     if (zoomBtnEl) {
       const span = zoomBtnEl.querySelector('span')
       if (span) span.textContent = pct
@@ -3344,21 +3416,21 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const total = pages.length
     if (statusLeftEl) {
       if (total === 0) {
-        statusLeftEl.textContent = 'No pages'
+        statusLeftEl.textContent = t('modes.pdf.status.noPages')
       } else {
         const curDesc = pages[currentPageIndex] ?? pages[0]
         const disp = displayedPageSizePt(curDesc)
         const sizeLabel = formatPageDimensionsLabel(disp.widthPt, disp.heightPt)
         const validIds = new Set(pages.map((p) => p.id))
         const annotCount = history.current.annotations.filter((a) => validIds.has(a.pageId)).length
-        const parts = [`${total} ${total === 1 ? 'page' : 'pages'}`]
+        const parts = [t('modes.pdf.status.pagesCount', { count: total })]
         if (sizeLabel) parts.push(sizeLabel)
         if (annotCount > 0) {
-          parts.push(`${annotCount} ${annotCount === 1 ? 'annotation' : 'annotations'}`)
+          parts.push(t('modes.pdf.status.annotationsCount', { count: annotCount }))
         }
         if (selectedPassageText) {
           const words = countPdfWords(selectedPassageText)
-          parts.push(`Selected: ${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}`)
+          parts.push(t('modes.pdf.status.selectedWords', { count: words }))
         }
         statusLeftEl.textContent = parts.join(' · ')
       }
@@ -3366,14 +3438,23 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (statusPageEl) {
       statusPageEl.textContent =
-        total > 0 ? `Page ${currentPageIndex + 1} of ${total}` : 'No pages'
+        total > 0
+          ? t('modes.pdf.status.pageOf', {
+              current: String(currentPageIndex + 1),
+              total: String(total)
+            })
+          : t('modes.pdf.status.noPages')
     }
     if (statusThemeBtn) {
       statusThemeBtn.textContent =
-        readingTheme === 'dark' ? 'Smart Dark' : readingTheme === 'sepia' ? 'Warm Sepia' : 'Paper'
+        readingTheme === 'dark'
+          ? t('modes.pdf.theme.dark')
+          : readingTheme === 'sepia'
+            ? t('modes.pdf.theme.sepia')
+            : t('modes.pdf.theme.paper')
     }
     if (statusZoomBtn) {
-      statusZoomBtn.textContent = `${Math.round(effectiveZoom * 100)}%`
+      statusZoomBtn.textContent = formatPercent(effectiveZoom)
     }
   }
 
@@ -3389,7 +3470,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     const prevBtn = h('button', 'pdf-tb-step')
     prevBtn.type = 'button'
-    prevBtn.title = 'Previous page (PageUp)'
+    prevBtn.title = t('modes.pdf.toolbar.prevPageTitle')
     prevBtn.append(svgIcon('arrowLeft'))
     prevBtn.addEventListener('click', () => jumpToPage(currentPageIndex - 1, { smooth: true }))
     prevPageBtn = prevBtn
@@ -3397,8 +3478,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const pageInp = h('input', 'pdf-page-input')
     pageInp.type = 'text'
     pageInp.inputMode = 'numeric'
-    pageInp.title = 'Jump to page number'
-    pageInp.setAttribute('aria-label', 'Current page')
+    pageInp.title = t('modes.pdf.toolbar.jumpPageTitle')
+    pageInp.setAttribute('aria-label', t('modes.pdf.toolbar.currentPageAria'))
     pageInp.setAttribute('data-own-keys', '1')
     pageInp.addEventListener('focus', () => pageInp.select())
     pageInp.addEventListener('keydown', (e) => {
@@ -3417,20 +3498,20 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     pageInp.addEventListener('blur', () => syncPageIndicatorUi())
     pageInputEl = pageInp
 
-    const totalSpan = h('span', 'pdf-page-total', '/ 0')
+    const totalSpan = h('span', 'pdf-page-total', t('modes.pdf.toolbar.pageTotal', { total: '0' }))
     pageTotalEl = totalSpan
 
     const nextBtn = h('button', 'pdf-tb-step')
     nextBtn.type = 'button'
-    nextBtn.title = 'Next page (PageDown)'
+    nextBtn.title = t('modes.pdf.toolbar.nextPageTitle')
     nextBtn.append(svgIcon('arrowRight'))
     nextBtn.addEventListener('click', () => jumpToPage(currentPageIndex + 1, { smooth: true }))
     nextPageBtn = nextBtn
 
     const zoomBtn = h('button', 'pdf-zoom-btn')
     zoomBtn.type = 'button'
-    zoomBtn.title = 'Zoom & page layout'
-    zoomBtn.append(h('span', '', '100%'), svgIcon('chevronDown'))
+    zoomBtn.title = t('modes.pdf.toolbar.zoomLayoutTitle')
+    zoomBtn.append(h('span', '', formatPercent(effectiveZoom)), svgIcon('chevronDown'))
     zoomBtn.addEventListener('click', () => {
       void openZoomMenu(zoomBtn)
     })
@@ -3441,16 +3522,16 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     // 2. Annotate Toggle Button
     const annotBtn = h('button', 'ed-tb-btn')
     annotBtn.type = 'button'
-    annotBtn.title = 'Annotate (H / T / D / S / N)'
+    annotBtn.title = t('modes.pdf.toolbar.annotateTitle')
     annotBtn.setAttribute('aria-pressed', String(annotateOpen))
-    annotBtn.append(svgIcon('highlighter', 'ed-tb-ic'), h('span', '', 'Annotate'))
+    annotBtn.append(svgIcon('highlighter', 'ed-tb-ic'), h('span', '', t('modes.pdf.toolbar.annotate')))
     annotBtn.addEventListener('click', () => setAnnotateOpen(!annotateOpen))
     annotateBtnEl = annotBtn
 
     // 3. Sidebar Rail Toggle Button (Outline / Pages / Notes + count badge)
     const railBtn = h('button', 'ed-tb-btn')
     railBtn.type = 'button'
-    railBtn.title = 'Toggle Outline, Pages & Notes Panel'
+    railBtn.title = t('modes.pdf.toolbar.toggleRailTitle')
     railBtn.setAttribute('aria-pressed', String(railOpen))
     const badge = h('span', 'pdf-tb-badge', '0')
     badge.hidden = true
@@ -3462,9 +3543,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     // 4. `Aa` Reading Theme & Page Tools Popover
     const aaBtn = h('button', 'ed-tb-btn pdf-aa-btn', 'Aa')
     aaBtn.type = 'button'
-    aaBtn.title = 'Reading theme, page surgery & Markdown exports'
+    aaBtn.title = t('modes.pdf.toolbar.aaTitle')
     aaBtn.setAttribute('aria-haspopup', 'dialog')
-    aaBtn.setAttribute('aria-expanded', 'false')
+    aaBtn.setAttribute('aria-expanded', String(!!aaPopoverEl))
     aaBtn.addEventListener('click', () => toggleAaPopover())
     aaBtnEl = aaBtn
 
@@ -3476,28 +3557,28 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     const items: RichMenuItem[] = [
       {
         id: 'fit-width',
-        label: 'Fit Width',
+        label: t('modes.pdf.zoom.fitWidth'),
         checked: zoomMode === 'fit-width'
       },
       {
         id: 'fit-page',
-        label: 'Fit Page',
+        label: t('modes.pdf.zoom.fitPage'),
         checked: zoomMode === 'fit-page'
       },
       { separator: true },
       {
         id: 'layout:continuous',
-        label: 'Continuous Scroll',
+        label: t('modes.pdf.layout.continuous'),
         checked: layoutMode === 'continuous'
       },
       {
         id: 'layout:single',
-        label: 'Single Page',
+        label: t('modes.pdf.layout.single'),
         checked: layoutMode === 'single'
       },
       {
         id: 'layout:spread',
-        label: 'Two-Page Spread',
+        label: t('modes.pdf.layout.spread'),
         icon: 'columns',
         checked: layoutMode === 'spread'
       },
@@ -3505,7 +3586,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       ...[50, 75, 100, 125, 150, 200, 300, 400].map(
         (pct): RichMenuItem => ({
           id: `pct:${pct}`,
-          label: `${pct}%`,
+          label: formatPercent(pct / 100),
           checked: zoomMode === 'custom' && Math.round(customZoom * 100) === pct
         })
       )
@@ -3549,33 +3630,47 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       return btn
     }
 
-    const selectBtn = mkTool('select', 'eye', '', 'Select & Read (V)', () => setActiveTool('select'))
+    const selectBtn = mkTool('select', 'eye', '', t('modes.pdf.tool.selectTip'), () =>
+      setActiveTool('select')
+    )
 
-    const hlBtn = mkTool('highlight', 'highlighter', 'Highlight', 'Highlight text (H)', () => {
-      if (applyTextMarkupFromCurrentSelection('highlight', markupColor)) return
-      setActiveTool(activeTool === 'highlight' ? 'select' : 'highlight')
-    })
+    const hlBtn = mkTool(
+      'highlight',
+      'highlighter',
+      t('modes.pdf.annot.kind.highlight'),
+      t('modes.pdf.tool.highlightTip'),
+      () => {
+        if (applyTextMarkupFromCurrentSelection('highlight', markupColor)) return
+        setActiveTool(activeTool === 'highlight' ? 'select' : 'highlight')
+      }
+    )
 
-    const ulBtn = mkTool('underline', 'underline', '', 'Underline text (U)', () => {
+    const ulBtn = mkTool('underline', 'underline', '', t('modes.pdf.tool.underlineTip'), () => {
       if (applyTextMarkupFromCurrentSelection('underline', markupColor)) return
       setActiveTool(activeTool === 'underline' ? 'select' : 'underline')
     })
 
-    const stBtn = mkTool('strikeout', 'strike', '', 'Strikeout text', () => {
+    const stBtn = mkTool('strikeout', 'strike', '', t('modes.pdf.tool.strikeoutTip'), () => {
       if (applyTextMarkupFromCurrentSelection('strikeout', markupColor)) return
       setActiveTool(activeTool === 'strikeout' ? 'select' : 'strikeout')
     })
 
-    const textBtn = mkTool('freetext', 'font', 'Text', 'Place FreeText box (T)')
-    const inkBtn = mkTool('ink', 'pen', 'Draw', 'Freehand ink pen (D)')
+    const textBtn = mkTool('freetext', 'font', t('modes.pdf.tool.text'), t('modes.pdf.tool.textTip'))
+    const inkBtn = mkTool('ink', 'pen', t('modes.pdf.tool.draw'), t('modes.pdf.tool.drawTip'))
 
-    const signBtn = mkTool('stamp', 'stamp', 'Sign', 'Signature & PNG Stamp (S)', () => {
-      setActiveTool('stamp')
-      openSignaturePad()
-    })
+    const signBtn = mkTool(
+      'stamp',
+      'stamp',
+      t('modes.pdf.tool.sign'),
+      t('modes.pdf.tool.signTip'),
+      () => {
+        setActiveTool('stamp')
+        openSignaturePad()
+      }
+    )
     signToolBtnEl = signBtn
 
-    const noteBtn = mkTool('note', 'comment', 'Note', 'Place Sticky Note (N)')
+    const noteBtn = mkTool('note', 'comment', t('modes.pdf.tool.note'), t('modes.pdf.tool.noteTip'))
 
     // Dynamic Swatches & Size Controls
     const selectedAnnot = selectedAnnotId
@@ -3601,7 +3696,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       const def = PDF_INK_COLORS[cid]
       const dot = h('button', `pdf-color-dot${currentActiveColor === cid ? ' is-active' : ''}`)
       dot.type = 'button'
-      dot.title = def.label
+      dot.title = pdfColorLabel(cid)
       dot.style.setProperty('--swatch', def.hex)
       dot.addEventListener('click', () => {
         if (useInkPalette) inkColor = cid
@@ -3618,13 +3713,13 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (activeTool === 'freetext' || selectedAnnot?.kind === 'freetext') {
       const sizeSel = h('select', 'pdf-size-select')
-      sizeSel.title = 'Text size (pt)'
+      sizeSel.title = t('modes.pdf.tool.textSizeTitle')
       sizeSel.setAttribute('data-own-keys', '1')
       const curSize = selectedAnnot?.kind === 'freetext' ? selectedAnnot.fontSizePt : freeTextSizePt
       for (const pt of [10, 12, 14, 16, 18, 22, 28, 36]) {
         const opt = document.createElement('option')
         opt.value = String(pt)
-        opt.textContent = `${pt} pt`
+        opt.textContent = t('modes.pdf.ptUnit', { size: String(pt) })
         sizeSel.append(opt)
       }
       sizeSel.value = String(curSize)
@@ -3650,14 +3745,14 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       extraControls.push(sizeSel)
     } else if (activeTool === 'ink' || selectedAnnot?.kind === 'ink') {
       const strokeSel = h('select', 'pdf-size-select')
-      strokeSel.title = 'Ink stroke thickness'
+      strokeSel.title = t('modes.pdf.tool.inkThicknessTitle')
       strokeSel.setAttribute('data-own-keys', '1')
       const curW = selectedAnnot?.kind === 'ink' ? selectedAnnot.strokeWidthPt : inkStrokeWidthPt
       for (const [val, label] of [
-        [1.2, 'Fine'],
-        [2.2, 'Medium'],
-        [3.8, 'Bold'],
-        [6, 'Marker']
+        [1.2, t('modes.pdf.inkWidth.fine')],
+        [2.2, t('modes.pdf.inkWidth.medium')],
+        [3.8, t('modes.pdf.inkWidth.bold')],
+        [6, t('modes.pdf.inkWidth.marker')]
       ] as const) {
         const opt = document.createElement('option')
         opt.value = String(val)
@@ -3689,7 +3784,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     const undoBtn = h('button', 'pdf-tool-btn icon-only')
     undoBtn.type = 'button'
-    undoBtn.title = 'Undo (Ctrl+Z)'
+    undoBtn.title = t('modes.pdf.tool.undoTitle')
     undoBtn.disabled = !history.canUndo()
     undoBtn.append(svgIcon('undo'))
     undoBtn.addEventListener('click', () => performUndo())
@@ -3697,7 +3792,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     if (selectedAnnot) {
       const delSelBtn = h('button', 'pdf-tool-btn icon-only')
       delSelBtn.type = 'button'
-      delSelBtn.title = 'Delete selected annotation (Delete)'
+      delSelBtn.title = t('modes.pdf.tool.deleteSelectedTitle')
       delSelBtn.append(svgIcon('trash'))
       delSelBtn.addEventListener('click', () => deleteAnnotationById(selectedAnnot.id))
       extraControls.push(delSelBtn)
@@ -3705,7 +3800,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     const closeBarBtn = h('button', 'pdf-tool-btn icon-only')
     closeBarBtn.type = 'button'
-    closeBarBtn.title = 'Hide Annotation Bar'
+    closeBarBtn.title = t('modes.pdf.tool.hideBarTitle')
     closeBarBtn.append(svgIcon('close'))
     closeBarBtn.addEventListener('click', () => setAnnotateOpen(false))
 
@@ -3740,7 +3835,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
         if (remember) rememberStamp(payload)
         else armedStamp = payload
         setActiveTool('stamp')
-        ctx.notify('Click anywhere on a page to place signature / stamp', 'info')
+        ctx.notify(t('modes.pdf.notify.clickToPlaceStamp'), 'info')
       },
       onNotify: (msg, kind) => ctx.notify(msg, kind),
       onClose: () => {
@@ -3781,17 +3876,17 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     const pop = h('div', 'pdf-aa-popover')
     pop.setAttribute('role', 'dialog')
-    pop.setAttribute('aria-label', 'PDF Reading Theme and Page Tools')
+    pop.setAttribute('aria-label', t('modes.pdf.aa.dialogAria'))
     pop.setAttribute('data-own-keys', '1')
 
     // 1. Reading Theme (`Paper` | `Warm Sepia` | `Smart Dark`)
     const themeSec = h('div', 'pdf-aa-group')
-    themeSec.append(h('div', 'pdf-aa-label', 'Reading Theme'))
+    themeSec.append(h('div', 'pdf-aa-label', t('modes.pdf.aa.readingTheme')))
     const themeSeg = h('div', 'pdf-aa-seg')
     for (const [id, label] of [
-      ['paper', 'Paper'],
-      ['sepia', 'Warm Sepia'],
-      ['dark', 'Smart Dark']
+      ['paper', t('modes.pdf.theme.paper')],
+      ['sepia', t('modes.pdf.theme.sepia')],
+      ['dark', t('modes.pdf.theme.dark')]
     ] as const) {
       const b = h('button', `pdf-aa-seg-btn${readingTheme === id ? ' is-active' : ''}`, label)
       b.type = 'button'
@@ -3806,12 +3901,12 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     // 2. Page Layout (`Continuous` | `Single` | `Spread`)
     const layoutSec = h('div', 'pdf-aa-group')
-    layoutSec.append(h('div', 'pdf-aa-label', 'Page Layout'))
+    layoutSec.append(h('div', 'pdf-aa-label', t('modes.pdf.aa.pageLayout')))
     const layoutSeg = h('div', 'pdf-aa-seg')
     for (const [id, label] of [
-      ['continuous', 'Scroll'],
-      ['single', 'Single'],
-      ['spread', 'Spread']
+      ['continuous', t('modes.pdf.aa.layoutScroll')],
+      ['single', t('modes.pdf.aa.layoutSingle')],
+      ['spread', t('modes.pdf.aa.layoutSpread')]
     ] as const) {
       const b = h('button', `pdf-aa-seg-btn${layoutMode === id ? ' is-active' : ''}`, label)
       b.type = 'button'
@@ -3837,10 +3932,10 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       actionsSec.append(btn)
     }
 
-    addAct('Rotate Page Left (CCW)', 'rotateCcw', () => rotatePageAt(currentPageIndex, -90))
-    addAct('Rotate Page Right (CW)', 'rotateCw', () => rotatePageAt(currentPageIndex, 90))
-    addAct('Insert Blank Page', 'plus', () => insertBlankPageAfter(currentPageIndex))
-    addAct('Merge Another PDF…', 'filePdf', () => void mergeExternalPdfAfter(currentPageIndex))
+    addAct(t('modes.pdf.aa.rotateLeft'), 'rotateCcw', () => rotatePageAt(currentPageIndex, -90))
+    addAct(t('modes.pdf.aa.rotateRight'), 'rotateCw', () => rotatePageAt(currentPageIndex, 90))
+    addAct(t('modes.pdf.aa.insertBlank'), 'plus', () => insertBlankPageAfter(currentPageIndex))
+    addAct(t('modes.pdf.aa.mergeAnotherPdf'), 'filePdf', () => void mergeExternalPdfAfter(currentPageIndex))
     pop.append(themeSec, layoutSec, h('div', 'pdf-aa-sep'), actionsSec)
 
     const exportSec = h('div', 'pdf-aa-actions')
@@ -3855,15 +3950,15 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
       exportSec.append(btn)
     }
 
-    addExp('Flatten & Export Copy…', 'download', () => void exportFlattenedPdfCopy())
+    addExp(t('modes.pdf.aa.flattenExport'), 'download', () => void exportFlattenedPdfCopy())
     addExp(
-      'Export Highlights & Notes (.md)…',
+      t('modes.pdf.aa.exportNotesMd'),
       'fileMd',
       () => void exportHighlightsAndNotesMarkdown()
     )
-    addExp('Export Full PDF Text (.md)…', 'export', () => void exportFullPdfTextMarkdown())
+    addExp(t('modes.pdf.aa.exportFullTextMd'), 'export', () => void exportFullPdfTextMarkdown())
     if (!ctx.doc.untitled && ctx.doc.path) {
-      addExp('Open in External Viewer', 'externalLink', () => {
+      addExp(t('modes.pdf.aa.openExternalViewer'), 'externalLink', () => {
         ctx.openExternal(ctx.doc.path)
       })
     }
@@ -3898,18 +3993,18 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 
     statusPageEl = h('span', 'pdf-status-item')
 
-    statusThemeBtn = h('button', 'pdf-status-item pdf-status-theme-btn', 'Paper')
+    statusThemeBtn = h('button', 'pdf-status-item pdf-status-theme-btn', t('modes.pdf.theme.paper'))
     statusThemeBtn.type = 'button'
-    statusThemeBtn.title = 'Cycle Reading Theme (Paper / Warm Sepia / Smart Dark)'
+    statusThemeBtn.title = t('modes.pdf.status.cycleThemeTitle')
     statusThemeBtn.addEventListener('click', () => {
       const next: PdfReadingTheme =
         readingTheme === 'paper' ? 'sepia' : readingTheme === 'sepia' ? 'dark' : 'paper'
       setReadingTheme(next, true)
     })
 
-    statusZoomBtn = h('button', 'pdf-status-item pdf-status-btn', '100%')
+    statusZoomBtn = h('button', 'pdf-status-item pdf-status-btn', formatPercent(effectiveZoom))
     statusZoomBtn.type = 'button'
-    statusZoomBtn.title = 'Change zoom or page layout'
+    statusZoomBtn.title = t('modes.pdf.status.changeZoomTitle')
     statusZoomBtn.addEventListener('click', () => {
       if (statusZoomBtn) void openZoomMenu(statusZoomBtn)
     })
@@ -4168,22 +4263,22 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     sBar.setAttribute('data-own-keys', '1')
     const sInp = h('input', 'pdf-search-input')
     sInp.type = 'search'
-    sInp.placeholder = 'Find in PDF…'
+    sInp.placeholder = t('modes.pdf.search.placeholder')
     sInp.value = searchQuery
     const sCount = h('span', 'pdf-search-count', '')
     const sPrev = h('button', 'pdf-icon-btn')
     sPrev.type = 'button'
-    sPrev.title = 'Previous match (Shift+Enter)'
+    sPrev.title = t('modes.pdf.search.prevMatchTitle')
     sPrev.append(svgIcon('chevronUp', 'ic-xs'))
     sPrev.addEventListener('click', () => stepSearchMatch(-1))
     const sNext = h('button', 'pdf-icon-btn')
     sNext.type = 'button'
-    sNext.title = 'Next match (Enter)'
+    sNext.title = t('modes.pdf.search.nextMatchTitle')
     sNext.append(svgIcon('chevronDown', 'ic-xs'))
     sNext.addEventListener('click', () => stepSearchMatch(1))
     const sClose = h('button', 'pdf-icon-btn')
     sClose.type = 'button'
-    sClose.title = 'Close search (Esc)'
+    sClose.title = t('modes.pdf.search.closeTitle')
     sClose.append(svgIcon('close', 'ic-xs'))
     sClose.addEventListener('click', () => closeSearchBar())
 
@@ -4209,6 +4304,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     searchBarEl = sBar
     searchInputEl = sInp
     searchCountEl = sCount
+    searchPrevBtnEl = sPrev
+    searchNextBtnEl = sNext
+    searchCloseBtnEl = sClose
 
     // Scrollable Multi-Page Stage + Password/Error State Overlay
     const scroller = h('div', 'pdf-scroller')
@@ -4260,10 +4358,10 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
           }
           if (targetSlot) {
             placeStampOnPage(targetSlot, payload, u, v)
-            ctx.notify(`Placed stamp from ${basename(imgPath)}`, 'success')
+            ctx.notify(t('modes.pdf.notify.placedStamp', { file: basename(imgPath) }), 'success')
           }
         } catch (err) {
-          ctx.notify(`Could not drop image stamp: ${String(err)}`, 'error')
+          ctx.notify(t('modes.pdf.notify.dropStampFailed', { error: String(err) }), 'error')
         }
       })()
     })
@@ -4325,6 +4423,8 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     }
     backPillEl?.remove()
     backPillEl = null
+    backPillLabelEl = null
+    backPillPageNumber = null
 
     if (zoomRasterTimer !== null) {
       window.clearTimeout(zoomRasterTimer)
@@ -4368,6 +4468,9 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     searchBarEl = null
     searchInputEl = null
     searchCountEl = null
+    searchPrevBtnEl = null
+    searchNextBtnEl = null
+    searchCloseBtnEl = null
     prevPageBtn = null
     nextPageBtn = null
     pageInputEl = null
@@ -4591,104 +4694,176 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
   }
 
   function getCommands(): ModeCommand[] {
+    const category = t('modes.pdf.category')
     return [
       {
         id: 'pdf.find',
-        label: 'PDF: Find in Document',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.find'),
+        category,
         shortcut: 'Mod+F',
         run: openSearchBar
       },
       {
         id: 'pdf.toggleAnnotate',
-        label: annotateOpen ? 'PDF: Hide Annotations' : 'PDF: Annotate',
-        category: 'PDF',
+        label: annotateOpen ? t('modes.pdf.cmd.hideAnnotations') : t('modes.pdf.cmd.annotate'),
+        category,
         run: () => setAnnotateOpen(!annotateOpen)
       },
       {
         id: 'pdf.toggleRail',
-        label: railOpen ? 'PDF: Hide Outline / Pages / Notes Panel' : 'PDF: Show Outline / Pages / Notes Panel',
-        category: 'PDF',
+        label: railOpen ? t('modes.pdf.cmd.hideRail') : t('modes.pdf.cmd.showRail'),
+        category,
         run: () => setRailOpen(!railOpen)
       },
       {
         id: 'pdf.rotateCw',
-        label: 'PDF: Rotate Current Page Clockwise (90°)',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.rotateCw'),
+        category,
         shortcut: 'R',
         run: () => rotatePageAt(currentPageIndex, 90)
       },
       {
         id: 'pdf.rotateCcw',
-        label: 'PDF: Rotate Current Page Counter-Clockwise',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.rotateCcw'),
+        category,
         shortcut: 'Shift+R',
         run: () => rotatePageAt(currentPageIndex, -90)
       },
       {
         id: 'pdf.insertBlank',
-        label: 'PDF: Insert Blank Page After Current Page',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.insertBlank'),
+        category,
         run: () => insertBlankPageAfter(currentPageIndex)
       },
       {
         id: 'pdf.mergePdf',
-        label: 'PDF: Merge Another PDF…',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.mergePdf'),
+        category,
         run: () => void mergeExternalPdfAfter(currentPageIndex)
       },
       {
         id: 'pdf.extractPage',
-        label: 'PDF: Extract Current Page to New PDF…',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.extractPage'),
+        category,
         run: () => void extractSingleOrCurrentPage(currentPageIndex)
       },
       {
         id: 'pdf.flattenExport',
-        label: 'PDF: Flatten Form Fields & Export Copy…',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.flattenExport'),
+        category,
         run: () => void exportFlattenedPdfCopy()
       },
       {
         id: 'pdf.exportNotesMd',
-        label: 'PDF: Export Highlights & Notes as Markdown (.md)…',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.exportNotesMd'),
+        category,
         run: () => void exportHighlightsAndNotesMarkdown()
       },
       {
         id: 'pdf.exportFullMd',
-        label: 'PDF: Export Full PDF Text as Markdown (.md)…',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.exportFullMd'),
+        category,
         run: () => void exportFullPdfTextMarkdown()
       },
       {
         id: 'pdf.themePaper',
-        label: 'PDF: Reading Theme — Paper',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.themePaper'),
+        category,
         run: () => setReadingTheme('paper', true)
       },
       {
         id: 'pdf.themeSepia',
-        label: 'PDF: Reading Theme — Warm Sepia',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.themeSepia'),
+        category,
         run: () => setReadingTheme('sepia', true)
       },
       {
         id: 'pdf.themeDark',
-        label: 'PDF: Reading Theme — Smart Dark',
-        category: 'PDF',
+        label: t('modes.pdf.cmd.themeDark'),
+        category,
         run: () => setReadingTheme('dark', true)
       },
       {
         id: 'pdf.layoutSpread',
         label:
           layoutMode === 'spread'
-            ? 'PDF: Switch to Continuous Scroll'
-            : 'PDF: Switch to Two-Page Book Spread',
-        category: 'PDF',
+            ? t('modes.pdf.cmd.layoutContinuous')
+            : t('modes.pdf.cmd.layoutSpread'),
+        category,
         run: () => setLayoutMode(layoutMode === 'spread' ? 'continuous' : 'spread')
       }
     ]
+  }
+
+  function refreshLocale(): void {
+    if (disposed || !rootEl) return
+
+    if (slots) {
+      buildToolbar(slots.toolbar)
+      buildStatusBar(slots.status)
+    }
+
+    if (searchInputEl) searchInputEl.placeholder = t('modes.pdf.search.placeholder')
+    if (searchPrevBtnEl) searchPrevBtnEl.title = t('modes.pdf.search.prevMatchTitle')
+    if (searchNextBtnEl) searchNextBtnEl.title = t('modes.pdf.search.nextMatchTitle')
+    if (searchCloseBtnEl) searchCloseBtnEl.title = t('modes.pdf.search.closeTitle')
+
+    if (backPillEl && backPillPageNumber !== null) {
+      backPillEl.title = t('modes.pdf.backPillTitle')
+      if (backPillLabelEl) {
+        backPillLabelEl.textContent = t('modes.pdf.backToPage', {
+          page: String(backPillPageNumber)
+        })
+      }
+    }
+
+    railPanel?.refreshLocale()
+    sigPopover?.refreshLocale()
+
+    if (aaPopoverEl) {
+      closeAaPopover()
+      toggleAaPopover()
+    }
+
+    if (notePopoverRefs) {
+      notePopoverRefs.titleEl.textContent = notePopoverRefs.isNote
+        ? t('modes.pdf.annot.kind.note')
+        : t('modes.pdf.annot.highlightNote')
+      notePopoverRefs.delBtn.title = t('modes.pdf.annot.deleteTitle')
+      notePopoverRefs.closeBtn.title = t('common.close')
+      notePopoverRefs.ta.placeholder = t('modes.pdf.annot.writeNotePlaceholder')
+    }
+
+    if (stateOverlayEl && !stateOverlayEl.hidden) {
+      if (overlayState.kind === 'password') {
+        const curVal = stateOverlayEl.querySelector<HTMLInputElement>('.pdf-pw-input')?.value ?? ''
+        renderPasswordCard(overlayState.incorrect, curVal)
+      } else if (overlayState.kind === 'empty') {
+        showCenteredMessage(t('modes.pdf.emptyFileTitle'), t('modes.pdf.emptyFileDetail'))
+      } else if (overlayState.kind === 'openError') {
+        showCenteredMessage(t('modes.pdf.couldNotOpenTitle'), overlayState.detail)
+      }
+    }
+
+    for (const ps of pageSlots) {
+      ps.placeholderEl.textContent = t('modes.pdf.pageNumber', { page: String(ps.pageIndex + 1) })
+      for (const link of ps.linkLayerEl.querySelectorAll<HTMLAnchorElement>('.pdf-link-spot')) {
+        link.title = link.dataset.extUrl
+          ? t('modes.pdf.link.openExternal', { url: link.dataset.extUrl })
+          : t('modes.pdf.link.jumpDest')
+      }
+      for (const ta of ps.annotDomEl.querySelectorAll<HTMLTextAreaElement>('.pdf-freetext-editor')) {
+        ta.placeholder = t('modes.pdf.annot.typeTextPlaceholder')
+      }
+      for (const pin of ps.annotDomEl.querySelectorAll<HTMLButtonElement>('.pdf-sticky-pin')) {
+        if (pin.dataset.defaultTitle === '1') {
+          pin.title = t('modes.pdf.annot.stickyNoteClickToEdit')
+        }
+      }
+    }
+
+    syncChromeAll()
+    ctx.onCommandsChange()
   }
 
   function dispose(): void {
@@ -4719,6 +4894,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
     getCommands,
     configure,
     handleAction,
+    refreshLocale,
     dispose
   }
 }
@@ -4726,6 +4902,7 @@ export function createPdfMode(ctx: ModeHostContext): EditorModeInstance {
 export const pdfMode: EditorModeContribution = {
   id: 'pdf',
   label: 'PDF',
+  getLabel: () => t('modes.pdf.modeLabel'),
   kind: 'binary',
   priority: 120,
   matches: (_path, ext) => ext.toLowerCase() === 'pdf',

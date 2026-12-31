@@ -1,6 +1,7 @@
 // Registry descriptors for all in-place Preview & Format Modes.
 // Every mode is lazy-loaded via dynamic import() so initial renderer boot stays lean.
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorDocument, EditorModeContribution } from '../../modes'
 import './preview.css'
@@ -54,6 +55,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'epub-reader',
     label: 'EPUB Reader',
+    getLabel: () => t('modes.preview.modeLabel.epubReader'),
     kind: 'binary',
     priority: 95,
     matches: (_path, ext, doc) => isFileDoc(doc) && ext === 'epub',
@@ -62,6 +64,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'image-preview',
     label: 'Image Preview',
+    getLabel: () => t('modes.preview.modeLabel.imagePreview'),
     kind: 'any',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -72,6 +75,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'audio-preview',
     label: 'Audio Player',
+    getLabel: () => t('modes.preview.modeLabel.audioPreview'),
     kind: 'binary',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -81,6 +85,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'video-preview',
     label: 'Video Player',
+    getLabel: () => t('modes.preview.modeLabel.videoPreview'),
     kind: 'binary',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -90,6 +95,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'cert-inspector',
     label: 'Certificate Inspector',
+    getLabel: () => t('modes.preview.modeLabel.certInspector'),
     kind: 'any',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -102,6 +108,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'pim-preview',
     label: 'Mail / Calendar / Contact',
+    getLabel: () => t('modes.preview.modeLabel.pimPreview'),
     kind: 'text',
     priority: 90,
     matches: (_path, ext, doc) => isFileDoc(doc) && doc?.kind !== 'binary' && PIM_EXTS.has(ext),
@@ -110,6 +117,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'geo-preview',
     label: 'Geo Map Preview',
+    getLabel: () => t('modes.preview.modeLabel.geoPreview'),
     kind: 'text',
     priority: 90,
     matches: (_path, ext, doc) => isFileDoc(doc) && doc?.kind !== 'binary' && GEO_EXTS.has(ext),
@@ -118,6 +126,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'log-studio',
     label: 'Log Studio',
+    getLabel: () => t('modes.preview.modeLabel.logStudio'),
     kind: 'any',
     priority: 88,
     matches: (path, ext, doc) => isFileDoc(doc) && isLogPath(path, ext),
@@ -127,6 +136,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'csv-preview',
     label: 'Table Preview',
+    getLabel: () => t('modes.preview.modeLabel.csvPreview'),
     kind: 'text',
     priority: 85,
     matches: (_path, ext, doc) =>
@@ -136,6 +146,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'patch-preview',
     label: 'Patch Viewer',
+    getLabel: () => t('modes.preview.modeLabel.patchPreview'),
     kind: 'text',
     priority: 85,
     matches: (_path, ext, doc) => !doc?.diff && doc?.kind !== 'binary' && PATCH_EXTS.has(ext),
@@ -144,6 +155,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'sqlite-preview',
     label: 'SQLite Inspector',
+    getLabel: () => t('modes.preview.modeLabel.sqlitePreview'),
     kind: 'binary',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -154,6 +166,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'archive-preview',
     label: 'Archive Explorer',
+    getLabel: () => t('modes.preview.modeLabel.archivePreview'),
     kind: 'binary',
     priority: 90,
     matches: (path, ext, doc) =>
@@ -166,6 +179,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'font-preview',
     label: 'Font Specimen',
+    getLabel: () => t('modes.preview.modeLabel.fontPreview'),
     kind: 'binary',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -175,6 +189,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'pdf-preview',
     label: 'PDF Preview',
+    getLabel: () => t('modes.preview.modeLabel.pdfPreview'),
     kind: 'binary',
     priority: 90,
     matches: (_path, ext, doc) =>
@@ -184,6 +199,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'config-inspector',
     label: 'Structured Config Inspector',
+    getLabel: () => t('modes.preview.modeLabel.configInspector'),
     kind: 'text',
     // Priority -5 sits below Source Code (0) so config files default to effortless Code editing
     // while exposing 1-click Inspector toggle in Code mode AND Reopen With -> Config Inspector!
@@ -195,6 +211,7 @@ export const PREVIEW_MODES: EditorModeContribution[] = [
   {
     id: 'hex-preview',
     label: 'Hex & Binary Inspector',
+    getLabel: () => t('modes.preview.modeLabel.hexPreview'),
     kind: 'any',
     // Priority -10 sits below Source Code (0) so text files still default to Source Code
     // while allowing any file to reopen in Hex Inspector and serving as the universal binary fallback.

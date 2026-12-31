@@ -2,6 +2,7 @@
 // Supports smooth pointer-captured Bezier signature drawing, auto-cropped transparent PNG export,
 // clipboard image paste, PNG/JPEG file picker, and crisp editorial quick-stamps.
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 
@@ -20,18 +21,18 @@ export interface SignaturePadOptions {
   onClose: () => void
 }
 
-const SIG_COLORS: ReadonlyArray<{ label: string; hex: string }> = [
-  { label: 'Charcoal Ink', hex: '#18181b' },
-  { label: 'Royal Blue', hex: '#1d4ed8' },
-  { label: 'Crimson Ink', hex: '#b91c1c' }
-]
+const SIG_COLORS = [
+  { labelKey: 'modes.pdf.color.ink', hex: '#18181b' },
+  { labelKey: 'modes.pdf.sig.colorRoyalBlue', hex: '#1d4ed8' },
+  { labelKey: 'modes.pdf.sig.colorCrimsonInk', hex: '#b91c1c' }
+] as const
 
-const QUICK_STAMPS: ReadonlyArray<{ label: string; color: string }> = [
-  { label: 'APPROVED', color: '#158058' },
-  { label: 'REVIEWED', color: '#1d4ed8' },
-  { label: 'CONFIDENTIAL', color: '#bf392f' },
-  { label: 'DRAFT', color: '#9c6006' }
-]
+const QUICK_STAMPS = [
+  { labelKey: 'modes.pdf.sig.stampApproved', color: '#158058' },
+  { labelKey: 'modes.pdf.sig.stampReviewed', color: '#1d4ed8' },
+  { labelKey: 'modes.pdf.sig.stampConfidential', color: '#bf392f' },
+  { labelKey: 'modes.pdf.sig.stampDraft', color: '#9c6006' }
+] as const
 
 export async function measureImageBytesAspect(
   bytes: Uint8Array,
@@ -103,7 +104,7 @@ async function renderQuickBadgeStamp(text: string, hexColor: string): Promise<St
     imageBytes: new Uint8Array(await blob.arrayBuffer()),
     mimeType: 'image/png',
     aspectRatio: wCss / hCss,
-    label: `Stamp (${text})`
+    label: t('modes.pdf.sig.stampLabel', { label: text })
   }
 }
 
@@ -131,7 +132,7 @@ function roundRectPath(
 export class SignaturePadPopover {
   readonly el: HTMLDivElement
   private activeTab: 'draw' | 'stamp' = 'draw'
-  private inkColor = SIG_COLORS[0].hex
+  private inkColor: string = SIG_COLORS[0].hex
   private strokes: Array<{ color: string; points: Array<{ x: number; y: number }> }> = []
   private canvasEl!: HTMLCanvasElement
   private canvasCtx: CanvasRenderingContext2D | null = null
@@ -158,7 +159,7 @@ export class SignaturePadPopover {
   constructor(private readonly opts: SignaturePadOptions) {
     this.el = h('div', 'pdf-sig-popover')
     this.el.setAttribute('role', 'dialog')
-    this.el.setAttribute('aria-label', 'Signatures and stamps')
+    this.el.setAttribute('aria-label', t('modes.pdf.sig.dialogAria'))
     this.el.setAttribute('data-own-keys', '1')
 
     this.render()
@@ -167,6 +168,13 @@ export class SignaturePadPopover {
 
     document.addEventListener('mousedown', this.onOutsideDown, true)
     document.addEventListener('keydown', this.onKeyDown, true)
+  }
+
+  refreshLocale(): void {
+    if (this.closed) return
+    this.el.setAttribute('aria-label', t('modes.pdf.sig.dialogAria'))
+    this.render()
+    this.positionNearAnchor()
   }
 
   private positionNearAnchor(): void {
@@ -186,7 +194,7 @@ export class SignaturePadPopover {
     const drawTabBtn = h(
       'button',
       `pdf-sig-tab${this.activeTab === 'draw' ? ' is-active' : ''}`,
-      'Draw Signature'
+      t('modes.pdf.sig.tabDraw')
     )
     drawTabBtn.type = 'button'
     drawTabBtn.addEventListener('click', () => {
@@ -197,7 +205,7 @@ export class SignaturePadPopover {
     const stampTabBtn = h(
       'button',
       `pdf-sig-tab${this.activeTab === 'stamp' ? ' is-active' : ''}`,
-      'Image & Stamps'
+      t('modes.pdf.sig.tabStamp')
     )
     stampTabBtn.type = 'button'
     stampTabBtn.addEventListener('click', () => {
@@ -209,7 +217,7 @@ export class SignaturePadPopover {
 
     const closeBtn = h('button', 'pdf-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Close'
+    closeBtn.title = t('common.close')
     closeBtn.append(svgIcon('close', 'ic-xs'))
     closeBtn.addEventListener('click', () => this.close())
 
@@ -224,12 +232,12 @@ export class SignaturePadPopover {
 
     if (this.opts.savedStamps.length > 0) {
       const savedWrap = h('div', 'pdf-sig-saved')
-      savedWrap.append(h('div', 'pdf-sig-sub', 'Recent in this session'))
+      savedWrap.append(h('div', 'pdf-sig-sub', t('modes.pdf.sig.recentInSession')))
       const row = h('div', 'pdf-sig-saved-row')
       for (const st of this.opts.savedStamps.slice(0, 4)) {
         const itemBtn = h('button', 'pdf-sig-saved-item')
         itemBtn.type = 'button'
-        itemBtn.title = `Place ${st.label}`
+        itemBtn.title = t('modes.pdf.sig.placeStampTitle', { label: st.label })
         const blob = new Blob([st.imageBytes.slice()], { type: st.mimeType })
         const url = URL.createObjectURL(blob)
         const img = document.createElement('img')
@@ -260,7 +268,8 @@ export class SignaturePadPopover {
     canvas.style.height = `${this.padH}px`
 
     const baseline = h('div', 'pdf-sig-baseline')
-    const hint = h('span', 'pdf-sig-hint', 'Sign here')
+    const hint = h('span', 'pdf-sig-hint', t('modes.pdf.sig.signHere'))
+    hint.hidden = this.strokes.length > 0
     padFrame.append(canvas, baseline, hint)
 
     this.canvasEl = canvas
@@ -319,7 +328,7 @@ export class SignaturePadPopover {
     for (const c of SIG_COLORS) {
       const sw = h('button', `pdf-color-dot${this.inkColor === c.hex ? ' is-active' : ''}`)
       sw.type = 'button'
-      sw.title = c.label
+      sw.title = t(c.labelKey)
       sw.style.setProperty('--swatch', c.hex)
       sw.addEventListener('click', () => {
         this.inkColor = c.hex
@@ -330,7 +339,7 @@ export class SignaturePadPopover {
     }
 
     const actions = h('div', 'pdf-sig-actions')
-    const clearBtn = h('button', 'pdf-btn-ghost', 'Clear')
+    const clearBtn = h('button', 'pdf-btn-ghost', t('common.clear'))
     clearBtn.type = 'button'
     clearBtn.addEventListener('click', () => {
       this.strokes = []
@@ -339,7 +348,7 @@ export class SignaturePadPopover {
       this.syncPlaceBtn()
     })
 
-    const placeBtn = h('button', 'pdf-btn-primary', 'Use Signature')
+    const placeBtn = h('button', 'pdf-btn-primary', t('modes.pdf.sig.useSignature'))
     placeBtn.type = 'button'
     placeBtn.disabled = this.strokes.length === 0
     placeBtn.addEventListener('click', () => {
@@ -438,7 +447,7 @@ export class SignaturePadPopover {
         imageBytes: bytes,
         mimeType: 'image/png',
         aspectRatio: cropW / cropH,
-        label: 'Signature'
+        label: t('modes.pdf.sig.signatureLabel')
       },
       true
     )
@@ -450,11 +459,11 @@ export class SignaturePadPopover {
 
     const pickBtn = h('button', 'pdf-sig-upload-btn')
     pickBtn.type = 'button'
-    pickBtn.append(svgIcon('image', 'ic-xs'), h('span', '', 'Choose PNG / JPEG…'))
+    pickBtn.append(svgIcon('image', 'ic-xs'), h('span', '', t('modes.pdf.sig.chooseImage')))
     pickBtn.addEventListener('click', () => {
       void (async () => {
         const picked = await api.workspace.pickFile([
-          { name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }
+          { name: t('modes.pdf.sig.filterImages'), extensions: ['png', 'jpg', 'jpeg'] }
         ])
         if (!picked) return
         try {
@@ -462,28 +471,33 @@ export class SignaturePadPopover {
           const isJpg = /\.jpe?g$/i.test(picked) || (bytes[0] === 0xff && bytes[1] === 0xd8)
           const mimeType = isJpg ? 'image/jpeg' : 'image/png'
           const aspectRatio = await measureImageBytesAspect(bytes, mimeType)
-          const name = picked.split('/').pop() ?? 'Image Stamp'
+          const name = picked.split('/').pop() ?? t('modes.pdf.sig.imageStampLabel')
           this.opts.onSelectStamp({ imageBytes: bytes, mimeType, aspectRatio, label: name }, true)
           this.close()
         } catch (err) {
-          this.opts.onNotify(`Could not load image: ${String(err)}`, 'error')
+          this.opts.onNotify(t('modes.pdf.sig.couldNotLoadImage', { error: String(err) }), 'error')
         }
       })()
     })
 
     const pasteBtn = h('button', 'pdf-sig-upload-btn')
     pasteBtn.type = 'button'
-    pasteBtn.append(svgIcon('clipboard', 'ic-xs'), h('span', '', 'Paste from Clipboard'))
+    pasteBtn.append(svgIcon('clipboard', 'ic-xs'), h('span', '', t('modes.pdf.sig.pasteFromClipboard')))
     pasteBtn.addEventListener('click', () => {
       void (async () => {
         const bytes = await api.clipboard.readImagePng()
         if (!bytes || bytes.byteLength === 0) {
-          this.opts.onNotify('No image found on the clipboard', 'info')
+          this.opts.onNotify(t('modes.pdf.sig.noClipboardImage'), 'info')
           return
         }
         const aspectRatio = await measureImageBytesAspect(bytes, 'image/png')
         this.opts.onSelectStamp(
-          { imageBytes: bytes, mimeType: 'image/png', aspectRatio, label: 'Clipboard Stamp' },
+          {
+            imageBytes: bytes,
+            mimeType: 'image/png',
+            aspectRatio,
+            label: t('modes.pdf.sig.clipboardStampLabel')
+          },
           true
         )
         this.close()
@@ -493,15 +507,16 @@ export class SignaturePadPopover {
     uploadActions.append(pickBtn, pasteBtn)
 
     const quickSec = h('div', 'pdf-sig-quick')
-    quickSec.append(h('div', 'pdf-sig-sub', 'Editorial quick stamps'))
+    quickSec.append(h('div', 'pdf-sig-sub', t('modes.pdf.sig.editorialQuickStamps')))
     const grid = h('div', 'pdf-sig-quick-grid')
     for (const q of QUICK_STAMPS) {
-      const btn = h('button', 'pdf-quick-stamp-chip', q.label)
+      const label = t(q.labelKey)
+      const btn = h('button', 'pdf-quick-stamp-chip', label)
       btn.type = 'button'
       btn.style.setProperty('--stamp-c', q.color)
       btn.addEventListener('click', () => {
         void (async () => {
-          const payload = await renderQuickBadgeStamp(q.label, q.color)
+          const payload = await renderQuickBadgeStamp(t(q.labelKey), q.color)
           if (!payload) return
           this.opts.onSelectStamp(payload, true)
           this.close()

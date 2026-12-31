@@ -5,6 +5,7 @@ import './terminal/terminal.css'
 import './editor/editor.css'
 
 import { describeUpdateNotification, type DetectedIde, type GitState, type IntegrationStatus, type SelectionSnapshot, type UpdateState } from '../../shared/api'
+import { applyLanguagePref, formatBytes, formatPercent, onUiLocaleChange, t, type MessageKey } from '../../shared/i18n/index.ts'
 import type { PackStatus } from '../../shared/packs'
 import { basename, dirname, fromMsys, isWindowsPath, join, normalize, relative, relativeFrom } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type LayoutMode, type Profile, type SettingsState } from '../../shared/settings'
@@ -86,11 +87,11 @@ function installGlobalContextMenuGuard(): void {
         const hasValue = editable.value.length > 0
 
         const items: RichMenuItem[] = [
-          { id: 'cut', label: 'Cut', icon: 'scissors', accel: 'Mod+X', enabled: canEdit && hasSelection },
-          { id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C', enabled: hasSelection },
-          { id: 'paste', label: 'Paste', icon: 'clipboard', accel: 'Mod+V', enabled: canEdit },
+          { id: 'cut', label: t('common.cut'), icon: 'scissors', accel: 'Mod+X', enabled: canEdit && hasSelection },
+          { id: 'copy', label: t('common.copy'), icon: 'copy', accel: 'Mod+C', enabled: hasSelection },
+          { id: 'paste', label: t('common.paste'), icon: 'clipboard', accel: 'Mod+V', enabled: canEdit },
           { separator: true },
-          { id: 'select-all', label: 'Select All', accel: 'Mod+A', enabled: hasValue }
+          { id: 'select-all', label: t('common.selectAll'), accel: 'Mod+A', enabled: hasValue }
         ]
 
         void showContextMenu(items, anchor).then(async (picked) => {
@@ -124,11 +125,11 @@ function installGlobalContextMenuGuard(): void {
       const canEdit = editable.isContentEditable
 
       const items: RichMenuItem[] = [
-        { id: 'cut', label: 'Cut', icon: 'scissors', accel: 'Mod+X', enabled: canEdit && hasSelection },
-        { id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C', enabled: hasSelection },
-        { id: 'paste', label: 'Paste', icon: 'clipboard', accel: 'Mod+V', enabled: canEdit },
+        { id: 'cut', label: t('common.cut'), icon: 'scissors', accel: 'Mod+X', enabled: canEdit && hasSelection },
+        { id: 'copy', label: t('common.copy'), icon: 'copy', accel: 'Mod+C', enabled: hasSelection },
+        { id: 'paste', label: t('common.paste'), icon: 'clipboard', accel: 'Mod+V', enabled: canEdit },
         { separator: true },
-        { id: 'select-all', label: 'Select All', accel: 'Mod+A', enabled: true }
+        { id: 'select-all', label: t('common.selectAll'), accel: 'Mod+A', enabled: true }
       ]
 
       void showContextMenu(items, anchor).then(async (picked) => {
@@ -154,7 +155,7 @@ function installGlobalContextMenuGuard(): void {
 
     const selectionText = window.getSelection()?.toString() ?? ''
     if (selectionText.trim().length > 0) {
-      void showContextMenu([{ id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C' }], anchor).then((picked) => {
+      void showContextMenu([{ id: 'copy', label: t('common.copy'), icon: 'copy', accel: 'Mod+C' }], anchor).then((picked) => {
         if (picked === 'copy') api.clipboard.write(selectionText)
       })
     }
@@ -176,140 +177,154 @@ interface ActionDescriptor {
   hidden?: boolean
 }
 
-const APP_ACTION_DESCRIPTORS: ActionDescriptor[] = [
-  // General & Navigation
-  { id: 'palette.files', label: 'Go to File', category: 'Navigation', keys: ['Mod+P'], scope: 'window' },
-  {
-    id: 'palette.commands',
-    label: 'Show All Commands',
-    category: 'Navigation',
-    keys: ['Mod+Shift+P', 'F1'],
-    scope: 'window',
-    hidden: true
-  },
-  { id: 'copy.path', label: 'Copy Active Path', category: 'Navigation', keys: ['Mod+Shift+C'], scope: 'window' },
-  { id: 'settings', label: 'Open Settings', category: 'Preferences', keys: ['Mod+,'], scope: 'window' },
-  {
-    id: 'settings.keybindings',
-    label: 'Open Keyboard Shortcuts',
-    category: 'Preferences',
-    keys: ['Mod+K Mod+S'],
-    scope: 'window'
-  },
-  { id: 'settings.schemes', label: 'Open Color Schemes', category: 'Preferences', keys: [], scope: 'window' },
-  { id: 'settings.json', label: 'Open Settings (JSON)', category: 'Preferences', keys: [], scope: 'window' },
-  {
-    id: 'history',
-    label: 'Show Command History',
-    category: 'Terminal',
-    keys: ['Mod+K', 'Mod+Shift+H'],
-    scope: 'window'
-  },
-  { id: 'history.modal', label: 'Search Command History Dialog…', category: 'Terminal', keys: [], scope: 'window' },
-  { id: 'folder.open', label: 'Open Folder…', category: 'Workspace', keys: ['Mod+O'], scope: 'window' },
-  { id: 'win.newWindow', label: 'New Window', category: 'Window', keys: ['Mod+Shift+N'], scope: 'window' },
-  { id: 'win.pin', label: 'Toggle Always on Top', category: 'Window', keys: ['Alt+Shift+P'], scope: 'window' },
-  { id: 'win.openInIde', label: 'Open in External IDE', category: 'Integrations', keys: ['Mod+Shift+O'], scope: 'window' },
+function buildAppActionDescriptors(): ActionDescriptor[] {
+  const catNav = t('workbench.cat.navigation')
+  const catPref = t('workbench.cat.preferences')
+  const catTerm = t('workbench.cat.terminal')
+  const catWs = t('workbench.cat.workspace')
+  const catWin = t('workbench.cat.window')
+  const catInteg = t('workbench.cat.integrations')
+  const catLayout = t('workbench.cat.layout')
+  const catView = t('workbench.cat.view')
+  const catExp = t('workbench.cat.explorer')
+  const catEd = t('workbench.cat.editor')
+  const catDev = t('workbench.cat.developer')
 
-  // 3-Mode Layouts & Pane Toggles
-  { id: 'layout.workspace', label: 'Switch to Workspace Layout', category: 'Layout', keys: ['Mod+Shift+1'], scope: 'window' },
-  { id: 'layout.terminal', label: 'Switch to Terminal Layout', category: 'Layout', keys: ['Mod+Shift+2'], scope: 'window' },
-  { id: 'layout.reader', label: 'Switch to Reader Layout', category: 'Layout', keys: ['Mod+Shift+3'], scope: 'window' },
-  { id: 'layout.toggleTerminal', label: 'Toggle Terminal Panel', category: 'Layout', keys: [], scope: 'window' },
-  { id: 'layout.toggleEditor', label: 'Toggle Editor Area', category: 'Layout', keys: [], scope: 'window' },
+  return [
+    // General & Navigation
+    { id: 'palette.files', label: t('workbench.cmd.goToFile'), category: catNav, keys: ['Mod+P'], scope: 'window' },
+    {
+      id: 'palette.commands',
+      label: t('workbench.cmd.showAllCommands'),
+      category: catNav,
+      keys: ['Mod+Shift+P', 'F1'],
+      scope: 'window',
+      hidden: true
+    },
+    { id: 'copy.path', label: t('workbench.cmd.copyActivePath'), category: catNav, keys: ['Mod+Shift+C'], scope: 'window' },
+    { id: 'settings', label: t('workbench.cmd.openSettings'), category: catPref, keys: ['Mod+,'], scope: 'window' },
+    {
+      id: 'settings.keybindings',
+      label: t('workbench.cmd.openKeybindings'),
+      category: catPref,
+      keys: ['Mod+K Mod+S'],
+      scope: 'window'
+    },
+    { id: 'settings.schemes', label: t('workbench.cmd.openSchemes'), category: catPref, keys: [], scope: 'window' },
+    { id: 'settings.json', label: t('workbench.cmd.openSettingsJson'), category: catPref, keys: [], scope: 'window' },
+    {
+      id: 'history',
+      label: t('workbench.cmd.showHistory'),
+      category: catTerm,
+      keys: ['Mod+K', 'Mod+Shift+H'],
+      scope: 'window'
+    },
+    { id: 'history.modal', label: t('workbench.cmd.searchHistoryDialog'), category: catTerm, keys: [], scope: 'window' },
+    { id: 'folder.open', label: t('workbench.cmd.openFolder'), category: catWs, keys: ['Mod+O'], scope: 'window' },
+    { id: 'win.newWindow', label: t('workbench.cmd.newWindow'), category: catWin, keys: ['Mod+Shift+N'], scope: 'window' },
+    { id: 'win.pin', label: t('workbench.cmd.toggleAlwaysOnTop'), category: catWin, keys: ['Alt+Shift+P'], scope: 'window' },
+    { id: 'win.openInIde', label: t('workbench.cmd.openInExternalIde'), category: catInteg, keys: ['Mod+Shift+O'], scope: 'window' },
 
-  // Terminal
-  { id: 'term.new', label: 'New Terminal Tab', category: 'Terminal', keys: ['Mod+T', 'Mod+Shift+`'], scope: 'window' },
-  { id: 'term.newAdmin', label: 'New Admin Terminal Tab', category: 'Terminal', keys: ['Alt+Shift+T'], scope: 'window' },
-  { id: 'term.splitAdminRight', label: 'Split Admin Terminal Right', category: 'Terminal', keys: [], scope: 'window' },
-  { id: 'term.splitAdminDown', label: 'Split Admin Terminal Down', category: 'Terminal', keys: [], scope: 'window' },
-  { id: 'term.close', label: 'Close Terminal Pane or Tab', category: 'Terminal', keys: ['Mod+W'], scope: 'terminal' },
-  { id: 'term.splitH', label: 'Split Terminal Right', category: 'Terminal', keys: ['Alt+Shift+Equal'], scope: 'terminal' },
-  { id: 'term.splitV', label: 'Split Terminal Down', category: 'Terminal', keys: ['Alt+Shift+Minus'], scope: 'terminal' },
-  { id: 'term.search', label: 'Find in Terminal', category: 'Terminal', keys: ['Mod+F'], scope: 'terminal' },
-  { id: 'term.zoom', label: 'Zoom Terminal Pane', category: 'Terminal', keys: ['Mod+Shift+Z'], scope: 'terminal' },
-  { id: 'term.focusLeft', label: 'Focus Split Pane Left', category: 'Terminal', keys: ['Alt+ArrowLeft'], scope: 'terminal' },
-  { id: 'term.focusRight', label: 'Focus Split Pane Right', category: 'Terminal', keys: ['Alt+ArrowRight'], scope: 'terminal' },
-  { id: 'term.focusUp', label: 'Focus Split Pane Up', category: 'Terminal', keys: ['Alt+ArrowUp'], scope: 'terminal' },
-  { id: 'term.focusDown', label: 'Focus Split Pane Down', category: 'Terminal', keys: ['Alt+ArrowDown'], scope: 'terminal' },
-  { id: 'term.prevCommand', label: 'Previous Command Prompt', category: 'Terminal', keys: ['Mod+Up'], scope: 'terminal' },
-  { id: 'term.nextCommand', label: 'Next Command Prompt', category: 'Terminal', keys: ['Mod+Down'], scope: 'terminal' },
-  { id: 'term.selectCommand', label: 'Select Last Command Output', category: 'Terminal', keys: [], scope: 'terminal' },
-  { id: 'term.clear', label: 'Clear Terminal', category: 'Terminal', keys: [], scope: 'terminal' },
-  { id: 'term.next', label: 'Next Terminal Tab', category: 'Terminal', keys: ['Ctrl+Tab', 'Mod+PageDown'], scope: 'terminal' },
-  { id: 'term.prev', label: 'Previous Terminal Tab', category: 'Terminal', keys: ['Ctrl+Shift+Tab', 'Mod+PageUp'], scope: 'terminal' },
-  ...Array.from({ length: 9 }, (_, idx): ActionDescriptor => ({
-    id: `term.tab${idx + 1}`,
-    label: `Switch to Terminal Tab ${idx + 1}`,
-    category: 'Terminal',
-    keys: [`Mod+${idx + 1}`],
-    scope: 'terminal',
-    hidden: true
-  })),
-  { id: 'focus.toggle', label: 'Switch Focus Between Terminal and Editor', category: 'Navigation', keys: ['Mod+`'], scope: 'window' },
+    // 3-Mode Layouts & Pane Toggles
+    { id: 'layout.workspace', label: t('workbench.cmd.layoutWorkspace'), category: catLayout, keys: ['Mod+Shift+1'], scope: 'window' },
+    { id: 'layout.terminal', label: t('workbench.cmd.layoutTerminal'), category: catLayout, keys: ['Mod+Shift+2'], scope: 'window' },
+    { id: 'layout.reader', label: t('workbench.cmd.layoutReader'), category: catLayout, keys: ['Mod+Shift+3'], scope: 'window' },
+    { id: 'layout.toggleTerminal', label: t('workbench.toggleTerminal'), category: catLayout, keys: [], scope: 'window' },
+    { id: 'layout.toggleEditor', label: t('workbench.toggleEditor'), category: catLayout, keys: [], scope: 'window' },
 
-  // Sidebar Views & Explorer
-  { id: 'tree.focus', label: 'Show Explorer', category: 'View', keys: ['Mod+Shift+E'], scope: 'window' },
-  { id: 'sidebar.search', label: 'Search in Files', category: 'View', keys: ['Mod+Shift+F'], scope: 'window' },
-  { id: 'sidebar.changes', label: 'Show Source Control', category: 'View', keys: ['Mod+Shift+G'], scope: 'window' },
-  { id: 'sidebar.extensions', label: 'Show Extensions', category: 'View', keys: ['Mod+Shift+X'], scope: 'window' },
-  { id: 'sidebar.integrations', label: 'Show Integrations', category: 'View', keys: [], scope: 'window' },
-  { id: 'tree.toggle', label: 'Toggle Primary Sidebar', category: 'View', keys: ['Mod+B'], scope: 'window' },
-  { id: 'tree.follow', label: 'Follow Terminal Folder in Explorer', category: 'Explorer', keys: [], scope: 'window' },
-  { id: 'tree.collapse', label: 'Collapse Folders in Explorer', category: 'Explorer', keys: [], scope: 'window' },
-  { id: 'tree.up', label: 'Go to Parent Folder', category: 'Explorer', keys: ['Alt+Up'], scope: 'tree' },
-  { id: 'tree.cdRoot', label: 'Go to Displayed Folder in Terminal', category: 'Explorer', keys: ['Alt+Shift+G'], scope: 'window' },
-  { id: 'tree.back', label: 'Go Back', category: 'Explorer', keys: ['Alt+Left'], scope: 'tree' },
-  { id: 'tree.forward', label: 'Go Forward', category: 'Explorer', keys: ['Alt+Right'], scope: 'tree' },
-  { id: 'tree.editPath', label: 'Edit Folder Path', category: 'Explorer', keys: ['Mod+Shift+L'], scope: 'tree' },
+    // Terminal
+    { id: 'term.new', label: t('workbench.cmd.newTermTab'), category: catTerm, keys: ['Mod+T', 'Mod+Shift+`'], scope: 'window' },
+    { id: 'term.newAdmin', label: t('workbench.cmd.newAdminTermTab'), category: catTerm, keys: ['Alt+Shift+T'], scope: 'window' },
+    { id: 'term.splitAdminRight', label: t('workbench.cmd.splitAdminRight'), category: catTerm, keys: [], scope: 'window' },
+    { id: 'term.splitAdminDown', label: t('workbench.cmd.splitAdminDown'), category: catTerm, keys: [], scope: 'window' },
+    { id: 'term.close', label: t('workbench.cmd.closeTerm'), category: catTerm, keys: ['Mod+W'], scope: 'terminal' },
+    { id: 'term.splitH', label: t('workbench.cmd.splitTermRight'), category: catTerm, keys: ['Alt+Shift+Equal'], scope: 'terminal' },
+    { id: 'term.splitV', label: t('workbench.cmd.splitTermDown'), category: catTerm, keys: ['Alt+Shift+Minus'], scope: 'terminal' },
+    { id: 'term.search', label: t('workbench.cmd.findInTerminal'), category: catTerm, keys: ['Mod+F'], scope: 'terminal' },
+    { id: 'term.zoom', label: t('workbench.cmd.zoomTermPane'), category: catTerm, keys: ['Mod+Shift+Z'], scope: 'terminal' },
+    { id: 'term.focusLeft', label: t('workbench.cmd.focusSplitLeft'), category: catTerm, keys: ['Alt+ArrowLeft'], scope: 'terminal' },
+    { id: 'term.focusRight', label: t('workbench.cmd.focusSplitRight'), category: catTerm, keys: ['Alt+ArrowRight'], scope: 'terminal' },
+    { id: 'term.focusUp', label: t('workbench.cmd.focusSplitUp'), category: catTerm, keys: ['Alt+ArrowUp'], scope: 'terminal' },
+    { id: 'term.focusDown', label: t('workbench.cmd.focusSplitDown'), category: catTerm, keys: ['Alt+ArrowDown'], scope: 'terminal' },
+    { id: 'term.prevCommand', label: t('workbench.cmd.prevCommand'), category: catTerm, keys: ['Mod+Up'], scope: 'terminal' },
+    { id: 'term.nextCommand', label: t('workbench.cmd.nextCommand'), category: catTerm, keys: ['Mod+Down'], scope: 'terminal' },
+    { id: 'term.selectCommand', label: t('workbench.cmd.selectLastCommand'), category: catTerm, keys: [], scope: 'terminal' },
+    { id: 'term.clear', label: t('terminal.clearTerminal'), category: catTerm, keys: [], scope: 'terminal' },
+    { id: 'term.next', label: t('workbench.cmd.nextTermTab'), category: catTerm, keys: ['Ctrl+Tab', 'Mod+PageDown'], scope: 'terminal' },
+    { id: 'term.prev', label: t('workbench.cmd.prevTermTab'), category: catTerm, keys: ['Ctrl+Shift+Tab', 'Mod+PageUp'], scope: 'terminal' },
+    ...Array.from({ length: 9 }, (_, idx): ActionDescriptor => ({
+      id: `term.tab${idx + 1}`,
+      label: t('workbench.cmd.switchTermTab', { index: String(idx + 1) }),
+      category: catTerm,
+      keys: [`Mod+${idx + 1}`],
+      scope: 'terminal',
+      hidden: true
+    })),
+    { id: 'focus.toggle', label: t('workbench.cmd.switchFocus'), category: catNav, keys: ['Mod+`'], scope: 'window' },
 
-  // Editor & VS Code Tab Management
-  { id: 'editor.new', label: 'New Untitled File', category: 'Editor', keys: ['Mod+N'], scope: 'window' },
-  { id: 'editor.newWorkbook', label: 'New Workbook (.xlsx)', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.newDocument', label: 'New Document (.docx)', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.newPresentation', label: 'New Presentation (.pptx)', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.newInPane', label: 'New Untitled File in Editor', category: 'Editor', keys: ['Mod+T'], scope: 'editor', hidden: true },
-  { id: 'editor.save', label: 'Save File', category: 'Editor', keys: ['Mod+S'], scope: 'window' },
-  { id: 'editor.saveAs', label: 'Save File As…', category: 'Editor', keys: ['Mod+Shift+S'], scope: 'editor' },
-  { id: 'editor.close', label: 'Close Editor', category: 'Editor', keys: ['Mod+W'], scope: 'editor' },
-  { id: 'editor.closeOthers', label: 'Close Other Editors', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.closeRight', label: 'Close Editors to the Right', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.closeSaved', label: 'Close Saved Editors', category: 'Editor', keys: ['Mod+K U'], scope: 'window' },
-  { id: 'editor.closeAll', label: 'Close All Editors', category: 'Editor', keys: ['Mod+K Mod+W'], scope: 'window' },
-  { id: 'editor.keepOpen', label: 'Keep Editor Open', category: 'Editor', keys: ['Mod+K Enter'], scope: 'window' },
-  { id: 'editor.togglePin', label: 'Pin / Unpin Editor', category: 'Editor', keys: ['Mod+K Shift+Enter'], scope: 'window' },
-  { id: 'editor.mruNext', label: 'Open Next Recent Editor', category: 'Editor', keys: ['Ctrl+Tab'], scope: 'editor', hidden: true },
-  { id: 'editor.mruPrev', label: 'Open Previous Recent Editor', category: 'Editor', keys: ['Ctrl+Shift+Tab'], scope: 'editor', hidden: true },
-  { id: 'editor.next', label: 'Next Editor in Group', category: 'Editor', keys: ['Mod+PageDown'], scope: 'editor' },
-  { id: 'editor.prev', label: 'Previous Editor in Group', category: 'Editor', keys: ['Mod+PageUp'], scope: 'editor' },
-  { id: 'editor.reopen', label: 'Reopen Closed Editor', category: 'Editor', keys: ['Mod+Shift+T'], scope: 'window' },
-  { id: 'editor.hide', label: 'Hide Editor Area', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.toggleMarkdown', label: 'Toggle Markdown Visual / Source', category: 'Editor', keys: ['Mod+E'], scope: 'editor' },
-  { id: 'editor.toggleSplit', label: 'Toggle Markdown Split Preview', category: 'Editor', keys: ['Mod+Backslash'], scope: 'editor' },
-  { id: 'editor.format', label: 'Format Document', category: 'Editor', keys: ['Alt+Shift+F'], scope: 'editor' },
-  { id: 'editor.nextProblem', label: 'Go to Next Problem', category: 'Editor', keys: ['F8'], scope: 'editor' },
-  { id: 'editor.toggleOutline', label: 'Toggle Document Outline', category: 'Editor', keys: ['Alt+Shift+O'], scope: 'editor' },
-  { id: 'editor.gotoDefinition', label: 'Go to Definition', category: 'Editor', keys: ['F12'], scope: 'editor' },
-  { id: 'editor.send', label: 'Send Selection to Claude / Terminal', category: 'Editor', keys: ['Mod+L'], scope: 'editor' },
-  { id: 'editor.find', label: 'Find in File', category: 'Editor', keys: ['Mod+F'], scope: 'editor', hidden: true },
-  { id: 'editor.gotoLine', label: 'Go to Line…', category: 'Editor', keys: ['Mod+G'], scope: 'editor' },
-  { id: 'editor.reveal', label: 'Reveal Active File in Explorer View', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.revealOs', label: `Active File: ${revealInOsLabel()}`, category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.copyPath', label: 'Copy Active File Path', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.changeEncoding', label: 'Change File Encoding', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.reopenWithEncoding', label: 'Reopen with Encoding', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.saveWithEncoding', label: 'Save with Encoding', category: 'Editor', keys: [], scope: 'window' },
-  { id: 'editor.changeEol', label: 'Change End of Line Sequence', category: 'Editor', keys: [], scope: 'window' },
+    // Sidebar Views & Explorer
+    { id: 'tree.focus', label: t('workbench.cmd.showExplorer'), category: catView, keys: ['Mod+Shift+E'], scope: 'window' },
+    { id: 'sidebar.search', label: t('workbench.cmd.searchInFiles'), category: catView, keys: ['Mod+Shift+F'], scope: 'window' },
+    { id: 'sidebar.changes', label: t('workbench.cmd.showSourceControl'), category: catView, keys: ['Mod+Shift+G'], scope: 'window' },
+    { id: 'sidebar.extensions', label: t('workbench.cmd.showExtensions'), category: catView, keys: ['Mod+Shift+X'], scope: 'window' },
+    { id: 'sidebar.integrations', label: t('workbench.cmd.showIntegrations'), category: catView, keys: [], scope: 'window' },
+    { id: 'tree.toggle', label: t('workbench.toggleSidebar'), category: catView, keys: ['Mod+B'], scope: 'window' },
+    { id: 'tree.follow', label: t('workbench.cmd.followTermFolder'), category: catExp, keys: [], scope: 'window' },
+    { id: 'tree.collapse', label: t('workbench.cmd.collapseFolders'), category: catExp, keys: [], scope: 'window' },
+    { id: 'tree.up', label: t('workbench.cmd.goToParentFolder'), category: catExp, keys: ['Alt+Up'], scope: 'tree' },
+    { id: 'tree.cdRoot', label: t('workbench.cmd.cdDisplayedFolder'), category: catExp, keys: ['Alt+Shift+G'], scope: 'window' },
+    { id: 'tree.back', label: t('workbench.cmd.goBack'), category: catExp, keys: ['Alt+Left'], scope: 'tree' },
+    { id: 'tree.forward', label: t('workbench.cmd.goForward'), category: catExp, keys: ['Alt+Right'], scope: 'tree' },
+    { id: 'tree.editPath', label: t('workbench.cmd.editFolderPath'), category: catExp, keys: ['Mod+Shift+L'], scope: 'tree' },
 
-  // View & Developer
-  { id: 'zoom.in', label: 'Increase Font Size', category: 'View', keys: ['Mod+='], scope: 'window' },
-  { id: 'zoom.out', label: 'Decrease Font Size', category: 'View', keys: ['Mod+-'], scope: 'window' },
-  { id: 'zoom.reset', label: 'Reset Font Size', category: 'View', keys: ['Mod+0'], scope: 'window' },
-  { id: 'window.opacityUp', label: 'Increase Surface Opacity', category: 'View', keys: [], scope: 'window' },
-  { id: 'window.opacityDown', label: 'Decrease Surface Opacity', category: 'View', keys: [], scope: 'window' },
-  { id: 'window.reload', label: 'Reload Window', category: 'Developer', keys: [], scope: 'window' },
-  { id: 'window.devtools', label: 'Toggle Developer Tools', category: 'Developer', keys: [], scope: 'window' }
-]
+    // Editor & VS Code Tab Management
+    { id: 'editor.new', label: t('workbench.cmd.newUntitled'), category: catEd, keys: ['Mod+N'], scope: 'window' },
+    { id: 'editor.newWorkbook', label: t('workbench.cmd.newWorkbook'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.newDocument', label: t('workbench.cmd.newDocument'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.newPresentation', label: t('workbench.cmd.newPresentation'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.newInPane', label: t('workbench.cmd.newUntitledInEditor'), category: catEd, keys: ['Mod+T'], scope: 'editor', hidden: true },
+    { id: 'editor.save', label: t('workbench.cmd.saveFile'), category: catEd, keys: ['Mod+S'], scope: 'window' },
+    { id: 'editor.saveAs', label: t('workbench.cmd.saveFileAs'), category: catEd, keys: ['Mod+Shift+S'], scope: 'editor' },
+    { id: 'editor.close', label: t('workbench.cmd.closeEditor'), category: catEd, keys: ['Mod+W'], scope: 'editor' },
+    { id: 'editor.closeOthers', label: t('workbench.cmd.closeOtherEditors'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.closeRight', label: t('workbench.cmd.closeRightEditors'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.closeSaved', label: t('workbench.cmd.closeSavedEditors'), category: catEd, keys: ['Mod+K U'], scope: 'window' },
+    { id: 'editor.closeAll', label: t('workbench.cmd.closeAllEditors'), category: catEd, keys: ['Mod+K Mod+W'], scope: 'window' },
+    { id: 'editor.keepOpen', label: t('workbench.cmd.keepEditorOpen'), category: catEd, keys: ['Mod+K Enter'], scope: 'window' },
+    { id: 'editor.togglePin', label: t('workbench.cmd.togglePinEditor'), category: catEd, keys: ['Mod+K Shift+Enter'], scope: 'window' },
+    { id: 'editor.mruNext', label: t('workbench.cmd.nextRecentEditor'), category: catEd, keys: ['Ctrl+Tab'], scope: 'editor', hidden: true },
+    { id: 'editor.mruPrev', label: t('workbench.cmd.prevRecentEditor'), category: catEd, keys: ['Ctrl+Shift+Tab'], scope: 'editor', hidden: true },
+    { id: 'editor.next', label: t('workbench.cmd.nextEditor'), category: catEd, keys: ['Mod+PageDown'], scope: 'editor' },
+    { id: 'editor.prev', label: t('workbench.cmd.prevEditor'), category: catEd, keys: ['Mod+PageUp'], scope: 'editor' },
+    { id: 'editor.reopen', label: t('workbench.cmd.reopenClosedEditor'), category: catEd, keys: ['Mod+Shift+T'], scope: 'window' },
+    { id: 'editor.hide', label: t('workbench.cmd.hideEditorArea'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.toggleMarkdown', label: t('workbench.cmd.toggleMarkdown'), category: catEd, keys: ['Mod+E'], scope: 'editor' },
+    { id: 'editor.toggleSplit', label: t('workbench.cmd.toggleMarkdownSplit'), category: catEd, keys: ['Mod+Backslash'], scope: 'editor' },
+    { id: 'editor.format', label: t('workbench.cmd.formatDocument'), category: catEd, keys: ['Alt+Shift+F'], scope: 'editor' },
+    { id: 'editor.nextProblem', label: t('workbench.cmd.nextProblem'), category: catEd, keys: ['F8'], scope: 'editor' },
+    { id: 'editor.toggleOutline', label: t('workbench.cmd.toggleOutline'), category: catEd, keys: ['Alt+Shift+O'], scope: 'editor' },
+    { id: 'editor.gotoDefinition', label: t('workbench.cmd.gotoDefinition'), category: catEd, keys: ['F12'], scope: 'editor' },
+    { id: 'editor.send', label: t('workbench.cmd.sendSelection'), category: catEd, keys: ['Mod+L'], scope: 'editor' },
+    { id: 'editor.find', label: t('workbench.cmd.findInFile'), category: catEd, keys: ['Mod+F'], scope: 'editor', hidden: true },
+    { id: 'editor.gotoLine', label: t('workbench.cmd.gotoLine'), category: catEd, keys: ['Mod+G'], scope: 'editor' },
+    { id: 'editor.reveal', label: t('workbench.cmd.revealActiveFile'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.revealOs', label: t('workbench.cmd.revealActiveFileOs', { action: revealInOsLabel() }), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.copyPath', label: t('workbench.cmd.copyActiveFilePath'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.changeEncoding', label: t('workbench.cmd.changeEncoding'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.reopenWithEncoding', label: t('workbench.cmd.reopenWithEncoding'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.saveWithEncoding', label: t('workbench.cmd.saveWithEncoding'), category: catEd, keys: [], scope: 'window' },
+    { id: 'editor.changeEol', label: t('workbench.cmd.changeEol'), category: catEd, keys: [], scope: 'window' },
+
+    // View & Developer
+    { id: 'zoom.in', label: t('workbench.cmd.zoomIn'), category: catView, keys: ['Mod+='], scope: 'window' },
+    { id: 'zoom.out', label: t('workbench.cmd.zoomOut'), category: catView, keys: ['Mod+-'], scope: 'window' },
+    { id: 'zoom.reset', label: t('workbench.cmd.zoomReset'), category: catView, keys: ['Mod+0'], scope: 'window' },
+    { id: 'window.opacityUp', label: t('workbench.cmd.opacityUp'), category: catView, keys: [], scope: 'window' },
+    { id: 'window.opacityDown', label: t('workbench.cmd.opacityDown'), category: catView, keys: [], scope: 'window' },
+    { id: 'window.reload', label: t('workbench.cmd.reloadWindow'), category: catDev, keys: [], scope: 'window' },
+    { id: 'window.devtools', label: t('workbench.cmd.toggleDevtools'), category: catDev, keys: [], scope: 'window' }
+  ]
+}
 
 function isSettingsWindowView(): boolean {
   if (api.sys.view === 'settings') return true
@@ -326,7 +341,7 @@ function isSettingsWindowView(): boolean {
 
 async function bootSettingsWindow(): Promise<void> {
   document.body.classList.add('settings-window')
-  document.title = 'Byndery Settings'
+  document.title = t('workbench.settingsWindowTitle')
 
   for (const sel of ['#titlebar', '#layout', '#statusbar', '#palette-backdrop', '#palette']) {
     document.querySelector(sel)?.remove()
@@ -340,13 +355,17 @@ async function bootSettingsWindow(): Promise<void> {
   }
 
   const keymap = new Keymap()
-  keymap.define(APP_ACTION_DESCRIPTORS.map((d) => ({ ...d, run: () => {} })))
+  const defineSettingsKeymap = (): void => {
+    keymap.define(buildAppActionDescriptors().map((d) => ({ ...d, run: () => {} })))
+  }
+  defineSettingsKeymap()
 
   let sheet: SettingsSheet | null = null
   let applyingSettingsTheme = false
 
   const applySettingsTheme = (next: SettingsState): void => {
     currentState = next
+    void applyLanguagePref(next.effective.general.language)
     applyingSettingsTheme = true
     try {
       applyAppAppearance(next.effective)
@@ -363,6 +382,12 @@ async function bootSettingsWindow(): Promise<void> {
     sheet?.refresh()
   }
 
+  onUiLocaleChange(() => {
+    document.title = t('workbench.settingsWindowTitle')
+    defineSettingsKeymap()
+    sheet?.refresh()
+  })
+
   onThemeChange(() => {
     if (applyingSettingsTheme) return
     const mat = resolveEffectiveMaterial(currentState.effective.window.material, api.sys.windowsBuild)
@@ -378,6 +403,9 @@ async function bootSettingsWindow(): Promise<void> {
       import('./settings/index')
     ])
 
+    await applyLanguagePref(initialSettings.effective.general.language)
+    document.title = t('workbench.settingsWindowTitle')
+    defineSettingsKeymap()
     applySettingsTheme(initialSettings)
 
     const initialPage =
@@ -410,7 +438,7 @@ async function bootSettingsWindow(): Promise<void> {
       else instance.refresh()
     })
   } catch (err) {
-    showToast('Could not load Settings', 'error', { detail: String(err) })
+    showToast(t('workbench.settingsLoadFailed'), 'error', { detail: String(err) })
   } finally {
     api.win.ready()
   }
@@ -419,12 +447,6 @@ async function bootSettingsWindow(): Promise<void> {
 // ============================================================================
 // Main Workbench Window Entry
 // ============================================================================
-
-function formatBytesShort(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 function normalizeLayoutMode(mode?: string | null): ActiveLayoutMode {
   if (mode === 'terminal' || mode === 'reader') return mode
@@ -697,7 +719,7 @@ function bootWorkspaceWindow(): void {
 
   function openSettingsJson(): void {
     if (!state.file) {
-      showToast('Settings file path is not available yet.', 'warn')
+      showToast(t('workbench.settingsPathUnavailable'), 'warn')
       return
     }
     void openFileInApp(state.file, { pin: true })
@@ -759,13 +781,13 @@ function bootWorkspaceWindow(): void {
     }
 
     if (!target) {
-      showToast('No path available to copy', 'warn', { durationMs: 1800 })
+      showToast(t('workbench.noPathToCopy'), 'warn', { durationMs: 1800 })
       return
     }
 
     const formatted = toOsPath(target)
     api.clipboard.write(formatted)
-    showToast(`Copied path: ${formatted}`, 'info', { durationMs: 2200 })
+    showToast(t('workbench.copiedPath', { path: formatted }), 'info', { durationMs: 2200 })
   }
 
   // ---- Titlebar Chrome, Activity Bar & Window Controls ----
@@ -801,13 +823,13 @@ function bootWorkspaceWindow(): void {
   initNotificationCenter($('#notifications-toggle') as HTMLButtonElement | null)
 
   // Populate 44px Left Activity Bar Icons
-  const AB_VIEW_META: Record<SidebarTab, { label: string; icon: IconName; actionId?: string }> = {
-    files: { label: 'Explorer', icon: 'files', actionId: 'tree.focus' },
-    search: { label: 'Search', icon: 'search', actionId: 'sidebar.search' },
-    changes: { label: 'Source Control', icon: 'gitBranch', actionId: 'sidebar.changes' },
-    history: { label: 'Command History', icon: 'history', actionId: 'history' },
-    extensions: { label: 'Extensions', icon: 'extensions', actionId: 'sidebar.extensions' },
-    integrations: { label: 'Integrations', icon: 'integrations', actionId: 'sidebar.integrations' }
+  const AB_VIEW_META: Record<SidebarTab, { labelKey: MessageKey; icon: IconName; actionId?: string }> = {
+    files: { labelKey: 'workbench.explorer', icon: 'files', actionId: 'tree.focus' },
+    search: { labelKey: 'workbench.search', icon: 'search', actionId: 'sidebar.search' },
+    changes: { labelKey: 'workbench.sourceControl', icon: 'gitBranch', actionId: 'sidebar.changes' },
+    history: { labelKey: 'workbench.commandHistory', icon: 'history', actionId: 'history' },
+    extensions: { labelKey: 'workbench.extensions', icon: 'extensions', actionId: 'sidebar.extensions' },
+    integrations: { labelKey: 'workbench.integrations', icon: 'integrations', actionId: 'sidebar.integrations' }
   }
 
   const abViewBtns = new Map<SidebarTab, HTMLButtonElement>()
@@ -874,10 +896,10 @@ function bootWorkspaceWindow(): void {
         updateState = next
         syncUpdateDot()
         if (next.status === 'error' && next.error) {
-          showToast('Update failed', 'error', { detail: next.error })
+          showToast(t('common.updateFailed'), 'error', { detail: next.error })
         }
       })
-      .catch((err) => showToast('Update failed', 'error', { detail: String(err) }))
+      .catch((err) => showToast(t('common.updateFailed'), 'error', { detail: String(err) }))
   }
 
   function applyUpdateState(next: UpdateState, opts?: { notify?: boolean; force?: boolean }): boolean {
@@ -902,50 +924,50 @@ function bootWorkspaceWindow(): void {
     const availVer = updateState?.availableVersion
     const updateLabel = availVer
       ? updateState?.canInstall
-        ? `Restart to Update (v${availVer})`
-        : `Update Available (v${availVer})`
-      : 'Check for Updates…'
+        ? t('workbench.restartToUpdate', { version: availVer })
+        : t('workbench.updateAvailableMenu', { version: availVer })
+      : t('workbench.checkForUpdates')
 
     const items: RichMenuItem[] = [
       {
         id: 'palette',
-        label: 'Command Palette…',
+        label: t('workbench.commandPaletteEllipsis'),
         icon: 'command',
         accel: keymap.keysOf('palette.commands')[0] || 'F1'
       },
       { separator: true },
       {
         id: 'settings',
-        label: 'Settings',
+        label: t('workbench.settings'),
         icon: 'gear',
         accel: keymap.keysOf('settings')[0] || 'Mod+,'
       },
       {
         id: 'extensions',
-        label: 'Extensions',
+        label: t('workbench.extensions'),
         icon: 'extensions',
         accel: keymap.keysOf('sidebar.extensions')[0] || 'Mod+Shift+X'
       },
       {
         id: 'keybindings',
-        label: 'Keyboard Shortcuts',
+        label: t('workbench.keyboardShortcuts'),
         icon: 'keyboard',
         accel: keymap.keysOf('settings.keybindings')[0] || 'Mod+K Mod+S'
       },
       {
         id: 'schemes',
-        label: 'Color Schemes',
+        label: t('workbench.colorSchemes'),
         icon: 'palette'
       },
       {
         id: 'settings-json',
-        label: 'Open Settings (JSON)',
+        label: t('workbench.cmd.openSettingsJson'),
         icon: 'json'
       },
       { separator: true },
       {
         id: 'pin-window',
-        label: 'Always on Top',
+        label: t('workbench.alwaysOnTop'),
         icon: 'pin',
         checked: alwaysOnTop,
         accel: keymap.keysOf('win.pin')[0]
@@ -991,16 +1013,16 @@ function bootWorkspaceWindow(): void {
               const notified = applyUpdateState(next, { force: true })
               if (notified) return
               if (next.availableVersion) {
-                showToast(`Byndery v${next.availableVersion} is available`, 'info', {
-                  action: { label: 'Open Settings', run: () => void openSettings('workbench-window') }
+                showToast(t('common.updateAvailable', { version: next.availableVersion }), 'info', {
+                  action: { label: t('workbench.cmd.openSettings'), run: () => void openSettings('workbench-window') }
                 })
               } else if (next.status === 'error') {
-                showToast('Could not check for updates', 'error', { detail: next.error ?? undefined })
+                showToast(t('common.updateCheckFailed'), 'error', { detail: next.error ?? undefined })
               } else {
-                showToast(`Byndery v${next.currentVersion} is up to date.`, 'info', { durationMs: 2200 })
+                showToast(t('common.updateUpToDate', { version: next.currentVersion }), 'info', { durationMs: 2200 })
               }
             })
-            .catch((err) => showToast('Could not check for updates', 'error', { detail: String(err) }))
+            .catch((err) => showToast(t('common.updateCheckFailed'), 'error', { detail: String(err) }))
         }
         break
     }
@@ -1033,12 +1055,12 @@ function bootWorkspaceWindow(): void {
     e.stopPropagation()
     const total = allTabEls.length
     const items: RichMenuItem[] = [
-      { id: 'close', label: 'Close', icon: 'close', accel: keymap.keysOf('term.close')[0] },
-      { id: 'others', label: 'Close Others', enabled: total > 1 },
-      { id: 'right', label: 'Close to the Right', enabled: idx < total - 1 },
+      { id: 'close', label: t('common.close'), icon: 'close', accel: keymap.keysOf('term.close')[0] },
+      { id: 'others', label: t('workbench.closeOthers'), enabled: total > 1 },
+      { id: 'right', label: t('workbench.closeToRight'), enabled: idx < total - 1 },
       { separator: true },
-      { id: 'split', label: 'Split Right', icon: 'splitRight', accel: keymap.keysOf('term.splitH')[0] },
-      { id: 'dup', label: 'Duplicate Tab', icon: 'copy' }
+      { id: 'split', label: t('terminal.splitRight'), icon: 'splitRight', accel: keymap.keysOf('term.splitH')[0] },
+      { id: 'dup', label: t('terminal.duplicateTab'), icon: 'copy' }
     ]
     void showContextMenu(items, { x: e.clientX, y: e.clientY }).then((picked) => {
       if (!picked) return
@@ -1066,17 +1088,26 @@ function bootWorkspaceWindow(): void {
     })
   })
 
+  let windowMaximized = false
+
+  function syncMaximizeButton(): void {
+    if (isMac) return
+    const btn = $('#cap-max')
+    const label = windowMaximized ? t('workbench.restore') : t('workbench.maximize')
+    btn.title = label
+    btn.setAttribute('aria-label', label)
+  }
+
   if (!isMac) {
     $('#caption').hidden = false
     $('#cap-min').addEventListener('click', () => api.win.minimize())
     $('#cap-max').addEventListener('click', () => api.win.toggleMaximize())
     $('#cap-close').addEventListener('click', () => api.win.close())
     api.win.onMaximized((max) => {
+      windowMaximized = max
       document.body.classList.toggle('maximized', max)
-      const btn = $('#cap-max')
-      btn.title = max ? 'Restore' : 'Maximize'
-      btn.setAttribute('aria-label', max ? 'Restore' : 'Maximize')
-      btn.replaceChildren(captionSvg(max ? 'restore' : 'maximize'))
+      syncMaximizeButton()
+      $('#cap-max').replaceChildren(captionSvg(max ? 'restore' : 'maximize'))
     })
   }
 
@@ -1107,25 +1138,25 @@ function bootWorkspaceWindow(): void {
     const lines: string[] = []
     if (hasDirty) {
       const names = dirtyTabs.slice(0, 5).map((t) => `• ${t.label}`)
-      const extra = dirtyTabs.length > 5 ? `\n• +${dirtyTabs.length - 5} more` : ''
+      const extra = dirtyTabs.length > 5 ? `\n• ${t('workbench.moreCount', { count: dirtyTabs.length - 5 })}` : ''
       lines.push(
         dirtyTabs.length > 0
-          ? `Unsaved files (${dirtyTabs.length}):\n${names.join('\n')}${extra}`
-          : 'There are unsaved file changes in the editor.'
+          ? `${t('workbench.unsavedFilesHeader', { count: dirtyTabs.length })}\n${names.join('\n')}${extra}`
+          : t('workbench.unsavedFilesGeneric')
       )
     }
     if (hasRunning) {
       const count = runningTabs.length
       lines.push(
         count > 0
-          ? `${count} terminal ${count === 1 ? 'process is' : 'processes are'} still running.`
-          : 'A terminal process is still running.'
+          ? t('workbench.runningProcesses', { count })
+          : t('workbench.runningProcessGeneric')
       )
     }
 
     closeConfirmPending = true
     void api
-      .confirm('Close window?', lines.join('\n\n'), ['Close Anyway', 'Cancel'])
+      .confirm(t('workbench.closeWindowTitle'), lines.join('\n\n'), [t('workbench.closeAnyway'), t('common.cancel')])
       .then((choice) => {
         if (choice === 0) forceCloseWindow()
       })
@@ -1137,17 +1168,20 @@ function bootWorkspaceWindow(): void {
   async function openAdminMenu(anchorEl?: HTMLElement, preferAbove = true): Promise<void> {
     const anchor = anchorEl ? anchorFromElement(anchorEl, { preferAbove, align: 'left' }) : undefined
     const activeP = currentProfile()
-    const activeName = activeP?.name ?? 'Terminal'
-    const activeRole = api.platform !== 'win32' || activeP?.shellKind === 'wsl' ? 'Root' : 'Admin'
+    const activeName = activeP?.name ?? t('terminal.defaultTitle')
+    const activeRole =
+      api.platform !== 'win32' || activeP?.shellKind === 'wsl'
+        ? t('terminal.roleRoot')
+        : t('terminal.roleAdmin')
     const showStandard = terms.isActiveElevated() || Boolean(api.sys.isElevated)
     const visibleProfiles = state.profiles.filter((p) => !p.hidden)
     const items: RichMenuItem[] = [
-      { header: true, label: 'Shell Privileges' },
+      { header: true, label: t('workbench.shellPrivileges') },
       ...(showStandard
         ? [
             {
               id: 'new-std',
-              label: `New Standard ${activeName} Tab`,
+              label: t('workbench.newStandardProfileTab', { profile: activeName }),
               icon: profileIconFor(activeP),
               accel: keymap.keysOf('term.new')[0]
             } satisfies RichMenuItem
@@ -1155,20 +1189,26 @@ function bootWorkspaceWindow(): void {
         : []),
       {
         id: 'new',
-        label: `New ${activeRole} ${activeName} Tab`,
+        label: t('terminal.newAdminProfileTab', { role: activeRole, profile: activeName }),
         icon: 'shield',
         accel: keymap.keysOf('term.newAdmin')[0]
       },
-      { id: 'split-h', label: `Split ${activeRole} ${activeName} Right`, icon: 'splitH' },
-      { id: 'split-v', label: `Split ${activeRole} ${activeName} Down`, icon: 'splitV' }
+      { id: 'split-h', label: t('workbench.splitAdminProfileRight', { role: activeRole, profile: activeName }), icon: 'splitH' },
+      { id: 'split-v', label: t('workbench.splitAdminProfileDown', { role: activeRole, profile: activeName }), icon: 'splitV' }
     ]
     if (visibleProfiles.length > 0) {
       items.push(
         { separator: true },
-        { header: true, label: api.platform === 'win32' ? 'Run Any Shell Elevated' : 'Run Any Shell as Root' }
+        {
+          header: true,
+          label: api.platform === 'win32' ? t('workbench.runAnyShellElevated') : t('workbench.runAnyShellAsRoot')
+        }
       )
       for (const p of visibleProfiles) {
-        const pRole = api.platform !== 'win32' || p.shellKind === 'wsl' ? 'Root' : 'Admin'
+        const pRole =
+          api.platform !== 'win32' || p.shellKind === 'wsl'
+            ? t('terminal.roleRoot')
+            : t('terminal.roleAdmin')
         items.push({
           id: `elev:${p.id}`,
           label: p.name,
@@ -1191,46 +1231,46 @@ function bootWorkspaceWindow(): void {
     const claudeOn = state.effective.integrations.claudeIdeBridge
     const mcpOn = state.effective.integrations.mcpServer
     const items: RichMenuItem[] = [
-      { header: true, label: 'Integrations & Agents' },
+      { header: true, label: t('workbench.integrationsAndAgents') },
       {
         id: 'toggle-claude',
-        label: 'Claude IDE Bridge',
+        label: t('workbench.claudeIdeBridge'),
         icon: 'plug',
         checked: claudeOn,
-        hint: integrationStatus?.claudeBridgePort ? `:${integrationStatus.claudeBridgePort}` : 'Off'
+        hint: integrationStatus?.claudeBridgePort ? `:${integrationStatus.claudeBridgePort}` : t('common.off')
       },
       {
         id: 'toggle-mcp',
-        label: 'MCP Server',
+        label: t('workbench.mcpServer'),
         icon: 'sparkle',
         checked: mcpOn,
-        hint: integrationStatus?.mcpServerPort ? `:${integrationStatus.mcpServerPort}` : 'Off'
+        hint: integrationStatus?.mcpServerPort ? `:${integrationStatus.mcpServerPort}` : t('common.off')
       },
       { separator: true },
-      { id: 'copy-snippet', label: 'Copy MCP Config Snippet', icon: 'copy' },
-      { id: 'sidebar-int', label: 'Show Integrations Sidebar', icon: 'integrations' },
-      { id: 'settings', label: 'Open Integrations Settings…', icon: 'gear' }
+      { id: 'copy-snippet', label: t('workbench.copyMcpSnippet'), icon: 'copy' },
+      { id: 'sidebar-int', label: t('workbench.showIntegrationsSidebar'), icon: 'integrations' },
+      { id: 'settings', label: t('workbench.openIntegrationsSettings'), icon: 'gear' }
     ]
     const picked = await popupMenu(items, anchor)
     if (!picked) return
     if (picked === 'toggle-claude') {
       await api.settings.set(['integrations', 'claudeIdeBridge'], !claudeOn)
-      showToast(`Claude IDE Bridge ${!claudeOn ? 'enabled' : 'disabled'}`, 'info', { durationMs: 2000 })
+      showToast(!claudeOn ? t('workbench.claudeBridgeEnabled') : t('workbench.claudeBridgeDisabled'), 'info', { durationMs: 2000 })
     } else if (picked === 'toggle-mcp') {
       await api.settings.set(['integrations', 'mcpServer'], !mcpOn)
-      showToast(`MCP Server ${!mcpOn ? 'enabled' : 'disabled'}`, 'info', { durationMs: 2000 })
+      showToast(!mcpOn ? t('workbench.mcpServerEnabled') : t('workbench.mcpServerDisabled'), 'info', { durationMs: 2000 })
     } else if (picked === 'copy-snippet') {
       try {
         const snippets = await api.integrations.snippets()
         const first = snippets[0]
         if (first?.snippet) {
           api.clipboard.write(first.snippet)
-          showToast(`Copied ${first.label} snippet`, 'success', { durationMs: 2200 })
+          showToast(t('workbench.copiedSnippet', { label: first.label }), 'success', { durationMs: 2200 })
         } else {
-          showToast('No MCP snippet available', 'warn', { detail: 'Enable MCP Server in Integrations settings first.' })
+          showToast(t('workbench.noMcpSnippet'), 'warn', { detail: t('workbench.enableMcpFirst') })
         }
       } catch (err) {
-        showToast('Could not fetch MCP snippet', 'error', { detail: String(err) })
+        showToast(t('workbench.fetchMcpSnippetFailed'), 'error', { detail: String(err) })
       }
     } else if (picked === 'sidebar-int') {
       openSidebarView('integrations', false)
@@ -1244,13 +1284,13 @@ function bootWorkspaceWindow(): void {
     const installed = lastPacks.filter((p) => p.installed)
     const items: RichMenuItem[] = []
     if (installed.length > 0) {
-      items.push({ header: true, label: `Installed Extensions (${installed.length})` })
+      items.push({ header: true, label: t('workbench.installedExtensionsHeader', { count: installed.length }) })
       for (const p of installed) {
         let hint = p.installedVersion ?? p.manifest.version
-        if (!p.healthy) hint = 'Needs repair'
-        else if (p.updateAvailable) hint = 'Update'
+        if (!p.healthy) hint = t('workbench.needsRepair')
+        else if (p.updateAvailable) hint = t('common.update')
         else if (typeof p.installedSizeBytes === 'number' && p.installedSizeBytes > 0) {
-          hint = formatBytesShort(p.installedSizeBytes)
+          hint = formatBytes(p.installedSizeBytes)
         }
         items.push({
           id: `pack:${p.manifest.id}`,
@@ -1262,7 +1302,7 @@ function bootWorkspaceWindow(): void {
       }
       items.push({ separator: true })
     }
-    items.push({ id: 'manage', label: 'Show Extensions…', icon: 'extensions' })
+    items.push({ id: 'manage', label: t('workbench.showExtensionsEllipsis'), icon: 'extensions' })
 
     const picked = await popupMenu(items, anchor)
     if (!picked) return
@@ -1275,24 +1315,42 @@ function bootWorkspaceWindow(): void {
     const kbd = $('#search-kbd')
     kbd.textContent = quickOpenKey ? formatKey(quickOpenKey) : ''
     kbd.hidden = !quickOpenKey
-    $('#search-button').title = quickOpenKey ? `Go to file (${formatKey(quickOpenKey)})` : 'Go to file'
+    const goToFile = t('workbench.goToFile')
+    $('#search-button').title = quickOpenKey
+      ? t('workbench.tooltipWithShortcut', { label: goToFile, key: formatKey(quickOpenKey) })
+      : goToFile
 
     const openFolderKey = keymap.keysOf('folder.open')[0]
-    $('#ws-button').title = `${root ? toOsPath(root) : 'Workspace'}${openFolderKey ? `\nOpen folder (${formatKey(openFolderKey)})` : ''}`
+    const openFolderTip = openFolderKey
+      ? `\n${t('workbench.tooltipWithShortcut', { label: t('workbench.openFolder'), key: formatKey(openFolderKey) })}`
+      : ''
+    $('#ws-button').title = `${root ? toOsPath(root) : t('workbench.workspace')}${openFolderTip}`
 
     const sbKey = keymap.keysOf('tree.toggle')[0]
-    $('#sidebar-toggle').title = sbKey ? `Toggle Primary Sidebar (${formatKey(sbKey)})` : 'Toggle Primary Sidebar'
-    $('#terminal-toggle').title = 'Toggle Terminal Panel'
-    $('#editor-toggle').title = 'Toggle Editor Area'
+    const toggleSidebarLabel = t('workbench.toggleSidebar')
+    $('#sidebar-toggle').title = sbKey
+      ? t('workbench.tooltipWithShortcut', { label: toggleSidebarLabel, key: formatKey(sbKey) })
+      : toggleSidebarLabel
+    $('#sidebar-toggle').setAttribute('aria-label', toggleSidebarLabel)
+    $('#terminal-toggle').title = t('workbench.toggleTerminal')
+    $('#terminal-toggle').setAttribute('aria-label', t('workbench.toggleTerminal'))
+    $('#editor-toggle').title = t('workbench.toggleEditor')
+    $('#editor-toggle').setAttribute('aria-label', t('workbench.toggleEditor'))
 
     for (const [view, btn] of abViewBtns) {
       const meta = AB_VIEW_META[view]
+      const label = t(meta.labelKey)
       const k = meta.actionId ? keymap.keysOf(meta.actionId)[0] : undefined
-      btn.title = k ? `${meta.label} (${formatKey(k)})` : meta.label
+      btn.title = k ? t('workbench.tooltipWithShortcut', { label, key: formatKey(k) }) : label
+      btn.setAttribute('aria-label', label)
     }
 
     const upKey = keymap.keysOf('tree.up')[0]
-    $('#tree-up').title = upKey ? `Parent folder (${formatKey(upKey)})` : 'Parent folder'
+    const parentLabel = t('explorer.parentFolder')
+    $('#tree-up').title = upKey
+      ? t('workbench.tooltipWithShortcut', { label: parentLabel, key: formatKey(upKey) })
+      : parentLabel
+    $('#tree-up').setAttribute('aria-label', parentLabel)
     syncTreeCdButton()
   }
 
@@ -1300,14 +1358,16 @@ function bootWorkspaceWindow(): void {
     const cdBtn = $<HTMLButtonElement>('#tree-cd')
     const atRoot = !!root && terms.isActiveIntegratedAt(root)
     cdBtn.disabled = !root || atRoot
+    const goLabel = t('explorer.goToFolderInTerminal')
     if (!root) {
-      cdBtn.title = 'Go to folder in terminal'
+      cdBtn.title = goLabel
     } else if (atRoot) {
-      cdBtn.title = 'Terminal is already in this folder'
+      cdBtn.title = t('workbench.terminalAlreadyInFolder')
     } else {
       const cdKey = keymap.keysOf('tree.cdRoot')[0]
-      cdBtn.title = cdKey ? `Go to folder in terminal (${formatKey(cdKey)})` : 'Go to folder in terminal'
+      cdBtn.title = cdKey ? t('workbench.tooltipWithShortcut', { label: goLabel, key: formatKey(cdKey) }) : goLabel
     }
+    cdBtn.setAttribute('aria-label', goLabel)
   }
 
   function cdToDisplayedFolder(): void {
@@ -1447,7 +1507,7 @@ function bootWorkspaceWindow(): void {
     alwaysOnTop = next
     applyLayoutStyles()
     void api.win.setAlwaysOnTop(next).catch((err) => {
-      showToast('Could not change Always on Top', 'error', { detail: String(err) })
+      showToast(t('workbench.pinFailed'), 'error', { detail: String(err) })
     })
     if (persistSetting) void api.settings.set(['window', 'alwaysOnTop'], next)
   }
@@ -1719,7 +1779,7 @@ function bootWorkspaceWindow(): void {
     try {
       await api.editors.openIn(ideId, root, filePath, line, col)
     } catch (err) {
-      showToast('Could not open in external IDE', 'error', { detail: String(err) })
+      showToast(t('workbench.openInIdeFailed'), 'error', { detail: String(err) })
     }
   }
 
@@ -1730,9 +1790,9 @@ function bootWorkspaceWindow(): void {
     const target = filePath ?? activePath ?? root
     if (!target) return
     if (!ide && state.effective.integrations.defaultIde !== 'custom') {
-      showToast('No supported IDE detected', 'warn', {
-        detail: 'Configure a custom IDE command in Settings → Integrations & Mirrors.',
-        action: { label: 'Open Settings', run: () => void openSettings('integrations-mirrors') }
+      showToast(t('workbench.noIdeDetected'), 'warn', {
+        detail: t('workbench.configureCustomIdeHint'),
+        action: { label: t('workbench.cmd.openSettings'), run: () => void openSettings('integrations-mirrors') }
       })
       return
     }
@@ -1753,7 +1813,7 @@ function bootWorkspaceWindow(): void {
           !hasCustomAnchor && sel && !sel.isEmpty ? sel.endLine : undefined
         )
         if (sent) {
-          showToast('Sent mention to Claude Code', 'success', {
+          showToast(t('workbench.sentMentionToClaude'), 'success', {
             detail: hasCustomAnchor ? preformattedRef : basename(filePath),
             durationMs: 1800
           })
@@ -2262,7 +2322,7 @@ function bootWorkspaceWindow(): void {
     const next = Math.max(0.55, Math.min(1, Math.round((cur + delta) * 20) / 20))
     if (Math.abs(next - cur) < 0.001) return
     void api.settings.set(['window', 'opacity'], next)
-    showToast(`Surface opacity: ${Math.round(next * 100)}%`, 'info', { durationMs: 1400 })
+    showToast(t('workbench.surfaceOpacity', { percent: formatPercent(next) }), 'info', { durationMs: 1400 })
   }
 
   function toggleFollow(): void {
@@ -2290,6 +2350,8 @@ function bootWorkspaceWindow(): void {
     const prevPackSig = prev ? packSignature(prev) : ''
     state = next
     settingsLoaded = true
+
+    void applyLanguagePref(next.effective.general.language)
 
     if (!windowProfileLocked) {
       windowProfileId = resolveInitialProfileId(next)
@@ -2398,7 +2460,7 @@ function bootWorkspaceWindow(): void {
   async function openEncodingPicker(step: 'choose' | 'reopen' | 'save' = 'choose'): Promise<void> {
     const info = editor.getActiveFormatInfo()
     if (!info) {
-      showToast('Open a text file first to change its encoding', 'info', { durationMs: 2000 })
+      showToast(t('workbench.encodingNoFile'), 'info', { durationMs: 2000 })
       return
     }
     historyPanel.close(false)
@@ -2406,26 +2468,26 @@ function bootWorkspaceWindow(): void {
     let action: 'reopen' | 'save' | null = step === 'choose' ? null : step
     if (step === 'choose') {
       action = await palette.pick<'reopen' | 'save'>({
-        title: `Change File Encoding — ${info.title}`,
-        subtitle: `Current: ${info.encodingLabel}`,
-        placeholder: 'Select action (Reopen with Encoding or Save with Encoding)…',
+        title: t('workbench.changeEncodingTitle', { file: info.title }),
+        subtitle: t('workbench.currentValue', { value: info.encodingLabel }),
+        placeholder: t('workbench.encodingActionPlaceholder'),
         items: [
           {
             id: 'reopen',
-            label: 'Reopen with Encoding',
+            label: t('workbench.cmd.reopenWithEncoding'),
             description: info.canReopenWithEncoding
-              ? 'Reload file from disk using a different text encoding'
-              : 'Save this untitled file first to reopen from disk',
+              ? t('workbench.reopenEncodingDesc')
+              : t('workbench.reopenEncodingUntitledDesc'),
             icon: 'refresh',
             disabled: !info.canReopenWithEncoding,
             active: info.canReopenWithEncoding
           },
           {
             id: 'save',
-            label: 'Save with Encoding',
+            label: t('workbench.cmd.saveWithEncoding'),
             description: info.canSaveWithEncoding
-              ? 'Convert and write file to disk with a different encoding'
-              : 'Current view is read-only',
+              ? t('workbench.saveEncodingDesc')
+              : t('workbench.saveEncodingReadOnlyDesc'),
             icon: 'encoding',
             disabled: !info.canSaveWithEncoding,
             active: !info.canReopenWithEncoding && info.canSaveWithEncoding
@@ -2435,28 +2497,31 @@ function bootWorkspaceWindow(): void {
     }
     if (!action) return
     if (action === 'reopen' && !info.canReopenWithEncoding) {
-      showToast('Save this untitled file first to reopen with encoding', 'info', { durationMs: 2000 })
+      showToast(t('workbench.reopenEncodingUntitledToast'), 'info', { durationMs: 2000 })
       return
     }
     if (action === 'save' && !info.canSaveWithEncoding) {
-      showToast('Current editor is read-only', 'info', { durationMs: 2000 })
+      showToast(t('workbench.editorReadOnlyToast'), 'info', { durationMs: 2000 })
       return
     }
 
     const picked = await palette.pick<string>({
-      title: action === 'reopen' ? `Reopen with Encoding — ${info.title}` : `Save with Encoding — ${info.title}`,
-      subtitle: `Current: ${info.encodingLabel}`,
+      title:
+        action === 'reopen'
+          ? t('workbench.reopenEncodingTitle', { file: info.title })
+          : t('workbench.saveEncodingTitle', { file: info.title }),
+      subtitle: t('workbench.currentValue', { value: info.encodingLabel }),
       placeholder:
         action === 'reopen'
-          ? 'Select file encoding to reopen the file with…'
-          : 'Select file encoding to save the file with…',
+          ? t('workbench.reopenEncodingPlaceholder')
+          : t('workbench.saveEncodingPlaceholder'),
       items: TEXT_ENCODINGS.map((enc) => ({
         id: enc.id,
         label: enc.label,
         description: enc.description,
         keywords: [enc.id, enc.shortLabel, ...(enc.aliases ?? [])],
         icon: 'encoding',
-        badge: enc.id === info.encodingId ? 'Current' : undefined,
+        badge: enc.id === info.encodingId ? t('common.current') : undefined,
         active: enc.id === info.encodingId
       }))
     })
@@ -2472,31 +2537,31 @@ function bootWorkspaceWindow(): void {
   async function openEolPicker(): Promise<void> {
     const info = editor.getActiveFormatInfo()
     if (!info || !info.canChangeEol) {
-      showToast('Open an editable text file first to change line endings', 'info', { durationMs: 2000 })
+      showToast(t('workbench.eolNoFile'), 'info', { durationMs: 2000 })
       return
     }
     historyPanel.close(false)
 
     const currentLabel = info.eol === '\r\n' ? 'CRLF' : 'LF'
     const picked = await palette.pick<'\n' | '\r\n'>({
-      title: `End of Line Sequence — ${info.title}`,
-      subtitle: `Current: ${currentLabel}`,
-      placeholder: 'Select End of Line Sequence…',
+      title: t('workbench.eolTitle', { file: info.title }),
+      subtitle: t('workbench.currentValue', { value: currentLabel }),
+      placeholder: t('workbench.eolPlaceholder'),
       items: [
         {
           id: '\n',
           label: 'LF',
-          description: 'Line Feed (\\n — Unix / macOS)',
+          description: t('workbench.eolLfDesc'),
           keywords: ['unix', 'linux', 'mac', 'lf', '\\n'],
-          badge: info.eol === '\n' ? 'Current' : undefined,
+          badge: info.eol === '\n' ? t('common.current') : undefined,
           active: info.eol === '\n'
         },
         {
           id: '\r\n',
           label: 'CRLF',
-          description: 'Carriage Return + Line Feed (\\r\\n — Windows)',
+          description: t('workbench.eolCrlfDesc'),
           keywords: ['windows', 'dos', 'crlf', '\\r\\n'],
-          badge: info.eol === '\r\n' ? 'Current' : undefined,
+          badge: info.eol === '\r\n' ? t('common.current') : undefined,
           active: info.eol === '\r\n'
         }
       ]
@@ -2672,7 +2737,7 @@ function bootWorkspaceWindow(): void {
       if (!editor.activePath || isVirtualUri(editor.activePath)) return
       const osPath = toOsPath(editor.activePath)
       api.clipboard.write(osPath)
-      showToast(`Copied path: ${osPath}`, 'info', { durationMs: 2200 })
+      showToast(t('workbench.copiedPath', { path: osPath }), 'info', { durationMs: 2200 })
     },
     'editor.changeEncoding': () => void openEncodingPicker('choose'),
     'editor.reopenWithEncoding': () => void openEncodingPicker('reopen'),
@@ -2707,12 +2772,15 @@ function bootWorkspaceWindow(): void {
     }
   }
 
-  const actions: Action[] = APP_ACTION_DESCRIPTORS.map((d) => ({
-    ...d,
-    run: actionRunners[d.id] ?? (() => {})
-  }))
+  function defineWorkspaceKeymap(): void {
+    const actions: Action[] = buildAppActionDescriptors().map((d) => ({
+      ...d,
+      run: actionRunners[d.id] ?? (() => {})
+    }))
+    keymap.define(actions)
+  }
 
-  keymap.define(actions)
+  defineWorkspaceKeymap()
 
   const DUPLICATE_MODE_CMD_IDS = new Set([
     'editor.saveAs',
@@ -2746,7 +2814,7 @@ function bootWorkspaceWindow(): void {
       cmds.push({
         id: `mode:${mc.id}`,
         label: mc.label,
-        category: mc.category ?? 'Editor',
+        category: mc.category ?? t('workbench.cat.editor'),
         key: mc.shortcut,
         icon: 'sparkle',
         run: mc.run
@@ -2757,33 +2825,38 @@ function bootWorkspaceWindow(): void {
     for (const ide of detectedIdes.filter((i) => i.available)) {
       cmds.push({
         id: `ide:${ide.id}`,
-        label: activeFile ? `Open Current File in ${ide.name}` : `Open Workspace in ${ide.name}`,
-        category: 'IDE',
+        label: activeFile
+          ? t('workbench.cmd.openFileInIde', { ide: ide.name })
+          : t('workbench.cmd.openWorkspaceInIde', { ide: ide.name }),
+        category: t('workbench.cat.ide'),
         icon: 'externalLink',
         run: () => void openPathInIde(ide.id, activeFile ?? root, editor.activeSelection?.startLine)
       })
     }
 
     for (const profile of state.profiles.filter((p) => !p.hidden)) {
-      const pRole = api.platform !== 'win32' || profile.shellKind === 'wsl' ? 'Root' : 'Admin'
+      const pRole =
+        api.platform !== 'win32' || profile.shellKind === 'wsl'
+          ? t('terminal.roleRoot')
+          : t('terminal.roleAdmin')
       cmds.push({
         id: `profile-tab:${profile.id}`,
-        label: `New ${profile.name} Tab`,
-        category: 'Terminal',
+        label: t('terminal.newProfileTab', { profile: profile.name }),
+        category: t('workbench.cat.terminal'),
         icon: profileIconFor(profile),
         run: () => void openTerminalTab(currentCwd(), { profileId: profile.id, elevated: false })
       })
       cmds.push({
         id: `profile-admin:${profile.id}`,
-        label: `New ${pRole} ${profile.name} Tab`,
-        category: 'Terminal',
+        label: t('terminal.newAdminProfileTab', { role: pRole, profile: profile.name }),
+        category: t('workbench.cat.terminal'),
         icon: 'shield',
         run: () => openAdminTerminal(currentCwd(), profile.id)
       })
       cmds.push({
         id: `profile-window:${profile.id}`,
-        label: `New Window with ${profile.name}`,
-        category: 'Profile',
+        label: t('workbench.cmd.newWindowWithProfile', { profile: profile.name }),
+        category: t('workbench.cat.profile'),
         icon: profileIconFor(profile),
         run: () => void api.win.newWindow({ profileId: profile.id, cwd: currentCwd() })
       })
@@ -2837,7 +2910,7 @@ function bootWorkspaceWindow(): void {
       openPath: (path, line, opts) => {
         void api.fs.stat(path).then(async (st) => {
           if (!st) {
-            showToast('Path not found', 'warn', { detail: toOsPath(path) })
+            showToast(t('workbench.pathNotFound'), 'warn', { detail: toOsPath(path) })
             return
           }
           if (!st.dir) {
@@ -2970,7 +3043,7 @@ function bootWorkspaceWindow(): void {
         e.preventDefault()
         e.stopPropagation()
         pendingChordPrefix = chord
-        statusBar.setChordHint(`(${formatKey(chord)}) Waiting for second key of chord…`)
+        statusBar.setChordHint(t('workbench.chordWaiting', { chord: formatKey(chord) }))
         const fallback = keymap.matchSequence(chord, scope)
         pendingChordTimer = window.setTimeout(
           () => {
@@ -3029,6 +3102,18 @@ function bootWorkspaceWindow(): void {
     void terms.attach(id)
   })
 
+  // Live UI locale refresh (updates keymap, tooltips, titles, sidebar heading without disposing PTYs)
+  onUiLocaleChange(() => {
+    defineWorkspaceKeymap()
+    $('#sidebar-title').textContent = t(AB_VIEW_META[sidebar.tab].labelKey)
+    syncShortcutLabels()
+    syncMaximizeButton()
+    syncWindowTitle()
+    if (pendingChordPrefix) {
+      statusBar.setChordHint(t('workbench.chordWaiting', { chord: formatKey(pendingChordPrefix) }))
+    }
+  })
+
   // ---- Boot Sequence ----
 
   async function boot(): Promise<void> {
@@ -3041,6 +3126,7 @@ function bootWorkspaceWindow(): void {
 
     try {
       const initialSettings = await api.settings.get()
+      await applyLanguagePref(initialSettings.effective.general.language)
       applySettings(initialSettings)
 
       const bootLayout = normalizeLayoutMode(
@@ -3119,7 +3205,7 @@ function bootWorkspaceWindow(): void {
       void refreshPacksAndFonts()
       void ensureDetectedIdes()
     } catch (err) {
-      showToast('Startup warning', 'error', { detail: String(err) })
+      showToast(t('workbench.startupWarning'), 'error', { detail: String(err) })
     } finally {
       signalReady()
     }

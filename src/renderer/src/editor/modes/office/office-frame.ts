@@ -3,6 +3,7 @@
 // and typed `BynderyOfficeBridge` (`postMessage` v1) protocol.
 
 import type { OfficeFidelityReport, OfficePackEndpoint } from '../../../../../shared/api.ts'
+import { t, uiLocale } from '../../../../../shared/i18n/index.ts'
 import {
   OFFICE_BRIDGE_PROTOCOL,
   OFFICE_BRIDGE_VERSION,
@@ -67,14 +68,18 @@ export const ONLYOFFICE_SUITE_META: OfficePackMeta = {
   family: 'suite',
   engineId: 'onlyoffice',
   displayName: 'ONLYOFFICE Suite',
-  shortLabel: 'MS Office document',
+  get shortLabel() {
+    return t('modes.office.pack.onlyoffice.shortLabel')
+  },
   license: 'AGPL-3.0-only',
   copyleft: true,
-  licenseNotice:
-    'ONLYOFFICE Desktop/Web Editors are licensed under GNU AGPL-3.0-only with Section 7 additional terms (preserving ONLYOFFICE branding and notices). It installs as an optional unmodified standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.',
+  get licenseNotice() {
+    return t('modes.office.pack.onlyoffice.licenseNotice')
+  },
   icon: 'fileDoc',
-  summary:
-    'Unmodified 3-in-1 offline ONLYOFFICE suite (Word, Excel, PowerPoint) with virtualized Canvas rendering and local OS fonts for near-100% MS Office fidelity.'
+  get summary() {
+    return t('modes.office.pack.onlyoffice.summary')
+  }
 }
 
 export const OFFICE_PACK_META: Record<'workbook' | 'document' | 'presentation', OfficePackMeta> = {
@@ -83,38 +88,48 @@ export const OFFICE_PACK_META: Record<'workbook' | 'document' | 'presentation', 
     family: 'workbook',
     engineId: 'univer-sheets',
     displayName: 'Univer Sheets',
-    shortLabel: 'Excel workbook',
+    get shortLabel() {
+      return t('modes.office.pack.workbook.shortLabel')
+    },
     license: 'Apache-2.0',
     copyleft: false,
     icon: 'fileSheet',
-    summary:
-      'Optional offline spreadsheet editor with 400+ Excel formulas, filtering, conditional formatting, and surgical .xlsx/.xlsm round-trip saving.'
+    get summary() {
+      return t('modes.office.pack.workbook.summary')
+    }
   },
   document: {
     packId: 'office-umo-editor',
     family: 'document',
     engineId: 'umo-editor',
     displayName: 'Umo Editor',
-    shortLabel: 'Word document',
+    get shortLabel() {
+      return t('modes.office.pack.document.shortLabel')
+    },
     license: 'MIT',
     copyleft: false,
     icon: 'fileDoc',
-    summary:
-      'Optional offline paginated Word document studio with ribbon toolbar, tables, headers/footers, and .docx import/export.'
+    get summary() {
+      return t('modes.office.pack.document.summary')
+    }
   },
   presentation: {
     packId: 'office-pptist',
     family: 'presentation',
     engineId: 'pptist',
     displayName: 'PPTist',
-    shortLabel: 'PowerPoint deck',
+    get shortLabel() {
+      return t('modes.office.pack.presentation.shortLabel')
+    },
     license: 'AGPL-3.0-only',
     copyleft: true,
-    licenseNotice:
-      'PPTist is licensed under GNU AGPL-3.0-only. It installs as an optional standalone web extension in your local data directory; full license text and upstream source notice are included inside the pack.',
+    get licenseNotice() {
+      return t('modes.office.pack.presentation.licenseNotice')
+    },
     icon: 'fileSlide',
-    summary:
-      'Optional offline PowerPoint presentation studio with vector shapes, charts, tables, themes, and fullscreen Presenter mode.'
+    get summary() {
+      return t('modes.office.pack.presentation.summary')
+    }
   }
 }
 
@@ -242,12 +257,19 @@ export function createOfficeMode(
 
   const activeMeta = (): OfficePackMeta => getOfficePackMeta(activePackId, family)
 
+  type BannerWarningKey =
+    | 'modes.office.warningVbaMacros'
+    | 'modes.office.warningLegacyDoc'
+    | 'modes.office.warningLegacyOdp'
+    | 'modes.office.warningLegacyPpt'
+  type BannerWarning = { kind: 'raw'; text: string } | { kind: 'key'; key: BannerWarningKey }
+
   // Runtime state
   let mounted = false
   let isPackActive = false
   let isDirty = Boolean(ctx.doc.untitled)
   let preferredSaveExt: string | null = null
-  let fidelityWarnings: string[] = []
+  let fidelityWarnings: BannerWarning[] = []
   let fidelityDismissed = false
   let lossyRoundTrip = false
   let currentSelection: OfficeSelectionInfo | null = null
@@ -255,6 +277,24 @@ export function createOfficeMode(
   let engineCaps: OfficeEngineCapabilities | null = null
   let engineVersion = ''
   let latestViewState: unknown = undefined
+  let lastLoadErrorMsg: string | null = null
+  let lastProgressStage: { stage: string; percent?: number } | null = null
+
+  function addRawWarning(text: string): void {
+    if (!fidelityWarnings.some((w) => w.kind === 'raw' && w.text === text)) {
+      fidelityWarnings.push({ kind: 'raw', text })
+    }
+  }
+
+  function addKeyWarning(key: BannerWarningKey): void {
+    if (!fidelityWarnings.some((w) => w.kind === 'key' && w.key === key)) {
+      fidelityWarnings.push({ kind: 'key', key })
+    }
+  }
+
+  function formatBannerWarning(w: BannerWarning): string {
+    return w.kind === 'key' ? t(w.key) : w.text
+  }
 
   // DOM & iframe bridge state
   let hostEl: HTMLElement | null = null
@@ -280,7 +320,10 @@ export function createOfficeMode(
   let unsubPacks: (() => void) | null = null
   let messageListenerAttached = false
 
-  const fileName = () => ctx.doc.untitled || basename(ctx.doc.path) || `Untitled.${defaultExtForFamily(family)}`
+  const fileName = () =>
+    ctx.doc.untitled ||
+    basename(ctx.doc.path) ||
+    t('modes.office.untitledFile', { ext: defaultExtForFamily(family) })
   const currentExt = () => extensionOf(fileName()) || defaultExtForFamily(family)
   const fileSizeBytes = () => ctx.doc.size ?? ctx.doc.bytes?.byteLength ?? ctx.doc.text?.length ?? 0
 
@@ -311,7 +354,7 @@ export function createOfficeMode(
       if (entry.type === 'init' || entry.type === 'reload') {
         timedOutLoadReqId = reqId
       }
-      entry.reject(new Error(`Office extension timed out (${entry.type})`))
+      entry.reject(new Error(t('modes.office.error.rpcTimedOut', { op: entry.type })))
     }, entry.timeoutMs)
   }
 
@@ -353,16 +396,16 @@ export function createOfficeMode(
 
     bannerEl.className = `off-banner${lossyRoundTrip || preferredSaveExt ? '' : ' is-info'}`
     const ic = svgIcon(lossyRoundTrip || preferredSaveExt ? 'warning' : 'info', 'off-banner-ic')
-    const msg = h('span', 'off-banner-msg', fidelityWarnings.join(' · '))
+    const msg = h('span', 'off-banner-msg', fidelityWarnings.map(formatBannerWarning).join(' · '))
     const actions = h('div', 'off-banner-actions')
 
-    const copyBtn = h('button', 'off-btn', 'Save Copy As…')
+    const copyBtn = h('button', 'off-btn', t('modes.office.saveCopyAs'))
     copyBtn.type = 'button'
     copyBtn.addEventListener('click', () => void ctx.requestSave({ saveAs: true }))
     actions.append(copyBtn)
 
     if (!ctx.doc.untitled) {
-      const openBtn = h('button', 'off-btn', 'Open in Desktop App')
+      const openBtn = h('button', 'off-btn', t('modes.office.openInDesktopApp'))
       openBtn.type = 'button'
       openBtn.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
       actions.append(openBtn)
@@ -370,8 +413,9 @@ export function createOfficeMode(
 
     const closeBtn = h('button', 'off-btn-icon')
     closeBtn.type = 'button'
-    closeBtn.title = 'Dismiss notice'
-    closeBtn.setAttribute('aria-label', 'Dismiss notice')
+    const dismissLabel = t('modes.office.dismissNotice')
+    closeBtn.title = dismissLabel
+    closeBtn.setAttribute('aria-label', dismissLabel)
     closeBtn.append(svgIcon('close', 'ic-xs'))
     closeBtn.addEventListener('click', () => {
       fidelityDismissed = true
@@ -387,9 +431,9 @@ export function createOfficeMode(
     if (nextPackId === activePackId && isPackActive) return
     if (isDirty) {
       const choice = await api.confirm(
-        `Save changes to ${fileName()} before switching Office engine?`,
-        'Switching Office engines reloads the document from disk unless you save first.',
-        ['Save', 'Discard', 'Cancel']
+        t('modes.office.confirmSwitchEngineTitle', { name: fileName() }),
+        t('modes.office.confirmSwitchEngineDetail'),
+        [t('common.save'), t('modes.office.discard'), t('common.cancel')]
       )
       if (choice === 2) return
       if (choice === 0) {
@@ -410,9 +454,9 @@ export function createOfficeMode(
   async function toggleWatermarkVisibility(): Promise<void> {
     if (isPackActive && isDirty) {
       const choice = await api.confirm(
-        `Save changes to ${fileName()} before toggling embedded watermarks?`,
-        'Toggling embedded watermark visibility reloads the document from disk unless you save first.',
-        ['Save', 'Discard', 'Cancel']
+        t('modes.office.confirmToggleWatermarkTitle', { name: fileName() }),
+        t('modes.office.confirmToggleWatermarkDetail'),
+        [t('common.save'), t('modes.office.discard'), t('common.cancel')]
       )
       if (choice === 2) return
       if (choice === 0) {
@@ -440,7 +484,7 @@ export function createOfficeMode(
       if (availablePackIds.length > 1) {
         const switchBtn = h('button', 'ed-tb-btn off-engine-switch-btn')
         switchBtn.type = 'button'
-        switchBtn.title = 'Switch installed Office engine for this tab'
+        switchBtn.title = t('modes.office.switchEngineTitle')
         switchBtn.setAttribute('aria-haspopup', 'menu')
         switchBtn.append(
           svgIcon(curMeta.icon, 'off-engine-ic'),
@@ -475,12 +519,12 @@ export function createOfficeMode(
       const wmBtn = h('button', `ed-tb-btn off-watermark-btn${hidden ? ' is-active' : ''}`)
       wmBtn.type = 'button'
       wmBtn.title = hidden
-        ? 'Embedded watermark hidden (saving writes without watermark; click to show original)'
-        : 'Embedded watermark shown — click to hide watermark'
+        ? t('modes.office.watermarkHiddenTitle')
+        : t('modes.office.watermarkShownTitle')
       wmBtn.setAttribute('aria-pressed', hidden ? 'true' : 'false')
       wmBtn.append(
         svgIcon('stamp', 'ed-tb-ic'),
-        h('span', '', hidden ? 'Watermark Hidden' : 'Watermark Shown')
+        h('span', '', hidden ? t('modes.office.watermarkHidden') : t('modes.office.watermarkShown'))
       )
       wmBtn.addEventListener('click', () => void toggleWatermarkVisibility())
       slots.toolbar.append(wmBtn)
@@ -490,8 +534,8 @@ export function createOfficeMode(
       if (lossyRoundTrip || preferredSaveExt) {
         const saveCopy = h('button', 'ed-tb-btn')
         saveCopy.type = 'button'
-        saveCopy.title = 'Save a copy without overwriting the original file'
-        saveCopy.append(svgIcon('copy', 'ed-tb-ic'), h('span', '', 'Save Copy'))
+        saveCopy.title = t('modes.office.saveCopyTitle')
+        saveCopy.append(svgIcon('copy', 'ed-tb-ic'), h('span', '', t('modes.office.saveCopy')))
         saveCopy.addEventListener('click', () => void ctx.requestSave({ saveAs: true }))
         slots.toolbar.append(saveCopy)
       }
@@ -499,8 +543,8 @@ export function createOfficeMode(
       if (!ctx.doc.untitled) {
         const extBtn = h('button', 'ed-tb-btn')
         extBtn.type = 'button'
-        extBtn.title = 'Open in Desktop App'
-        extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Desktop'))
+        extBtn.title = t('modes.office.openInDesktopApp')
+        extBtn.append(svgIcon('external', 'ed-tb-ic'), h('span', '', t('modes.office.desktopShort')))
         extBtn.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
         slots.toolbar.append(extBtn)
       }
@@ -512,28 +556,32 @@ export function createOfficeMode(
       statusParts.push(h('span', 'ed-status-item', currentSelection.label))
     } else if (currentMeta?.sheetNames?.length) {
       statusParts.push(
-        h('span', 'ed-status-item', `${currentMeta.sheetNames.length} sheet${currentMeta.sheetNames.length === 1 ? '' : 's'}`)
+        h('span', 'ed-status-item', t('modes.office.sheetsCount', { count: currentMeta.sheetNames.length }))
       )
     } else if (typeof currentMeta?.slideCount === 'number') {
       statusParts.push(
-        h('span', 'ed-status-item', `${currentMeta.slideCount} slide${currentMeta.slideCount === 1 ? '' : 's'}`)
+        h('span', 'ed-status-item', t('modes.office.slidesCount', { count: currentMeta.slideCount }))
       )
     } else if (typeof currentMeta?.pageCount === 'number') {
       statusParts.push(
-        h('span', 'ed-status-item', `${currentMeta.pageCount} page${currentMeta.pageCount === 1 ? '' : 's'}`)
+        h('span', 'ed-status-item', t('modes.office.pagesCount', { count: currentMeta.pageCount }))
       )
     }
 
     const fmtBadge = currentExt().toUpperCase()
     const engLabel = isPackActive
-      ? `${curMeta.displayName}${engineVersion ? ` ${engineVersion}` : ''} · ${fmtBadge}`
-      : `${fmtBadge} · Read-Only Preview`
+      ? t('modes.office.statusActiveEngine', {
+          engine: `${curMeta.displayName}${engineVersion ? ` ${engineVersion}` : ''}`,
+          format: fmtBadge
+        })
+      : t('modes.office.statusReadOnlyPreview', { format: fmtBadge })
     statusParts.push(h('span', 'ed-status-item ed-status-lang', engLabel))
     slots.status.replaceChildren(...statusParts)
   }
 
   function showLoading(message: string): void {
     if (!loadingEl) return
+    lastLoadErrorMsg = null
     loadingMsgEl = h('span', 'off-loading-progress', message)
     loadingEl.replaceChildren(h('div', 'off-spinner'), loadingMsgEl)
     loadingEl.hidden = false
@@ -541,9 +589,13 @@ export function createOfficeMode(
 
   function updateLoadingProgress(stage: string, percent?: number): void {
     if (!loadingEl || loadingEl.hidden) return
+    lastProgressStage = { stage, percent }
     const text =
       typeof percent === 'number' && Number.isFinite(percent)
-        ? `${stage} (${Math.max(0, Math.min(100, Math.round(percent)))}%)`
+        ? t('modes.office.loadingStagePercent', {
+            stage,
+            percent: String(Math.max(0, Math.min(100, Math.round(percent))))
+          })
         : stage
     if (loadingMsgEl && loadingMsgEl.isConnected) {
       loadingMsgEl.textContent = text
@@ -554,27 +606,30 @@ export function createOfficeMode(
 
   function hideLoading(): void {
     if (!loadingEl) return
+    lastLoadErrorMsg = null
+    lastProgressStage = null
     loadingEl.hidden = true
     loadingMsgEl = null
   }
 
   function showLoadError(message: string): void {
     if (!loadingEl) return
+    lastLoadErrorMsg = message
     loadingMsgEl = null
     const curMeta = activeMeta()
     const card = h('div', 'off-error-card')
     card.append(
       svgIcon('warning', 'ed-unreadable-ic'),
-      h('div', 'off-error-title', `Could not open in ${curMeta.displayName}`),
+      h('div', 'off-error-title', t('modes.office.couldNotOpenInEngine', { engine: curMeta.displayName })),
       h('div', 'off-error-detail', message)
     )
     const btns = h('div', 'off-banner-actions')
-    const retry = h('button', 'off-btn off-btn-primary', 'Retry')
+    const retry = h('button', 'off-btn off-btn-primary', t('common.retry'))
     retry.type = 'button'
     retry.addEventListener('click', () => void bootActiveView())
     btns.append(retry)
     if (!ctx.doc.untitled) {
-      const openExt = h('button', 'off-btn', 'Open in Desktop App')
+      const openExt = h('button', 'off-btn', t('modes.office.openInDesktopApp'))
       openExt.type = 'button'
       openExt.addEventListener('click', () => api.fs.openExternal(ctx.doc.path))
       btns.append(openExt)
@@ -601,13 +656,12 @@ export function createOfficeMode(
         lossyRoundTrip = true
       }
       if (report.hasMacros) {
-        const macroWarn = 'This file contains VBA macros.'
-        if (!fidelityWarnings.includes(macroWarn)) fidelityWarnings.push(macroWarn)
+        addKeyWarning('modes.office.warningVbaMacros')
       }
       return
     }
     for (const w of report.warnings) {
-      if (!fidelityWarnings.includes(w)) fidelityWarnings.push(w)
+      addRawWarning(w)
     }
     if (report.lossyRoundTrip) lossyRoundTrip = true
     if (report.recommendedSaveExt) preferredSaveExt = report.recommendedSaveExt
@@ -742,7 +796,7 @@ export function createOfficeMode(
         }
       }
       const loaded = await api.office.loadUniver(ctx.doc.path)
-      fidelityWarnings = [...loaded.warnings]
+      fidelityWarnings = loaded.warnings.map((text) => ({ kind: 'raw', text }))
       if (loaded.isLegacyFormat) {
         preferredSaveExt = 'xlsx'
       }
@@ -794,8 +848,8 @@ export function createOfficeMode(
         preferredSaveExt = 'docx'
         lossyRoundTrip = true
         fidelityWarnings = legacy.warnings.length
-          ? [...legacy.warnings]
-          : ['Opened legacy Word 97-2003 (.doc). Saving upgrades to modern .docx format.']
+          ? legacy.warnings.map((text) => ({ kind: 'raw', text }))
+          : [{ kind: 'key', key: 'modes.office.warningLegacyDoc' }]
         return {
           file: { name, ext: 'doc', size: ctx.doc.size ?? 0, readOnly: false, preferredSaveExt: 'docx' },
           payload: { format: 'html', ext: 'doc', html: legacyDocToHtml(legacy), title: stem },
@@ -849,11 +903,12 @@ export function createOfficeMode(
       preferredSaveExt = 'pptx'
       lossyRoundTrip = true
       fidelityWarnings = legacy.warnings.length
-        ? [...legacy.warnings]
+        ? legacy.warnings.map((text) => ({ kind: 'raw', text }))
         : [
-            ext === 'odp'
-              ? 'Opened OpenDocument Presentation (.odp). Saving upgrades to modern .pptx format.'
-              : 'Opened legacy PowerPoint 97-2003 (.ppt). Saving upgrades to modern .pptx format.'
+            {
+              kind: 'key',
+              key: ext === 'odp' ? 'modes.office.warningLegacyOdp' : 'modes.office.warningLegacyPpt'
+            }
           ]
       return {
         file: { name, ext, size: ctx.doc.size ?? 0, readOnly: false, preferredSaveExt: 'pptx' },
@@ -884,7 +939,7 @@ export function createOfficeMode(
     currentMeta = meta
     if (meta.warnings?.length) {
       for (const w of meta.warnings) {
-        if (!fidelityWarnings.includes(w)) fidelityWarnings.push(w)
+        addRawWarning(w)
       }
     }
   }
@@ -928,7 +983,7 @@ export function createOfficeMode(
             applyLoadedMeta(msg.meta)
             pending.resolve(msg.meta ?? null)
           } else {
-            pending.reject(new Error(msg.error || 'Extension failed to load file'))
+            pending.reject(new Error(msg.error || t('modes.office.error.loadFailed')))
           }
         } else if (msg.ok && (msg.reqId === timedOutLoadReqId || !loadedOk)) {
           // Late-loaded recovery: guest finished loading after watchdog expired — dismiss error card cleanly!
@@ -953,7 +1008,7 @@ export function createOfficeMode(
           window.clearTimeout(pending.timer)
           pendingRpcs.delete(msg.reqId)
           if (msg.ok) pending.resolve(msg.payload)
-          else pending.reject(new Error(msg.error || 'Extension failed to export document'))
+          else pending.reject(new Error(msg.error || t('modes.office.error.exportFailed')))
         }
         break
       }
@@ -1055,7 +1110,7 @@ export function createOfficeMode(
       }
     }
 
-    rejectAllPending('Office editor closed')
+    rejectAllPending(t('modes.office.error.editorClosed'))
     detachMessageListener()
     releaseActiveBlob()
     readyReceived = false
@@ -1101,7 +1156,8 @@ export function createOfficeMode(
     loadingEl = h('div', 'off-loading')
     iframeWrapEl.append(loadingEl)
     rootEl.replaceChildren(bannerEl, iframeWrapEl)
-    showLoading(`Loading ${curMeta.displayName}…`)
+    lastProgressStage = null
+    showLoading(t('modes.office.loadingEngine', { engine: curMeta.displayName }))
     renderChromeSlots()
 
     try {
@@ -1116,7 +1172,14 @@ export function createOfficeMode(
       const readyPromise = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           readyResolver = null
-          reject(new Error(`${curMeta.displayName} extension did not respond within ${READY_TIMEOUT_MS / 1000} seconds.`))
+          reject(
+            new Error(
+              t('modes.office.error.readyTimeout', {
+                engine: curMeta.displayName,
+                seconds: String(READY_TIMEOUT_MS / 1000)
+              })
+            )
+          )
         }, READY_TIMEOUT_MS)
         readyResolver = () => {
           window.clearTimeout(timer)
@@ -1130,7 +1193,10 @@ export function createOfficeMode(
       iframe.className = 'off-iframe'
       iframe.tabIndex = 0
       iframe.setAttribute('allow', 'fullscreen; clipboard-read; clipboard-write')
-      iframe.setAttribute('title', `${curMeta.displayName} — ${fileName()}`)
+      iframe.setAttribute(
+        'title',
+        t('modes.office.iframeTitle', { engine: curMeta.displayName, name: fileName() })
+      )
       const hostOrigin =
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'null'
       iframe.src = buildOfficeIframeUrl(ep.url, hostOrigin, sessionId)
@@ -1148,8 +1214,8 @@ export function createOfficeMode(
       }
 
       const transfer = extractTransferables(payload)
-      const locale =
-        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US'
+      const activeUiLocale = uiLocale()
+      const locale = activeUiLocale === 'en' ? 'en-US' : activeUiLocale
       await sendRpc<OfficeDocumentMeta | null>(
         (reqId) => ({
           msg: {
@@ -1331,7 +1397,7 @@ export function createOfficeMode(
     if (!activeStillHealthy) {
       if (isDirty) {
         ctx.notify(
-          `${activeMeta().displayName} was uninstalled while this tab had unsaved edits.`,
+          t('modes.office.uninstalledWhileDirty', { engine: activeMeta().displayName }),
           'warn'
         )
       }
@@ -1345,7 +1411,7 @@ export function createOfficeMode(
 
   async function requestGuestSave(targetExt: string, saveAs = false): Promise<OfficeSavePayload> {
     if (!isPackActive || !iframeEl || !loadedOk) {
-      throw new Error(`${activeMeta().displayName} is not active; install an Office extension to save edits.`)
+      throw new Error(t('modes.office.error.notActiveSave', { engine: activeMeta().displayName }))
     }
     return await sendRpc<OfficeSavePayload>(
       (reqId) => ({
@@ -1412,12 +1478,12 @@ export function createOfficeMode(
     }
     if (saved.format === 'univer-json') {
       if (cleanExt !== 'csv' && cleanExt !== 'tsv' && cleanExt !== 'psv' && cleanExt !== 'tab') {
-        throw new Error(`Univer JSON snapshot cannot be serialized directly as .${cleanExt}.`)
+        throw new Error(t('modes.office.error.univerUnsupportedFormat', { ext: cleanExt }))
       }
       const delim = cleanExt === 'tsv' || cleanExt === 'tab' ? '\t' : cleanExt === 'psv' ? '|' : ','
       return new TextEncoder().encode(univerSnapshotToCsv(saved.workbook, delim))
     }
-    throw new Error(`Unsupported save payload format for .${cleanExt}`)
+    throw new Error(t('modes.office.error.unsupportedSaveFormat', { ext: cleanExt }))
   }
 
   async function reloadIntoGuest(bytes?: Uint8Array | null, text?: string | null, flash = true): Promise<void> {
@@ -1455,7 +1521,13 @@ export function createOfficeMode(
       renderBanner()
       renderChromeSlots()
     } catch (err) {
-      ctx.notify(`Could not reload ${fileName()}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      ctx.notify(
+        t('modes.office.error.reloadFailed', {
+          name: fileName(),
+          error: err instanceof Error ? err.message : String(err)
+        }),
+        'error'
+      )
     }
   }
 
@@ -1625,7 +1697,7 @@ export function createOfficeMode(
       if (isPackActive && loadedOk) {
         cmds.push({
           id: `office.${family}.find`,
-          label: `${curMeta.displayName}: Find in Document`,
+          label: t('modes.office.cmd.find', { engine: curMeta.displayName }),
           category: curMeta.displayName,
           shortcut: 'Mod+F',
           run: () =>
@@ -1640,7 +1712,7 @@ export function createOfficeMode(
         if (engineCaps?.canPresent) {
           cmds.push({
             id: `office.${family}.present`,
-            label: `${curMeta.displayName}: Start Slideshow / Presenter`,
+            label: t('modes.office.cmd.present', { engine: curMeta.displayName }),
             category: curMeta.displayName,
             shortcut: 'F5',
             run: () =>
@@ -1656,7 +1728,7 @@ export function createOfficeMode(
         if (engineCaps?.canExportPdf) {
           cmds.push({
             id: `office.${family}.print`,
-            label: `${curMeta.displayName}: Print / Export PDF`,
+            label: t('modes.office.cmd.print', { engine: curMeta.displayName }),
             category: curMeta.displayName,
             run: () =>
               postToGuest({
@@ -1673,16 +1745,16 @@ export function createOfficeMode(
           const other = getOfficePackMeta(pid, family)
           cmds.push({
             id: `office.${family}.switch.${pid}`,
-            label: `Office: Switch to ${other.displayName}`,
-            category: 'Office',
+            label: t('modes.office.cmd.switchEngine', { engine: other.displayName }),
+            category: t('modes.office.category.office'),
             run: () => void switchActiveEngine(pid)
           })
         }
       } else {
         cmds.push({
           id: `office.${family}.install`,
-          label: `Office: Manage Office Extensions…`,
-          category: 'Extensions',
+          label: t('modes.office.cmd.manageExtensions'),
+          category: t('modes.office.category.extensions'),
           run: () =>
             window.dispatchEvent(
               new CustomEvent('byndery:open-settings', { detail: { page: `pack:${OFFICE_SUITE_PACK_ID}` } })
@@ -1693,20 +1765,48 @@ export function createOfficeMode(
         const hidden = isHideWatermarksEffective()
         cmds.push({
           id: `office.${family}.toggleWatermark`,
-          label: hidden ? 'Office: Show Embedded Watermarks' : 'Office: Hide Embedded Watermarks',
-          category: 'Office',
+          label: hidden
+            ? t('modes.office.cmd.showWatermarks')
+            : t('modes.office.cmd.hideWatermarks'),
+          category: t('modes.office.category.office'),
           run: () => void toggleWatermarkVisibility()
         })
       }
       if (!ctx.doc.untitled) {
         cmds.push({
           id: `office.${family}.openDesktop`,
-          label: 'Office: Open in Desktop App',
-          category: 'File',
+          label: t('modes.office.cmd.openDesktop'),
+          category: t('modes.office.category.file'),
           run: () => api.fs.openExternal(ctx.doc.path)
         })
       }
       return cmds
+    },
+    refreshLocale() {
+      if (disposed || !mounted) return
+      const curMeta = activeMeta()
+      if (iframeEl) {
+        iframeEl.setAttribute(
+          'title',
+          t('modes.office.iframeTitle', { engine: curMeta.displayName, name: fileName() })
+        )
+      }
+      if (isPackActive) {
+        renderBanner()
+        if (loadingEl && !loadingEl.hidden) {
+          if (lastLoadErrorMsg !== null) {
+            showLoadError(lastLoadErrorMsg)
+          } else if (lastProgressStage) {
+            updateLoadingProgress(lastProgressStage.stage, lastProgressStage.percent)
+          } else if (!loadedOk) {
+            showLoading(t('modes.office.loadingEngine', { engine: curMeta.displayName }))
+          }
+        }
+      } else {
+        fallbackCtrl?.refreshLocale()
+      }
+      renderChromeSlots()
+      ctx.onCommandsChange()
     },
     configure(nextSettings, nextDark) {
       settings = { ...nextSettings }

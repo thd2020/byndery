@@ -3,6 +3,7 @@
 // DOMPurify-sanitized HTML email rendering, attachment export, and Raw Source toggle.
 
 import DOMPurify from 'dompurify'
+import { formatBytes, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -56,12 +57,23 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     if (!slots) return
     slots.toolbar.replaceChildren()
     const seg = h('div', 'pv-seg')
-    const label = kind === 'eml' ? 'Email' : kind === 'ics' ? 'Calendar' : 'Contacts'
+    const label =
+      kind === 'eml'
+        ? t('modes.preview.pim.tabEmail')
+        : kind === 'ics'
+          ? t('modes.preview.pim.tabCalendar')
+          : t('modes.preview.pim.tabContacts')
+    const viewLabel =
+      kind === 'eml'
+        ? t('modes.preview.pim.emailView')
+        : kind === 'ics'
+          ? t('modes.preview.pim.calendarView')
+          : t('modes.preview.pim.contactsView')
     const iconName = kind === 'eml' ? 'mail' : kind === 'ics' ? 'calendar' : 'info'
     const pvBtn = h('button', 'pv-seg-btn')
     pvBtn.type = 'button'
-    pvBtn.title = `${label} View`
-    pvBtn.setAttribute('aria-label', `${label} View`)
+    pvBtn.title = viewLabel
+    pvBtn.setAttribute('aria-label', viewLabel)
     pvBtn.setAttribute('aria-pressed', String(viewMode === 'preview'))
     pvBtn.append(svgIcon(iconName, 'pv-ic-xs'), h('span', '', label))
     pvBtn.addEventListener('click', () => {
@@ -70,10 +82,10 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     })
     const rawBtn = h('button', 'pv-seg-btn')
     rawBtn.type = 'button'
-    rawBtn.title = 'Raw Source (Ctrl+E)'
-    rawBtn.setAttribute('aria-label', 'Raw Source')
+    rawBtn.title = t('modes.preview.pim.rawSourceTooltip')
+    rawBtn.setAttribute('aria-label', t('modes.preview.pim.rawSourceLabel'))
     rawBtn.setAttribute('aria-pressed', String(viewMode === 'raw'))
-    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', 'Source'))
+    rawBtn.append(svgIcon('code', 'pv-ic-xs'), h('span', '', t('modes.preview.pim.sourceTab')))
     rawBtn.addEventListener('click', () => {
       viewMode = 'raw'
       render()
@@ -110,15 +122,19 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
         kv.append(r)
       }
-      addRow('From', eml.from)
-      addRow('To', eml.to)
-      addRow('Cc', eml.cc)
-      addRow('Date', eml.date)
+      addRow(t('modes.preview.pim.fieldFrom'), eml.from)
+      addRow(t('modes.preview.pim.fieldTo'), eml.to)
+      addRow(t('modes.preview.pim.fieldCc'), eml.cc)
+      addRow(t('modes.preview.pim.fieldDate'), eml.date)
       headCard.append(kv)
 
       const ctrlRow = h('div', 'pv-chip-list')
       if (eml.htmlBody && eml.textBody) {
-        const htmlToggle = h('button', 'pv-btn', emailBodyMode === 'html' ? 'Show Plain Text' : 'Show HTML')
+        const htmlToggle = h(
+          'button',
+          'pv-btn',
+          emailBodyMode === 'html' ? t('modes.preview.pim.showPlainText') : t('modes.preview.pim.showHtml')
+        )
         htmlToggle.type = 'button'
         htmlToggle.addEventListener('click', () => {
           emailBodyMode = emailBodyMode === 'html' ? 'text' : 'html'
@@ -126,7 +142,13 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         })
         ctrlRow.append(htmlToggle)
       }
-      const hdrBtn = h('button', 'pv-btn pv-btn-ghost', showHeaders ? 'Hide Headers' : `Headers (${eml.headers.length})`)
+      const hdrBtn = h(
+        'button',
+        'pv-btn pv-btn-ghost',
+        showHeaders
+          ? t('modes.preview.pim.hideHeaders')
+          : t('modes.preview.pim.headersCount', { count: eml.headers.length })
+      )
       hdrBtn.type = 'button'
       hdrBtn.addEventListener('click', () => {
         showHeaders = !showHeaders
@@ -144,13 +166,20 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       if (eml.attachments.length > 0) {
         const attWrap = h('div', 'pv-chip-list')
         for (const att of eml.attachments) {
-          const btn = h('button', 'pv-btn', `${att.filename} (${Math.max(1, Math.round(att.bytes.byteLength / 1024))} KB)`)
+          const btn = h(
+            'button',
+            'pv-btn',
+            t('modes.preview.pim.attachmentButton', {
+              name: att.filename,
+              size: formatBytes(att.bytes.byteLength)
+            })
+          )
           btn.type = 'button'
-          btn.title = 'Save attachment…'
+          btn.title = t('modes.preview.pim.saveAttachmentTooltip')
           btn.prepend(svgIcon('download', 'pv-ic-xs'))
           btn.addEventListener('click', () => {
             void ctx.exportBytes(att.filename, att.bytes).then((saved) => {
-              if (saved) ctx.notify(`Saved ${att.filename}`, 'success')
+              if (saved) ctx.notify(t('modes.preview.pim.savedAttachment', { name: att.filename }), 'success')
             })
           })
           attWrap.append(btn)
@@ -168,15 +197,15 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         })
         bodyCard.append(htmlDiv)
       } else {
-        bodyCard.append(h('pre', 'pv-pim-text', eml.textBody ?? '(Empty message body)'))
+        bodyCard.append(h('pre', 'pv-pim-text', eml.textBody ?? t('modes.preview.pim.emptyMessageBody')))
       }
       scroll.append(bodyCard)
       root.append(scroll)
 
       const st = h('div', 'ed-status-items')
       st.append(
-        h('span', 'ed-status-item ed-status-lang', 'Email (.eml)'),
-        h('span', 'ed-status-item', `${eml.attachments.length} attachment${eml.attachments.length === 1 ? '' : 's'}`)
+        h('span', 'ed-status-item ed-status-lang', t('modes.preview.pim.statusEmail')),
+        h('span', 'ed-status-item', t('modes.preview.pim.attachmentsCount', { count: eml.attachments.length }))
       )
       slots.status.replaceChildren(st)
     } else if (kind === 'ics') {
@@ -186,7 +215,7 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       inpWrap.style.flex = '1 1 200px'
       const inp = document.createElement('input')
       inp.type = 'search'
-      inp.placeholder = 'Filter events…'
+      inp.placeholder = t('modes.preview.pim.filterEventsPlaceholder')
       inp.value = search
       inp.setAttribute('data-own-keys', '1')
       inp.addEventListener('input', () => {
@@ -194,7 +223,11 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         render()
       })
       inpWrap.append(svgIcon('search', 'pv-ic-xs'), inp)
-      bar.append(inpWrap, h('span', 'pv-badge pv-badge-accent', ics.calName || 'iCalendar'), h('span', 'pv-badge', `${ics.events.length} items`))
+      bar.append(
+        inpWrap,
+        h('span', 'pv-badge pv-badge-accent', ics.calName || t('modes.preview.pim.defaultCalendarName')),
+        h('span', 'pv-badge', t('modes.preview.pim.itemsCount', { count: ics.events.length }))
+      )
       root.append(bar)
 
       const scroll = h('div', 'pv-struct-scroll')
@@ -209,7 +242,17 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         const card = h('div', 'pv-struct-card')
         const top = h('div', 'pv-cert-hero-top')
         top.append(h('div', 'pv-pim-subject', ev.summary))
-        top.append(h('span', 'pv-badge pv-badge-accent', ev.kind === 'VTODO' ? 'Task' : ev.kind === 'VJOURNAL' ? 'Note' : 'Event'))
+        top.append(
+          h(
+            'span',
+            'pv-badge pv-badge-accent',
+            ev.kind === 'VTODO'
+              ? t('modes.preview.pim.kindTask')
+              : ev.kind === 'VJOURNAL'
+                ? t('modes.preview.pim.kindNote')
+                : t('modes.preview.pim.kindEvent')
+          )
+        )
         if (ev.status) top.append(h('span', 'pv-badge', ev.status))
         card.append(top)
 
@@ -220,12 +263,12 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
           r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
           kv.append(r)
         }
-        add('Start', ev.start)
-        add('End', ev.end)
-        add('Location', ev.location)
-        add('Organizer', ev.organizer)
-        add('Recurrence', ev.rrule)
-        add('URL', ev.url)
+        add(t('modes.preview.pim.fieldStart'), ev.start)
+        add(t('modes.preview.pim.fieldEnd'), ev.end)
+        add(t('modes.preview.pim.fieldLocation'), ev.location)
+        add(t('modes.preview.pim.fieldOrganizer'), ev.organizer)
+        add(t('modes.preview.pim.fieldRecurrence'), ev.rrule)
+        add(t('modes.preview.pim.fieldUrl'), ev.url)
         card.append(kv)
 
         if (ev.attendees.length > 0) {
@@ -241,7 +284,10 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       root.append(scroll)
 
       const st = h('div', 'ed-status-items')
-      st.append(h('span', 'ed-status-item ed-status-lang', 'iCalendar (.ics)'), h('span', 'ed-status-item', `${ics.events.length} events`))
+      st.append(
+        h('span', 'ed-status-item ed-status-lang', t('modes.preview.pim.statusIcs')),
+        h('span', 'ed-status-item', t('modes.preview.pim.eventsCount', { count: ics.events.length }))
+      )
       slots.status.replaceChildren(st)
     } else {
       const cards = parseVcf(text)
@@ -250,7 +296,7 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       inpWrap.style.flex = '1 1 200px'
       const inp = document.createElement('input')
       inp.type = 'search'
-      inp.placeholder = 'Filter contacts…'
+      inp.placeholder = t('modes.preview.pim.filterContactsPlaceholder')
       inp.value = search
       inp.setAttribute('data-own-keys', '1')
       inp.addEventListener('input', () => {
@@ -258,7 +304,10 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         render()
       })
       inpWrap.append(svgIcon('search', 'pv-ic-xs'), inp)
-      bar.append(inpWrap, h('span', 'pv-badge pv-badge-accent', `${cards.length} contact${cards.length === 1 ? '' : 's'}`))
+      bar.append(
+        inpWrap,
+        h('span', 'pv-badge pv-badge-accent', t('modes.preview.pim.contactsCount', { count: cards.length }))
+      )
       root.append(bar)
 
       const scroll = h('div', 'pv-struct-scroll')
@@ -300,26 +349,33 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         const addCopy = (k: string, v: string): void => {
           const r = h('div', 'pv-kv-row')
           const valEl = h('span', 'pv-kv-val pv-kv-copyable', v)
-          valEl.title = 'Click to copy'
+          valEl.title = t('modes.preview.pim.clickToCopy')
           valEl.addEventListener('click', () => {
             api.clipboard.write(v)
-            ctx.notify(`Copied ${v}`, 'info')
+            ctx.notify(t('modes.preview.pim.copiedValue', { value: v }), 'info')
           })
           r.append(h('span', 'pv-kv-key', k), valEl)
           kv.append(r)
         }
-        for (const em of c.emails) addCopy(`Email (${em.type})`, em.value)
-        for (const ph of c.phones) addCopy(`Phone (${ph.type})`, ph.value)
-        for (const u of c.urls) addCopy('URL', u)
-        for (const a of c.addresses) addCopy('Address', a)
-        if (c.note) addCopy('Note', c.note)
+        for (const em of c.emails) {
+          addCopy(t('modes.preview.pim.fieldEmailTyped', { type: em.type }), em.value)
+        }
+        for (const ph of c.phones) {
+          addCopy(t('modes.preview.pim.fieldPhoneTyped', { type: ph.type }), ph.value)
+        }
+        for (const u of c.urls) addCopy(t('modes.preview.pim.fieldUrl'), u)
+        for (const a of c.addresses) addCopy(t('modes.preview.pim.fieldAddress'), a)
+        if (c.note) addCopy(t('modes.preview.pim.fieldNote'), c.note)
         card.append(kv)
         scroll.append(card)
       }
       root.append(scroll)
 
       const st = h('div', 'ed-status-items')
-      st.append(h('span', 'ed-status-item ed-status-lang', 'vCard (.vcf)'), h('span', 'ed-status-item', `${cards.length} contacts`))
+      st.append(
+        h('span', 'ed-status-item ed-status-lang', t('modes.preview.pim.statusVcf')),
+        h('span', 'ed-status-item', t('modes.preview.pim.contactsCount', { count: cards.length }))
+      )
       slots.status.replaceChildren(st)
     }
 
@@ -366,8 +422,8 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     getCommands: (): ModeCommand[] => [
       {
         id: 'pim.toggleRaw',
-        label: 'Toggle Raw Source',
-        category: 'Preview',
+        label: t('modes.preview.pim.cmdToggleRaw'),
+        category: t('modes.preview.pim.commandCategory'),
         shortcut: 'Mod+E',
         run: () => {
           viewMode = viewMode === 'preview' ? 'raw' : 'preview'
@@ -376,6 +432,10 @@ export function createPimPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       }
     ],
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      render()
+      if (slots) ctx.onCommandsChange()
+    },
     handleAction(actionId: string): boolean {
       if (actionId === 'editor.toggleView') {
         viewMode = viewMode === 'preview' ? 'raw' : 'preview'

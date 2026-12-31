@@ -1,5 +1,6 @@
 import { Prec, type Extension } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+import { t, type MessageKey } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge'
 import { svgIcon, type IconName } from '../../../icons'
 import { setMermaidViewEffect } from './live-preview'
@@ -10,7 +11,17 @@ export interface SlashItem {
   id: string
   label: string
   description: string
-  category: 'Headings' | 'Lists' | 'Blocks' | 'Rich'
+  category: string
+  icon: IconName
+  keywords: string[]
+  apply: (view: EditorView, from: number, to: number) => void
+}
+
+interface SlashItemDef {
+  id: string
+  labelKey: MessageKey
+  descriptionKey: MessageKey
+  categoryKey: MessageKey
   icon: IconName
   keywords: string[]
   apply: (view: EditorView, from: number, to: number) => void
@@ -35,66 +46,66 @@ function replaceWithCursor(view: EditorView, from: number, to: number, text: str
   view.focus()
 }
 
-export const SLASH_ITEMS: SlashItem[] = [
+const SLASH_ITEM_DEFS: ReadonlyArray<SlashItemDef> = [
   {
     id: 'h1',
-    label: 'Heading 1',
-    description: 'Large section title',
-    category: 'Headings',
+    labelKey: 'modes.markdown.block.heading1',
+    descriptionKey: 'modes.markdown.slash.h1Desc',
+    categoryKey: 'modes.markdown.slash.category.headings',
     icon: 'font',
     keywords: ['h1', 'title', 'header', '#'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '# ', 2)
   },
   {
     id: 'h2',
-    label: 'Heading 2',
-    description: 'Medium section heading',
-    category: 'Headings',
+    labelKey: 'modes.markdown.block.heading2',
+    descriptionKey: 'modes.markdown.slash.h2Desc',
+    categoryKey: 'modes.markdown.slash.category.headings',
     icon: 'font',
     keywords: ['h2', 'subtitle', 'header', '##'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '## ', 3)
   },
   {
     id: 'h3',
-    label: 'Heading 3',
-    description: 'Subsection heading',
-    category: 'Headings',
+    labelKey: 'modes.markdown.block.heading3',
+    descriptionKey: 'modes.markdown.slash.h3Desc',
+    categoryKey: 'modes.markdown.slash.category.headings',
     icon: 'font',
     keywords: ['h3', 'subheading', 'header', '###'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '### ', 4)
   },
   {
     id: 'bullet',
-    label: 'Bullet List',
-    description: 'Unordered bulleted list',
-    category: 'Lists',
+    labelKey: 'modes.markdown.block.bulletList',
+    descriptionKey: 'modes.markdown.slash.bulletDesc',
+    categoryKey: 'modes.markdown.slash.category.lists',
     icon: 'list',
     keywords: ['ul', 'bullet', 'list', 'item', '-'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '- ', 2)
   },
   {
     id: 'ordered',
-    label: 'Numbered List',
-    description: 'Auto-numbered list',
-    category: 'Lists',
+    labelKey: 'modes.markdown.block.numberedList',
+    descriptionKey: 'modes.markdown.slash.orderedDesc',
+    categoryKey: 'modes.markdown.slash.category.lists',
     icon: 'list',
     keywords: ['ol', 'ordered', 'number', '1.'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '1. ', 3)
   },
   {
     id: 'task',
-    label: 'Task List',
-    description: 'Interactive checkbox list',
-    category: 'Lists',
+    labelKey: 'modes.markdown.block.taskList',
+    descriptionKey: 'modes.markdown.slash.taskDesc',
+    categoryKey: 'modes.markdown.slash.category.lists',
     icon: 'checklist',
     keywords: ['todo', 'task', 'check', 'checkbox'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '- [ ] ', 6)
   },
   {
     id: 'table',
-    label: 'Table (3×3)',
-    description: 'Interactive Markdown table',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.tableLabel',
+    descriptionKey: 'modes.markdown.slash.tableDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'table',
     keywords: ['table', 'grid', 'spreadsheet', 'columns'],
     apply: (v, from, to) => {
@@ -114,9 +125,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-note',
-    label: 'Callout: Note',
-    description: 'Highlighted info callout card',
-    category: 'Blocks',
+    labelKey: 'modes.markdown.slash.calloutNoteLabel',
+    descriptionKey: 'modes.markdown.slash.calloutNoteDesc',
+    categoryKey: 'modes.markdown.slash.category.blocks',
     icon: 'callout',
     keywords: ['callout', 'note', 'info', 'alert', 'admonition'],
     apply: (v, from, to) => {
@@ -126,9 +137,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-tip',
-    label: 'Callout: Tip',
-    description: 'Helpful tip callout card',
-    category: 'Blocks',
+    labelKey: 'modes.markdown.slash.calloutTipLabel',
+    descriptionKey: 'modes.markdown.slash.calloutTipDesc',
+    categoryKey: 'modes.markdown.slash.category.blocks',
     icon: 'sparkle',
     keywords: ['callout', 'tip', 'hint', 'success', 'alert'],
     apply: (v, from, to) => {
@@ -138,9 +149,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-warning',
-    label: 'Callout: Warning',
-    description: 'Warning or caution callout card',
-    category: 'Blocks',
+    labelKey: 'modes.markdown.slash.calloutWarningLabel',
+    descriptionKey: 'modes.markdown.slash.calloutWarningDesc',
+    categoryKey: 'modes.markdown.slash.category.blocks',
     icon: 'warning',
     keywords: ['callout', 'warning', 'caution', 'danger', 'alert'],
     apply: (v, from, to) => {
@@ -150,9 +161,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'code',
-    label: 'Code Block',
-    description: 'Syntax-highlighted fenced code',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.codeLabel',
+    descriptionKey: 'modes.markdown.slash.codeDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'code',
     keywords: ['code', 'fence', 'snippet', 'pre', '```'],
     apply: (v, from, to) => {
@@ -162,9 +173,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'math',
-    label: 'Math Block',
-    description: 'LaTeX display equation (KaTeX)',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.mathLabel',
+    descriptionKey: 'modes.markdown.slash.mathDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'math',
     keywords: ['math', 'latex', 'katex', 'equation', 'formula', '$$'],
     apply: (v, from, to) => {
@@ -174,9 +185,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'mermaid',
-    label: 'Mermaid Diagram',
-    description: 'Live flowchart or sequence diagram',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.mermaidLabel',
+    descriptionKey: 'modes.markdown.slash.mermaidDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'diagram',
     keywords: ['mermaid', 'diagram', 'flowchart', 'chart', 'graph'],
     apply: (v, from, to) => {
@@ -188,27 +199,27 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'quote',
-    label: 'Blockquote',
-    description: 'Quoted text block',
-    category: 'Blocks',
+    labelKey: 'modes.markdown.block.blockquote',
+    descriptionKey: 'modes.markdown.slash.quoteDesc',
+    categoryKey: 'modes.markdown.slash.category.blocks',
     icon: 'quote',
     keywords: ['quote', 'blockquote', 'citation', '>'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '> ', 2)
   },
   {
     id: 'hr',
-    label: 'Divider',
-    description: 'Horizontal rule separator',
-    category: 'Blocks',
+    labelKey: 'modes.markdown.slash.dividerLabel',
+    descriptionKey: 'modes.markdown.slash.dividerDesc',
+    categoryKey: 'modes.markdown.slash.category.blocks',
     icon: 'minimize',
     keywords: ['divider', 'hr', 'rule', 'line', 'separator', '---'],
     apply: (v, from, to) => replaceWithCursor(v, from, to, '---\n\n', 5)
   },
   {
     id: 'footnote',
-    label: 'Footnote',
-    description: 'Insert numbered footnote reference & definition',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.footnoteLabel',
+    descriptionKey: 'modes.markdown.slash.footnoteDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'link',
     keywords: ['footnote', 'ref', 'citation', '[^'],
     apply: (v, from, to) => {
@@ -232,9 +243,9 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'toc',
-    label: 'Table of Contents',
-    description: 'Auto-synced heading index',
-    category: 'Rich',
+    labelKey: 'modes.markdown.slash.tocLabel',
+    descriptionKey: 'modes.markdown.slash.tocDesc',
+    categoryKey: 'modes.markdown.slash.category.rich',
     icon: 'outline',
     keywords: ['toc', 'contents', 'index', 'outline'],
     apply: (v, from, to) => {
@@ -244,6 +255,18 @@ export const SLASH_ITEMS: SlashItem[] = [
     }
   }
 ]
+
+export function getSlashItems(): SlashItem[] {
+  return SLASH_ITEM_DEFS.map((def) => ({
+    id: def.id,
+    label: t(def.labelKey),
+    description: t(def.descriptionKey),
+    category: t(def.categoryKey),
+    icon: def.icon,
+    keywords: def.keywords,
+    apply: def.apply
+  }))
+}
 
 function fuzzyScore(query: string, item: SlashItem): number {
   if (!query) return 1
@@ -270,7 +293,7 @@ export class SlashMenuController {
   private slashFrom = -1
   private slashTo = -1
   private dismissedSlashFrom = -1
-  private filtered: SlashItem[] = [...SLASH_ITEMS]
+  private filtered: SlashItem[] = []
   private selectedIndex = 0
   private posRaf: number | null = null
   private onOutsideDown: (e: MouseEvent) => void
@@ -326,7 +349,8 @@ export class SlashMenuController {
   }
 
   private showWithQuery(view: EditorView, anchorPos: number, query: string): void {
-    const scored = SLASH_ITEMS.map((item) => ({ item, score: fuzzyScore(query, item) }))
+    const scored = getSlashItems()
+      .map((item) => ({ item, score: fuzzyScore(query, item) }))
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
 
@@ -341,7 +365,7 @@ export class SlashMenuController {
     if (!this.menuEl) {
       const menu = h('div', 'md-slash-menu')
       menu.setAttribute('role', 'listbox')
-      menu.setAttribute('aria-label', 'Insert block')
+      menu.setAttribute('aria-label', t('modes.markdown.slash.menuAria'))
       menu.setAttribute('data-own-keys', '1')
       const list = h('div', 'md-slash-list')
       menu.append(list)
@@ -349,6 +373,8 @@ export class SlashMenuController {
       this.menuEl = menu
       this.listEl = list
       document.addEventListener('mousedown', this.onOutsideDown, true)
+    } else {
+      this.menuEl.setAttribute('aria-label', t('modes.markdown.slash.menuAria'))
     }
 
     this.active = true

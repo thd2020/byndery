@@ -3,6 +3,7 @@
 // numeric-aware column sorting, live search filter, 500-row pagination for huge
 // files, click-to-copy cells, and collapsible Column Stats rail.
 
+import { formatBytes, formatNumber, formatPercent, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
@@ -48,17 +49,28 @@ interface StashedCsvState {
   railOpen: boolean
 }
 
-function formatBytes(bytes: number | undefined): string {
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
 }
 
 function delimiterLabel(d: ',' | '\t' | ';'): string {
-  if (d === '\t') return 'TSV (Tab)'
-  if (d === ';') return 'CSV (Semicolon)'
-  return 'CSV (Comma)'
+  if (d === '\t') return t('modes.preview.csv.delimTsv')
+  if (d === ';') return t('modes.preview.csv.delimSemicolon')
+  return t('modes.preview.csv.delimComma')
+}
+
+function inferredTypeLabel(kind: ColumnStat['inferredType']): string {
+  switch (kind) {
+    case 'number':
+      return t('modes.preview.csv.typeNumber')
+    case 'boolean':
+      return t('modes.preview.csv.typeBoolean')
+    case 'empty':
+      return t('modes.preview.csv.typeEmpty')
+    default:
+      return t('modes.preview.csv.typeString')
+  }
 }
 
 function detectDelimiter(text: string, ext: string): ',' | '\t' | ';' {
@@ -224,7 +236,7 @@ function computeStats(headers: string[], rows: ParsedRow[]): ColumnStat[] {
 
     stats.push({
       index: c,
-      name: headers[c] || `Col ${c + 1}`,
+      name: headers[c] ?? '',
       inferredType,
       nonEmpty,
       total,
@@ -239,7 +251,7 @@ function computeStats(headers: string[], rows: ParsedRow[]): ColumnStat[] {
 
 function formatNumCompact(n: number): string {
   if (Math.abs(n) >= 1e6 || (Math.abs(n) > 0 && Math.abs(n) < 1e-4)) return n.toExponential(2)
-  return Number.isInteger(n) ? n.toLocaleString() : Number(n.toFixed(4)).toLocaleString()
+  return Number.isInteger(n) ? formatNumber(n) : formatNumber(Number(n.toFixed(4)), { maximumFractionDigits: 4 })
 }
 
 export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
@@ -276,6 +288,10 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
   let headerBtnEl: HTMLButtonElement | null = null
   let delimSelEl: HTMLSelectElement | null = null
 
+  function headerLabel(c: number): string {
+    return headers[c] || t('modes.preview.csv.columnFallback', { index: String(c + 1) })
+  }
+
   function reparse(): void {
     const ext = extensionOf(doc.path)
     resolvedDelim = delimiterOpt === 'auto' ? detectDelimiter(currentText, ext) : delimiterOpt
@@ -295,10 +311,10 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (hasHeader) {
       const first = raw[0]
-      headers = Array.from({ length: maxCols }, (_, idx) => (first[idx] ?? '').trim() || `Column ${idx + 1}`)
+      headers = Array.from({ length: maxCols }, (_, idx) => (first[idx] ?? '').trim())
       dataRows = raw.slice(1).map((cells, idx) => ({ sourceRow: idx + 1, cells }))
     } else {
-      headers = Array.from({ length: maxCols }, (_, idx) => `Column ${idx + 1}`)
+      headers = Array.from({ length: maxCols }, () => '')
       dataRows = raw.map((cells, idx) => ({ sourceRow: idx + 1, cells }))
     }
 
@@ -347,9 +363,7 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (headers.length === 0) {
       tableEl.replaceChildren()
-      tableWrapEl.replaceChildren(
-        h('div', 'pv-center-state', 'Empty delimited file.')
-      )
+      tableWrapEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.csv.emptyFile')))
       updateFooterAndStatus()
       return
     }
@@ -364,10 +378,11 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     headRow.append(idxTh)
 
     for (let c = 0; c < headers.length; c++) {
+      const colName = headerLabel(c)
       const th = h('th', 'is-sortable')
       th.dataset.colIndex = String(c)
-      th.title = `Sort by ${headers[c]}`
-      th.append(h('span', '', headers[c]))
+      th.title = t('modes.preview.csv.sortByColumn', { column: colName })
+      th.append(h('span', '', colName))
       if (sortCol === c && sortDir !== 'none') {
         th.append(h('span', 'pv-sort-ind', sortDir === 'asc' ? '▲' : '▼'))
       }
@@ -402,12 +417,12 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         const val = row.cells[c] ?? ''
         const isNum = colStats[c]?.inferredType === 'number'
         const td = h('td', isNum ? 'is-num is-copyable' : 'is-copyable', val)
-        td.title = val ? `${val}\n(Click to copy)` : 'Empty cell'
+        td.title = val ? t('modes.preview.csv.cellCopyTooltip', { value: val }) : t('modes.preview.csv.emptyCell')
         td.addEventListener('click', () => {
           api.clipboard.write(val)
           td.classList.add('is-copied')
           window.setTimeout(() => td.classList.remove('is-copied'), 420)
-          ctx.notify('Copied cell value', 'info')
+          ctx.notify(t('modes.preview.csv.copiedCell'), 'info')
         })
         tr.append(td)
       }
@@ -426,13 +441,18 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
 
     if (matchBadgeEl) {
       matchBadgeEl.textContent = filter.trim()
-        ? `${filtered.toLocaleString()} / ${total.toLocaleString()} rows`
-        : `${total.toLocaleString()} rows × ${headers.length} cols`
+        ? t('modes.preview.csv.filteredRowsBadge', { filtered, count: total })
+        : t('modes.preview.csv.dimensionsBadge', { rows: total, cols: headers.length })
     }
     if (pageInfoEl) {
       const start = filtered === 0 ? 0 : page * PAGE_SIZE + 1
       const end = Math.min(filtered, (page + 1) * PAGE_SIZE)
-      pageInfoEl.textContent = `Rows ${start.toLocaleString()}–${end.toLocaleString()} · Page ${page + 1} / ${totalPages}`
+      pageInfoEl.textContent = t('modes.preview.csv.pageInfo', {
+        start,
+        end,
+        page: page + 1,
+        totalPages
+      })
     }
     if (prevBtnEl) prevBtnEl.disabled = page <= 0
     if (nextBtnEl) nextBtnEl.disabled = page >= totalPages - 1
@@ -440,15 +460,15 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     if (slots) {
       const items = h('div', 'ed-status-items')
       items.append(
-        h('span', 'ed-status-item', `${total.toLocaleString()} rows × ${headers.length} cols`),
+        h('span', 'ed-status-item', t('modes.preview.csv.dimensionsBadge', { rows: total, cols: headers.length })),
         h('span', 'ed-status-item', delimiterLabel(resolvedDelim))
       )
       if (filter.trim()) {
-        items.append(h('span', 'ed-status-item', `Filtered: ${filtered.toLocaleString()}`))
+        items.append(h('span', 'ed-status-item', t('modes.preview.csv.statusFiltered', { count: filtered })))
       }
       items.append(
-        h('span', 'ed-status-item', formatBytes(doc.size ?? currentText.length)),
-        h('span', 'ed-status-item ed-status-lang', 'Table Preview')
+        h('span', 'ed-status-item', fmtBytes(doc.size ?? currentText.length)),
+        h('span', 'ed-status-item ed-status-lang', t('modes.preview.csv.modeLabel'))
       )
       slots.status.replaceChildren(items)
     }
@@ -468,35 +488,36 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     const panel = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
     const title = h('div', 'pv-rail-title')
-    title.append(svgIcon('fileTable', 'pv-ic'), h('span', '', 'Column Stats'))
+    title.append(svgIcon('fileTable', 'pv-ic'), h('span', '', t('modes.preview.csv.columnStats')))
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Column Stats'
+    closeBtn.title = t('modes.preview.csv.hideColumnStats')
+    closeBtn.setAttribute('aria-label', t('modes.preview.csv.hideColumnStats'))
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleRail())
     head.append(title, closeBtn)
 
     const body = h('div', 'pv-rail-body')
     if (colStats.length === 0) {
-      body.append(h('div', 'pv-eyedrop-hint', 'No columns detected.'))
+      body.append(h('div', 'pv-eyedrop-hint', t('modes.preview.csv.noColumns')))
     } else {
       for (const st of colStats) {
         const card = h('div', 'pv-stat-card')
-        card.title = 'Click to scroll column into view'
+        card.title = t('modes.preview.csv.scrollColumnTooltip')
         card.addEventListener('click', () => {
           const th = tableEl?.querySelector(`th[data-col-index="${st.index}"]`)
           th?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
         })
 
         const sh = h('div', 'pv-stat-head')
-        sh.append(h('span', 'pv-stat-name', st.name))
+        sh.append(h('span', 'pv-stat-name', headerLabel(st.index)))
         const badgeCls =
           st.inferredType === 'number'
             ? 'pv-badge pv-badge-accent'
             : st.inferredType === 'empty'
               ? 'pv-badge pv-badge-warn'
               : 'pv-badge'
-        sh.append(h('span', badgeCls, st.inferredType))
+        sh.append(h('span', badgeCls, inferredTypeLabel(st.inferredType)))
 
         const pct = st.total > 0 ? Math.round((st.nonEmpty / st.total) * 100) : 0
         const bar = h('div', 'pv-stat-bar')
@@ -510,14 +531,17 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
           span.append(`${label} `, h('strong', '', value))
           grid.append(span)
         }
-        addMetric('Filled', `${st.nonEmpty.toLocaleString()} (${pct}%)`)
-        addMetric('Unique', st.unique.toLocaleString())
+        addMetric(
+          t('modes.preview.csv.metricFilled'),
+          `${formatNumber(st.nonEmpty)} (${formatPercent(pct / 100)})`
+        )
+        addMetric(t('modes.preview.csv.metricUnique'), formatNumber(st.unique))
         if (st.min != null && st.max != null) {
-          addMetric('Min', formatNumCompact(st.min))
-          addMetric('Max', formatNumCompact(st.max))
+          addMetric(t('modes.preview.csv.metricMin'), formatNumCompact(st.min))
+          addMetric(t('modes.preview.csv.metricMax'), formatNumCompact(st.max))
         }
         if (st.avg != null) {
-          addMetric('Avg', formatNumCompact(st.avg))
+          addMetric(t('modes.preview.csv.metricAvg'), formatNumCompact(st.avg))
         }
 
         card.append(sh, bar, grid)
@@ -548,13 +572,14 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     toolbar.replaceChildren()
 
     const delimSel = h('select', 'pv-tb-select')
-    delimSel.title = 'Field delimiter'
+    delimSel.title = t('modes.preview.csv.fieldDelimiter')
+    delimSel.setAttribute('aria-label', t('modes.preview.csv.fieldDelimiter'))
     delimSel.setAttribute('data-own-keys', '1')
     const opts: [DelimiterOption, string][] = [
-      ['auto', 'Auto Delim'],
-      [',', 'Comma (,)'],
-      ['\t', 'Tab (\\t)'],
-      [';', 'Semicolon (;)']
+      ['auto', t('modes.preview.csv.delimAuto')],
+      [',', t('modes.preview.csv.delimOptionComma')],
+      ['\t', t('modes.preview.csv.delimOptionTab')],
+      [';', t('modes.preview.csv.delimOptionSemicolon')]
     ]
     for (const [val, label] of opts) {
       const o = document.createElement('option')
@@ -572,17 +597,17 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     })
     delimSelEl = delimSel
 
-    const hdrBtn = h('button', 'ed-tb-btn', 'Header')
+    const hdrBtn = h('button', 'ed-tb-btn', t('modes.preview.csv.header'))
     hdrBtn.type = 'button'
-    hdrBtn.title = 'Treat first row as column headers'
+    hdrBtn.title = t('modes.preview.csv.headerTooltip')
     hdrBtn.setAttribute('aria-pressed', String(hasHeader))
     hdrBtn.addEventListener('click', () => toggleHeaderRow())
     headerBtnEl = hdrBtn
 
     const statsBtn = h('button', 'ed-tb-btn ed-tb-icon')
     statsBtn.type = 'button'
-    statsBtn.title = 'Toggle Column Statistics Rail'
-    statsBtn.setAttribute('aria-label', 'Toggle Column Statistics')
+    statsBtn.title = t('modes.preview.csv.toggleStatsTooltip')
+    statsBtn.setAttribute('aria-label', t('modes.preview.csv.toggleStats'))
     statsBtn.setAttribute('aria-pressed', String(railOpen))
     statsBtn.append(svgIcon('info', 'ed-tb-ic'))
     statsBtn.addEventListener('click', () => toggleRail())
@@ -610,7 +635,7 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       searchWrap.style.maxWidth = '360px'
       const searchInp = document.createElement('input')
       searchInp.type = 'search'
-      searchInp.placeholder = 'Filter rows across all columns…'
+      searchInp.placeholder = t('modes.preview.csv.filterPlaceholder')
       searchInp.value = filter
       searchInp.setAttribute('data-own-keys', '1')
       searchInp.addEventListener('input', () => {
@@ -643,7 +668,7 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
       const info = h('span', '', '')
       pageInfoEl = info
       const nav = h('div', 'pv-sql-actions')
-      const prev = h('button', 'pv-btn', 'Prev')
+      const prev = h('button', 'pv-btn', t('modes.preview.csv.pagePrev'))
       prev.type = 'button'
       prev.addEventListener('click', () => {
         if (page > 0) {
@@ -652,7 +677,7 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
           wrap.scrollTop = 0
         }
       })
-      const next = h('button', 'pv-btn', 'Next')
+      const next = h('button', 'pv-btn', t('common.next'))
       next.type = 'button'
       next.addEventListener('click', () => {
         const maxPage = Math.max(0, Math.ceil(viewRows.length / PAGE_SIZE) - 1)
@@ -789,10 +814,11 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.csv.category')
       return [
-        { id: 'csv.focusFilter', label: 'Table: Filter Rows', category: 'Preview', shortcut: 'Mod+F', run: () => filterInputEl?.focus() },
-        { id: 'csv.toggleStats', label: 'Table: Toggle Column Stats Rail', category: 'Preview', run: () => toggleRail() },
-        { id: 'csv.toggleHeader', label: 'Table: Toggle First Row as Header', category: 'Preview', run: () => toggleHeaderRow() }
+        { id: 'csv.focusFilter', label: t('modes.preview.csv.cmdFocusFilter'), category, shortcut: 'Mod+F', run: () => filterInputEl?.focus() },
+        { id: 'csv.toggleStats', label: t('modes.preview.csv.cmdToggleStats'), category, run: () => toggleRail() },
+        { id: 'csv.toggleHeader', label: t('modes.preview.csv.cmdToggleHeader'), category, run: () => toggleHeaderRow() }
       ]
     },
 
@@ -805,6 +831,17 @@ export function createCsvPreviewMode(ctx: ModeHostContext): EditorModeInstance {
         return true
       }
       return false
+    },
+
+    refreshLocale(): void {
+      if (!slots) return
+      if (filterInputEl) filterInputEl.placeholder = t('modes.preview.csv.filterPlaceholder')
+      if (prevBtnEl) prevBtnEl.textContent = t('modes.preview.csv.pagePrev')
+      if (nextBtnEl) nextBtnEl.textContent = t('common.next')
+      renderToolbar(slots.toolbar)
+      renderTable()
+      renderRail()
+      ctx.onCommandsChange()
     },
 
     dispose(): void {

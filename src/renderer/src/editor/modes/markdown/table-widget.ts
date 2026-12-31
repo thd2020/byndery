@@ -1,6 +1,7 @@
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import { EditorView, WidgetType } from '@codemirror/view'
+import { t, uiLocale, type MessageKey } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 
@@ -418,6 +419,7 @@ interface TableDomState {
   to: number
   startLine: number
   rawText: string
+  locale: string
   view: EditorView
   activeCell: PendingCellFocus | null
   pendingFocus: PendingCellFocus | null
@@ -450,11 +452,11 @@ const NEXT_ALIGN: Record<TableAlignment, TableAlignment> = {
   right: 'none'
 }
 
-const ALIGN_LABEL: Record<TableAlignment, string> = {
-  none: 'Default',
-  left: 'Left',
-  center: 'Center',
-  right: 'Right'
+const ALIGN_LABEL_KEY: Record<TableAlignment, MessageKey> = {
+  none: 'modes.markdown.table.alignDefault',
+  left: 'modes.markdown.table.alignLeft',
+  center: 'modes.markdown.table.alignCenter',
+  right: 'modes.markdown.table.alignRight'
 }
 
 export class MarkdownTableWidget extends WidgetType {
@@ -463,19 +465,26 @@ export class MarkdownTableWidget extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly startLine: number,
-    readonly callbacks: TableWidgetCallbacks
+    readonly callbacks: TableWidgetCallbacks,
+    readonly locale: string = uiLocale()
   ) {
     super()
   }
 
   eq(other: MarkdownTableWidget): boolean {
-    return other.rawText === this.rawText && other.from === this.from && other.to === this.to
+    return (
+      other.rawText === this.rawText &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.locale === this.locale
+    )
   }
 
   updateDOM(dom: HTMLElement, view: EditorView): boolean {
     const st = domStateMap.get(dom)
     const parsed = parseGfmTable(this.rawText)
     if (!st || !parsed) return false
+    if (st.locale !== this.locale) return false
 
     const changed = st.rawText !== this.rawText
     st.from = this.from
@@ -511,6 +520,7 @@ export class MarkdownTableWidget extends WidgetType {
       to: this.to,
       startLine: this.startLine,
       rawText: this.rawText,
+      locale: this.locale,
       view,
       activeCell: null,
       pendingFocus: null,
@@ -590,33 +600,33 @@ export class MarkdownTableWidget extends WidgetType {
     const toolbar = h('div', 'md-tbl-bar')
     const btnAddRow = h('button', 'md-tbl-btn')
     btnAddRow.type = 'button'
-    btnAddRow.append(svgIcon('plus', 'ic-xs'), h('span', '', 'Row'))
-    btnAddRow.title = 'Add row'
+    btnAddRow.append(svgIcon('plus', 'ic-xs'), h('span', '', t('modes.markdown.table.row')))
+    btnAddRow.title = t('modes.markdown.table.addRowTip')
     btnAddRow.addEventListener('mousedown', (e) => {
       e.preventDefault()
       flushActiveEdit(false)
-      const t = cloneTable(st.table)
-      t.rows.push(Array.from({ length: t.headers.length }, () => ''))
-      commit(t, { row: t.rows.length - 1, col: 0 })
+      const tbl = cloneTable(st.table)
+      tbl.rows.push(Array.from({ length: tbl.headers.length }, () => ''))
+      commit(tbl, { row: tbl.rows.length - 1, col: 0 })
     })
 
     const btnAddCol = h('button', 'md-tbl-btn')
     btnAddCol.type = 'button'
-    btnAddCol.append(svgIcon('plus', 'ic-xs'), h('span', '', 'Column'))
-    btnAddCol.title = 'Add column'
+    btnAddCol.append(svgIcon('plus', 'ic-xs'), h('span', '', t('modes.markdown.table.column')))
+    btnAddCol.title = t('modes.markdown.table.addColumnTip')
     btnAddCol.addEventListener('mousedown', (e) => {
       e.preventDefault()
       flushActiveEdit(false)
-      const t = cloneTable(st.table)
-      t.headers.push(`Column ${t.headers.length + 1}`)
-      t.alignments.push('none')
-      for (const r of t.rows) r.push('')
-      commit(t, { row: -1, col: t.headers.length - 1 })
+      const tbl = cloneTable(st.table)
+      tbl.headers.push(t('modes.markdown.table.columnDefault', { index: String(tbl.headers.length + 1) }))
+      tbl.alignments.push('none')
+      for (const r of tbl.rows) r.push('')
+      commit(tbl, { row: -1, col: tbl.headers.length - 1 })
     })
 
-    const btnFormat = h('button', 'md-tbl-btn', 'Format')
+    const btnFormat = h('button', 'md-tbl-btn', t('modes.markdown.table.format'))
     btnFormat.type = 'button'
-    btnFormat.title = 'Format Markdown table (Alt+Shift+F)'
+    btnFormat.title = t('modes.markdown.table.formatTip')
     btnFormat.addEventListener('mousedown', (e) => {
       e.preventDefault()
       flushActiveEdit(false)
@@ -625,8 +635,8 @@ export class MarkdownTableWidget extends WidgetType {
 
     const btnRaw = h('button', 'md-tbl-btn md-tbl-btn-muted')
     btnRaw.type = 'button'
-    btnRaw.append(svgIcon('code', 'ic-xs'), h('span', '', 'Source'))
-    btnRaw.title = 'Edit raw Markdown table'
+    btnRaw.append(svgIcon('code', 'ic-xs'), h('span', '', t('modes.markdown.block.source')))
+    btnRaw.title = t('modes.markdown.table.editRawTip')
     btnRaw.addEventListener('mousedown', (e) => {
       e.preventDefault()
       flushActiveEdit(true)
@@ -781,22 +791,22 @@ export class MarkdownTableWidget extends WidgetType {
       st.activeCell = null
       cellButtons.clear()
       tableEl.textContent = ''
-      const t = st.table
-      const cols = t.headers.length
-      dims.textContent = `${t.rows.length + 1} × ${cols}`
+      const tbl = st.table
+      const cols = tbl.headers.length
+      dims.textContent = `${tbl.rows.length + 1} × ${cols}`
 
       const thead = h('thead')
       const headTr = h('tr')
       headTr.append(h('th', 'md-tbl-gutter-head'))
 
       for (let col = 0; col < cols; col++) {
-        const align = t.alignments[col] ?? 'none'
+        const align = tbl.alignments[col] ?? 'none'
         const th = h('th', `md-tbl-th md-align-${align}`)
 
         const colCtrl = h('div', 'md-tbl-col-ctrl')
         const alignBtn = h('button', 'md-tbl-mini', align === 'center' ? 'C' : align === 'right' ? 'R' : align === 'left' ? 'L' : '—')
         alignBtn.type = 'button'
-        alignBtn.title = `Align: ${ALIGN_LABEL[align]} (click to cycle)`
+        alignBtn.title = t('modes.markdown.table.alignTip', { alignment: t(ALIGN_LABEL_KEY[align]) })
         alignBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -808,7 +818,7 @@ export class MarkdownTableWidget extends WidgetType {
 
         const delColBtn = h('button', 'md-tbl-mini md-tbl-mini-danger', '×')
         delColBtn.type = 'button'
-        delColBtn.title = 'Delete column'
+        delColBtn.title = t('modes.markdown.table.deleteColumnTip')
         delColBtn.disabled = cols <= 1
         delColBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
@@ -829,7 +839,7 @@ export class MarkdownTableWidget extends WidgetType {
         colCtrl.append(alignBtn, delColBtn)
 
         const cellBody = h('div', 'md-tbl-cell')
-        renderCellPreview(cellBody, t.headers[col] ?? '', st.callbacks.onOpenLink)
+        renderCellPreview(cellBody, tbl.headers[col] ?? '', st.callbacks.onOpenLink)
         cellBody.addEventListener('click', () => startEditingCell(cellBody, -1, col))
         cellButtons.set(cellKey(-1, col), cellBody)
 
@@ -840,13 +850,13 @@ export class MarkdownTableWidget extends WidgetType {
       tableEl.append(thead)
 
       const tbody = h('tbody')
-      for (let row = 0; row < t.rows.length; row++) {
+      for (let row = 0; row < tbl.rows.length; row++) {
         const tr = h('tr')
         const gutter = h('td', 'md-tbl-row-ctrl')
 
         const upBtn = h('button', 'md-tbl-mini', '↑')
         upBtn.type = 'button'
-        upBtn.title = 'Move row up'
+        upBtn.title = t('modes.markdown.table.moveRowUpTip')
         upBtn.disabled = row === 0
         upBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
@@ -859,8 +869,8 @@ export class MarkdownTableWidget extends WidgetType {
 
         const downBtn = h('button', 'md-tbl-mini', '↓')
         downBtn.type = 'button'
-        downBtn.title = 'Move row down'
-        downBtn.disabled = row === t.rows.length - 1
+        downBtn.title = t('modes.markdown.table.moveRowDownTip')
+        downBtn.disabled = row === tbl.rows.length - 1
         downBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
           if (row >= st.table.rows.length - 1) return
@@ -872,7 +882,7 @@ export class MarkdownTableWidget extends WidgetType {
 
         const delRowBtn = h('button', 'md-tbl-mini md-tbl-mini-danger', '×')
         delRowBtn.type = 'button'
-        delRowBtn.title = 'Delete row'
+        delRowBtn.title = t('modes.markdown.table.deleteRowTip')
         delRowBtn.addEventListener('mousedown', (e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -890,10 +900,10 @@ export class MarkdownTableWidget extends WidgetType {
         tr.append(gutter)
 
         for (let col = 0; col < cols; col++) {
-          const align = t.alignments[col] ?? 'none'
+          const align = tbl.alignments[col] ?? 'none'
           const td = h('td', `md-tbl-td md-align-${align}`)
           const cellBody = h('div', 'md-tbl-cell')
-          renderCellPreview(cellBody, t.rows[row][col] ?? '', st.callbacks.onOpenLink)
+          renderCellPreview(cellBody, tbl.rows[row][col] ?? '', st.callbacks.onOpenLink)
           cellBody.addEventListener('click', () => startEditingCell(cellBody, row, col))
           cellButtons.set(cellKey(row, col), cellBody)
           td.append(cellBody)

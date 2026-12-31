@@ -1,13 +1,12 @@
 import {
-  formatByteSize,
   formatDurationMs,
-  formatRelativeTime,
   formatShellName,
   isImportedEntry,
   isValidTimestamp,
   type HistoryEntry,
   type HistoryScope
 } from '../../shared/history'
+import { formatBytes, formatDate, onUiLocaleChange, t, type MessageKey } from '../../shared/i18n/index.ts'
 import { basename } from '../../shared/paths'
 import { api, h, isMac } from './bridge'
 import { svgIcon } from './icons'
@@ -15,12 +14,31 @@ import { chordOf, formatKey, normalizeChord } from './keymap'
 import { toOsPath } from './pathbar'
 import { showToast } from './toast'
 
-const SCOPES: { id: HistoryScope; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'workspace', label: 'Workspace' },
-  { id: 'folder', label: 'Folder' },
-  { id: 'session', label: 'Terminal' }
+const SCOPES: { id: HistoryScope; labelKey: MessageKey }[] = [
+  { id: 'all', labelKey: 'explorer.history.scopeAll' },
+  { id: 'workspace', labelKey: 'explorer.history.scopeWorkspace' },
+  { id: 'folder', labelKey: 'explorer.history.scopeFolder' },
+  { id: 'session', labelKey: 'explorer.history.scopeTerminal' }
 ]
+
+type HistoryBucketId = 'today' | 'yesterday' | 'earlier' | 'imported'
+
+const BUCKET_LABEL_KEYS: Record<HistoryBucketId, MessageKey> = {
+  today: 'explorer.history.bucketToday',
+  yesterday: 'explorer.history.bucketYesterday',
+  earlier: 'explorer.history.bucketEarlier',
+  imported: 'explorer.history.bucketImported'
+}
+
+function formatHistoryRelativeTime(ts: number | null | undefined): string {
+  if (!isValidTimestamp(ts)) return ''
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (sec < 45) return t('explorer.history.justNow')
+  if (sec < 3600) return t('common.minutesAgo', { count: Math.floor(sec / 60) })
+  if (sec < 86400) return t('common.hoursAgo', { count: Math.floor(sec / 3600) })
+  if (sec < 86400 * 14) return t('common.daysAgo', { count: Math.floor(sec / 86400) })
+  return formatDate(ts, { month: 'short', day: 'numeric' })
+}
 
 export interface HistoryTarget {
   cwd: string
@@ -44,15 +62,17 @@ export class HistoryPanel {
   private el = h('div', 'history')
   private input = h('input', 'history-input')
   private scopeEl = h('div', 'history-scopes')
-  private recordedBtn = h('button', 'history-scope', 'Recorded')
-  private failedBtn = h('button', 'history-scope history-failed', 'Failed')
+  private recordedBtn = h('button', 'history-scope')
+  private failedBtn = h('button', 'history-scope history-failed')
   private list = h('ul', 'history-list')
   private cmdPreview = h('pre', 'history-cmd-preview')
   private preview = h('pre', 'history-output')
   private meta = h('div', 'history-meta')
   private copyCmdBtn = h('button', 'text-btn history-copy')
+  private copyCmdLabel = h('span', '')
   private copyOutBtn = h('button', 'text-btn history-copy')
-  private truncBanner = h('div', 'history-truncated', 'Output was truncated to fit the command history size limit.')
+  private copyOutLabel = h('span', '')
+  private truncBanner = h('div', 'history-truncated')
   private foot = h('div', 'history-foot')
 
   private entries: HistoryEntry[] = []
@@ -71,10 +91,8 @@ export class HistoryPanel {
     this.el.hidden = true
     this.el.setAttribute('role', 'dialog')
     this.el.setAttribute('aria-modal', 'true')
-    this.el.setAttribute('aria-label', 'Command history')
     this.el.dataset.ownKeys = ''
 
-    this.input.placeholder = 'Search commands and output…'
     this.input.spellcheck = false
     this.input.setAttribute('role', 'combobox')
     this.input.setAttribute('aria-autocomplete', 'list')
@@ -83,16 +101,13 @@ export class HistoryPanel {
 
     this.list.id = 'history-list'
     this.list.setAttribute('role', 'listbox')
-    this.list.setAttribute('aria-label', 'Matching commands')
 
     this.recordedBtn.type = 'button'
-    this.recordedBtn.title = 'Show Byndery-recorded commands only (hide imported shell history)'
     this.recordedBtn.setAttribute('aria-pressed', 'false')
     this.recordedBtn.addEventListener('mousedown', (e) => e.preventDefault())
     this.recordedBtn.addEventListener('click', () => this.toggleRecordedOnly())
 
     this.failedBtn.type = 'button'
-    this.failedBtn.title = `Show failed commands only (${formatKey('Alt+F')})`
     this.failedBtn.setAttribute('aria-pressed', 'false')
     this.failedBtn.addEventListener('mousedown', (e) => e.preventDefault())
     this.failedBtn.addEventListener('click', () => this.toggleFailedOnly())
@@ -104,22 +119,20 @@ export class HistoryPanel {
     head.append(svgIcon('clock', 'history-search-ic'), this.input, filters)
 
     this.copyCmdBtn.type = 'button'
-    this.copyCmdBtn.append(svgIcon('copy', 'ic'), h('span', '', 'Copy cmd'))
-    this.copyCmdBtn.title = 'Copy command to clipboard'
+    this.copyCmdBtn.append(svgIcon('copy', 'ic'), this.copyCmdLabel)
     this.copyCmdBtn.addEventListener('click', () => {
       const e = this.entries[this.index]
       if (!e) return
       api.clipboard.write(e.command)
-      showToast('Copied command', 'info', { durationMs: 1600 })
+      showToast(t('explorer.history.copiedCommand'), 'info', { durationMs: 1600 })
     })
 
     this.copyOutBtn.type = 'button'
-    this.copyOutBtn.append(svgIcon('clipboard', 'ic'), h('span', '', 'Copy output'))
-    this.copyOutBtn.title = 'Copy command output to clipboard'
+    this.copyOutBtn.append(svgIcon('clipboard', 'ic'), this.copyOutLabel)
     this.copyOutBtn.addEventListener('click', () => {
       if (!this.currentOutput) return
       api.clipboard.write(this.currentOutput)
-      showToast('Copied output', 'info', { durationMs: 1600 })
+      showToast(t('explorer.history.copiedOutput'), 'info', { durationMs: 1600 })
     })
 
     const metaRow = h('div', 'history-meta-bar')
@@ -136,9 +149,20 @@ export class HistoryPanel {
     const body = h('div', 'history-body')
     body.append(this.list, right)
 
+    this.syncStaticLabels()
     this.renderFooter()
     this.el.append(head, body, this.foot)
     document.body.append(this.backdrop, this.el)
+
+    onUiLocaleChange(() => {
+      this.syncStaticLabels()
+      this.renderFooter()
+      this.renderScopes()
+      if (this.isOpen) {
+        this.renderList()
+        void this.showPreview()
+      }
+    })
 
     this.backdrop.addEventListener('mousedown', () => this.close())
     this.input.addEventListener('input', () => void this.refresh())
@@ -165,17 +189,34 @@ export class HistoryPanel {
     return this.opts.getScopeChord?.() || 'Mod+K'
   }
 
+  private syncStaticLabels(): void {
+    this.el.setAttribute('aria-label', t('explorer.history.listLabel'))
+    this.input.placeholder = t('explorer.history.searchPlaceholder')
+    this.list.setAttribute('aria-label', t('explorer.history.matchingCommands'))
+    this.recordedBtn.textContent = t('explorer.history.recorded')
+    this.recordedBtn.title = t('explorer.history.recordedDialogTitle')
+    this.failedBtn.textContent = t('explorer.history.failed')
+    this.failedBtn.title = t('explorer.history.failedDialogTitle', { key: formatKey('Alt+F') })
+    this.copyCmdLabel.textContent = t('explorer.history.copyCmdShort')
+    this.copyCmdBtn.title = t('explorer.history.copyCmdTooltip')
+    this.copyOutLabel.textContent = t('explorer.history.copyOutputShort')
+    if (this.currentOutput || !this.isOpen) {
+      this.copyOutBtn.title = t('explorer.history.copyOutputTooltip')
+    }
+    this.truncBanner.textContent = t('explorer.history.outputTruncatedBanner')
+  }
+
   private renderFooter(): void {
     const scopeKey = formatKey(this.scopeChord()) || formatKey('Mod+K')
     const failedKey = formatKey('Alt+F')
     const forgetKey = isMac ? formatKey('Shift+Backspace') : formatKey('Shift+Delete')
     const items: [string, string][] = [
-      [formatKey('Enter'), 'Run'],
-      [formatKey('Tab'), 'Edit at prompt'],
-      [scopeKey, 'Scope'],
-      [failedKey, 'Failed'],
-      [forgetKey, 'Forget'],
-      [formatKey('Escape'), 'Close']
+      [formatKey('Enter'), t('explorer.history.run')],
+      [formatKey('Tab'), t('explorer.history.editAtPrompt')],
+      [scopeKey, t('explorer.history.footerScope')],
+      [failedKey, t('explorer.history.failed')],
+      [forgetKey, t('explorer.history.forget')],
+      [formatKey('Escape'), t('common.close')]
     ]
     const frag = document.createDocumentFragment()
     for (const [k, label] of items) {
@@ -225,7 +266,7 @@ export class HistoryPanel {
   private renderScopes(): void {
     this.scopeEl.replaceChildren(
       ...SCOPES.map((s) => {
-        const b = h('button', 'history-scope', s.label)
+        const b = h('button', 'history-scope', t(s.labelKey))
         b.type = 'button'
         b.setAttribute('aria-pressed', String(s.id === this.scope))
         b.addEventListener('mousedown', (e) => e.preventDefault())
@@ -258,7 +299,7 @@ export class HistoryPanel {
         limit: 200
       })
     } catch (err) {
-      showToast('Could not search command history', 'error', { detail: String(err) })
+      showToast(t('explorer.history.searchFailed'), 'error', { detail: String(err) })
       return
     }
     if (seq !== this.seq) return
@@ -276,12 +317,12 @@ export class HistoryPanel {
     const frag = document.createDocumentFragment()
     if (!this.entries.length) {
       const msg = this.failedOnly
-        ? 'No failed commands.'
+        ? t('explorer.history.emptyFailed')
         : this.recordedOnly
-          ? 'No recorded commands.'
+          ? t('explorer.history.emptyRecorded')
           : this.input.value
-            ? 'No matching commands.'
-            : 'No commands recorded.'
+            ? t('explorer.history.emptyMatching')
+            : t('explorer.history.emptyDefault')
       const empty = h('li', 'empty', msg)
       empty.setAttribute('role', 'option')
       empty.setAttribute('aria-disabled', 'true')
@@ -294,23 +335,23 @@ export class HistoryPanel {
     const now = new Date()
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const startOfYesterday = startOfToday - 86_400_000
-    let currentBucket = ''
+    let currentBucket: HistoryBucketId | '' = ''
 
     this.entries.forEach((e, i) => {
       const imported = isImportedEntry(e)
-      const bucket = !isValidTimestamp(e.startedAt)
+      const bucket: HistoryBucketId = !isValidTimestamp(e.startedAt)
         ? imported
-          ? 'Imported'
-          : 'Earlier'
+          ? 'imported'
+          : 'earlier'
         : e.startedAt >= startOfToday
-          ? 'Today'
+          ? 'today'
           : e.startedAt >= startOfYesterday
-            ? 'Yesterday'
-            : 'Earlier'
+            ? 'yesterday'
+            : 'earlier'
 
       if (bucket !== currentBucket) {
         currentBucket = bucket
-        const groupLi = h('li', 'history-group', bucket)
+        const groupLi = h('li', 'history-group', t(BUCKET_LABEL_KEYS[bucket]))
         groupLi.setAttribute('role', 'presentation')
         frag.append(groupLi)
       }
@@ -329,14 +370,14 @@ export class HistoryPanel {
       const cmd = h('span', 'history-cmd', firstLine || e.command)
       top.append(cmd)
       if (failed) {
-        top.append(h('span', 'sb-hist-exit-tag', `exit ${e.exit}`))
+        top.append(h('span', 'sb-hist-exit-tag', t('explorer.history.exitTag', { code: String(e.exit) })))
       }
 
       const sub = h('div', 'history-row-sub')
       const parts: string[] = []
-      const rel = formatRelativeTime(e.startedAt)
+      const rel = formatHistoryRelativeTime(e.startedAt)
       if (imported) {
-        parts.push('imported')
+        parts.push(t('explorer.history.importedTag'))
         const shell = formatShellName(e.shell)
         if (shell) parts.push(shell)
         if (rel) parts.push(rel)
@@ -375,12 +416,14 @@ export class HistoryPanel {
   private emptyOutputMessage(e: HistoryEntry, truncated: boolean): string {
     const shell = formatShellName(e.shell)
     if (isImportedEntry(e)) {
-      return `Imported from ${shell || 'shell'} history. External history files do not include output or working directory.`
+      return shell
+        ? t('explorer.history.importedNoOutputWithShell', { shell })
+        : t('explorer.history.importedNoOutput')
     }
     if (truncated || e.outputTruncated) {
-      return 'Output pruned to stay within the history size limit.'
+      return t('explorer.history.outputPruned')
     }
-    return 'No output captured.'
+    return t('explorer.history.noOutputCaptured')
   }
 
   private async showPreview(): Promise<void> {
@@ -407,11 +450,11 @@ export class HistoryPanel {
     const items: HTMLElement[] = []
 
     if (imported) {
-      items.push(h('span', 'history-meta-item', 'Imported'))
+      items.push(h('span', 'history-meta-item', t('explorer.history.bucketImported')))
     } else if (e.exit != null && e.exit !== 0) {
-      items.push(h('span', 'sb-hist-exit-tag', `exit ${e.exit}`))
+      items.push(h('span', 'sb-hist-exit-tag', t('explorer.history.exitTag', { code: String(e.exit) })))
     } else if (e.exit === 0) {
-      items.push(h('span', 'history-meta-item is-mono', 'exit 0'))
+      items.push(h('span', 'history-meta-item is-mono', t('explorer.history.exitTag', { code: '0' })))
     }
 
     const shell = formatShellName(e.shell)
@@ -430,10 +473,12 @@ export class HistoryPanel {
 
     // Guard timestamp strictly — NEVER render 1/1/1970!
     if (isValidTimestamp(e.startedAt)) {
-      items.push(h('span', 'history-meta-item is-mono', new Date(e.startedAt).toLocaleString()))
+      items.push(
+        h('span', 'history-meta-item is-mono', formatDate(e.startedAt, { dateStyle: 'short', timeStyle: 'medium' }))
+      )
     }
 
-    const sizeTxt = formatByteSize(e.outputBytes)
+    const sizeTxt = e.outputBytes > 0 ? formatBytes(e.outputBytes) : ''
     if (sizeTxt) items.push(h('span', 'history-meta-item is-mono', sizeTxt))
 
     const metaNodes: Node[] = []
@@ -451,7 +496,7 @@ export class HistoryPanel {
 
     this.preview.classList.add('none')
     this.preview.textContent = e.outputBytes
-      ? 'Loading output…'
+      ? t('explorer.history.loadingOutput')
       : this.emptyOutputMessage(e, Boolean(e.outputTruncated))
 
     const out = e.outputBytes ? await api.history.output(e.id).catch(() => null) : null
@@ -461,10 +506,10 @@ export class HistoryPanel {
     this.currentOutput = text
     this.copyOutBtn.disabled = !text
     this.copyOutBtn.title = text
-      ? 'Copy command output to clipboard'
+      ? t('explorer.history.copyOutputTooltip')
       : imported
-        ? 'Imported shell history does not include command output'
-        : 'No captured output to copy'
+        ? t('explorer.history.importedNoOutputTooltip')
+        : t('explorer.history.noOutputToCopyTooltip')
     this.truncBanner.hidden = !text || !truncated
     this.preview.classList.toggle('none', !text)
     this.preview.textContent = text || this.emptyOutputMessage(e, truncated)
@@ -540,7 +585,7 @@ export class HistoryPanel {
             window.dispatchEvent(new CustomEvent('byndery:history-changed'))
             return this.refresh(prevIdx)
           })
-          .catch((err) => showToast('Could not remove command', 'error', { detail: String(err) }))
+          .catch((err) => showToast(t('explorer.history.removeFailed'), 'error', { detail: String(err) }))
       }
     }
   }

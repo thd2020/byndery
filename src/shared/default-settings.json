@@ -1,5 +1,6 @@
 {
   "general": {
+    "language": "system",
     "theme": "system",
     "uiFont": "sans",
     "uiFontFamily": "",

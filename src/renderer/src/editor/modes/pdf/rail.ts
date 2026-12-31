@@ -5,6 +5,7 @@
 //   3. Notes   — chronological/page-sorted list of Highlights, FreeText, Sticky Notes, Stamps,
 //                editable comments, and 1-click "Export Notes as Markdown"
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge'
 import { showContextMenu, type RichMenuItem } from '../../../context-menu'
 import { svgIcon } from '../../../icons'
@@ -42,6 +43,8 @@ export class PdfRailPanel {
   readonly el: HTMLElement
   private activeTab: PdfRailTab = 'pages'
   private tabBtns = new Map<PdfRailTab, HTMLButtonElement>()
+  private tabLabelEls = new Map<PdfRailTab, HTMLSpanElement>()
+  private closeBtnEl: HTMLButtonElement
   private notesBadgeEl: HTMLSpanElement
   private bodyEl: HTMLDivElement
 
@@ -65,7 +68,7 @@ export class PdfRailPanel {
   ) {
     this.activeTab = initialTab
     this.el = h('div', 'pdf-rail')
-    this.el.setAttribute('aria-label', 'PDF panel')
+    this.el.setAttribute('aria-label', t('modes.pdf.rail.panelAria'))
 
     const head = h('div', 'pdf-rail-head')
     const tabsWrap = h('div', 'pdf-rail-tabs')
@@ -76,15 +79,17 @@ export class PdfRailPanel {
       btn.type = 'button'
       btn.setAttribute('role', 'tab')
       btn.setAttribute('aria-selected', String(this.activeTab === id))
-      btn.append(h('span', '', label))
+      const lbl = h('span', '', label)
+      btn.append(lbl)
       btn.addEventListener('click', () => this.setTab(id))
       this.tabBtns.set(id, btn)
+      this.tabLabelEls.set(id, lbl)
       return btn
     }
 
-    const outBtn = mkTab('outline', 'Outline')
-    const pagesBtn = mkTab('pages', 'Pages')
-    const notesBtn = mkTab('notes', 'Notes')
+    const outBtn = mkTab('outline', t('modes.pdf.rail.tabOutline'))
+    const pagesBtn = mkTab('pages', t('modes.pdf.rail.tabPages'))
+    const notesBtn = mkTab('notes', t('modes.pdf.rail.tabNotes'))
     this.notesBadgeEl = h('span', 'pdf-rail-badge', '0')
     this.notesBadgeEl.hidden = true
     notesBtn.append(this.notesBadgeEl)
@@ -93,14 +98,27 @@ export class PdfRailPanel {
 
     const closeBtn = h('button', 'pdf-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Panel'
+    closeBtn.title = t('modes.pdf.rail.hidePanel')
     closeBtn.append(svgIcon('close', 'ic-xs'))
     closeBtn.addEventListener('click', () => this.cb.onClose())
+    this.closeBtnEl = closeBtn
 
     head.append(tabsWrap, closeBtn)
 
     this.bodyEl = h('div', 'pdf-rail-body')
     this.el.append(head, this.bodyEl)
+    this.renderBody()
+  }
+
+  refreshLocale(): void {
+    this.el.setAttribute('aria-label', t('modes.pdf.rail.panelAria'))
+    const outlineLbl = this.tabLabelEls.get('outline')
+    if (outlineLbl) outlineLbl.textContent = t('modes.pdf.rail.tabOutline')
+    const pagesLbl = this.tabLabelEls.get('pages')
+    if (pagesLbl) pagesLbl.textContent = t('modes.pdf.rail.tabPages')
+    const notesLbl = this.tabLabelEls.get('notes')
+    if (notesLbl) notesLbl.textContent = t('modes.pdf.rail.tabNotes')
+    this.closeBtnEl.title = t('modes.pdf.rail.hidePanel')
     this.renderBody()
   }
 
@@ -213,7 +231,7 @@ export class PdfRailPanel {
     const searchBox = h('div', 'pdf-rail-search')
     const inp = h('input', 'pdf-rail-filter')
     inp.type = 'search'
-    inp.placeholder = 'Filter outline…'
+    inp.placeholder = t('modes.pdf.rail.filterOutline')
     inp.value = this.outlineFilter
     inp.setAttribute('data-own-keys', '1')
     searchBox.append(svgIcon('search', 'ic-xs'), inp)
@@ -223,7 +241,7 @@ export class PdfRailPanel {
     const rebuildTree = (): void => {
       list.replaceChildren()
       if (this.outline.length === 0) {
-        list.append(h('div', 'pdf-rail-empty', 'No bookmarks in this PDF'))
+        list.append(h('div', 'pdf-rail-empty', t('modes.pdf.rail.noBookmarks')))
         return
       }
       const q = this.outlineFilter.trim().toLowerCase()
@@ -247,7 +265,10 @@ export class PdfRailPanel {
           if (hasKids) {
             const twisty = h('button', 'pdf-outline-twisty')
             twisty.type = 'button'
-            twisty.setAttribute('aria-label', collapsed ? 'Expand section' : 'Collapse section')
+            twisty.setAttribute(
+              'aria-label',
+              collapsed ? t('modes.pdf.rail.expandSection') : t('modes.pdf.rail.collapseSection')
+            )
             twisty.append(svgIcon(collapsed ? 'chevronRight' : 'chevronDown', 'ic-xs'))
             twisty.addEventListener('click', (e) => {
               e.stopPropagation()
@@ -260,7 +281,7 @@ export class PdfRailPanel {
             row.append(h('span', 'pdf-outline-spacer'))
           }
 
-          const labelBtn = h('button', 'pdf-outline-btn', node.title || 'Untitled section')
+          const labelBtn = h('button', 'pdf-outline-btn', node.title || t('modes.pdf.rail.untitledSection'))
           labelBtn.type = 'button'
           labelBtn.title = node.title
           if (node.bold) labelBtn.classList.add('is-bold')
@@ -277,7 +298,7 @@ export class PdfRailPanel {
 
       appendNodes(this.outline, 0)
       if (count === 0) {
-        list.append(h('div', 'pdf-rail-empty', 'No matching bookmarks'))
+        list.append(h('div', 'pdf-rail-empty', t('modes.pdf.rail.noMatchingBookmarks')))
       }
     }
 
@@ -301,14 +322,14 @@ export class PdfRailPanel {
     const bar = h('div', 'pdf-pages-bar')
     const addBlankBtn = h('button', 'pdf-rail-act-btn')
     addBlankBtn.type = 'button'
-    addBlankBtn.title = 'Insert blank page after active page'
-    addBlankBtn.append(svgIcon('plus', 'ic-xs'), h('span', '', 'Blank'))
+    addBlankBtn.title = t('modes.pdf.rail.insertBlankTitle')
+    addBlankBtn.append(svgIcon('plus', 'ic-xs'), h('span', '', t('modes.pdf.rail.blankShort')))
     addBlankBtn.addEventListener('click', () => this.cb.onInsertBlankAfter(this.activePageIndex))
 
     const mergeBtn = h('button', 'pdf-rail-act-btn')
     mergeBtn.type = 'button'
-    mergeBtn.title = 'Merge pages from another PDF'
-    mergeBtn.append(svgIcon('filePdf', 'ic-xs'), h('span', '', 'Merge PDF…'))
+    mergeBtn.title = t('modes.pdf.rail.mergePdfTitle')
+    mergeBtn.append(svgIcon('filePdf', 'ic-xs'), h('span', '', t('modes.pdf.rail.mergePdfShort')))
     mergeBtn.addEventListener('click', () => this.cb.onMergePdfAfter(this.activePageIndex))
 
     bar.append(addBlankBtn, mergeBtn)
@@ -359,14 +380,14 @@ export class PdfRailPanel {
       previewWrap.append(canvas)
 
       if (desc.source === 'blank') {
-        previewWrap.append(h('span', 'pdf-thumb-blank-tag', 'Blank'))
+        previewWrap.append(h('span', 'pdf-thumb-blank-tag', t('modes.pdf.rail.blankShort')))
       }
 
       // Quick hover buttons (Rotate CW & Delete)
       const quickBar = h('div', 'pdf-thumb-quick')
       const rotBtn = h('button', 'pdf-thumb-qbtn')
       rotBtn.type = 'button'
-      rotBtn.title = 'Rotate 90° clockwise (R)'
+      rotBtn.title = t('modes.pdf.rail.rotateCwTitle')
       rotBtn.append(svgIcon('rotateCw', 'ic-xs'))
       rotBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -375,7 +396,10 @@ export class PdfRailPanel {
 
       const delBtn = h('button', 'pdf-thumb-qbtn is-danger')
       delBtn.type = 'button'
-      delBtn.title = this.pages.length > 1 ? 'Delete page' : 'Cannot delete the only page'
+      delBtn.title =
+        this.pages.length > 1
+          ? t('modes.pdf.rail.deletePageTitle')
+          : t('modes.pdf.rail.cannotDeleteOnlyPage')
       delBtn.disabled = this.pages.length <= 1
       delBtn.append(svgIcon('trash', 'ic-xs'))
       delBtn.addEventListener('click', (e) => {
@@ -390,7 +414,7 @@ export class PdfRailPanel {
       meta.append(h('span', 'pdf-thumb-num', String(idx + 1)))
       const effRot = effectivePageRotation(desc)
       if (desc.deltaRotation !== 0) {
-        meta.append(h('span', 'pdf-thumb-rot', `${effRot}°`))
+        meta.append(h('span', 'pdf-thumb-rot', t('modes.pdf.degrees', { deg: String(effRot) })))
       }
 
       card.append(previewWrap, meta)
@@ -471,21 +495,21 @@ export class PdfRailPanel {
   ): Promise<void> {
     const canDelete = this.pages.length > 1
     const items: RichMenuItem[] = [
-      { id: 'rot-cw', label: 'Rotate Clockwise (90°)', icon: 'rotateCw', accel: 'R' },
-      { id: 'rot-ccw', label: 'Rotate Counter-Clockwise', icon: 'rotateCcw', accel: 'Shift+R' },
+      { id: 'rot-cw', label: t('modes.pdf.menu.rotateCw90'), icon: 'rotateCw', accel: 'R' },
+      { id: 'rot-ccw', label: t('modes.pdf.menu.rotateCcw'), icon: 'rotateCcw', accel: 'Shift+R' },
       { separator: true },
-      { id: 'move-up', label: 'Move Page Up', icon: 'arrowUp', enabled: pageIndex > 0 },
+      { id: 'move-up', label: t('modes.pdf.rail.movePageUp'), icon: 'arrowUp', enabled: pageIndex > 0 },
       {
         id: 'move-down',
-        label: 'Move Page Down',
+        label: t('modes.pdf.rail.movePageDown'),
         icon: 'chevronDown',
         enabled: pageIndex < this.pages.length - 1
       },
-      { id: 'insert-blank', label: 'Insert Blank Page After', icon: 'plus' },
-      { id: 'merge-pdf', label: 'Merge PDF After This Page…', icon: 'filePdf' },
-      { id: 'extract', label: 'Extract Page to New PDF…', icon: 'export' },
+      { id: 'insert-blank', label: t('modes.pdf.menu.insertBlankAfter'), icon: 'plus' },
+      { id: 'merge-pdf', label: t('modes.pdf.rail.mergeAfterPage'), icon: 'filePdf' },
+      { id: 'extract', label: t('modes.pdf.rail.extractPage'), icon: 'export' },
       { separator: true },
-      { id: 'delete', label: 'Delete Page', icon: 'trash', danger: true, enabled: canDelete }
+      { id: 'delete', label: t('modes.pdf.rail.deletePage'), icon: 'trash', danger: true, enabled: canDelete }
     ]
 
     const picked = await showContextMenu(items, anchor)
@@ -524,20 +548,14 @@ export class PdfRailPanel {
     const exportBtn = h('button', 'pdf-notes-export-btn')
     exportBtn.type = 'button'
     exportBtn.disabled = visibleAnnots.length === 0
-    exportBtn.append(svgIcon('fileMd', 'ic-xs'), h('span', '', 'Export Notes as Markdown'))
+    exportBtn.append(svgIcon('fileMd', 'ic-xs'), h('span', '', t('modes.pdf.rail.exportNotesMd')))
     exportBtn.addEventListener('click', () => this.cb.onExportNotesMarkdown())
     topBar.append(exportBtn)
 
     const list = h('div', 'pdf-notes-list')
 
     if (visibleAnnots.length === 0) {
-      list.append(
-        h(
-          'div',
-          'pdf-rail-empty',
-          'Select text on any page to highlight, or click Annotate to add notes, free text, and signatures.'
-        )
-      )
+      list.append(h('div', 'pdf-rail-empty', t('modes.pdf.rail.notesEmpty')))
     } else {
       for (const annot of visibleAnnots) {
         const pIdx = pageIndexMap.get(annot.pageId)!
@@ -557,29 +575,31 @@ export class PdfRailPanel {
 
         const kindLabel =
           annot.kind === 'highlight'
-            ? 'Highlight'
+            ? t('modes.pdf.annot.kind.highlight')
             : annot.kind === 'underline'
-              ? 'Underline'
+              ? t('modes.pdf.annot.kind.underline')
               : annot.kind === 'strikeout'
-                ? 'Strikeout'
+                ? t('modes.pdf.annot.kind.strikeout')
                 : annot.kind === 'freetext'
-                  ? 'Text Box'
+                  ? t('modes.pdf.annot.kind.freetext')
                   : annot.kind === 'note'
-                    ? 'Sticky Note'
+                    ? t('modes.pdf.annot.kind.note')
                     : annot.kind === 'ink'
-                      ? 'Ink'
+                      ? t('modes.pdf.annot.kind.ink')
                       : annot.kind === 'stamp'
-                        ? annot.label || 'Stamp'
-                        : 'Stamp'
+                        ? annot.label || t('modes.pdf.annot.kind.stamp')
+                        : t('modes.pdf.annot.kind.stamp')
 
         leftMeta.append(dot, h('span', 'pdf-note-kind', kindLabel))
 
         const rightMeta = h('div', 'pdf-note-right')
-        rightMeta.append(h('span', 'pdf-note-page', `p. ${pIdx + 1}`))
+        rightMeta.append(
+          h('span', 'pdf-note-page', t('modes.pdf.pageAbbrev', { page: String(pIdx + 1) }))
+        )
 
         const delBtn = h('button', 'pdf-note-del')
         delBtn.type = 'button'
-        delBtn.title = 'Delete annotation'
+        delBtn.title = t('modes.pdf.annot.deleteTitle')
         delBtn.append(svgIcon('trash', 'ic-xs'))
         delBtn.addEventListener('click', (e) => {
           e.stopPropagation()
@@ -608,7 +628,7 @@ export class PdfRailPanel {
         ) {
           const noteInp = h('textarea', 'pdf-note-input')
           noteInp.rows = annot.comment.trim() ? 2 : 1
-          noteInp.placeholder = 'Add a comment…'
+          noteInp.placeholder = t('modes.pdf.rail.addCommentPlaceholder')
           noteInp.value = annot.comment
           noteInp.setAttribute('data-own-keys', '1')
           noteInp.addEventListener('click', (e) => e.stopPropagation())

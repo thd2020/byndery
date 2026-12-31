@@ -3,6 +3,7 @@
 // indicators, minimum split-pane size guards, and a unified shell profile picker.
 
 import type { MenuItem, TermInfo } from '../../../shared/api'
+import { onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import type { Profile, SettingsState } from '../../../shared/settings'
 import { normalize, shellQuote, toDialect } from '../../../shared/paths'
 import { api, Emitter, h, isMac } from '../bridge'
@@ -101,6 +102,7 @@ export class TerminalArea {
   private onDocPointerDown: (e: PointerEvent) => void
   private onDocKeyDown: (e: KeyboardEvent) => void
   private unsubTheme: () => void
+  private unsubLocale: () => void
   private unsubExit: (() => void) | null = null
 
   constructor(
@@ -116,7 +118,7 @@ export class TerminalArea {
 
     this.tabStripEl = h('div', 'tabs term-tabs-strip')
     this.tabStripEl.setAttribute('role', 'tablist')
-    this.tabStripEl.setAttribute('aria-label', 'Terminals')
+    this.tabStripEl.setAttribute('aria-label', t('workbench.terminals'))
     this.tabStripEl.addEventListener('dblclick', (e) => {
       if (e.target === this.tabStripEl) void this.open()
     })
@@ -130,8 +132,6 @@ export class TerminalArea {
 
     this.profileMenuBtn = h('button', 'icon-btn term-profile-menu-btn')
     this.profileMenuBtn.type = 'button'
-    this.profileMenuBtn.title = 'Choose shell profile'
-    this.profileMenuBtn.setAttribute('aria-label', 'Choose shell profile')
     this.profileMenuBtn.setAttribute('aria-haspopup', 'menu')
     this.profileMenuBtn.setAttribute('aria-expanded', 'false')
     this.profileMenuBtn.append(svgIcon('chevronDown'))
@@ -146,22 +146,16 @@ export class TerminalArea {
 
     this.splitHBtn = h('button', 'icon-btn')
     this.splitHBtn.type = 'button'
-    this.splitHBtn.title = 'Split right'
-    this.splitHBtn.setAttribute('aria-label', 'Split pane right')
     this.splitHBtn.append(svgIcon('splitH'))
     this.splitHBtn.addEventListener('click', () => void this.split('horizontal'))
 
     this.splitVBtn = h('button', 'icon-btn')
     this.splitVBtn.type = 'button'
-    this.splitVBtn.title = 'Split down'
-    this.splitVBtn.setAttribute('aria-label', 'Split pane down')
     this.splitVBtn.append(svgIcon('splitV'))
     this.splitVBtn.addEventListener('click', () => void this.split('vertical'))
 
     this.searchBtn = h('button', 'icon-btn')
     this.searchBtn.type = 'button'
-    this.searchBtn.title = isMac ? 'Find in terminal (⌘F)' : 'Find in terminal (Ctrl+F)'
-    this.searchBtn.setAttribute('aria-label', 'Find in terminal')
     this.searchBtn.append(svgIcon('search'))
     this.searchBtn.addEventListener('click', () => {
       if (this.searchBar.isOpen()) this.closeSearch()
@@ -170,8 +164,6 @@ export class TerminalArea {
 
     this.zoomBtn = h('button', 'icon-btn')
     this.zoomBtn.type = 'button'
-    this.zoomBtn.title = 'Zoom pane (split pane first)'
-    this.zoomBtn.setAttribute('aria-label', 'Zoom active pane')
     this.zoomBtn.setAttribute('aria-pressed', 'false')
     this.zoomBtn.disabled = true
     this.zoomBtn.append(svgIcon('zoom'))
@@ -183,7 +175,8 @@ export class TerminalArea {
     this.hostEl.classList.add('term-host-root')
     this.hostEl.replaceChildren()
     this.viewsContainerEl = h('div', 'term-views')
-    this.emptyEl = this.buildEmptyState()
+    this.emptyEl = h('div', 'term-empty')
+    this.renderEmptyState()
     this.emptyEl.hidden = true
     this.hostEl.append(this.viewsContainerEl, this.emptyEl)
 
@@ -297,6 +290,21 @@ export class TerminalArea {
       this.searchBar.refreshTheme()
     })
 
+    this.unsubLocale = onUiLocaleChange(() => {
+      if (this.disposed) return
+      this.applyStaticLabels()
+      this.renderEmptyState()
+      for (const tab of this.tabs) {
+        for (const pane of tab.panes.values()) pane.refreshLocale()
+        this.renderTabButton(tab)
+      }
+      this.syncToolbarControls()
+      if (this.profilePopover) {
+        this.profilePopover.setAttribute('aria-label', t('terminal.shellProfiles'))
+        this.populateProfilePopover(this.profilePopover)
+      }
+    })
+
     this.containerResizeObserver = new ResizeObserver(() => {
       if (!this.disposed) this.syncToolbarControls()
     })
@@ -304,9 +312,22 @@ export class TerminalArea {
 
     const initialDim = Math.max(0, Math.min(0.35, this.settings().effective.window.unfocusedDim ?? 0))
     this.hostEl.style.setProperty('--win-unfocused-dim', String(initialDim))
+    this.applyStaticLabels()
     this.syncToolbarControls()
     this.syncEmptyState()
     this.syncHostSolidBackground()
+  }
+
+  private applyStaticLabels(): void {
+    this.tabStripEl.setAttribute('aria-label', t('workbench.terminals'))
+    const profileLabel = t('terminal.chooseShellProfile')
+    this.profileMenuBtn.title = profileLabel
+    this.profileMenuBtn.setAttribute('aria-label', profileLabel)
+    this.splitHBtn.setAttribute('aria-label', t('terminal.splitPaneRight'))
+    this.splitVBtn.setAttribute('aria-label', t('terminal.splitPaneDown'))
+    this.searchBtn.title = t('terminal.findInTerminalShortcut', { key: isMac ? '⌘F' : 'Ctrl+F' })
+    this.searchBtn.setAttribute('aria-label', t('terminal.findInTerminal'))
+    this.zoomBtn.setAttribute('aria-label', t('terminal.zoomActivePane'))
   }
 
   // ── Getters ────────────────────────────────────────────────────────────────
@@ -486,8 +507,8 @@ export class TerminalArea {
     if (!this.canSplit(direction)) {
       const msg =
         direction === 'horizontal'
-          ? 'Pane is too narrow to split further'
-          : 'Pane is too short to split further'
+          ? t('terminal.paneTooNarrow')
+          : t('terminal.paneTooShort')
       showToast(msg, 'info', { durationMs: 2200 })
       return
     }
@@ -736,8 +757,8 @@ export class TerminalArea {
       return
     }
     if (pane.isInAltScreen || pane.status === 'busy' || pane.status === 'attention') {
-      showToast('Terminal is running a command', 'info', {
-        detail: 'Wait until the shell prompt is idle before switching folders.',
+      showToast(t('terminal.runningCommand'), 'info', {
+        detail: t('terminal.waitPromptIdle'),
         durationMs: 2000
       })
       return
@@ -885,7 +906,7 @@ export class TerminalArea {
       return {
         id: tab.id,
         termId: pane?.info?.id ?? -1,
-        title: pane?.displayTitle() ?? 'Terminal',
+        title: pane?.displayTitle() ?? t('terminal.defaultTitle'),
         cwd: pane?.cwd ?? '',
         status: this.tabAggregateStatus(tab),
         active: tab === this.activeTab,
@@ -902,6 +923,7 @@ export class TerminalArea {
     document.removeEventListener('pointerdown', this.onDocPointerDown, true)
     document.removeEventListener('keydown', this.onDocKeyDown, true)
     this.unsubTheme()
+    this.unsubLocale()
     this.unsubExit?.()
     this.unsubExit = null
     this.searchBar.dispose()
@@ -927,33 +949,31 @@ export class TerminalArea {
     return false
   }
 
-  private buildEmptyState(): HTMLDivElement {
-    const wrap = h('div', 'term-empty')
+  private renderEmptyState(): void {
     const card = h('div', 'term-empty-card')
     card.append(
       svgIcon('terminal', 'term-empty-ic'),
-      h('div', 'term-empty-title', 'No open terminals'),
-      h('div', 'term-empty-sub', 'Open a shell tab in this workspace.')
+      h('div', 'term-empty-title', t('terminal.emptyTitle')),
+      h('div', 'term-empty-sub', t('terminal.emptySubtitle'))
     )
 
     const actions = h('div', 'term-empty-actions')
     const newBtn = h('button', 'term-empty-btn term-empty-btn-primary')
     newBtn.type = 'button'
-    newBtn.append(svgIcon('plus', 'term-empty-btn-ic'), h('span', '', 'New Terminal'))
+    newBtn.append(svgIcon('plus', 'term-empty-btn-ic'), h('span', '', t('terminal.newTerminal')))
     newBtn.addEventListener('click', () => void this.open())
 
     const adminBtn = h('button', 'term-empty-btn')
     adminBtn.type = 'button'
     adminBtn.append(
       svgIcon('shield', 'term-empty-btn-ic'),
-      h('span', '', api.platform === 'win32' ? 'Run as Administrator' : 'Run as Root')
+      h('span', '', api.platform === 'win32' ? t('terminal.runAsAdmin') : t('terminal.runAsRoot'))
     )
     adminBtn.addEventListener('click', () => void this.openAdmin())
 
     actions.append(newBtn, adminBtn)
     card.append(actions)
-    wrap.append(card)
-    return wrap
+    this.emptyEl.replaceChildren(card)
   }
 
   private syncEmptyState(): void {
@@ -1102,13 +1122,15 @@ export class TerminalArea {
         }
         const cancelled = /cancel|denied|1223|abort/i.test(error)
         const roleLabel =
-          api.platform !== 'win32' || pane.profile()?.shellKind === 'wsl' ? 'Root' : 'Administrator'
+          api.platform !== 'win32' || pane.profile()?.shellKind === 'wsl'
+            ? t('terminal.roleRoot')
+            : t('terminal.roleAdministrator')
         if (cancelled) {
-          showToast(`${roleLabel} terminal cancelled`, 'info', {
-            detail: 'Elevation permission was not granted.'
+          showToast(t('terminal.elevatedCancelled', { role: roleLabel }), 'info', {
+            detail: t('terminal.elevationDenied')
           })
         } else {
-          showToast(`Could not open ${roleLabel} terminal`, 'warn', { detail: error })
+          showToast(t('terminal.elevatedOpenFailed', { role: roleLabel }), 'warn', { detail: error })
         }
       },
       onReady: (pane, info: TermInfo | null) => {
@@ -1257,7 +1279,11 @@ export class TerminalArea {
       (pane.status === 'busy' || pane.status === 'attention') &&
       this.settings().effective.general.confirmClose !== false
     ) {
-      const choice = await api.confirm('Close this pane?', 'A command is still running in it.', ['Close', 'Cancel'])
+      const choice = await api.confirm(
+        t('terminal.confirmClosePaneTitle'),
+        t('terminal.confirmCloseRunningDetail'),
+        [t('common.close'), t('common.cancel')]
+      )
       if (choice !== 0) {
         pane.focus()
         return
@@ -1269,10 +1295,11 @@ export class TerminalArea {
   private async confirmAndCloseTab(tab: TerminalTab): Promise<void> {
     const busy = [...tab.panes.values()].some((p) => p.status === 'busy' || p.status === 'attention')
     if (busy && this.settings().effective.general.confirmClose !== false) {
-      const choice = await api.confirm('Close this terminal tab?', 'A command is still running in it.', [
-        'Close',
-        'Cancel'
-      ])
+      const choice = await api.confirm(
+        t('terminal.confirmCloseTabTitle'),
+        t('terminal.confirmCloseRunningDetail'),
+        [t('common.close'), t('common.cancel')]
+      )
       if (choice !== 0) {
         this.focus()
         return
@@ -1426,9 +1453,11 @@ export class TerminalArea {
     const paneCount = tab.panes.size
     const elevated = this.isTabElevated(tab)
     const paneProfile = pane?.profile() ?? this.resolveProfile(this.resolvedWindowProfileId())
-    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? 'Terminal'
+    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? t('terminal.defaultTitle')
     const roleLabel =
-      api.platform !== 'win32' || paneProfile?.shellKind === 'wsl' ? 'Root' : 'Administrator'
+      api.platform !== 'win32' || paneProfile?.shellKind === 'wsl'
+        ? t('terminal.roleRoot')
+        : t('terminal.roleAdministrator')
 
     tab.tabEl.replaceChildren()
     tab.tabEl.classList.toggle('has-attention', status === 'attention')
@@ -1437,10 +1466,14 @@ export class TerminalArea {
     tab.tabEl.tabIndex = tab === this.activeTab ? 0 : -1
 
     if (pane) {
-      const headLine = elevated ? `${roleLabel} — ${profileName}` : `${profileName} — ${pane.displayTitle()}`
+      const headLine = elevated
+        ? t('terminal.elevatedTitle', { role: roleLabel, profile: profileName })
+        : `${profileName} — ${pane.displayTitle()}`
       tab.tabEl.title = `${headLine}\n${toOsPath(pane.cwd)}`
     } else {
-      tab.tabEl.title = elevated ? `${roleLabel} — ${profileName}` : 'Terminal'
+      tab.tabEl.title = elevated
+        ? t('terminal.elevatedTitle', { role: roleLabel, profile: profileName })
+        : t('terminal.defaultTitle')
     }
 
     if (progress.state !== 'none') {
@@ -1463,15 +1496,17 @@ export class TerminalArea {
 
     if (paneCount > 1) {
       const badge = h('span', 'term-split-badge', tab.zoomed ? `${paneCount}·Z` : String(paneCount))
-      badge.title = tab.zoomed ? `${paneCount} panes (zoomed)` : `${paneCount} split panes`
+      badge.title = tab.zoomed
+        ? t('terminal.panesZoomed', { count: paneCount })
+        : t('terminal.splitPanesCount', { count: paneCount })
       tab.tabEl.append(badge)
     }
 
     const closeBtn = h('button', 'close')
     closeBtn.type = 'button'
     closeBtn.tabIndex = -1
-    closeBtn.title = 'Close tab'
-    closeBtn.setAttribute('aria-label', 'Close tab')
+    closeBtn.title = t('terminal.closeTab')
+    closeBtn.setAttribute('aria-label', t('terminal.closeTab'))
     closeBtn.append(svgIcon('close'))
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation()
@@ -1492,23 +1527,31 @@ export class TerminalArea {
     const pane = tab.panes.get(tab.activePaneId) ?? tab.panes.values().next().value
     const elevated = this.isTabElevated(tab)
     const paneProfile = pane?.profile() ?? this.resolveProfile(this.resolvedWindowProfileId())
-    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? 'Terminal'
-    const adminLabel = api.platform !== 'win32' || paneProfile?.shellKind === 'wsl' ? 'Root' : 'Admin'
+    const profileName = pane?.info?.profileName ?? paneProfile?.name ?? t('terminal.defaultTitle')
+    const adminLabel =
+      api.platform !== 'win32' || paneProfile?.shellKind === 'wsl'
+        ? t('terminal.roleRoot')
+        : t('terminal.roleAdmin')
     const canSplitH = this.activeTab === tab ? this.canSplit('horizontal') : true
     const canSplitV = this.activeTab === tab ? this.canSplit('vertical') : true
 
     const items: MenuItem[] = [
-      { id: 'new', label: `New ${profileName} Tab`, accel: 'CmdOrCtrl+T', icon: 'plus' },
-      { id: 'new-admin', label: `New ${adminLabel} ${profileName} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
-      { id: 'dup', label: 'Duplicate Tab', icon: 'copy' },
+      { id: 'new', label: t('terminal.newProfileTab', { profile: profileName }), accel: 'CmdOrCtrl+T', icon: 'plus' },
+      {
+        id: 'new-admin',
+        label: t('terminal.newAdminProfileTab', { role: adminLabel, profile: profileName }),
+        accel: 'Alt+Shift+T',
+        icon: 'shield'
+      },
+      { id: 'dup', label: t('terminal.duplicateTab'), icon: 'copy' },
       { separator: true },
-      { id: 'split-h', label: 'Split Right', icon: 'splitH', enabled: canSplitH },
-      { id: 'split-v', label: 'Split Down', icon: 'splitV', enabled: canSplitV },
+      { id: 'split-h', label: t('terminal.splitRight'), icon: 'splitH', enabled: canSplitH },
+      { id: 'split-v', label: t('terminal.splitDown'), icon: 'splitV', enabled: canSplitV },
       { separator: true },
-      { id: 'copy-cwd', label: 'Copy Working Directory', accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!pane?.cwd },
+      { id: 'copy-cwd', label: t('terminal.copyWorkingDirectory'), accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!pane?.cwd },
       { separator: true },
-      { id: 'close', label: 'Close Tab', accel: 'CmdOrCtrl+W', icon: 'close', danger: true },
-      { id: 'close-others', label: 'Close Other Tabs', enabled: this.tabs.length > 1, icon: 'trash', danger: true }
+      { id: 'close', label: t('terminal.closeTab'), accel: 'CmdOrCtrl+W', icon: 'close', danger: true },
+      { id: 'close-others', label: t('terminal.closeOtherTabs'), enabled: this.tabs.length > 1, icon: 'trash', danger: true }
     ]
 
     const id = await api.menu(items)
@@ -1527,7 +1570,7 @@ export class TerminalArea {
     } else if (id === 'copy-cwd' && pane?.cwd) {
       const nativePath = toOsPath(pane.cwd)
       api.clipboard.write(nativePath)
-      showToast('Copied working directory', 'info', { detail: nativePath, durationMs: 1800 })
+      showToast(t('terminal.copiedWorkingDirectory'), 'info', { detail: nativePath, durationMs: 1800 })
     } else if (id === 'close') {
       void this.confirmAndCloseTab(tab)
     } else if (id === 'close-others') {
@@ -1569,22 +1612,23 @@ export class TerminalArea {
 
   private syncToolbarControls(): void {
     const profile = this.resolveProfile(this.activeProfileId())
-    const profileLabel = profile?.name ?? 'Terminal'
-    this.newBtn.title = isMac
-      ? `New ${profileLabel} tab (⌘T)`
-      : `New ${profileLabel} tab (Ctrl+T)`
-    this.newBtn.setAttribute('aria-label', `New ${profileLabel} tab`)
+    const profileLabel = profile?.name ?? t('terminal.defaultTitle')
+    this.newBtn.title = t('terminal.newProfileTabShortcut', {
+      profile: profileLabel,
+      key: isMac ? '⌘T' : 'Ctrl+T'
+    })
+    this.newBtn.setAttribute('aria-label', t('terminal.newProfileTab', { profile: profileLabel }))
 
     const hasSplits = !!this.activeTab && countLeaves(this.activeTab.tree) > 1
     this.hostEl.classList.toggle('has-active-splits', hasSplits)
 
     const canSplitH = this.canSplit('horizontal')
     this.splitHBtn.disabled = !canSplitH
-    this.splitHBtn.title = canSplitH ? 'Split right' : 'Pane is too narrow to split further'
+    this.splitHBtn.title = canSplitH ? t('terminal.splitRight') : t('terminal.paneTooNarrow')
 
     const canSplitV = this.canSplit('vertical')
     this.splitVBtn.disabled = !canSplitV
-    this.splitVBtn.title = canSplitV ? 'Split down' : 'Pane is too short to split further'
+    this.splitVBtn.title = canSplitV ? t('terminal.splitDown') : t('terminal.paneTooShort')
 
     const canZoom = hasSplits
     const zoomed = !!this.activeTab?.zoomed && canZoom
@@ -1592,9 +1636,9 @@ export class TerminalArea {
     this.zoomBtn.setAttribute('aria-pressed', String(zoomed))
     this.zoomBtn.title = canZoom
       ? zoomed
-        ? 'Restore pane size'
-        : 'Zoom active pane'
-      : 'Zoom pane (split pane first)'
+        ? t('terminal.restorePaneSize')
+        : t('terminal.zoomActivePane')
+      : t('terminal.zoomPaneDisabled')
 
     this.syncHostSolidBackground()
   }
@@ -1625,7 +1669,7 @@ export class TerminalArea {
     }
     const pop = h('div', 'term-profile-popover')
     pop.setAttribute('role', 'menu')
-    pop.setAttribute('aria-label', 'Shell profiles')
+    pop.setAttribute('aria-label', t('terminal.shellProfiles'))
     pop.dataset.ownKeys = '1'
     pop.addEventListener('keydown', (e) => {
       const primaries = [...pop.querySelectorAll<HTMLButtonElement>('button.term-profile-primary')]
@@ -1681,22 +1725,22 @@ export class TerminalArea {
     const visible = s.profiles.filter((p) => !p.hidden)
     const list = visible.length ? visible : s.profiles
     const modKey = isMac ? '⌘' : 'Ctrl'
-    const adminShort = api.platform === 'win32' ? 'Admin / Root' : 'Root'
+    const adminShort = api.platform === 'win32' ? t('terminal.roleAdminOrRoot') : t('terminal.roleRoot')
     const processElevated = Boolean((api.sys as { isElevated?: boolean }).isElevated)
 
     for (const p of list) {
       const isActive = p.id === activeId
       const pIsRoot = api.platform !== 'win32' || p.shellKind === 'wsl'
-      const pRoleFull = pIsRoot ? 'Root' : 'Administrator'
-      const pRoleShort = pIsRoot ? 'Root' : 'Admin'
+      const pRoleFull = pIsRoot ? t('terminal.roleRoot') : t('terminal.roleAdministrator')
+      const pRoleShort = pIsRoot ? t('terminal.roleRoot') : t('terminal.roleAdmin')
       const row = h('div', `term-profile-row${isActive ? ' is-active' : ''}`)
 
       const mainBtn = h('button', 'term-profile-main term-profile-primary')
       mainBtn.type = 'button'
       mainBtn.setAttribute('role', 'menuitem')
       mainBtn.title = processElevated
-        ? `Open standard ${p.name} tab (${modKey}+click: ${pRoleShort}, Shift+click: New window)`
-        : `Open ${p.name} tab (${modKey}+click: ${pRoleShort}, Shift+click: New window)`
+        ? t('terminal.profileMainTitleElevated', { profile: p.name, mod: modKey, role: pRoleShort })
+        : t('terminal.profileMainTitle', { profile: p.name, mod: modKey, role: pRoleShort })
 
       const ic = svgIcon(profileIconFor(p), 'term-profile-ic')
       const name = h('span', 'term-profile-name', p.name)
@@ -1723,8 +1767,9 @@ export class TerminalArea {
 
       const adminBtn = h('button', 'term-profile-act term-profile-act-admin')
       adminBtn.type = 'button'
-      adminBtn.title = `Run ${p.name} as ${pRoleFull}`
-      adminBtn.setAttribute('aria-label', `Run ${p.name} as ${pRoleFull}`)
+      const runAsLabel = t('terminal.runProfileAs', { profile: p.name, role: pRoleFull })
+      adminBtn.title = runAsLabel
+      adminBtn.setAttribute('aria-label', runAsLabel)
       adminBtn.append(svgIcon('shield', 'ic'))
       adminBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1734,8 +1779,9 @@ export class TerminalArea {
 
       const extBtn = h('button', 'term-profile-act')
       extBtn.type = 'button'
-      extBtn.title = `Open ${p.name} in new window`
-      extBtn.setAttribute('aria-label', `Open ${p.name} in new window`)
+      const newWinLabel = t('terminal.openProfileNewWindow', { profile: p.name })
+      extBtn.title = newWinLabel
+      extBtn.setAttribute('aria-label', newWinLabel)
       extBtn.append(svgIcon('external', 'ic'))
       extBtn.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -1753,8 +1799,8 @@ export class TerminalArea {
         'div',
         'term-profile-hint',
         processElevated
-          ? `Click: Standard · ${modKey}+click: ${adminShort} · Shift: Window`
-          : `${modKey}+click: ${adminShort} · Shift+click: New window`
+          ? t('terminal.profileHintElevated', { mod: modKey, role: adminShort })
+          : t('terminal.profileHint', { mod: modKey, role: adminShort })
       )
     )
     pop.append(h('div', 'term-profile-sep'))
@@ -1762,7 +1808,7 @@ export class TerminalArea {
     const manageBtn = h('button', 'term-profile-item term-profile-primary')
     manageBtn.type = 'button'
     manageBtn.setAttribute('role', 'menuitem')
-    manageBtn.append(svgIcon('settings', 'term-profile-ic'), h('span', 'term-profile-name', 'Manage Profiles…'))
+    manageBtn.append(svgIcon('settings', 'term-profile-ic'), h('span', 'term-profile-name', t('terminal.manageProfiles')))
     manageBtn.addEventListener('click', () => {
       this.closeProfilePopover()
       window.dispatchEvent(new CustomEvent('byndery:open-settings', { detail: { page: 'profiles' } }))

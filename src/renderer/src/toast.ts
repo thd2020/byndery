@@ -6,6 +6,7 @@
 // - Gentle suppression of noisy Windows protected-junction permission errors
 // - Top-right titlebar Notification Center trigger & frosted popover drawer
 
+import { onUiLocaleChange, t } from '../../shared/i18n/index.ts'
 import { h } from './bridge'
 import { svgIcon, type IconName } from './icons'
 
@@ -88,20 +89,20 @@ function isSuppressedJunctionNoise(message: string, detail?: string): boolean {
 function ensureStackHost(): HTMLElement {
   if (stackHost && document.body.contains(stackHost)) return stackHost
   stackHost = h('div', 'toast-stack')
-  stackHost.setAttribute('aria-label', 'Notifications')
+  stackHost.setAttribute('aria-label', t('workbench.notifications'))
   document.body.append(stackHost)
   return stackHost
 }
 
 function formatAge(ts: number): string {
   const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (diff < 15) return 'Just now'
-  if (diff < 60) return `${diff}s ago`
+  if (diff < 15) return t('common.justNow')
+  if (diff < 60) return t('common.secondsAgo', { count: diff })
   const mins = Math.floor(diff / 60)
-  if (mins < 60) return `${mins}m ago`
+  if (mins < 60) return t('common.minutesAgo', { count: mins })
   const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs}h ago`
-  return `${Math.floor(hrs / 24)}d ago`
+  if (hrs < 24) return t('common.hoursAgo', { count: hrs })
+  return t('common.daysAgo', { count: Math.floor(hrs / 24) })
 }
 
 function unreadCount(): number {
@@ -136,7 +137,11 @@ function syncTriggerBadge(): void {
   triggerBtn.setAttribute('aria-expanded', String(centerOpen))
 
   const label =
-    unread > 0 ? `Notifications (${unread} unread)` : history.length > 0 ? `Notifications (${history.length})` : 'Notifications'
+    unread > 0
+      ? t('workbench.notificationsUnread', { count: unread })
+      : history.length > 0
+        ? t('workbench.notificationsCount', { count: history.length })
+        : t('workbench.notifications')
   triggerBtn.title = label
   triggerBtn.setAttribute('aria-label', label)
 
@@ -218,14 +223,14 @@ function renderNotificationCenter(): void {
 
   const head = h('div', 'nc-head')
   const titleWrap = h('div', 'nc-title-wrap')
-  titleWrap.append(h('span', 'nc-title', 'Notifications'))
+  titleWrap.append(h('span', 'nc-title', t('workbench.notifications')))
   if (history.length > 0) {
     titleWrap.append(h('span', 'nc-count-pill', String(history.length)))
   }
 
   const headActions = h('div', 'nc-head-actions')
   if (unreadCount() > 0) {
-    const readBtn = h('button', 'nc-text-btn', 'Mark read')
+    const readBtn = h('button', 'nc-text-btn', t('workbench.markRead'))
     readBtn.type = 'button'
     readBtn.addEventListener('click', () => {
       for (const r of history) r.read = true
@@ -235,7 +240,7 @@ function renderNotificationCenter(): void {
     headActions.append(readBtn)
   }
   if (history.length > 0) {
-    const clearBtn = h('button', 'nc-text-btn', 'Clear all')
+    const clearBtn = h('button', 'nc-text-btn', t('common.clearAll'))
     clearBtn.type = 'button'
     clearBtn.addEventListener('click', () => {
       clearNotificationHistory()
@@ -249,10 +254,10 @@ function renderNotificationCenter(): void {
   if (distinctKinds.size > 1) {
     filterBar = h('div', 'nc-filters')
     const defs: { id: 'all' | ToastKind; label: string }[] = [
-      { id: 'all', label: 'All' },
-      ...(distinctKinds.has('error') ? [{ id: 'error' as const, label: 'Errors' }] : []),
-      ...(distinctKinds.has('warn') ? [{ id: 'warn' as const, label: 'Warnings' }] : []),
-      ...(distinctKinds.has('info') || distinctKinds.has('success') ? [{ id: 'info' as const, label: 'Info' }] : [])
+      { id: 'all', label: t('common.all') },
+      ...(distinctKinds.has('error') ? [{ id: 'error' as const, label: t('common.errors') }] : []),
+      ...(distinctKinds.has('warn') ? [{ id: 'warn' as const, label: t('common.warnings') }] : []),
+      ...(distinctKinds.has('info') || distinctKinds.has('success') ? [{ id: 'info' as const, label: t('common.info') }] : [])
     ]
     for (const f of defs) {
       const chip = h('button', `nc-filter-chip${activeFilter === f.id ? ' is-active' : ''}`, f.label)
@@ -278,7 +283,7 @@ function renderNotificationCenter(): void {
 
   if (visible.length === 0) {
     const empty = h('div', 'nc-empty')
-    empty.append(svgIcon('notificationsOff', 'ic nc-empty-ic'), h('div', 'nc-empty-text', 'No notifications'))
+    empty.append(svgIcon('notificationsOff', 'ic nc-empty-ic'), h('div', 'nc-empty-text', t('workbench.noNotifications')))
     list.append(empty)
   } else {
     for (const rec of visible) {
@@ -314,8 +319,8 @@ function renderNotificationCenter(): void {
 
       const delBtn = h('button', 'icon-btn nc-item-close')
       delBtn.type = 'button'
-      delBtn.title = 'Dismiss'
-      delBtn.setAttribute('aria-label', 'Dismiss')
+      delBtn.title = t('common.dismiss')
+      delBtn.setAttribute('aria-label', t('common.dismiss'))
       delBtn.append(svgIcon('close', 'ic'))
       delBtn.addEventListener('click', () => {
         const idx = history.indexOf(rec)
@@ -345,7 +350,7 @@ export function toggleNotificationCenter(): void {
 
   const pop = h('div', 'notif-center')
   pop.setAttribute('role', 'dialog')
-  pop.setAttribute('aria-label', 'Notification Center')
+  pop.setAttribute('aria-label', t('workbench.notificationCenter'))
   pop.dataset.ownKeys = ''
   centerPopover = pop
   renderNotificationCenter()
@@ -421,7 +426,7 @@ export function showToast(
     if (now - last < 30_000) return
     suppressedKeys.set('junction-noise', now)
     // Record silently in Notification Center without flashing a red error banner
-    recordNotification('junction-noise', 'Skipped protected Windows system folder', 'info', {
+    recordNotification('junction-noise', t('workbench.skippedProtectedFolder'), 'info', {
       detail: opts?.detail
     })
     return
@@ -572,7 +577,7 @@ export function showToast(
 
   const close = h('button', 'toast-close')
   close.type = 'button'
-  close.setAttribute('aria-label', 'Dismiss')
+  close.setAttribute('aria-label', t('common.dismiss'))
   close.append(svgIcon('close', 'ic'))
   close.addEventListener('click', dismiss)
   el.append(close)
@@ -614,3 +619,16 @@ if (typeof document !== 'undefined') {
     queueMicrotask(() => initNotificationCenter())
   }
 }
+
+onUiLocaleChange(() => {
+  stackHost?.setAttribute('aria-label', t('workbench.notifications'))
+  syncTriggerBadge()
+  if (centerOpen && centerPopover) {
+    centerPopover.setAttribute('aria-label', t('workbench.notificationCenter'))
+    renderNotificationCenter()
+  }
+  const dismissLabel = t('common.dismiss')
+  for (const active of activeToasts) {
+    active.el.querySelector<HTMLButtonElement>('.toast-close')?.setAttribute('aria-label', dismissLabel)
+  }
+})

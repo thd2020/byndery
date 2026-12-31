@@ -4,6 +4,7 @@
 // editable hero specimen, waterfall, coding ligatures, ASCII glyph grid, and face cards.
 
 import type { FontOverview } from '../../../../../shared/api'
+import { formatBytes, formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
@@ -24,21 +25,24 @@ const WATERFALL_SIZES = [12, 14, 16, 20, 28, 36, 48, 64]
 const LIGATURE_SAMPLE = '=> !== === <= >= :: -> <- |> <| /* */ // 0O 1lI {} [] () <> ~ # @'
 const DEFAULT_SAMPLE = 'The quick brown fox jumps over the lazy dog 0123456789'
 
-const GLYPH_BLOCKS: ReadonlyArray<{ id: string; label: string; start: number; end: number }> = [
-  { id: 'ascii', label: 'ASCII', start: 0x21, end: 0x7e },
-  { id: 'latin1', label: 'Latin-1', start: 0xa1, end: 0xff },
-  { id: 'greek', label: 'Greek', start: 0x0391, end: 0x03c9 },
-  { id: 'arrows', label: 'Arrows', start: 0x2190, end: 0x21d9 },
-  { id: 'math', label: 'Math', start: 0x2200, end: 0x2265 },
-  { id: 'box', label: 'Box', start: 0x2500, end: 0x254b }
-]
+const GLYPH_BLOCKS = [
+  { id: 'ascii', labelKey: 'modes.preview.font.blockAscii', start: 0x21, end: 0x7e },
+  { id: 'latin1', labelKey: 'modes.preview.font.blockLatin1', start: 0xa1, end: 0xff },
+  { id: 'greek', labelKey: 'modes.preview.font.blockGreek', start: 0x0391, end: 0x03c9 },
+  { id: 'arrows', labelKey: 'modes.preview.font.blockArrows', start: 0x2190, end: 0x21d9 },
+  { id: 'math', labelKey: 'modes.preview.font.blockMath', start: 0x2200, end: 0x2265 },
+  { id: 'box', labelKey: 'modes.preview.font.blockBox', start: 0x2500, end: 0x254b }
+] as const
 
-const SAMPLE_PRESETS: { label: string; text: string }[] = [
-  { label: 'Pangram', text: DEFAULT_SAMPLE },
-  { label: 'Code', text: 'const fn = (a: number, b: number) => a !== b ? a + b : 0;' },
-  { label: 'Numbers', text: '0123456789  1,234.56  0xDEADBEEF  99.95%  $42.00' },
-  { label: 'CJK', text: '敏捷的棕色狐狸跃过懒狗 · 字体预览 0123456789' }
-]
+const SAMPLE_PRESETS = [
+  { labelKey: 'modes.preview.font.presetPangram', text: DEFAULT_SAMPLE },
+  { labelKey: 'modes.preview.font.presetCode', text: 'const fn = (a: number, b: number) => a !== b ? a + b : 0;' },
+  { labelKey: 'modes.preview.font.presetNumbers', text: '0123456789  1,234.56  0xDEADBEEF  99.95%  $42.00' },
+  { labelKey: 'modes.preview.font.presetCjk', text: '敏捷的棕色狐狸跃过懒狗 · 字体预览 0123456789' }
+] as const
+
+type GlyphBlockLabelKey = (typeof GLYPH_BLOCKS)[number]['labelKey']
+type SamplePresetLabelKey = (typeof SAMPLE_PRESETS)[number]['labelKey']
 
 let nextFontInstanceId = 1
 
@@ -48,11 +52,9 @@ interface StashedFontState {
   ligatures: boolean
 }
 
-function formatBytes(bytes: number | undefined): string {
+function fmtBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
 }
 
 function mediaUrl(path: string, mtime: number, nonce = 0): string {
@@ -63,15 +65,16 @@ function mediaUrl(path: string, mtime: number, nonce = 0): string {
 }
 
 function weightLabel(w: number): string {
-  if (w <= 150) return `${w} (Thin)`
-  if (w <= 250) return `${w} (ExtraLight)`
-  if (w <= 350) return `${w} (Light)`
-  if (w <= 450) return `${w} (Regular)`
-  if (w <= 550) return `${w} (Medium)`
-  if (w <= 650) return `${w} (SemiBold)`
-  if (w <= 750) return `${w} (Bold)`
-  if (w <= 850) return `${w} (ExtraBold)`
-  return `${w} (Black)`
+  const weight = String(w)
+  if (w <= 150) return t('modes.preview.font.weightThin', { weight })
+  if (w <= 250) return t('modes.preview.font.weightExtraLight', { weight })
+  if (w <= 350) return t('modes.preview.font.weightLight', { weight })
+  if (w <= 450) return t('modes.preview.font.weightRegular', { weight })
+  if (w <= 550) return t('modes.preview.font.weightMedium', { weight })
+  if (w <= 650) return t('modes.preview.font.weightSemiBold', { weight })
+  if (w <= 750) return t('modes.preview.font.weightBold', { weight })
+  if (w <= 850) return t('modes.preview.font.weightExtraBold', { weight })
+  return t('modes.preview.font.weightBlack', { weight })
 }
 
 export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance {
@@ -89,7 +92,7 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
   let otMetrics: OpenTypeMetrics | null = null
   let loadedFace: FontFace | null = null
   let scopedFamily: string | null = null
-  let fontLoadWarning: string | null = null
+  let fontLoadWarningKind: 'opentype' | 'generic' | null = null
 
   // Mounted DOM
   let slots: ModeChromeSlots | null = null
@@ -104,6 +107,16 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
   let facesWrapEl: HTMLDivElement | null = null
   let warnBannerEl: HTMLDivElement | null = null
   let ligBtnEl: HTMLButtonElement | null = null
+  let presetBtns: Array<{ el: HTMLButtonElement; labelKey: SamplePresetLabelKey }> = []
+  let glyphBlockBtns: Array<{ el: HTMLButtonElement; labelKey: GlyphBlockLabelKey }> = []
+  let sectionTitleEls: {
+    specimen: HTMLDivElement | null
+    waterfall: HTMLDivElement | null
+    ligatures: HTMLDivElement | null
+    faceMetadata: HTMLDivElement | null
+    glyphMap: HTMLDivElement | null
+  } = { specimen: null, waterfall: null, ligatures: null, faceMetadata: null, glyphMap: null }
+  let renderGlyphBlockFn: (() => void) | null = null
 
   function unloadFontFace(): void {
     if (loadedFace) {
@@ -154,8 +167,12 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       const mCard = h('div', 'pv-font-card')
       const mHead = h('div', 'pv-font-card-head')
       mHead.append(
-        h('span', '', 'OpenType Metrics'),
-        h('span', 'pv-badge pv-badge-accent', otMetrics.variableAxes.length > 0 ? 'Variable Font' : otMetrics.sfntKind)
+        h('span', '', t('modes.preview.font.openTypeMetrics')),
+        h(
+          'span',
+          'pv-badge pv-badge-accent',
+          otMetrics.variableAxes.length > 0 ? t('modes.preview.font.variableFont') : otMetrics.sfntKind
+        )
       )
       const kv = h('div', 'pv-kv-list')
       const addM = (k: string, v: string): void => {
@@ -163,19 +180,24 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
         r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
         kv.append(r)
       }
-      if (otMetrics.unitsPerEm != null) addM('Units / Em', String(otMetrics.unitsPerEm))
-      if (otMetrics.numGlyphs != null) addM('Glyph Count', otMetrics.numGlyphs.toLocaleString())
-      if (otMetrics.ascender != null) addM('Ascender / Descender', `${otMetrics.ascender} / ${otMetrics.descender ?? 0}`)
-      if (otMetrics.lineGap != null) addM('Line Gap', String(otMetrics.lineGap))
+      if (otMetrics.unitsPerEm != null) addM(t('modes.preview.font.unitsPerEm'), String(otMetrics.unitsPerEm))
+      if (otMetrics.numGlyphs != null) addM(t('modes.preview.font.glyphCount'), formatNumber(otMetrics.numGlyphs))
+      if (otMetrics.ascender != null) {
+        addM(t('modes.preview.font.ascenderDescender'), `${otMetrics.ascender} / ${otMetrics.descender ?? 0}`)
+      }
+      if (otMetrics.lineGap != null) addM(t('modes.preview.font.lineGap'), String(otMetrics.lineGap))
       if (otMetrics.variableAxes.length > 0) {
-        addM('Variable Axes', otMetrics.variableAxes.map((a) => `${a.tag} (${a.min}–${a.max})`).join(', '))
+        addM(
+          t('modes.preview.font.variableAxes'),
+          otMetrics.variableAxes.map((a) => `${a.tag} (${a.min}–${a.max})`).join(', ')
+        )
       }
       mCard.append(mHead, kv)
       facesWrapEl.append(mCard)
     }
     if (!overview || overview.faces.length === 0) {
       if (!otMetrics) {
-        facesWrapEl.append(h('div', 'pv-eyedrop-hint', 'No font face metadata available.'))
+        facesWrapEl.append(h('div', 'pv-eyedrop-hint', t('modes.preview.font.noMetadata')))
       }
       return
     }
@@ -184,7 +206,11 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       const head = h('div', 'pv-font-card-head')
       head.append(
         h('span', '', face.family || basename(doc.path)),
-        h('span', face.monospaced ? 'pv-badge pv-badge-accent' : 'pv-badge', face.monospaced ? 'Monospace' : 'Proportional')
+        h(
+          'span',
+          face.monospaced ? 'pv-badge pv-badge-accent' : 'pv-badge',
+          face.monospaced ? t('modes.preview.font.monospace') : t('modes.preview.font.proportional')
+        )
       )
       const kv = h('div', 'pv-kv-list')
       const add = (k: string, v: string): void => {
@@ -192,19 +218,33 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
         r.append(h('span', 'pv-kv-key', k), h('span', 'pv-kv-val', v))
         kv.append(r)
       }
-      add('PostScript', face.postScriptName || '—')
-      add('Weight', weightLabel(face.weight))
-      add('Style', face.style || 'Normal')
-      if (face.stretch && face.stretch !== 'Normal') add('Stretch', face.stretch)
-      if (overview.faces.length > 1) add('Face Index', String(face.index))
+      add(t('modes.preview.font.postScript'), face.postScriptName || '—')
+      add(t('modes.preview.font.weight'), weightLabel(face.weight))
+      add(t('modes.preview.font.style'), face.style || t('modes.preview.font.styleNormal'))
+      if (face.stretch && face.stretch !== 'Normal') add(t('modes.preview.font.stretch'), face.stretch)
+      if (overview.faces.length > 1) add(t('modes.preview.font.faceIndex'), String(face.index))
       card.append(head, kv)
       facesWrapEl.append(card)
     }
   }
 
+  function renderWarnBanner(): void {
+    if (!warnBannerEl) return
+    if (fontLoadWarningKind) {
+      warnBannerEl.hidden = false
+      const msg =
+        fontLoadWarningKind === 'opentype'
+          ? t('modes.preview.font.warnOpenTypeFallback')
+          : t('modes.preview.font.warnMetadataFallback')
+      warnBannerEl.replaceChildren(svgIcon('alertCircle', 'pv-ic'), h('span', '', msg))
+    } else {
+      warnBannerEl.hidden = true
+    }
+  }
+
   async function loadFont(): Promise<void> {
     const seq = ++loadSeq
-    fontLoadWarning = null
+    fontLoadWarningKind = null
     if (warnBannerEl) warnBannerEl.hidden = true
 
     const metaPromise = api.fs.inspectFont(doc.path).catch(() => null)
@@ -240,11 +280,11 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
           nextFace = loaded
         } catch {
           unloadFontFace()
-          fontLoadWarning = 'WebView could not render this font container directly; displaying inspected OpenType metadata below.'
+          fontLoadWarningKind = 'opentype'
         }
       } else {
         unloadFontFace()
-        fontLoadWarning = 'WebView could not render this font container directly; displaying inspected font metadata below.'
+        fontLoadWarningKind = 'generic'
       }
     }
 
@@ -256,15 +296,7 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
     overview = ov
     otMetrics = rawBytes ? parseOpenTypeMetadata(rawBytes) : null
 
-    if (warnBannerEl) {
-      if (fontLoadWarning) {
-        warnBannerEl.hidden = false
-        warnBannerEl.replaceChildren(svgIcon('alertCircle', 'pv-ic'), h('span', '', fontLoadWarning))
-      } else {
-        warnBannerEl.hidden = true
-      }
-    }
-
+    renderWarnBanner()
     applyFontStyles()
     renderFaces()
     updateStatus()
@@ -273,9 +305,9 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
   function renderToolbar(toolbar: HTMLElement): void {
     toolbar.replaceChildren()
 
-    const lig = h('button', 'ed-tb-btn', 'Ligatures')
+    const lig = h('button', 'ed-tb-btn', t('modes.preview.font.ligatures'))
     lig.type = 'button'
-    lig.title = 'Toggle OpenType contextual & common ligatures'
+    lig.title = t('modes.preview.font.ligaturesTooltip')
     lig.setAttribute('aria-pressed', String(ligatures))
     lig.addEventListener('click', () => {
       ligatures = !ligatures
@@ -285,8 +317,8 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
 
     const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
-    refBtn.title = 'Reload Font'
-    refBtn.setAttribute('aria-label', 'Reload Font')
+    refBtn.title = t('modes.preview.font.reloadFont')
+    refBtn.setAttribute('aria-label', t('modes.preview.font.reloadFont'))
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => {
       reloadNonce++
@@ -295,8 +327,8 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open Externally'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    extBtn.title = t('modes.preview.font.openExternally')
+    extBtn.setAttribute('aria-label', t('modes.preview.font.openExternally'))
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -310,14 +342,20 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
     if (first?.family) {
       items.append(h('span', 'ed-status-item ed-status-lang', first.family))
     }
-    items.append(h('span', 'ed-status-item', overview?.format ?? doc.probe?.magicLabel ?? 'Font'))
+    items.append(h('span', 'ed-status-item', overview?.format ?? doc.probe?.magicLabel ?? t('modes.preview.font.fallbackLabel')))
     if (overview && overview.faces.length > 0) {
-      items.append(h('span', 'ed-status-item', `${overview.faces.length} ${overview.faces.length === 1 ? 'face' : 'faces'}`))
+      items.append(h('span', 'ed-status-item', t('modes.preview.font.facesCount', { count: overview.faces.length })))
     }
     if (first) {
-      items.append(h('span', 'ed-status-item', first.monospaced ? 'Monospace' : 'Proportional'))
+      items.append(
+        h(
+          'span',
+          'ed-status-item',
+          first.monospaced ? t('modes.preview.font.monospace') : t('modes.preview.font.proportional')
+        )
+      )
     }
-    items.append(h('span', 'ed-status-item', formatBytes(overview?.size ?? doc.size ?? doc.probe?.size)))
+    items.append(h('span', 'ed-status-item', fmtBytes(overview?.size ?? doc.size ?? doc.probe?.size)))
     slots.status.replaceChildren(items)
   }
 
@@ -340,7 +378,7 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       inpWrap.style.flex = '1 1 220px'
       const inp = document.createElement('input')
       inp.type = 'text'
-      inp.placeholder = 'Type custom specimen text…'
+      inp.placeholder = t('modes.preview.font.samplePlaceholder')
       inp.value = sampleText
       inp.setAttribute('data-own-keys', '1')
       inp.addEventListener('input', () => {
@@ -351,14 +389,16 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       inpWrap.append(svgIcon('font', 'pv-ic-xs'), inp)
 
       const presets = h('div', 'pv-seg')
+      presetBtns = []
       for (const p of SAMPLE_PRESETS) {
-        const b = h('button', 'pv-seg-btn', p.label)
+        const b = h('button', 'pv-seg-btn', t(p.labelKey))
         b.type = 'button'
         b.addEventListener('click', () => {
           sampleText = p.text
           inp.value = p.text
           applyFontStyles()
         })
+        presetBtns.push({ el: b, labelKey: p.labelKey })
         presets.append(b)
       }
 
@@ -371,7 +411,7 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       slider.max = '72'
       slider.step = '1'
       slider.value = String(specimenSize)
-      slider.title = 'Specimen size (12px–72px)'
+      slider.title = t('modes.preview.font.specimenSizeTooltip')
       slider.setAttribute('data-own-keys', '1')
       slider.addEventListener('input', () => {
         specimenSize = Number(slider.value) || 32
@@ -392,14 +432,16 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
 
       // Hero Specimen
       const heroSec = h('div', 'pv-font-section')
-      heroSec.append(h('div', 'pv-font-section-label', 'Specimen'))
+      const heroTitle = h('div', 'pv-font-section-label', t('modes.preview.font.sectionSpecimen'))
+      heroSec.append(heroTitle)
       const hero = h('div', 'pv-font-hero', sampleText)
       heroEl = hero
       heroSec.append(hero)
 
       // Waterfall
       const wfSec = h('div', 'pv-font-section')
-      wfSec.append(h('div', 'pv-font-section-label', 'Waterfall'))
+      const wfTitle = h('div', 'pv-font-section-label', t('modes.preview.font.sectionWaterfall'))
+      wfSec.append(wfTitle)
       const wf = h('div', 'pv-font-waterfall')
       waterfallEls = []
       for (const sz of WATERFALL_SIZES) {
@@ -415,14 +457,16 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
 
       // Coding Ligatures & Punctuation
       const ligSec = h('div', 'pv-font-section')
-      ligSec.append(h('div', 'pv-font-section-label', 'Coding Ligatures & Disambiguation'))
+      const ligTitle = h('div', 'pv-font-section-label', t('modes.preview.font.sectionLigatures'))
+      ligSec.append(ligTitle)
       const ligBox = h('div', 'pv-font-ligatures', LIGATURE_SAMPLE)
       ligatureEl = ligBox
       ligSec.append(ligBox)
 
       // Face Metadata Cards
       const facesSec = h('div', 'pv-font-section')
-      facesSec.append(h('div', 'pv-font-section-label', 'Face Metadata'))
+      const facesTitle = h('div', 'pv-font-section-label', t('modes.preview.font.sectionFaceMetadata'))
+      facesSec.append(facesTitle)
       const facesWrap = h('div', 'pv-font-faces')
       facesWrapEl = facesWrap
       facesSec.append(facesWrap)
@@ -430,7 +474,15 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       // Character Map Grid with Unicode Block Selector
       const glyphSec = h('div', 'pv-font-section')
       const glyphHead = h('div', 'pv-font-card-head')
-      glyphHead.append(h('div', 'pv-font-section-label', 'Glyph Character Map (Click to Copy)'))
+      const glyphTitle = h('div', 'pv-font-section-label', t('modes.preview.font.sectionGlyphMap'))
+      glyphHead.append(glyphTitle)
+      sectionTitleEls = {
+        specimen: heroTitle,
+        waterfall: wfTitle,
+        ligatures: ligTitle,
+        faceMetadata: facesTitle,
+        glyphMap: glyphTitle
+      }
       const blockSeg = h('div', 'pv-seg')
       const grid = h('div', 'pv-glyph-grid')
 
@@ -442,18 +494,20 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
           const hex = `U+${code.toString(16).toUpperCase().padStart(4, '0')}`
           const tile = h('button', 'pv-glyph-tile')
           tile.type = 'button'
-          tile.title = `${ch} (${hex}) — click to copy`
+          tile.title = t('modes.preview.font.glyphTileTooltip', { char: ch, code: hex })
           tile.append(h('span', 'pv-glyph-char', ch), h('span', 'pv-glyph-code', hex))
           tile.addEventListener('click', () => {
             api.clipboard.write(ch)
-            ctx.notify(`Copied "${ch}" (${hex})`, 'info')
+            ctx.notify(t('modes.preview.font.copiedGlyph', { char: ch, code: hex }), 'info')
           })
           grid.append(tile)
         }
       }
+      renderGlyphBlockFn = renderGlyphBlock
 
+      glyphBlockBtns = []
       for (const blk of GLYPH_BLOCKS) {
-        const btn = h('button', 'pv-seg-btn', blk.label)
+        const btn = h('button', 'pv-seg-btn', t(blk.labelKey))
         btn.type = 'button'
         btn.setAttribute('aria-pressed', String(blk.id === activeGlyphBlock))
         btn.addEventListener('click', () => {
@@ -463,6 +517,7 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
           }
           renderGlyphBlock()
         })
+        glyphBlockBtns.push({ el: btn, labelKey: blk.labelKey })
         blockSeg.append(btn)
       }
       glyphHead.append(blockSeg)
@@ -496,6 +551,10 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
       facesWrapEl = null
       warnBannerEl = null
       ligBtnEl = null
+      presetBtns = []
+      glyphBlockBtns = []
+      sectionTitleEls = { specimen: null, waterfall: null, ligatures: null, faceMetadata: null, glyphMap: null }
+      renderGlyphBlockFn = null
       if (slots) {
         slots.toolbar.replaceChildren()
         slots.status.replaceChildren()
@@ -549,11 +608,12 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.font.category')
       return [
         {
           id: 'font.toggleLigatures',
-          label: 'Font: Toggle Ligatures',
-          category: 'Preview',
+          label: t('modes.preview.font.cmdToggleLigatures'),
+          category,
           run: () => {
             ligatures = !ligatures
             applyFontStyles()
@@ -561,19 +621,38 @@ export function createFontPreviewMode(ctx: ModeHostContext): EditorModeInstance 
         },
         {
           id: 'font.resetSample',
-          label: 'Font: Reset Sample Text',
-          category: 'Preview',
+          label: t('modes.preview.font.cmdResetSample'),
+          category,
           run: () => {
             sampleText = DEFAULT_SAMPLE
             if (sampleInputEl) sampleInputEl.value = sampleText
             applyFontStyles()
           }
         },
-        { id: 'font.openExternal', label: 'Font: Open Externally', category: 'Preview', run: () => ctx.openExternal(doc.path) }
+        { id: 'font.openExternal', label: t('modes.preview.font.cmdOpenExternal'), category, run: () => ctx.openExternal(doc.path) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {},
+
+    refreshLocale(): void {
+      if (!slots) return
+      if (sampleInputEl) sampleInputEl.placeholder = t('modes.preview.font.samplePlaceholder')
+      for (const p of presetBtns) p.el.textContent = t(p.labelKey)
+      if (sizeSliderEl) sizeSliderEl.title = t('modes.preview.font.specimenSizeTooltip')
+      if (sectionTitleEls.specimen) sectionTitleEls.specimen.textContent = t('modes.preview.font.sectionSpecimen')
+      if (sectionTitleEls.waterfall) sectionTitleEls.waterfall.textContent = t('modes.preview.font.sectionWaterfall')
+      if (sectionTitleEls.ligatures) sectionTitleEls.ligatures.textContent = t('modes.preview.font.sectionLigatures')
+      if (sectionTitleEls.faceMetadata) sectionTitleEls.faceMetadata.textContent = t('modes.preview.font.sectionFaceMetadata')
+      if (sectionTitleEls.glyphMap) sectionTitleEls.glyphMap.textContent = t('modes.preview.font.sectionGlyphMap')
+      for (const b of glyphBlockBtns) b.el.textContent = t(b.labelKey)
+      renderGlyphBlockFn?.()
+      renderWarnBanner()
+      renderToolbar(slots.toolbar)
+      renderFaces()
+      updateStatus()
+      ctx.onCommandsChange()
+    },
 
     dispose(): void {
       if (disposed) return

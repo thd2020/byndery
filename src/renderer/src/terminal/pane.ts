@@ -23,6 +23,7 @@ import { LigaturesAddon } from '@xterm/addon-ligatures'
 import '@xterm/xterm/css/xterm.css'
 
 import type { MenuItem, TermInfo } from '../../../shared/api'
+import { t } from '../../../shared/i18n/index.ts'
 import type {
   BackgroundAlign,
   BackgroundMode,
@@ -317,10 +318,12 @@ function decodeBase64Utf8(b64: string): string {
 }
 
 function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${Math.round(seconds)}s`
+  if (seconds < 60) return t('terminal.durationSeconds', { seconds: Math.round(seconds) })
   const m = Math.floor(seconds / 60)
   const s = Math.round(seconds % 60)
-  return s > 0 ? `${m}m ${s}s` : `${m}m`
+  return s > 0
+    ? t('terminal.durationMinutesSeconds', { minutes: m, seconds: s })
+    : t('terminal.durationMinutes', { minutes: m })
 }
 
 let audioCtx: AudioContext | null = null
@@ -383,6 +386,11 @@ export class TerminalPane {
   private elevatedBarEl: HTMLDivElement
   private bellFlashEl: HTMLDivElement
   private deadBarEl: HTMLDivElement | null = null
+  private deadBarReason:
+    | { kind: 'early' }
+    | { kind: 'failed'; error: string }
+    | { kind: 'exited'; code: number }
+    | null = null
 
   private fitAddon = new FitAddon()
   private webglAddon: WebglAddon | null = null
@@ -470,8 +478,8 @@ export class TerminalPane {
     const splitHeadActions = h('div', 'term-pane-head-actions')
     this.splitZoomBtn = h('button', 'term-pane-head-btn')
     this.splitZoomBtn.type = 'button'
-    this.splitZoomBtn.title = 'Zoom pane'
-    this.splitZoomBtn.setAttribute('aria-label', 'Zoom pane')
+    this.splitZoomBtn.title = t('terminal.zoomPane')
+    this.splitZoomBtn.setAttribute('aria-label', t('terminal.zoomPane'))
     this.splitZoomBtn.setAttribute('aria-pressed', 'false')
     this.splitZoomBtn.append(svgIcon('zoom', 'ic'))
     this.splitZoomBtn.addEventListener('mousedown', (e) => e.stopPropagation())
@@ -483,8 +491,8 @@ export class TerminalPane {
 
     this.splitCloseBtn = h('button', 'term-pane-head-btn term-pane-head-close')
     this.splitCloseBtn.type = 'button'
-    this.splitCloseBtn.title = 'Close pane'
-    this.splitCloseBtn.setAttribute('aria-label', 'Close pane')
+    this.splitCloseBtn.title = t('terminal.closePane')
+    this.splitCloseBtn.setAttribute('aria-label', t('terminal.closePane'))
     this.splitCloseBtn.append(svgIcon('close', 'ic'))
     this.splitCloseBtn.addEventListener('mousedown', (e) => e.stopPropagation())
     this.splitCloseBtn.addEventListener('click', (e) => {
@@ -543,7 +551,9 @@ export class TerminalPane {
         hover: (e, uri) => {
           this.el.classList.add('term-link-hover')
           const isFile = /^file:\/\//i.test(uri)
-          const hint = isFile ? `${modLabel}+Click to open · Alt+Click for IDE` : `${modLabel}+Click to open link`
+          const hint = isFile
+            ? t('terminal.linkHintFile', { mod: modLabel })
+            : t('terminal.linkHintUrl', { mod: modLabel })
           showLinkHint(this, hint, e.clientX, e.clientY)
         },
         leave: () => {
@@ -566,7 +576,7 @@ export class TerminalPane {
         {
           hover: (e) => {
             this.el.classList.add('term-link-hover')
-            showLinkHint(this, `${modLabel}+Click to open link`, e.clientX, e.clientY)
+            showLinkHint(this, t('terminal.linkHintUrl', { mod: modLabel }), e.clientX, e.clientY)
           },
           leave: () => {
             this.el.classList.remove('term-link-hover')
@@ -675,9 +685,11 @@ export class TerminalPane {
         }
         if (!info) {
           this.pendingInput.length = 0
-          this.xterm.write('\x1b[2m[the console closed before it could be shown]\x1b[0m\r\n')
+          const earlyMsg = t('terminal.consoleClosedEarly')
+          this.xterm.write(`\x1b[2m[${earlyMsg}]\x1b[0m\r\n`)
           this.setStatus('exited')
-          this.showDeadBar('Console closed before it could be shown')
+          this.deadBarReason = { kind: 'early' }
+          this.showDeadBar(earlyMsg)
           this.host.onReady(this, null)
           return null
         }
@@ -715,9 +727,11 @@ export class TerminalPane {
           const msg = err instanceof Error ? err.message : String(err)
           this.host.onStartFailed(this, msg, this.requestedElevated)
           if (!this.disposed) {
-            this.xterm.write(`\r\n\x1b[31m[failed to start terminal: ${msg}]\x1b[0m\r\n`)
+            const failMsg = t('terminal.failedToStart', { error: msg })
+            this.xterm.write(`\r\n\x1b[31m[${failMsg}]\x1b[0m\r\n`)
             this.setStatus('exited')
-            this.showDeadBar(`Failed to start: ${msg}`)
+            this.deadBarReason = { kind: 'failed', error: msg }
+            this.showDeadBar(failMsg)
             this.host.onReady(this, null)
           }
         }
@@ -778,7 +792,7 @@ export class TerminalPane {
   displayTitle(): string {
     if (this.customTitle) return this.customTitle
     if (this.info?.title) return this.info.title
-    return basename(this.cwd) || this.cwd || this.profile()?.name || 'Terminal'
+    return basename(this.cwd) || this.cwd || this.profile()?.name || t('terminal.defaultTitle')
   }
 
   /** Converts an OS path into this shell's dialect, relative when close to CWD, quoted as needed. */
@@ -1296,7 +1310,7 @@ export class TerminalPane {
     this.splitHeadIconWrap.replaceChildren(svgIcon(iconName, 'term-pane-head-ic'))
     this.splitHeadShieldWrap.hidden = !this.elevated
 
-    const profileName = this.info?.profileName || p?.name || 'Terminal'
+    const profileName = this.info?.profileName || p?.name || t('terminal.defaultTitle')
     const dirLabel = basename(this.cwd) || this.cwd
     const titleText =
       this.customTitle ||
@@ -1306,16 +1320,38 @@ export class TerminalPane {
     this.splitHeadTitleEl.textContent = titleText
 
     const nativeCwd = api.platform === 'win32' ? this.cwd.replace(/\//g, '\\') : this.cwd
-    const roleLabel = api.platform !== 'win32' || p?.shellKind === 'wsl' ? 'Root' : 'Administrator'
+    const roleLabel =
+      api.platform !== 'win32' || p?.shellKind === 'wsl'
+        ? t('terminal.roleRoot')
+        : t('terminal.roleAdministrator')
     this.splitHeaderEl.title = this.elevated
-      ? `${roleLabel} — ${profileName}\n${nativeCwd}`
+      ? `${t('terminal.elevatedTitle', { role: roleLabel, profile: profileName })}\n${nativeCwd}`
       : `${profileName}\n${nativeCwd}`
 
     const zoomed = this.host.isZoomed()
+    const zoomLabel = zoomed ? t('terminal.restorePaneSize') : t('terminal.zoomPane')
     this.splitZoomBtn.setAttribute('aria-pressed', String(zoomed))
-    this.splitZoomBtn.title = zoomed ? 'Restore pane size' : 'Zoom pane'
-    this.splitZoomBtn.setAttribute('aria-label', zoomed ? 'Restore pane size' : 'Zoom pane')
+    this.splitZoomBtn.title = zoomLabel
+    this.splitZoomBtn.setAttribute('aria-label', zoomLabel)
     this.splitZoomBtn.replaceChildren(svgIcon(zoomed ? 'restore' : 'zoom', 'ic'))
+
+    const closeLabel = t('terminal.closePane')
+    this.splitCloseBtn.title = closeLabel
+    this.splitCloseBtn.setAttribute('aria-label', closeLabel)
+  }
+
+  refreshLocale(): void {
+    if (this.disposed) return
+    this.updateSplitHeader()
+    if (this.deadBarReason) {
+      if (this.deadBarReason.kind === 'early') {
+        this.showDeadBar(t('terminal.consoleClosedEarly'))
+      } else if (this.deadBarReason.kind === 'failed') {
+        this.showDeadBar(t('terminal.failedToStart', { error: this.deadBarReason.error }))
+      } else {
+        this.showDeadBar(t('terminal.processExitedBar', { code: String(this.deadBarReason.code) }))
+      }
+    }
   }
 
   setSplitActiveState(activeInTab: boolean, hasSplits: boolean): void {
@@ -1434,9 +1470,10 @@ export class TerminalPane {
     this.clearIdleAttentionTimer()
     this.setProgress({ state: 'none', value: 0 })
     this.setStatus('exited')
-    this.xterm.write(`\r\n\x1b[2m[process exited with code ${code}]\x1b[0m\r\n`)
+    this.xterm.write(`\r\n\x1b[2m[${t('terminal.processExitedWithCode', { code: String(code) })}]\x1b[0m\r\n`)
     this.xterm.options.cursorBlink = false
-    this.showDeadBar(`Process exited (code ${code})`)
+    this.deadBarReason = { kind: 'exited', code }
+    this.showDeadBar(t('terminal.processExitedBar', { code: String(code) }))
   }
 
   private showDeadBar(message: string): void {
@@ -1448,13 +1485,13 @@ export class TerminalPane {
     const info = h('div', 'term-dead-info')
     info.append(
       h('span', 'term-dead-msg', message),
-      h('span', 'term-dead-hint', 'Enter to restart · Esc to close')
+      h('span', 'term-dead-hint', t('terminal.deadBarHint'))
     )
 
     const actions = h('div', 'term-dead-actions')
     const restartBtn = h('button', 'term-dead-btn term-dead-btn-primary')
     restartBtn.type = 'button'
-    restartBtn.append(svgIcon('refresh', 'term-dead-btn-ic'), h('span', '', 'Restart'))
+    restartBtn.append(svgIcon('refresh', 'term-dead-btn-ic'), h('span', '', t('terminal.restart')))
     restartBtn.addEventListener('click', (e) => {
       e.stopPropagation()
       this.host.onRestartPane(this)
@@ -1462,7 +1499,7 @@ export class TerminalPane {
 
     const closeBtn = h('button', 'term-dead-btn')
     closeBtn.type = 'button'
-    closeBtn.append(svgIcon('close', 'term-dead-btn-ic'), h('span', '', 'Close'))
+    closeBtn.append(svgIcon('close', 'term-dead-btn-ic'), h('span', '', t('common.close')))
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation()
       this.host.onClosePane(this)
@@ -1520,11 +1557,11 @@ export class TerminalPane {
         .slice(0, 5)
         .map((l) => (l.length > 80 ? l.slice(0, 80) + '…' : l))
         .join('\n')
-      const extra = lines.length > 5 ? `\n… and ${lines.length - 5} more lines` : ''
+      const extra = lines.length > 5 ? `\n${t('terminal.pasteMoreLines', { count: lines.length - 5 })}` : ''
       const choice = await api.confirm(
-        `Paste ${lines.length} lines into terminal?`,
+        t('terminal.pasteConfirmTitle', { count: lines.length }),
         `${preview}${extra}`,
-        ['Paste', 'Cancel']
+        [t('common.paste'), t('common.cancel')]
       )
       if (this.disposed) return
       if (choice !== 0) {
@@ -1712,7 +1749,7 @@ export class TerminalPane {
         if (style === 'badge' || style === 'sound') {
           this.host.onNotification(this, {
             title: this.displayTitle(),
-            body: 'Terminal bell',
+            body: t('terminal.bellNotification'),
             level: 'attention',
             source: 'bell'
           })
@@ -1839,7 +1876,7 @@ export class TerminalPane {
             mark.deco = x.registerDecoration({ marker: mark.marker, x: 0, width: 1, layer: 'top' })
             mark.deco?.onRender((el) => {
               el.classList.add('cmd-mark', exitCode === 0 ? 'ok' : 'fail')
-              el.title = exitCode === 0 ? '' : `Exit code ${exitCode}`
+              el.title = exitCode === 0 ? '' : t('terminal.exitCode', { code: String(exitCode) })
             })
           }
           this.setStatus(exitCode === 0 ? 'idle' : 'failed')
@@ -1861,7 +1898,7 @@ export class TerminalPane {
           ) {
             const label = command ? (command.length > 64 ? command.slice(0, 64) + '…' : command) : this.displayTitle()
             this.host.onNotification(this, {
-              title: exitCode === 0 ? 'Command finished' : `Command failed (${exitCode})`,
+              title: exitCode === 0 ? t('terminal.commandFinished') : t('terminal.commandFailed', { code: String(exitCode) }),
               body: `${label} (${formatDuration(durationSec)})`,
               level: exitCode === 0 ? 'info' : 'error',
               source: 'long-command'
@@ -2179,7 +2216,7 @@ export class TerminalPane {
                 decorations: { underline: true, pointerCursor: false },
                 hover: (e) => {
                   this.el.classList.add('term-link-hover')
-                  showLinkHint(this, `${modLabel}+Click to open · Alt+Click for IDE`, e.clientX, e.clientY)
+                  showLinkHint(this, t('terminal.linkHintFile', { mod: modLabel }), e.clientX, e.clientY)
                 },
                 leave: () => {
                   this.el.classList.remove('term-link-hover')
@@ -2440,27 +2477,35 @@ export class TerminalPane {
     const canZoom = this.host.canZoom()
     const zoomed = this.host.isZoomed()
     const profile = this.profile()
-    const profileName = this.info?.profileName ?? profile?.name ?? 'Terminal'
-    const adminLabel = api.platform !== 'win32' || profile?.shellKind === 'wsl' ? 'Root' : 'Admin'
+    const profileName = this.info?.profileName ?? profile?.name ?? t('terminal.defaultTitle')
+    const adminLabel =
+      api.platform !== 'win32' || profile?.shellKind === 'wsl'
+        ? t('terminal.roleRoot')
+        : t('terminal.roleAdmin')
 
     const items: MenuItem[] = [
-      { id: 'copy', label: 'Copy', accel: 'CmdOrCtrl+C', icon: 'copy', enabled: hasSel },
-      { id: 'paste', label: 'Paste', accel: 'CmdOrCtrl+V', icon: 'clipboard', enabled: !isExited },
-      { id: 'copy-cwd', label: 'Copy Working Directory', accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!this.cwd },
+      { id: 'copy', label: t('common.copy'), accel: 'CmdOrCtrl+C', icon: 'copy', enabled: hasSel },
+      { id: 'paste', label: t('common.paste'), accel: 'CmdOrCtrl+V', icon: 'clipboard', enabled: !isExited },
+      { id: 'copy-cwd', label: t('terminal.copyWorkingDirectory'), accel: 'CmdOrCtrl+Shift+C', icon: 'folder', enabled: !!this.cwd },
       { separator: true },
-      { id: 'find', label: 'Find…', accel: 'CmdOrCtrl+F', icon: 'search' },
-      { id: 'all', label: 'Select All' },
-      { id: 'select-cmd', label: 'Select Command Output', enabled: hasMarks },
-      { id: 'clear', label: 'Clear Terminal', icon: 'trash', enabled: !isExited },
+      { id: 'find', label: t('terminal.findEllipsis'), accel: 'CmdOrCtrl+F', icon: 'search' },
+      { id: 'all', label: t('common.selectAll') },
+      { id: 'select-cmd', label: t('terminal.selectCommandOutput'), enabled: hasMarks },
+      { id: 'clear', label: t('terminal.clearTerminal'), icon: 'trash', enabled: !isExited },
       { separator: true },
-      { id: 'split-h', label: 'Split Right', icon: 'splitH', enabled: canSplitH },
-      { id: 'split-v', label: 'Split Down', icon: 'splitV', enabled: canSplitV },
-      { id: 'zoom', label: zoomed ? 'Restore Pane Size' : 'Zoom Pane', icon: 'zoom', enabled: canZoom },
+      { id: 'split-h', label: t('terminal.splitRight'), icon: 'splitH', enabled: canSplitH },
+      { id: 'split-v', label: t('terminal.splitDown'), icon: 'splitV', enabled: canSplitV },
+      { id: 'zoom', label: zoomed ? t('terminal.restorePaneSize') : t('terminal.zoomPane'), icon: 'zoom', enabled: canZoom },
       { separator: true },
-      { id: 'new', label: `New ${profileName} Tab`, accel: 'CmdOrCtrl+T', icon: 'plus' },
-      { id: 'new-admin', label: `New ${adminLabel} ${profileName} Tab`, accel: 'Alt+Shift+T', icon: 'shield' },
-      ...(isExited ? [{ id: 'restart', label: 'Restart Terminal', icon: 'rotateCcw' }] : []),
-      { id: 'close', label: canZoom ? 'Close Pane' : 'Close Tab', accel: 'CmdOrCtrl+W', icon: 'close', danger: true }
+      { id: 'new', label: t('terminal.newProfileTab', { profile: profileName }), accel: 'CmdOrCtrl+T', icon: 'plus' },
+      {
+        id: 'new-admin',
+        label: t('terminal.newAdminProfileTab', { role: adminLabel, profile: profileName }),
+        accel: 'Alt+Shift+T',
+        icon: 'shield'
+      },
+      ...(isExited ? [{ id: 'restart', label: t('terminal.restartTerminal'), icon: 'rotateCcw' }] : []),
+      { id: 'close', label: canZoom ? t('terminal.closePane') : t('terminal.closeTab'), accel: 'CmdOrCtrl+W', icon: 'close', danger: true }
     ]
 
     const id = await api.menu(items)
@@ -2471,7 +2516,7 @@ export class TerminalPane {
     else if (id === 'copy-cwd' && this.cwd) {
       const nativePath = api.platform === 'win32' ? this.cwd.replace(/\//g, '\\') : this.cwd
       api.clipboard.write(nativePath)
-      showToast('Copied working directory', 'info', { detail: nativePath, durationMs: 1800 })
+      showToast(t('terminal.copiedWorkingDirectory'), 'info', { detail: nativePath, durationMs: 1800 })
     } else if (id === 'find') this.host.onOpenSearch()
     else if (id === 'all') this.xterm.selectAll()
     else if (id === 'select-cmd') this.selectCommand()

@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n/index.ts'
 import { allSchemes } from '../../../shared/schemes'
 import {
   BACKGROUND_GRADIENTS,
@@ -101,8 +102,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('fontFamily'),
       category: catLabel,
-      name: 'Font Family',
-      description: 'Primary monospace typeface for terminal cells.',
+      name: t('settings.terminal.fontFamily'),
+      description: t('settings.terminal.fontFamilyDesc'),
       fontPicker: 'mono',
       keywords: ['terminal font', 'nerd font', 'meslo', 'cascadia', 'jetbrains']
     }),
@@ -110,8 +111,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('fontSize'),
       category: catLabel,
-      name: 'Font Size',
-      description: 'Font size in pixels.',
+      name: t('settings.terminal.fontSize'),
+      description: t('settings.terminal.fontSizeDesc'),
       min: 9,
       max: 28,
       step: 1,
@@ -121,8 +122,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('lineHeight'),
       category: catLabel,
-      name: 'Line Height',
-      description: 'Line height multiplier relative to font size.',
+      name: t('settings.terminal.lineHeight'),
+      description: t('settings.terminal.lineHeightDesc'),
       min: 1.0,
       max: 1.8,
       step: 0.05,
@@ -132,8 +133,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('letterSpacing'),
       category: catLabel,
-      name: 'Letter Spacing',
-      description: 'Horizontal character spacing in pixels.',
+      name: t('settings.terminal.letterSpacing'),
+      description: t('settings.terminal.letterSpacingDesc'),
       min: -1,
       max: 4,
       step: 0.5,
@@ -143,13 +144,13 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('fontWeight'),
       category: catLabel,
-      name: 'Font Weight',
-      description: 'Font weight for normal terminal text.',
+      name: t('settings.terminal.fontWeight'),
+      description: t('settings.terminal.fontWeightDesc'),
       options: [
-        [300, '300 (Light)'],
-        [400, '400 (Regular)'],
-        [500, '500 (Medium)'],
-        [600, '600 (Semibold)']
+        [300, t('settings.terminal.weightLight')],
+        [400, t('settings.terminal.weightRegular')],
+        [500, t('settings.terminal.weightMedium')],
+        [600, t('settings.terminal.weightSemibold')]
       ],
       parse: Number
     }),
@@ -157,12 +158,12 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('fontWeightBold'),
       category: catLabel,
-      name: 'Bold Font Weight',
-      description: 'Font weight for bold ANSI sequences.',
+      name: t('settings.terminal.fontWeightBold'),
+      description: t('settings.terminal.fontWeightBoldDesc'),
       options: [
-        [600, '600 (Semibold)'],
-        [700, '700 (Bold)'],
-        [800, '800 (Extra Bold)']
+        [600, t('settings.terminal.weightSemibold')],
+        [700, t('settings.terminal.weightBold')],
+        [800, t('settings.terminal.weightExtraBold')]
       ],
       parse: Number
     }),
@@ -170,17 +171,17 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('ligatures'),
       category: catLabel,
-      name: 'Font Ligatures',
-      description: 'Enable programming ligatures such as -> and !==.'
+      name: t('settings.terminal.ligatures'),
+      description: t('settings.terminal.ligaturesDesc')
     }),
     createStringListSetting(ctx, {
       sectionId,
       path: p('fallbackFonts'),
       category: catLabel,
-      name: 'Fallback Fonts',
-      description: 'Fallback families searched in order for Nerd Font symbols and CJK glyphs.',
-      placeholder: 'Add font family…',
-      addLabel: 'Add Font',
+      name: t('settings.terminal.fallbackFonts'),
+      description: t('settings.terminal.fallbackFontsDesc'),
+      placeholder: t('settings.terminal.fallbackFontsPlaceholder'),
+      addLabel: t('settings.terminal.addFont'),
       keywords: ['symbols', 'cjk', 'fallback']
     })
   ]
@@ -190,8 +191,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('colorScheme'),
       category: catLabel,
-      name: 'Color Scheme',
-      description: 'Terminal ANSI color palette.',
+      name: t('settings.terminal.colorScheme'),
+      description: t('settings.terminal.colorSchemeDesc'),
       options: (st) => allSchemes(st.effective.schemes).map((s) => [s.id, s.name]),
       keywords: ['palette', 'theme', 'colors']
     }),
@@ -199,10 +200,10 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('lightColorScheme'),
       category: catLabel,
-      name: 'Light Mode Scheme',
-      description: 'Optional color scheme override when the workbench is in Light mode.',
+      name: t('settings.terminal.lightColorScheme'),
+      description: t('settings.terminal.lightColorSchemeDesc'),
       options: (st) => [
-        ['', 'Use Color Scheme Above'],
+        ['', t('settings.terminal.useSchemeAbove')],
         ...allSchemes(st.effective.schemes).map((s): [string, string] => [s.id, s.name])
       ]
     }),
@@ -210,10 +211,10 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('darkColorScheme'),
       category: catLabel,
-      name: 'Dark Mode Scheme',
-      description: 'Optional color scheme override when the workbench is in Dark mode.',
+      name: t('settings.terminal.darkColorScheme'),
+      description: t('settings.terminal.darkColorSchemeDesc'),
       options: (st) => [
-        ['', 'Use Color Scheme Above'],
+        ['', t('settings.terminal.useSchemeAbove')],
         ...allSchemes(st.effective.schemes).map((s): [string, string] => [s.id, s.name])
       ]
     }),
@@ -221,27 +222,27 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('cursorStyle'),
       category: catLabel,
-      name: 'Cursor Style',
-      description: 'Shape of the terminal cursor.',
+      name: t('settings.terminal.cursorStyle'),
+      description: t('settings.terminal.cursorStyleDesc'),
       options: [
-        { value: 'bar' satisfies CursorStyle, label: 'Bar', prefix: '│' },
-        { value: 'block' satisfies CursorStyle, label: 'Block', prefix: '█' },
-        { value: 'underline' satisfies CursorStyle, label: 'Line', prefix: '_' }
+        { value: 'bar' satisfies CursorStyle, label: t('settings.terminal.cursorBar'), prefix: '│' },
+        { value: 'block' satisfies CursorStyle, label: t('settings.terminal.cursorBlock'), prefix: '█' },
+        { value: 'underline' satisfies CursorStyle, label: t('settings.terminal.cursorLine'), prefix: '_' }
       ]
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('cursorBlink'),
       category: catLabel,
-      name: 'Cursor Blinking',
-      description: 'Control whether the terminal cursor blinks.'
+      name: t('settings.terminal.cursorBlink'),
+      description: t('settings.terminal.cursorBlinkDesc')
     }),
     createColorSetting(ctx, {
       sectionId,
       path: p('cursorColor'),
       category: catLabel,
-      name: 'Cursor Color',
-      description: 'Optional custom cursor color (leave blank to follow the active color scheme).',
+      name: t('settings.terminal.cursorColor'),
+      description: t('settings.terminal.cursorColorDesc'),
       allowEmpty: true
     })
   ]
@@ -251,33 +252,33 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('promptStyle'),
       category: catLabel,
-      name: 'Prompt Engine',
-      description: 'Prompt integration applied to new sessions when prompt extensions are installed.',
+      name: t('settings.terminal.promptStyle'),
+      description: t('settings.terminal.promptStyleDesc'),
       options: [
-        ['auto', 'Auto'],
-        ['rainbow', 'Powerlevel10k Rainbow'],
-        ['lean', 'Powerlevel10k Lean'],
-        ['starship', 'Starship'],
-        ['none', 'Disabled']
+        ['auto', t('settings.terminal.promptAuto')],
+        ['rainbow', t('settings.terminal.promptP10kRainbow')],
+        ['lean', t('settings.terminal.promptP10kLean')],
+        ['starship', t('settings.terminal.promptStarship')],
+        ['none', t('common.disabled')]
       ] as [PromptStyle, string][]
     }),
     createNumberSetting(ctx, {
       sectionId,
       path: p('scrollback'),
       category: catLabel,
-      name: 'Scrollback',
-      description: 'Maximum number of lines retained in the scrollback buffer.',
+      name: t('settings.terminal.scrollback'),
+      description: t('settings.terminal.scrollbackDesc'),
       min: 1000,
       max: 200000,
       step: 1000,
-      unit: 'lines'
+      unit: t('settings.terminal.unitLines')
     }),
     createNumberSetting(ctx, {
       sectionId,
       path: p('padding'),
       category: catLabel,
-      name: 'Viewport Padding',
-      description: 'Inner padding around terminal text cells.',
+      name: t('settings.terminal.padding'),
+      description: t('settings.terminal.paddingDesc'),
       min: 0,
       max: 28,
       step: 2,
@@ -287,8 +288,8 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('unfocusedPaneDim'),
       category: catLabel,
-      name: 'Inactive Split Dimming',
-      description: 'Subtle dimming applied to unfocused split terminal panes.',
+      name: t('settings.terminal.unfocusedPaneDim'),
+      description: t('settings.terminal.unfocusedPaneDimDesc'),
       min: 0,
       max: 0.35,
       step: 0.05,
@@ -298,13 +299,13 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('bellStyle'),
       category: catLabel,
-      name: 'Bell Notification',
-      description: 'How terminal bell characters (BEL) are surfaced.',
+      name: t('settings.terminal.bellStyle'),
+      description: t('settings.terminal.bellStyleDesc'),
       options: [
-        { value: 'none' satisfies BellStyle, label: 'None' },
-        { value: 'visual' satisfies BellStyle, label: 'Visual' },
-        { value: 'badge' satisfies BellStyle, label: 'Badge' },
-        { value: 'sound' satisfies BellStyle, label: 'Sound' }
+        { value: 'none' satisfies BellStyle, label: t('common.none') },
+        { value: 'visual' satisfies BellStyle, label: t('settings.terminal.bellVisual') },
+        { value: 'badge' satisfies BellStyle, label: t('settings.terminal.bellBadge') },
+        { value: 'sound' satisfies BellStyle, label: t('settings.terminal.bellSound') }
       ]
     })
   ]
@@ -314,54 +315,54 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('scrollOnInput'),
       category: catLabel,
-      name: 'Scroll On Input',
-      description: 'Jump to the bottom of the terminal automatically on key input.'
+      name: t('settings.terminal.scrollOnInput'),
+      description: t('settings.terminal.scrollOnInputDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('trimTrailingNewlineOnPaste'),
       category: catLabel,
-      name: 'Strip Trailing Newline On Paste',
-      description: 'Remove trailing newlines when pasting so commands do not execute immediately.'
+      name: t('settings.terminal.stripTrailingNewline'),
+      description: t('settings.terminal.stripTrailingNewlineDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('confirmMultilinePaste'),
       category: catLabel,
-      name: 'Confirm Multi-Line Paste',
-      description: 'Ask before pasting text containing multiple lines into a running shell.'
+      name: t('settings.terminal.confirmMultilinePaste'),
+      description: t('settings.terminal.confirmMultilinePasteDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('copyOnSelect'),
       category: catLabel,
-      name: 'Copy On Selection',
-      description: 'Copy text to the clipboard automatically whenever a terminal selection is made.'
+      name: t('settings.terminal.copyOnSelect'),
+      description: t('settings.terminal.copyOnSelectDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('rightClickPastes'),
       category: catLabel,
-      name: 'Right Click Pastes',
-      description: 'Paste clipboard on right-click (hold Shift + right-click for the context menu).'
+      name: t('settings.terminal.rightClickPastes'),
+      description: t('settings.terminal.rightClickPastesDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: p('trimTrailingWhitespace'),
       category: catLabel,
-      name: 'Trim Trailing Whitespace On Copy',
-      description: 'Strip trailing spaces from each line copied out of the terminal.'
+      name: t('settings.terminal.trimTrailingWhitespace'),
+      description: t('settings.terminal.trimTrailingWhitespaceDesc')
     }),
     createSegmentedSetting(ctx, {
       sectionId,
       path: p('osc52Clipboard'),
       category: catLabel,
-      name: 'OSC 52 Clipboard Access',
-      description: 'Clipboard policy for remote SSH and tmux applications using OSC 52.',
+      name: t('settings.terminal.osc52'),
+      description: t('settings.terminal.osc52Desc'),
       options: [
-        { value: 'write' satisfies Osc52Policy, label: 'Write' },
-        { value: 'both' satisfies Osc52Policy, label: 'Read & Write' },
-        { value: 'off' satisfies Osc52Policy, label: 'Off' }
+        { value: 'write' satisfies Osc52Policy, label: t('settings.terminal.osc52Write') },
+        { value: 'both' satisfies Osc52Policy, label: t('settings.terminal.osc52ReadWrite') },
+        { value: 'off' satisfies Osc52Policy, label: t('settings.terminal.osc52Off') }
       ]
     })
   ]
@@ -371,22 +372,22 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('background', 'mode'),
       category: catLabel,
-      name: 'Background Mode',
-      description: 'Optional gradient or image backdrop behind terminal text.',
+      name: t('settings.terminal.backgroundMode'),
+      description: t('settings.terminal.backgroundModeDesc'),
       options: [
-        { value: 'none' satisfies BackgroundMode, label: 'None' },
-        { value: 'gradient' satisfies BackgroundMode, label: 'Gradient' },
-        { value: 'image' satisfies BackgroundMode, label: 'Image' }
+        { value: 'none' satisfies BackgroundMode, label: t('common.none') },
+        { value: 'gradient' satisfies BackgroundMode, label: t('settings.terminal.backgroundGradient') },
+        { value: 'image' satisfies BackgroundMode, label: t('settings.terminal.backgroundImage') }
       ]
     }),
     createSelectSetting(ctx, {
       sectionId,
       path: p('background', 'gradient'),
       category: catLabel,
-      name: 'Gradient Preset',
-      description: 'Built-in backdrop gradient when Background Mode is Gradient.',
+      name: t('settings.terminal.gradientPreset'),
+      description: t('settings.terminal.gradientPresetDesc'),
       options: [
-        ['', 'Custom Two-Stop Gradient'],
+        ['', t('settings.terminal.customTwoStopGradient')],
         ...BACKGROUND_GRADIENTS.map((g): [string, string] => [g.id, g.name])
       ]
     }),
@@ -394,50 +395,50 @@ export function buildGroupedTerminalItems(
       sectionId,
       path: p('background', 'image'),
       category: catLabel,
-      name: 'Background Image',
-      description: 'Local image file or HTTPS URL when Background Mode is Image.',
-      placeholder: 'None',
-      browseFile: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg'] }]
+      name: t('settings.terminal.bgImage'),
+      description: t('settings.terminal.bgImageDesc'),
+      placeholder: t('common.none'),
+      browseFile: [{ name: t('settings.terminal.imagesFilter'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg'] }]
     }),
     createSelectSetting(ctx, {
       sectionId,
       path: p('background', 'stretch'),
       category: catLabel,
-      name: 'Image Fit',
-      description: 'Scaling mode for the terminal background image.',
+      name: t('settings.terminal.imageFit'),
+      description: t('settings.terminal.imageFitDesc'),
       options: [
-        ['cover', 'Cover'],
-        ['contain', 'Contain'],
-        ['fill', 'Fill'],
-        ['tile', 'Tile'],
-        ['center', 'Center'],
-        ['none', 'None']
+        ['cover', t('settings.terminal.fitCover')],
+        ['contain', t('settings.terminal.fitContain')],
+        ['fill', t('settings.terminal.fitFill')],
+        ['tile', t('settings.terminal.fitTile')],
+        ['center', t('settings.terminal.fitCenter')],
+        ['none', t('common.none')]
       ] as [BackgroundStretch, string][]
     }),
     createSelectSetting(ctx, {
       sectionId,
       path: p('background', 'align'),
       category: catLabel,
-      name: 'Image Alignment',
-      description: 'Anchor alignment for the terminal background image.',
+      name: t('settings.terminal.imageAlign'),
+      description: t('settings.terminal.imageAlignDesc'),
       options: [
-        ['center', 'Center'],
-        ['top-left', 'Top Left'],
-        ['top', 'Top'],
-        ['top-right', 'Top Right'],
-        ['left', 'Left'],
-        ['right', 'Right'],
-        ['bottom-left', 'Bottom Left'],
-        ['bottom', 'Bottom'],
-        ['bottom-right', 'Bottom Right']
+        ['center', t('settings.terminal.alignCenter')],
+        ['top-left', t('settings.terminal.alignTopLeft')],
+        ['top', t('settings.terminal.alignTop')],
+        ['top-right', t('settings.terminal.alignTopRight')],
+        ['left', t('settings.terminal.alignLeft')],
+        ['right', t('settings.terminal.alignRight')],
+        ['bottom-left', t('settings.terminal.alignBottomLeft')],
+        ['bottom', t('settings.terminal.alignBottom')],
+        ['bottom-right', t('settings.terminal.alignBottomRight')]
       ] as [BackgroundAlign, string][]
     }),
     createRangeSetting(ctx, {
       sectionId,
       path: p('background', 'opacity'),
       category: catLabel,
-      name: 'Background Opacity',
-      description: 'Opacity of the background image over the terminal surface.',
+      name: t('settings.terminal.bgOpacity'),
+      description: t('settings.terminal.bgOpacityDesc'),
       min: 0,
       max: 1,
       step: 0.05,
@@ -446,11 +447,11 @@ export function buildGroupedTerminalItems(
   ]
 
   const groups = [
-    { label: 'Typography', items: typography },
-    { label: 'Colors & Cursor', items: colorsAndCursor },
-    { label: 'Prompt & Viewport', items: promptAndLayout },
-    { label: 'Clipboard & Interaction', items: clipboardAndInput },
-    { label: 'Background Backdrop', items: background }
+    { label: t('settings.terminal.group.typography'), items: typography },
+    { label: t('settings.terminal.group.colorsCursor'), items: colorsAndCursor },
+    { label: t('settings.terminal.group.promptViewport'), items: promptAndLayout },
+    { label: t('settings.terminal.group.clipboardInteraction'), items: clipboardAndInput },
+    { label: t('settings.terminal.group.backgroundBackdrop'), items: background }
   ]
 
   return {
@@ -494,39 +495,39 @@ export function renderFlatProfilePane(
   }
 
   const titleMeta = h('div', 'by-profile-title-meta')
-  const eyebrow = h('div', 'by-section-eyebrow', 'TERMINAL PROFILE')
+  const eyebrow = h('div', 'by-section-eyebrow', t('settings.profile.eyebrow'))
   const titleEl = h('h2', 'by-section-title', profile.name)
-  const subEl = h('code', 'vs-profile-prog', profile.program || profile.command || 'Custom shell')
+  const subEl = h('code', 'vs-profile-prog', profile.program || profile.command || t('settings.profile.customShell'))
   titleMeta.append(eyebrow, titleEl, subEl)
   titleWrap.append(iconBadge, titleMeta)
 
   const btns = h('div', 'vs-profile-banner-actions')
-  const openTabBtn = h('button', 'vs-btn vs-btn-primary', 'New Tab')
+  const openTabBtn = h('button', 'vs-btn vs-btn-primary', t('settings.profile.newTab'))
   openTabBtn.type = 'button'
   openTabBtn.addEventListener('click', () => actions.onOpenTab(profile.id))
 
-  const openWinBtn = h('button', 'vs-btn', 'New Window')
+  const openWinBtn = h('button', 'vs-btn', t('settings.profile.newWindow'))
   openWinBtn.type = 'button'
   openWinBtn.addEventListener('click', () => actions.onOpenWindow(profile.id))
 
-  const dupBtn = h('button', 'vs-btn', 'Duplicate')
+  const dupBtn = h('button', 'vs-btn', t('settings.profile.duplicate'))
   dupBtn.type = 'button'
   dupBtn.addEventListener('click', () => actions.onDuplicate(profile))
 
   btns.append(openTabBtn, openWinBtn, dupBtn)
 
   if (!profile.detected) {
-    const delBtn = h('button', 'vs-btn vs-btn-danger', 'Delete')
+    const delBtn = h('button', 'vs-btn vs-btn-danger', t('common.delete'))
     delBtn.type = 'button'
     delBtn.addEventListener('click', async () => {
       const res = await api.confirm(
-        `Delete profile "${profile.name}"?`,
-        'Saved overrides for this profile will be removed.',
-        ['Delete', 'Cancel']
+        t('settings.profile.deleteConfirmTitle', { name: profile.name }),
+        t('settings.profile.deleteConfirmDetail'),
+        [t('common.delete'), t('common.cancel')]
       )
       if (res === 0) {
         actions.onDelete(profile)
-        showToast(`Deleted "${profile.name}".`, 'info')
+        showToast(t('settings.profile.deletedToast', { name: profile.name }), 'info')
       }
     })
     btns.append(delBtn)
@@ -537,44 +538,44 @@ export function renderFlatProfilePane(
 
   const sectionId = `profile:${profile.id}`
   const base = (k: string): SettingPath => ['profiles', profile.id, k]
-  const cat = `Profile (${profile.name})`
+  const cat = t('settings.profile.category', { name: profile.name })
 
   const identityItems: SettingItemHandle[] = [
     createTextSetting(ctx, {
       sectionId,
       path: base('name'),
       category: cat,
-      name: 'Name',
-      description: 'Display name shown in the shell selector and terminal tabs.'
+      name: t('settings.profile.name'),
+      description: t('settings.profile.nameDesc')
     }),
     createSelectSetting(ctx, {
       sectionId,
       path: base('icon'),
       category: cat,
-      name: 'Icon',
-      description: 'Icon displayed on tabs running this profile.',
+      name: t('settings.profile.icon'),
+      description: t('settings.profile.iconDesc'),
       options: [
-        ['terminal', 'Terminal / Bash'],
-        ['zsh', 'Zsh'],
-        ['pwsh', 'PowerShell'],
-        ['cmd', 'Command Prompt'],
-        ['wsl', 'WSL / Linux'],
-        ['code', 'Code']
+        ['terminal', t('settings.profile.iconTerminal')],
+        ['zsh', t('settings.profile.iconZsh')],
+        ['pwsh', t('settings.profile.iconPwsh')],
+        ['cmd', t('settings.profile.iconCmd')],
+        ['wsl', t('settings.profile.iconWsl')],
+        ['code', t('settings.profile.iconCode')]
       ]
     }),
     createColorSetting(ctx, {
       sectionId,
       path: base('accent'),
       category: cat,
-      name: 'Tab Accent Color',
-      description: 'Optional per-profile tab indicator color.'
+      name: t('settings.profile.accent'),
+      description: t('settings.profile.accentDesc')
     }),
     createToggleSetting(ctx, {
       sectionId,
       path: base('hidden'),
       category: cat,
-      name: 'Hide From Profile Menu',
-      description: 'Hide this profile from the new-terminal profile menu.'
+      name: t('settings.profile.hidden'),
+      description: t('settings.profile.hiddenDesc')
     })
   ]
 
@@ -583,10 +584,10 @@ export function renderFlatProfilePane(
       sectionId,
       path: base('command'),
       category: cat,
-      name: 'Command',
+      name: t('settings.profile.command'),
       description: profile.detected
-        ? 'Executable path override (leave empty to use the detected shell binary).'
-        : 'Shell executable path or command.',
+        ? t('settings.profile.commandDetectedDesc')
+        : t('settings.profile.commandCustomDesc'),
       placeholder: profile.program || 'pwsh.exe',
       stacked: true
     }),
@@ -594,8 +595,8 @@ export function renderFlatProfilePane(
       sectionId,
       path: base('args'),
       category: cat,
-      name: 'Arguments',
-      description: 'Command-line arguments passed when starting the shell (quote arguments with spaces).',
+      name: t('settings.profile.args'),
+      description: t('settings.profile.argsDesc'),
       placeholder: '-l',
       stacked: true,
       format: (v) => (Array.isArray(v) ? formatQuotedArgs(v.map(String)) : ''),
@@ -605,28 +606,28 @@ export function renderFlatProfilePane(
       sectionId,
       path: base('startIn'),
       category: cat,
-      name: 'Starting Directory',
-      description: 'Initial working directory (empty uses workspace root; ~ uses home directory).',
-      placeholder: 'Workspace directory',
+      name: t('settings.profile.startIn'),
+      description: t('settings.profile.startInDesc'),
+      placeholder: t('settings.profile.startInPlaceholder'),
       browseFolder: true
     }),
     createKeyValueSetting(ctx, {
       sectionId,
       path: base('env'),
       category: cat,
-      name: 'Environment Variables',
-      description: 'Environment variables passed exclusively to this profile.',
-      keyPlaceholder: 'NAME',
-      valuePlaceholder: 'Value',
+      name: t('settings.profile.env'),
+      description: t('settings.profile.envDesc'),
+      keyPlaceholder: t('settings.profile.envKeyPlaceholder'),
+      valuePlaceholder: t('settings.shell.envValPlaceholder'),
       validateKey: (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k),
-      keyError: 'Environment variable names must start with a letter or underscore.'
+      keyError: t('settings.profile.envKeyError')
     })
   ]
 
   const shared = buildGroupedTerminalItems(ctx, ['profiles', profile.id], sectionId, cat)
   const groupHandles: SettingGroupHandle[] = [
-    createSettingGroup('Identity', identityItems),
-    createSettingGroup('Launch & Environment', launchItems),
+    createSettingGroup(t('settings.profile.groupIdentity'), identityItems),
+    createSettingGroup(t('settings.profile.groupLaunchEnv'), launchItems),
     ...shared.groups.map((g) => createSettingGroup(g.label, g.items))
   ]
 
@@ -642,7 +643,7 @@ export function renderFlatProfilePane(
       const cur = st.profiles.find((p) => p.id === profile.id)
       if (cur) {
         titleEl.textContent = cur.name
-        subEl.textContent = cur.program || cur.command || 'Custom shell'
+        subEl.textContent = cur.program || cur.command || t('settings.profile.customShell')
         if (cur.accent) iconBadge.style.setProperty('--prof-accent', cur.accent)
       }
       const q = query.trim().toLowerCase()

@@ -4,6 +4,7 @@
 
 import type { IDisposable } from '@xterm/xterm'
 import type { ISearchOptions, ISearchResultChangeEvent, SearchAddon } from '@xterm/addon-search'
+import { onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import { h, isMac } from '../bridge'
 import { svgIcon } from '../icons'
 import { isDark } from '../theme'
@@ -21,10 +22,12 @@ export class TerminalSearchBar {
 
   private addon: SearchAddon | null = null
   private resultsSub: IDisposable | null = null
+  private unsubLocale: () => void
   private visible = false
   private caseSensitive = false
   private wholeWord = false
   private regex = false
+  private invalidRegex = false
   private lastResult: ISearchResultChangeEvent = { resultIndex: -1, resultCount: 0 }
 
   constructor(
@@ -36,17 +39,14 @@ export class TerminalSearchBar {
     this.el.hidden = true
     this.el.dataset.ownKeys = '1'
     this.el.setAttribute('role', 'search')
-    this.el.setAttribute('aria-label', 'Find in terminal')
 
     const field = h('div', 'term-search-field')
     field.append(svgIcon('search', 'term-search-ic'))
 
     this.input = h('input', 'term-search-input')
     this.input.type = 'text'
-    this.input.placeholder = 'Find in terminal'
     this.input.spellcheck = false
     this.input.autocomplete = 'off'
-    this.input.setAttribute('aria-label', 'Find in terminal')
 
     this.countEl = h('span', 'term-search-count')
     this.countEl.setAttribute('aria-live', 'polite')
@@ -54,17 +54,17 @@ export class TerminalSearchBar {
     field.append(this.input, this.countEl)
 
     const toggles = h('div', 'term-search-group')
-    this.caseBtn = this.makeToggle('Aa', 'Match case', () => {
+    this.caseBtn = this.makeToggle('Aa', t('terminal.matchCase'), () => {
       this.caseSensitive = !this.caseSensitive
       this.syncToggles()
       this.runSearch('next', false)
     })
-    this.wordBtn = this.makeToggle('W', 'Match whole word', () => {
+    this.wordBtn = this.makeToggle('W', t('terminal.matchWholeWord'), () => {
       this.wholeWord = !this.wholeWord
       this.syncToggles()
       this.runSearch('next', false)
     })
-    this.regexBtn = this.makeToggle('.*', 'Use regular expression', () => {
+    this.regexBtn = this.makeToggle('.*', t('terminal.useRegex'), () => {
       this.regex = !this.regex
       this.syncToggles()
       this.runSearch('next', false)
@@ -74,22 +74,16 @@ export class TerminalSearchBar {
     const nav = h('div', 'term-search-group')
     this.prevBtn = h('button', 'term-search-btn')
     this.prevBtn.type = 'button'
-    this.prevBtn.title = 'Previous match (Shift+Enter)'
-    this.prevBtn.setAttribute('aria-label', 'Previous match')
     this.prevBtn.append(svgIcon('arrowUp'))
     this.prevBtn.addEventListener('click', () => this.findPrevious())
 
     this.nextBtn = h('button', 'term-search-btn term-search-next')
     this.nextBtn.type = 'button'
-    this.nextBtn.title = 'Next match (Enter)'
-    this.nextBtn.setAttribute('aria-label', 'Next match')
     this.nextBtn.append(svgIcon('arrowUp'))
     this.nextBtn.addEventListener('click', () => this.findNext())
 
     this.closeBtn = h('button', 'term-search-btn')
     this.closeBtn.type = 'button'
-    this.closeBtn.title = 'Close (Escape)'
-    this.closeBtn.setAttribute('aria-label', 'Close find bar')
     this.closeBtn.append(svgIcon('close'))
     this.closeBtn.addEventListener('click', () => this.close())
 
@@ -97,6 +91,9 @@ export class TerminalSearchBar {
 
     this.el.append(field, toggles, nav)
     host.append(this.el)
+
+    this.applyLabels()
+    this.unsubLocale = onUiLocaleChange(() => this.applyLabels())
 
     this.input.addEventListener('input', () => this.runSearch('next', true))
     this.input.addEventListener('keydown', (e) => {
@@ -136,6 +133,40 @@ export class TerminalSearchBar {
     this.el.addEventListener('mousedown', (e) => {
       e.stopPropagation()
     })
+  }
+
+  private applyLabels(): void {
+    const findLabel = t('terminal.findInTerminal')
+    this.el.setAttribute('aria-label', findLabel)
+    this.input.placeholder = findLabel
+    this.input.setAttribute('aria-label', findLabel)
+
+    const matchCase = t('terminal.matchCase')
+    this.caseBtn.title = matchCase
+    this.caseBtn.setAttribute('aria-label', matchCase)
+
+    const matchWord = t('terminal.matchWholeWord')
+    this.wordBtn.title = matchWord
+    this.wordBtn.setAttribute('aria-label', matchWord)
+
+    const useRegex = t('terminal.useRegex')
+    this.regexBtn.title = useRegex
+    this.regexBtn.setAttribute('aria-label', useRegex)
+
+    this.prevBtn.title = t('terminal.previousMatchShortcut')
+    this.prevBtn.setAttribute('aria-label', t('terminal.previousMatch'))
+
+    this.nextBtn.title = t('terminal.nextMatchShortcut')
+    this.nextBtn.setAttribute('aria-label', t('terminal.nextMatch'))
+
+    this.closeBtn.title = t('terminal.closeSearchShortcut')
+    this.closeBtn.setAttribute('aria-label', t('terminal.closeFindBar'))
+
+    if (this.invalidRegex) {
+      this.countEl.textContent = t('terminal.invalidRegex')
+    } else {
+      this.renderCount()
+    }
   }
 
   private makeToggle(label: string, title: string, onClick: () => void): HTMLButtonElement {
@@ -232,6 +263,7 @@ export class TerminalSearchBar {
     if (!this.visible) return
     this.visible = false
     this.el.hidden = true
+    this.invalidRegex = false
     this.input.classList.remove('invalid')
     this.addon?.clearDecorations()
     this.lastResult = { resultIndex: -1, resultCount: 0 }
@@ -255,6 +287,7 @@ export class TerminalSearchBar {
 
   private runSearch(dir: 'next' | 'prev', incremental: boolean): void {
     const query = this.input.value
+    this.invalidRegex = false
     this.input.classList.remove('invalid')
     if (!this.addon || !query) {
       this.addon?.clearDecorations()
@@ -266,10 +299,11 @@ export class TerminalSearchBar {
       try {
         new RegExp(query)
       } catch {
+        this.invalidRegex = true
         this.input.classList.add('invalid')
         this.addon.clearDecorations()
         this.lastResult = { resultIndex: -1, resultCount: 0 }
-        this.countEl.textContent = 'Invalid regex'
+        this.countEl.textContent = t('terminal.invalidRegex')
         this.countEl.classList.add('empty')
         return
       }
@@ -292,7 +326,7 @@ export class TerminalSearchBar {
     }
     const { resultIndex, resultCount } = this.lastResult
     if (resultCount === 0) {
-      this.countEl.textContent = 'No results'
+      this.countEl.textContent = t('terminal.noResults')
       this.countEl.classList.add('empty')
     } else if (resultIndex < 0) {
       this.countEl.textContent = `${resultCount}+`
@@ -304,6 +338,7 @@ export class TerminalSearchBar {
   }
 
   dispose(): void {
+    this.unsubLocale()
     this.resultsSub?.dispose()
     this.resultsSub = null
     this.addon?.clearDecorations()

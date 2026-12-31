@@ -1,4 +1,5 @@
 import { EditorView } from '@codemirror/view'
+import { t } from '../../../../../shared/i18n/index.ts'
 import { h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
 import { commitSurgicalRange } from './table-widget'
@@ -273,6 +274,9 @@ export interface OutlinePanelOptions {
 
 export class OutlinePanel {
   readonly el: HTMLElement
+  private titleEl: HTMLElement
+  private tocBtn: HTMLButtonElement
+  private closeBtn: HTMLButtonElement
   private listEl: HTMLElement
   private countEl: HTMLElement
   private filterInput: HTMLInputElement
@@ -283,35 +287,36 @@ export class OutlinePanel {
 
   constructor(private opts: OutlinePanelOptions) {
     this.el = h('aside', 'md-outline')
-    this.el.setAttribute('aria-label', 'Document Outline')
+    this.el.setAttribute('aria-label', t('modes.markdown.outline.ariaLabel'))
 
     const head = h('div', 'md-outline-head')
     const titleWrap = h('div', 'md-outline-title-wrap')
-    titleWrap.append(svgIcon('outline', 'ic-xs'), h('span', 'md-outline-title', 'Outline'))
+    this.titleEl = h('span', 'md-outline-title', t('modes.markdown.outline.title'))
+    titleWrap.append(svgIcon('outline', 'ic-xs'), this.titleEl)
     this.countEl = h('span', 'md-outline-count', '0')
     titleWrap.append(this.countEl)
 
     const actions = h('div', 'md-outline-actions')
-    const tocBtn = h('button', 'md-icon-btn')
-    tocBtn.type = 'button'
-    tocBtn.title = 'Insert or update Table of Contents'
-    tocBtn.append(svgIcon('list', 'ic-xs'))
-    tocBtn.addEventListener('click', () => this.opts.onUpdateToc())
+    this.tocBtn = h('button', 'md-icon-btn')
+    this.tocBtn.type = 'button'
+    this.tocBtn.title = t('modes.markdown.outline.updateTocTip')
+    this.tocBtn.append(svgIcon('list', 'ic-xs'))
+    this.tocBtn.addEventListener('click', () => this.opts.onUpdateToc())
 
-    const closeBtn = h('button', 'md-icon-btn')
-    closeBtn.type = 'button'
-    closeBtn.title = 'Hide Outline'
-    closeBtn.append(svgIcon('close', 'ic-xs'))
-    closeBtn.addEventListener('click', () => this.opts.onClose())
+    this.closeBtn = h('button', 'md-icon-btn')
+    this.closeBtn.type = 'button'
+    this.closeBtn.title = t('modes.markdown.outline.hideTip')
+    this.closeBtn.append(svgIcon('close', 'ic-xs'))
+    this.closeBtn.addEventListener('click', () => this.opts.onClose())
 
-    actions.append(tocBtn, closeBtn)
+    actions.append(this.tocBtn, this.closeBtn)
     head.append(titleWrap, actions)
 
     const searchWrap = h('div', 'md-outline-search')
     this.filterInput = h('input', 'md-outline-filter')
     this.filterInput.setAttribute('data-own-keys', '1')
     this.filterInput.type = 'search'
-    this.filterInput.placeholder = 'Filter headings…'
+    this.filterInput.placeholder = t('modes.markdown.outline.filterPlaceholder')
     this.filterInput.addEventListener('input', () => {
       this.filterQuery = this.filterInput.value.trim().toLowerCase()
       this.renderList()
@@ -322,6 +327,15 @@ export class OutlinePanel {
     this.listEl.setAttribute('role', 'navigation')
 
     this.el.append(head, searchWrap, this.listEl)
+  }
+
+  refreshLocale(): void {
+    this.el.setAttribute('aria-label', t('modes.markdown.outline.ariaLabel'))
+    this.titleEl.textContent = t('modes.markdown.outline.title')
+    this.tocBtn.title = t('modes.markdown.outline.updateTocTip')
+    this.closeBtn.title = t('modes.markdown.outline.hideTip')
+    this.filterInput.placeholder = t('modes.markdown.outline.filterPlaceholder')
+    this.renderList()
   }
 
   updateDocument(text: string): void {
@@ -359,7 +373,11 @@ export class OutlinePanel {
 
     if (visible.length === 0) {
       this.listEl.append(
-        h('div', 'md-outline-empty', this.headings.length === 0 ? 'No headings in document' : 'No matching headings')
+        h(
+          'div',
+          'md-outline-empty',
+          this.headings.length === 0 ? t('modes.markdown.outline.empty') : t('modes.markdown.outline.noMatch')
+        )
       )
       return
     }
@@ -370,7 +388,7 @@ export class OutlinePanel {
       btn.type = 'button'
       btn.style.setProperty('--indent', String(Math.max(0, item.level - minLevel)))
       if (item.line === this.activeLine) btn.classList.add('is-active')
-      btn.title = `Line ${item.line}: ${item.text}`
+      btn.title = t('modes.markdown.outline.headingTip', { line: String(item.line), text: item.text })
 
       const badge = h('span', 'md-outline-lvl', `H${item.level}`)
       const label = h('span', 'md-outline-text', item.text)

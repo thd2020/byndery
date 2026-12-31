@@ -1,4 +1,5 @@
 import type { MenuItem } from '../../../shared/api'
+import { onUiLocaleChange, t } from '../../../shared/i18n/index.ts'
 import {
   ANSI_KEYS,
   allSchemes,
@@ -29,32 +30,36 @@ export interface SchemesViewCallbacks {
   onImportWindowsTerminal: () => Promise<void>
 }
 
-const CORE_LABELS: [keyof TerminalPalette, string][] = [
-  ['background', 'Background'],
-  ['foreground', 'Foreground'],
-  ['cursor', 'Cursor'],
-  ['cursorAccent', 'Cursor Text'],
-  ['selectionBackground', 'Selection']
-]
+function coreLabels(): [keyof TerminalPalette, string][] {
+  return [
+    ['background', t('settings.schemes.coreBackground')],
+    ['foreground', t('settings.schemes.coreForeground')],
+    ['cursor', t('settings.schemes.coreCursor')],
+    ['cursorAccent', t('settings.schemes.coreCursorText')],
+    ['selectionBackground', t('settings.schemes.coreSelection')]
+  ]
+}
 
-const ANSI_LABELS: [keyof TerminalPalette, string][] = [
-  ['black', '0 Black'],
-  ['red', '1 Red'],
-  ['green', '2 Green'],
-  ['yellow', '3 Yellow'],
-  ['blue', '4 Blue'],
-  ['magenta', '5 Magenta'],
-  ['cyan', '6 Cyan'],
-  ['white', '7 White'],
-  ['brightBlack', '8 Brt Black'],
-  ['brightRed', '9 Brt Red'],
-  ['brightGreen', '10 Brt Green'],
-  ['brightYellow', '11 Brt Yellow'],
-  ['brightBlue', '12 Brt Blue'],
-  ['brightMagenta', '13 Brt Magenta'],
-  ['brightCyan', '14 Brt Cyan'],
-  ['brightWhite', '15 Brt White']
-]
+function ansiLabels(): [keyof TerminalPalette, string][] {
+  return [
+    ['black', t('settings.schemes.ansi0')],
+    ['red', t('settings.schemes.ansi1')],
+    ['green', t('settings.schemes.ansi2')],
+    ['yellow', t('settings.schemes.ansi3')],
+    ['blue', t('settings.schemes.ansi4')],
+    ['magenta', t('settings.schemes.ansi5')],
+    ['cyan', t('settings.schemes.ansi6')],
+    ['white', t('settings.schemes.ansi7')],
+    ['brightBlack', t('settings.schemes.ansi8')],
+    ['brightRed', t('settings.schemes.ansi9')],
+    ['brightGreen', t('settings.schemes.ansi10')],
+    ['brightYellow', t('settings.schemes.ansi11')],
+    ['brightBlue', t('settings.schemes.ansi12')],
+    ['brightMagenta', t('settings.schemes.ansi13')],
+    ['brightCyan', t('settings.schemes.ansi14')],
+    ['brightWhite', t('settings.schemes.ansi15')]
+  ]
+}
 
 const RGBA_RE = /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i
 
@@ -81,10 +86,30 @@ export class SchemesView {
   private lastListSig = ''
   private renderedInspectorSig = ''
   private inspectorScheme: ColorScheme | null = null
+  private unsubLocale: (() => void) | null = null
 
   constructor(private readonly cb: SchemesViewCallbacks) {
     this.selectedId = this.getAppliedSchemeId(this.cb.getState())
     this.build()
+    this.unsubLocale = onUiLocaleChange(() => this.refreshForLocale())
+  }
+
+  dispose(): void {
+    this.unsubLocale?.()
+    this.unsubLocale = null
+  }
+
+  private refreshForLocale(): void {
+    this.filterInput.placeholder = t('settings.schemes.filterPlaceholder')
+    const wasHidden = this.pasteDrawer.hidden
+    const oldName = this.pasteDrawer.querySelector<HTMLInputElement>('.vs-input')?.value ?? ''
+    const oldText = this.pasteDrawer.querySelector<HTMLTextAreaElement>('.vs-textarea')?.value ?? ''
+    this.pasteDrawer.replaceChildren()
+    this.buildPasteDrawer(oldName, oldText)
+    this.pasteDrawer.hidden = wasHidden
+    this.lastListSig = ''
+    this.renderedInspectorSig = ''
+    this.sync(this.cb.getState())
   }
 
   private effectiveDark(state: SettingsState): boolean {
@@ -121,7 +146,7 @@ export class SchemesView {
     searchBox.append(svgIcon('search', 'ic vs-search-lead-ic'))
     this.filterInput = h('input', 'vs-input-inner')
     this.filterInput.type = 'text'
-    this.filterInput.placeholder = 'Filter schemes…'
+    this.filterInput.placeholder = t('settings.schemes.filterPlaceholder')
     this.filterInput.spellcheck = false
     this.filterInput.dataset.ownKeys = ''
     this.filterInput.addEventListener('input', () => {
@@ -156,28 +181,30 @@ export class SchemesView {
     this.sync(this.cb.getState())
   }
 
-  private buildPasteDrawer(): void {
+  private buildPasteDrawer(initialName = '', initialText = ''): void {
     const head = h('div', 'vs-paste-head')
-    head.append(h('span', '', 'Paste Windows Terminal JSON, iTerm2 XML, or Ghostty scheme'))
+    head.append(h('span', '', t('settings.schemes.pasteHeading')))
     const nameIn = h('input', 'vs-input')
     nameIn.type = 'text'
-    nameIn.placeholder = 'Scheme name (for Ghostty / iTerm2)'
+    nameIn.placeholder = t('settings.schemes.pasteNamePlaceholder')
+    nameIn.value = initialName
     nameIn.spellcheck = false
 
     const area = h('textarea', 'vs-textarea')
     area.rows = 5
     area.spellcheck = false
+    area.value = initialText
     area.placeholder = '{ "name": "My Scheme", "background": "#18181c", "foreground": "#e4e4e9", ... }'
 
     const actions = h('div', 'vs-paste-actions')
-    const importBtn = h('button', 'vs-btn vs-btn-primary', 'Import')
+    const importBtn = h('button', 'vs-btn vs-btn-primary', t('settings.schemes.importBtn'))
     importBtn.type = 'button'
     importBtn.addEventListener('click', () => {
       const raw = area.value.trim()
       if (!raw) return
-      const imported = this.parseRawSchemes(raw, nameIn.value.trim() || 'Imported Scheme')
+      const imported = this.parseRawSchemes(raw, nameIn.value.trim() || t('settings.schemes.importedSchemeName'))
       if (!imported.length) {
-        showToast('Could not parse color scheme.', 'error')
+        showToast(t('settings.schemes.parseError'), 'error')
         return
       }
       this.saveImportedSchemes(imported)
@@ -186,7 +213,7 @@ export class SchemesView {
       this.pasteDrawer.hidden = true
     })
 
-    const cancelBtn = h('button', 'vs-btn', 'Cancel')
+    const cancelBtn = h('button', 'vs-btn', t('common.cancel'))
     cancelBtn.type = 'button'
     cancelBtn.addEventListener('click', () => {
       this.pasteDrawer.hidden = true
@@ -248,15 +275,15 @@ export class SchemesView {
     )
 
     if (!filtered.length) {
-      this.listEl.append(h('div', 'sb-empty-msg', 'No matching schemes.'))
+      this.listEl.append(h('div', 'sb-empty-msg', t('settings.schemes.empty')))
       return
     }
 
     const groups: [string, ColorScheme[]][] = [
-      ['CUSTOM', filtered.filter((s) => !s.builtIn)],
-      ['ADAPTIVE', filtered.filter((s) => s.builtIn && s.appearance === 'adaptive')],
-      ['DARK', filtered.filter((s) => s.builtIn && s.appearance === 'dark')],
-      ['LIGHT', filtered.filter((s) => s.builtIn && s.appearance === 'light')]
+      [t('settings.schemes.groupCustom'), filtered.filter((s) => !s.builtIn)],
+      [t('settings.schemes.groupAdaptive'), filtered.filter((s) => s.builtIn && s.appearance === 'adaptive')],
+      [t('settings.schemes.groupDark'), filtered.filter((s) => s.builtIn && s.appearance === 'dark')],
+      [t('settings.schemes.groupLight'), filtered.filter((s) => s.builtIn && s.appearance === 'light')]
     ]
 
     for (const [groupTitle, items] of groups) {
@@ -332,15 +359,15 @@ export class SchemesView {
 
     const cr = contrastRatio(pal.foreground, pal.background)
     if (cr != null) {
-      const lvl = cr >= 7 ? 'AAA' : cr >= 4.5 ? 'AA' : 'Low'
+      const lvl = cr >= 7 ? 'AAA' : cr >= 4.5 ? 'AA' : t('settings.schemes.contrastLow')
       leftTitle.append(h('span', `vs-meta-tag ${cr >= 4.5 ? 'ok' : 'warn'}`, `${cr.toFixed(1)}:1 ${lvl}`))
     }
 
     if (scheme.appearance === 'adaptive' && scheme.lightPalette) {
       const variantSel = h('select', 'vs-select vs-select-xs')
-      const optDark = h('option', '', 'Dark Variant')
+      const optDark = h('option', '', t('settings.schemes.darkVariant'))
       optDark.value = 'dark'
-      const optLight = h('option', '', 'Light Variant')
+      const optLight = h('option', '', t('settings.schemes.lightVariant'))
       optLight.value = 'light'
       variantSel.append(optDark, optLight)
       variantSel.value = this.editingLightVariant ? 'light' : 'dark'
@@ -355,11 +382,11 @@ export class SchemesView {
     const actions = h('div', 'vs-schemes-actions')
 
     const targetSelect = h('select', 'vs-select vs-select-compact')
-    const defOpt = h('option', '', 'Target: Profile Defaults')
+    const defOpt = h('option', '', t('settings.schemes.targetDefaults'))
     defOpt.value = ''
     targetSelect.append(defOpt)
     for (const p of state.profiles) {
-      const opt = h('option', '', `Target: ${p.name}`)
+      const opt = h('option', '', t('settings.schemes.targetProfile', { name: p.name }))
       opt.value = p.id
       targetSelect.append(opt)
     }
@@ -373,28 +400,28 @@ export class SchemesView {
 
     const isApplied = this.getAppliedSchemeId(state) === scheme.id
     const applyLabel = isApplied
-      ? 'Applied'
+      ? t('settings.schemes.applied')
       : this.targetProfileId
-        ? 'Apply to Profile'
-        : 'Apply to Defaults'
+        ? t('settings.schemes.applyToProfile')
+        : t('settings.schemes.applyToDefaults')
     const applyBtn = h('button', `vs-btn ${isApplied ? '' : 'vs-btn-primary'}`, applyLabel)
     applyBtn.type = 'button'
     applyBtn.disabled = isApplied
     applyBtn.addEventListener('click', () => this.applyScheme(scheme.id))
 
-    const dupBtn = h('button', 'vs-btn', 'Duplicate')
+    const dupBtn = h('button', 'vs-btn', t('settings.schemes.duplicate'))
     dupBtn.type = 'button'
     dupBtn.addEventListener('click', () => this.duplicateScheme(scheme))
 
-    const importBtn = h('button', 'vs-btn', 'Import…')
+    const importBtn = h('button', 'vs-btn', t('settings.schemes.importMenu'))
     importBtn.type = 'button'
     importBtn.addEventListener('click', async () => {
       const items: MenuItem[] = [
-        { id: 'file', label: 'Import Scheme File (.json, .itermcolors, .conf)…', icon: 'folderOpen' },
-        { id: 'paste', label: 'Paste Scheme Text…', icon: 'clipboard' }
+        { id: 'file', label: t('settings.schemes.importFile'), icon: 'folderOpen' },
+        { id: 'paste', label: t('settings.schemes.importPaste'), icon: 'clipboard' }
       ]
       if (api.platform === 'win32') {
-        items.unshift({ id: 'wt', label: 'Import from Windows Terminal', icon: 'terminal' })
+        items.unshift({ id: 'wt', label: t('settings.schemes.importWt'), icon: 'terminal' })
       }
       const picked = await api.menu(items, anchorFromElement(importBtn, { align: 'right' }))
       if (picked === 'wt') await this.cb.onImportWindowsTerminal()
@@ -404,52 +431,52 @@ export class SchemesView {
       }
     })
 
-    const exportBtn = h('button', 'vs-btn', 'Export…')
+    const exportBtn = h('button', 'vs-btn', t('settings.schemes.exportMenu'))
     exportBtn.type = 'button'
     exportBtn.addEventListener('click', async () => {
       const cur: ColorScheme = { ...scheme, palette: { ...pal } }
       const items: MenuItem[] = [
-        { id: 'copy-wt', label: 'Copy Windows Terminal JSON', icon: 'copy' },
-        { id: 'save-wt', label: 'Save Windows Terminal JSON…', icon: 'export' },
+        { id: 'copy-wt', label: t('settings.schemes.exportCopyWt'), icon: 'copy' },
+        { id: 'save-wt', label: t('settings.schemes.exportSaveWt'), icon: 'export' },
         { separator: true },
-        { id: 'copy-ghostty', label: 'Copy Ghostty Config', icon: 'copy' },
-        { id: 'copy-iterm', label: 'Copy iTerm2 XML', icon: 'copy' }
+        { id: 'copy-ghostty', label: t('settings.schemes.exportCopyGhostty'), icon: 'copy' },
+        { id: 'copy-iterm', label: t('settings.schemes.exportCopyIterm'), icon: 'copy' }
       ]
       const picked = await api.menu(items, anchorFromElement(exportBtn, { align: 'right' }))
       if (picked === 'copy-wt') {
         api.clipboard.write(JSON.stringify(exportWindowsTerminalScheme(cur), null, 2))
-        showToast('Copied Windows Terminal JSON.', 'success')
+        showToast(t('settings.schemes.copiedWt'), 'success')
       } else if (picked === 'save-wt') {
         const saved = await api.fs.exportFile(
           `${cur.id}.json`,
           JSON.stringify(exportWindowsTerminalScheme(cur), null, 2)
         )
-        if (saved) showToast(`Saved ${saved}`, 'success')
+        if (saved) showToast(t('settings.schemes.savedFile', { path: saved }), 'success')
       } else if (picked === 'copy-ghostty') {
         api.clipboard.write(exportGhosttyScheme(cur))
-        showToast('Copied Ghostty palette.', 'success')
+        showToast(t('settings.schemes.copiedGhostty'), 'success')
       } else if (picked === 'copy-iterm') {
         api.clipboard.write(exportItermColors(cur))
-        showToast('Copied iTerm2 XML.', 'success')
+        showToast(t('settings.schemes.copiedIterm'), 'success')
       }
     })
 
     actions.append(targetSelect, applyBtn, dupBtn, importBtn, exportBtn)
 
     if (!scheme.builtIn) {
-      const delBtn = h('button', 'vs-btn vs-btn-danger', 'Delete')
+      const delBtn = h('button', 'vs-btn vs-btn-danger', t('common.delete'))
       delBtn.type = 'button'
       delBtn.addEventListener('click', async () => {
         const choice = await api.confirm(
-          `Delete color scheme "${scheme.name}"?`,
-          'Profiles referencing this scheme will fall back to Byndery.',
-          ['Delete', 'Cancel']
+          t('settings.schemes.deleteConfirmTitle', { name: scheme.name }),
+          t('settings.schemes.deleteConfirmDetail'),
+          [t('common.delete'), t('common.cancel')]
         )
         if (choice !== 0) return
         this.cleanupSchemeReferences(scheme.id)
         this.cb.resetSetting(['schemes', scheme.id])
         this.selectedId = 'byndery'
-        showToast(`Deleted "${scheme.name}".`, 'info')
+        showToast(t('settings.schemes.deletedToast', { name: scheme.name }), 'info')
       })
       actions.append(delBtn)
     }
@@ -465,19 +492,19 @@ export class SchemesView {
       h(
         'div',
         'vs-swatch-sec-head',
-        scheme.builtIn ? 'BASE COLORS (editing forks a custom copy)' : 'BASE COLORS'
+        scheme.builtIn ? t('settings.schemes.baseColorsBuiltIn') : t('settings.schemes.baseColors')
       )
     )
     const baseGrid = h('div', 'vs-palette-grid vs-palette-grid-core')
-    for (const [key, label] of CORE_LABELS) {
+    for (const [key, label] of coreLabels()) {
       baseGrid.append(this.buildSwatchCell(scheme, pal, key, label))
     }
     baseSec.append(baseGrid)
 
     const ansiSec = h('div', 'vs-swatch-section')
-    ansiSec.append(h('div', 'vs-swatch-sec-head', 'ANSI 16 PALETTE'))
+    ansiSec.append(h('div', 'vs-swatch-sec-head', t('settings.schemes.ansi16Palette')))
     const ansiGrid = h('div', 'vs-palette-grid vs-palette-grid-ansi')
-    for (const [key, label] of ANSI_LABELS) {
+    for (const [key, label] of ansiLabels()) {
       ansiGrid.append(this.buildSwatchCell(scheme, pal, key, label))
     }
     ansiSec.append(ansiGrid)
@@ -525,7 +552,7 @@ export class SchemesView {
       span('✔ ', p.brightGreen, true),
       span('tabs-and-tree.test.ts ', p.cyan),
       span('(14 passed in 4.2ms)  ', p.brightBlack),
-      span('selected token', p.foreground, false, p.selectionBackground),
+      span(t('settings.schemes.sampleSelectedToken'), p.foreground, false, p.selectionBackground),
       document.createTextNode('\n'),
       span('~/projects/byndery', p.blue, true),
       span(' ❯ ', p.green, true)
@@ -571,7 +598,7 @@ export class SchemesView {
         this.selectedId = forked.id
         this.cb.setSetting(['schemes', forked.id], forked, 0)
         if (wasApplied) this.applyScheme(forked.id, true)
-        showToast(`Created custom scheme "${forked.name}".`, 'info')
+        showToast(t('settings.schemes.forkedToast', { name: forked.name }), 'info')
         return
       }
 
@@ -605,7 +632,7 @@ export class SchemesView {
       const validRgba = key === 'selectionBackground' && RGBA_RE.test(v)
       if (!v || (!validHex && !validRgba)) {
         hexIn.value = curVal
-        showToast('Enter a valid #rrggbb color.', 'warn')
+        showToast(t('settings.schemes.invalidHex'), 'warn')
         return
       }
       swatchLabel.style.background = v
@@ -636,9 +663,9 @@ export class SchemesView {
     if (!silent) {
       const targetName = this.targetProfileId
         ? (state.profiles.find((p) => p.id === this.targetProfileId)?.name ?? this.targetProfileId)
-        : 'Profile Defaults'
+        : t('settings.sourceProfileDefaults')
       const sc = allSchemes(state.effective.schemes).find((s) => s.id === schemeId)
-      showToast(`Applied "${sc?.name ?? schemeId}" to ${targetName}.`, 'success')
+      showToast(t('settings.schemes.appliedToast', { scheme: sc?.name ?? schemeId, target: targetName }), 'success')
     }
   }
 
@@ -646,7 +673,7 @@ export class SchemesView {
     const forked = this.forkSchemeObject(source)
     this.selectedId = forked.id
     this.cb.setSetting(['schemes', forked.id], forked, 0)
-    showToast(`Duplicated "${source.name}" as "${forked.name}".`, 'success')
+    showToast(t('settings.schemes.duplicatedToast', { source: source.name, copy: forked.name }), 'success')
   }
 
   private forkSchemeObject(source: ColorScheme, modifiedPalette?: TerminalPalette): ColorScheme {
@@ -657,7 +684,10 @@ export class SchemesView {
       suffix++
       id = `${source.id}-custom-${suffix}`
     }
-    const name = suffix === 1 ? `${source.name} Custom` : `${source.name} Custom ${suffix}`
+    const name =
+      suffix === 1
+        ? t('settings.schemes.customCopyName', { name: source.name })
+        : t('settings.schemes.customCopyNameNumbered', { name: source.name, count: suffix })
     if (source.appearance === 'adaptive' && source.lightPalette) {
       return {
         id,
@@ -702,18 +732,18 @@ export class SchemesView {
 
   private async importFromFile(): Promise<void> {
     const file = await api.workspace.pickFile([
-      { name: 'Color Schemes', extensions: ['json', 'itermcolors', 'conf', 'txt'] }
+      { name: t('settings.schemes.fileFilterName'), extensions: ['json', 'itermcolors', 'conf', 'txt'] }
     ])
     if (!file) return
     const res = await api.fs.read(file)
     if (res.text == null) {
-      showToast('Could not read file.', 'error')
+      showToast(t('settings.schemes.readFileError'), 'error')
       return
     }
-    const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Imported Scheme'
+    const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || t('settings.schemes.importedSchemeName')
     const imported = this.parseRawSchemes(res.text, baseName)
     if (!imported.length) {
-      showToast('No valid color scheme found in file.', 'error')
+      showToast(t('settings.schemes.noValidInFile'), 'error')
       return
     }
     this.saveImportedSchemes(imported)
@@ -758,7 +788,9 @@ export class SchemesView {
     this.cb.setSetting(['schemes'], current, 0)
     if (firstId) this.selectedId = firstId
     showToast(
-      list.length === 1 ? `Imported "${list[0].name}".` : `Imported ${list.length} color schemes.`,
+      list.length === 1
+        ? t('settings.schemes.importedOne', { name: list[0].name })
+        : t('settings.schemes.importedMany', { count: list.length }),
       'success'
     )
   }

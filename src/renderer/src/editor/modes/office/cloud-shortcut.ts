@@ -3,6 +3,7 @@
 // .gdraw, .gform, .gmap, .gsite, .gscript) read-only without pretending they
 // contain offline document bytes.
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import { basename } from '../../../../../shared/paths.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
@@ -33,6 +34,54 @@ export {
   type ParsedCloudShortcut
 }
 
+function localizedServiceName(service: CloudShortcutServiceInfo): string {
+  if (service.serviceName === 'Google Workspace Shortcut') {
+    return t('modes.office.cloud.serviceFallback')
+  }
+  return service.serviceName
+}
+
+function localizedExportHint(ext: string): string {
+  switch (ext) {
+    case 'gdoc':
+      return t('modes.office.cloud.hint.gdoc')
+    case 'gsheet':
+      return t('modes.office.cloud.hint.gsheet')
+    case 'gslides':
+      return t('modes.office.cloud.hint.gslides')
+    case 'gdraw':
+      return t('modes.office.cloud.hint.gdraw')
+    case 'gform':
+      return t('modes.office.cloud.hint.gform')
+    case 'gmap':
+      return t('modes.office.cloud.hint.gmap')
+    case 'gsite':
+      return t('modes.office.cloud.hint.gsite')
+    case 'gscript':
+      return t('modes.office.cloud.hint.gscript')
+    default:
+      return t('modes.office.cloud.hint.default')
+  }
+}
+
+function localizedParseError(err: string): string {
+  if (err === 'Shortcut file is empty.') {
+    return t('modes.office.cloud.error.empty')
+  }
+  if (err === 'Expected a JSON object inside Google Workspace shortcut file.') {
+    return t('modes.office.cloud.error.expectedJsonObject')
+  }
+  if (err === 'No valid https:// URL or doc_id found in shortcut.') {
+    return t('modes.office.cloud.error.noValidUrlOrDocId')
+  }
+  if (err.startsWith('Invalid JSON: ')) {
+    return t('modes.office.cloud.error.invalidJson', {
+      error: err.slice('Invalid JSON: '.length)
+    })
+  }
+  return err
+}
+
 export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstance {
   let rawText = ctx.doc.text ?? ''
   let showRawJson = false
@@ -49,6 +98,7 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
   function render(): void {
     if (!rootEl) return
     const info = currentParsed()
+    const svcName = localizedServiceName(info.service)
 
     const wrap = h('div', 'off-cloud-wrap')
     const card = h('div', 'off-cloud-card')
@@ -56,33 +106,36 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
 
     const head = h('div', 'off-cloud-head')
     const badge = h('span', 'off-cloud-badge')
-    badge.append(svgIcon(info.service.icon, 'ic-xs'), h('span', '', info.service.serviceName))
+    badge.append(svgIcon(info.service.icon, 'ic-xs'), h('span', '', svcName))
     head.append(badge, h('h2', 'off-cloud-title', info.title))
 
     const meta = h('div', 'off-cloud-meta')
     if (info.email) {
       const row = h('div', 'off-cloud-row')
-      row.append(h('span', 'off-cloud-key', 'Account'), h('span', 'off-cloud-val', info.email))
+      row.append(h('span', 'off-cloud-key', t('modes.office.cloud.account')), h('span', 'off-cloud-val', info.email))
       meta.append(row)
     }
     if (info.url) {
       const row = h('div', 'off-cloud-row')
-      row.append(h('span', 'off-cloud-key', 'URL'), h('span', 'off-cloud-val off-cloud-url', info.url))
+      row.append(h('span', 'off-cloud-key', t('modes.office.cloud.url')), h('span', 'off-cloud-val off-cloud-url', info.url))
       meta.append(row)
     }
     if (info.docId) {
       const row = h('div', 'off-cloud-row')
-      row.append(h('span', 'off-cloud-key', 'Doc ID'), h('span', 'off-cloud-val off-cloud-url', info.docId))
+      row.append(h('span', 'off-cloud-key', t('modes.office.cloud.docId')), h('span', 'off-cloud-val off-cloud-url', info.docId))
       meta.append(row)
     }
     if (info.resourceId) {
       const row = h('div', 'off-cloud-row')
-      row.append(h('span', 'off-cloud-key', 'Resource'), h('span', 'off-cloud-val', info.resourceId))
+      row.append(h('span', 'off-cloud-key', t('modes.office.cloud.resource')), h('span', 'off-cloud-val', info.resourceId))
       meta.append(row)
     }
     if (info.parseError) {
       const row = h('div', 'off-cloud-row')
-      row.append(h('span', 'off-cloud-key', 'Notice'), h('span', 'off-cloud-val', info.parseError))
+      row.append(
+        h('span', 'off-cloud-key', t('modes.office.cloud.notice')),
+        h('span', 'off-cloud-val', localizedParseError(info.parseError))
+      )
       meta.append(row)
     }
 
@@ -90,15 +143,15 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
     if (info.url) {
       const openBtn = h('button', 'off-btn off-btn-primary off-btn-lg')
       openBtn.type = 'button'
-      openBtn.append(svgIcon('external', 'ic-xs'), h('span', '', 'Open in Browser'))
+      openBtn.append(svgIcon('external', 'ic-xs'), h('span', '', t('modes.office.cloud.openInBrowser')))
       openBtn.addEventListener('click', () => ctx.openExternal(info.url!))
 
       const copyBtn = h('button', 'off-btn off-btn-lg')
       copyBtn.type = 'button'
-      copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', 'Copy Link'))
+      copyBtn.append(svgIcon('copy', 'ic-xs'), h('span', '', t('modes.office.cloud.copyLink')))
       copyBtn.addEventListener('click', () => {
         api.clipboard.write(info.url!)
-        ctx.notify('Copied Google Workspace link to clipboard', 'success')
+        ctx.notify(t('modes.office.cloud.copiedWorkspaceLink'), 'success')
       })
 
       actions.append(openBtn, copyBtn)
@@ -106,14 +159,17 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
 
     const jsonBtn = h('button', 'off-btn off-btn-lg')
     jsonBtn.type = 'button'
-    jsonBtn.append(svgIcon('code', 'ic-xs'), h('span', '', showRawJson ? 'Hide Raw JSON' : 'View Raw JSON'))
+    jsonBtn.append(
+      svgIcon('code', 'ic-xs'),
+      h('span', '', showRawJson ? t('modes.office.cloud.hideRawJson') : t('modes.office.cloud.viewRawJson'))
+    )
     jsonBtn.addEventListener('click', () => {
       showRawJson = !showRawJson
       render()
     })
     actions.append(jsonBtn)
 
-    const hint = h('div', 'off-cloud-hint', info.service.exportHint)
+    const hint = h('div', 'off-cloud-hint', localizedExportHint(info.service.ext))
 
     card.append(head, meta, actions, hint)
 
@@ -126,15 +182,15 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
 
     if (slots) {
       slots.status.replaceChildren(
-        h('span', 'ed-status-item ed-status-lang', info.service.serviceName),
-        h('span', 'ed-status-item', 'Cloud Shortcut · Read-Only')
+        h('span', 'ed-status-item ed-status-lang', svcName),
+        h('span', 'ed-status-item', t('modes.office.cloud.statusReadOnly'))
       )
       slots.toolbar.replaceChildren()
       if (info.url) {
         const tbOpen = h('button', 'ed-tb-btn')
         tbOpen.type = 'button'
-        tbOpen.title = 'Open in Browser'
-        tbOpen.append(svgIcon('external', 'ed-tb-ic'), h('span', '', 'Open'))
+        tbOpen.title = t('modes.office.cloud.openInBrowser')
+        tbOpen.append(svgIcon('external', 'ed-tb-ic'), h('span', '', t('common.open')))
         tbOpen.addEventListener('click', () => ctx.openExternal(info.url!))
         slots.toolbar.append(tbOpen)
       }
@@ -194,11 +250,15 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
     },
     getCommands(): ModeCommand[] {
       const info = currentParsed()
+      const svcName = localizedServiceName(info.service)
+      const category = t('modes.office.cloud.category.editor')
       const cmds: ModeCommand[] = [
         {
           id: 'cloudShortcut.toggleJson',
-          label: showRawJson ? 'Cloud Shortcut: Hide Raw JSON' : 'Cloud Shortcut: View Raw JSON',
-          category: 'Editor',
+          label: showRawJson
+            ? t('modes.office.cloud.cmd.hideRawJson')
+            : t('modes.office.cloud.cmd.viewRawJson'),
+          category,
           run: () => {
             showRawJson = !showRawJson
             render()
@@ -209,17 +269,17 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
         cmds.unshift(
           {
             id: 'cloudShortcut.openBrowser',
-            label: `Cloud Shortcut: Open in ${info.service.serviceName}`,
-            category: 'Editor',
+            label: t('modes.office.cloud.cmd.openInService', { service: svcName }),
+            category,
             run: () => ctx.openExternal(info.url!)
           },
           {
             id: 'cloudShortcut.copyUrl',
-            label: 'Cloud Shortcut: Copy URL',
-            category: 'Editor',
+            label: t('modes.office.cloud.cmd.copyUrl'),
+            category,
             run: () => {
               api.clipboard.write(info.url!)
-              ctx.notify('Copied link to clipboard', 'success')
+              ctx.notify(t('modes.office.cloud.copiedLink'), 'success')
             }
           }
         )
@@ -227,6 +287,10 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
       return cmds
     },
     configure(_settings: EditorSettings, _dark: boolean) {},
+    refreshLocale() {
+      render()
+      ctx.onCommandsChange()
+    },
     dispose() {
       this.unmount()
     }
@@ -236,6 +300,7 @@ export function createCloudShortcutMode(ctx: ModeHostContext): EditorModeInstanc
 export const cloudShortcutMode: EditorModeContribution = {
   id: 'cloud-shortcut',
   label: 'Cloud Shortcut',
+  getLabel: () => t('modes.office.cloud.modeLabel'),
   kind: 'text',
   priority: 120,
   matches: (_path, ext, doc) =>

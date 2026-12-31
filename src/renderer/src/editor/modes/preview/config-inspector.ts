@@ -5,6 +5,7 @@
 // toggle in `code.ts` AND standalone registration in `PREVIEW_MODES` for fast
 // hierarchical Tree / Table browsing, search, duplicate-key detection, and secret masking.
 
+import { t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings.ts'
 import { api, h } from '../../../bridge.ts'
 import { svgIcon } from '../../../icons.ts'
@@ -40,7 +41,7 @@ export function mountConfigInspectorPanel(
   text: string,
   format: ConfigFormat,
   callbacks: ConfigInspectorCallbacks = {}
-): { update: (nextText: string) => void; destroy: () => void } {
+): { update: (nextText: string) => void; refreshLocale: () => void; destroy: () => void } {
   let viewKind: 'tree' | 'table' = 'tree'
   let filter = ''
   let maskSecrets = format === 'env'
@@ -53,28 +54,25 @@ export function mountConfigInspectorPanel(
   const seg = h('div', 'pv-seg')
   const treeBtn = h('button', 'pv-seg-btn')
   treeBtn.type = 'button'
-  treeBtn.title = 'Hierarchical tree view'
   treeBtn.setAttribute('aria-pressed', 'true')
-  treeBtn.append(svgIcon('outline', 'pv-ic-xs'), h('span', '', 'Tree'))
+  const treeLabelEl = h('span', '', '')
+  treeBtn.append(svgIcon('outline', 'pv-ic-xs'), treeLabelEl)
   const tableBtn = h('button', 'pv-seg-btn')
   tableBtn.type = 'button'
-  tableBtn.title = 'Flat key-value table'
   tableBtn.setAttribute('aria-pressed', 'false')
-  tableBtn.append(svgIcon('table', 'pv-ic-xs'), h('span', '', 'Table'))
+  const tableLabelEl = h('span', '', '')
+  tableBtn.append(svgIcon('table', 'pv-ic-xs'), tableLabelEl)
   seg.append(treeBtn, tableBtn)
 
   const inpWrap = h('div', 'pv-input-wrap')
   inpWrap.style.flex = '1 1 200px'
   const searchInp = document.createElement('input')
   searchInp.type = 'search'
-  searchInp.placeholder = 'Search keys, paths, or values…'
   searchInp.setAttribute('data-own-keys', '1')
   inpWrap.append(svgIcon('search', 'pv-ic-xs'), searchInp)
 
   const maskBtn = h('button', 'pv-icon-btn')
   maskBtn.type = 'button'
-  maskBtn.title = maskSecrets ? 'Secrets masked — click to reveal' : 'Mask secret values'
-  maskBtn.setAttribute('aria-label', 'Mask Secrets')
   maskBtn.setAttribute('aria-pressed', String(maskSecrets))
   maskBtn.append(svgIcon('shield', 'pv-ic'))
 
@@ -91,6 +89,18 @@ export function mountConfigInspectorPanel(
   const body = h('div', 'pv-cfg-body')
   root.append(bar, errBanner, dupBanner, body)
   container.replaceChildren(root)
+
+  function syncChromeLocale(): void {
+    treeBtn.title = t('modes.preview.config.treeViewTooltip')
+    treeLabelEl.textContent = t('modes.preview.config.treeView')
+    tableBtn.title = t('modes.preview.config.tableViewTooltip')
+    tableLabelEl.textContent = t('modes.preview.config.tableView')
+    searchInp.placeholder = t('modes.preview.config.searchPlaceholder')
+    maskBtn.title = maskSecrets
+      ? t('modes.preview.config.secretsMaskedTooltip')
+      : t('modes.preview.config.maskSecretsTooltip')
+    maskBtn.setAttribute('aria-label', t('modes.preview.config.maskSecretsLabel'))
+  }
 
   const formatDisplayVal = (node: ConfigTreeNode): string => {
     if (node.value == null) return ''
@@ -120,18 +130,28 @@ export function mountConfigInspectorPanel(
   }
 
   function render(): void {
-    statsBadge.textContent = `${data.formatLabel} · ${data.sections} sections · ${data.totalKeys} keys`
+    statsBadge.textContent = t('modes.preview.config.statsSummary', {
+      format: data.formatLabel,
+      sections: t('modes.preview.config.sectionsCount', { count: data.sections }),
+      keys: t('modes.preview.config.keysCount', { count: data.totalKeys })
+    })
 
     if (data.error) {
       errBanner.hidden = false
-      errBanner.replaceChildren(svgIcon('alertCircle', 'pv-ic'), h('span', '', `Parse warning: ${data.error}`))
+      errBanner.replaceChildren(
+        svgIcon('alertCircle', 'pv-ic'),
+        h('span', '', t('modes.preview.config.parseWarning', { error: data.error }))
+      )
     } else {
       errBanner.hidden = true
     }
 
     if (data.duplicates.length > 0) {
       dupBanner.hidden = false
-      dupBanner.textContent = `Duplicate keys detected (${data.duplicates.length}): ${data.duplicates.slice(0, 6).join(', ')}`
+      dupBanner.textContent = t('modes.preview.config.duplicateKeysBanner', {
+        count: data.duplicates.length,
+        keys: data.duplicates.slice(0, 6).join(', ')
+      })
     } else {
       dupBanner.hidden = true
     }
@@ -141,7 +161,7 @@ export function mountConfigInspectorPanel(
 
     if (data.nodes.length === 0) {
       const empty = h('div', 'pv-center-state')
-      empty.append(svgIcon('fileConfig'), h('div', 'pv-center-title', 'No structured entries found'))
+      empty.append(svgIcon('fileConfig'), h('div', 'pv-center-title', t('modes.preview.config.noEntries')))
       body.append(empty)
       return
     }
@@ -152,7 +172,12 @@ export function mountConfigInspectorPanel(
       const tbl = h('table', 'pv-table')
       const thead = document.createElement('thead')
       const htr = document.createElement('tr')
-      for (const col of ['Path', 'Type', 'Value', 'Line']) {
+      for (const col of [
+        t('modes.preview.config.colPath'),
+        t('modes.preview.config.colType'),
+        t('modes.preview.config.colValue'),
+        t('modes.preview.config.colLine')
+      ]) {
         htr.append(h('th', '', col))
       }
       thead.append(htr)
@@ -160,20 +185,20 @@ export function mountConfigInspectorPanel(
       for (const n of flat.slice(0, 2000)) {
         const tr = document.createElement('tr')
         const pathTd = h('td', 'pv-cfg-path-cell is-copyable', n.path)
-        pathTd.title = 'Click to copy path'
+        pathTd.title = t('modes.preview.config.copyPathTooltip')
         pathTd.addEventListener('click', () => {
           api.clipboard.write(n.path)
-          callbacks.notify?.(`Copied "${n.path}"`, 'info')
+          callbacks.notify?.(t('modes.preview.config.copiedPath', { path: n.path }), 'info')
         })
         const typeTd = document.createElement('td')
         typeTd.append(h('span', `pv-cfg-type pv-cfg-type-${n.valueType}`, n.valueType))
-        if (n.duplicate) typeTd.append(h('span', 'pv-badge pv-badge-warn', 'dup'))
+        if (n.duplicate) typeTd.append(h('span', 'pv-badge pv-badge-warn', t('modes.preview.config.dupShort')))
 
         const valTd = h('td', 'pv-cfg-val-cell is-copyable', formatDisplayVal(n))
-        valTd.title = 'Click to copy value'
+        valTd.title = t('modes.preview.config.copyValueTooltip')
         valTd.addEventListener('click', () => {
           api.clipboard.write(n.value ?? '')
-          callbacks.notify?.(`Copied value for "${n.key}"`, 'info')
+          callbacks.notify?.(t('modes.preview.config.copiedValueForKey', { key: n.key }), 'info')
         })
 
         const lnTd = h('td', 'is-num', n.line ? String(n.line) : '—')
@@ -215,28 +240,30 @@ export function mountConfigInspectorPanel(
         }
 
         const keyEl = h('span', 'pv-cfg-key', node.key)
-        keyEl.title = `${node.path} — click to copy path`
+        keyEl.title = t('modes.preview.config.pathCopyTooltip', { path: node.path })
         keyEl.addEventListener('click', () => {
           api.clipboard.write(node.path)
-          callbacks.notify?.(`Copied "${node.path}"`, 'info')
+          callbacks.notify?.(t('modes.preview.config.copiedPath', { path: node.path }), 'info')
         })
 
         const typeBadge = h('span', `pv-cfg-type pv-cfg-type-${node.valueType}`, node.valueType)
         const valEl = h('span', `pv-cfg-val pv-cfg-val-${node.valueType}`, formatDisplayVal(node))
-        valEl.title = 'Click to copy value'
+        valEl.title = t('modes.preview.config.copyValueTooltip')
         valEl.addEventListener('click', () => {
           if (node.value != null) {
             api.clipboard.write(node.value)
-            callbacks.notify?.(`Copied "${node.key}" value`, 'info')
+            callbacks.notify?.(t('modes.preview.config.copiedValueForKey', { key: node.key }), 'info')
           }
         })
 
         row.append(keyEl, typeBadge, valEl)
-        if (node.duplicate) row.append(h('span', 'pv-badge pv-badge-warn', 'duplicate'))
+        if (node.duplicate) {
+          row.append(h('span', 'pv-badge pv-badge-warn', t('modes.preview.config.duplicateBadge')))
+        }
         if (node.line && callbacks.onRevealLine) {
           const goBtn = h('button', 'pv-cfg-ln', `:${node.line}`)
           goBtn.type = 'button'
-          goBtn.title = `Reveal line ${node.line} in source`
+          goBtn.title = t('modes.preview.config.revealLineTooltip', { line: String(node.line) })
           goBtn.addEventListener('click', () => callbacks.onRevealLine?.(node.line!))
           row.append(goBtn)
         }
@@ -270,14 +297,20 @@ export function mountConfigInspectorPanel(
   maskBtn.addEventListener('click', () => {
     maskSecrets = !maskSecrets
     maskBtn.setAttribute('aria-pressed', String(maskSecrets))
+    syncChromeLocale()
     render()
   })
 
+  syncChromeLocale()
   render()
 
   return {
     update(nextText: string) {
       data = parseStructuredConfig(nextText, format)
+      render()
+    },
+    refreshLocale() {
+      syncChromeLocale()
       render()
     },
     destroy() {
@@ -289,9 +322,22 @@ export function mountConfigInspectorPanel(
 export function createConfigInspectorMode(ctx: ModeHostContext): EditorModeInstance {
   let doc: EditorDocument = ctx.doc
   let disposed = false
-  let panel: { update: (t: string) => void; destroy: () => void } | null = null
+  let panel: { update: (t: string) => void; refreshLocale: () => void; destroy: () => void } | null = null
   let slots: ModeChromeSlots | null = null
   const format = detectConfigFormat(doc.path) ?? 'ini'
+
+  function updateStatus(): void {
+    if (!slots) return
+    const items = h('div', 'ed-status-items')
+    items.append(
+      h(
+        'span',
+        'ed-status-item ed-status-lang',
+        t('modes.preview.config.statusLabel', { format: format.toUpperCase() })
+      )
+    )
+    slots.status.replaceChildren(items)
+  }
 
   const instance: EditorModeInstance = {
     modeId: 'config-inspector',
@@ -306,9 +352,7 @@ export function createConfigInspectorMode(ctx: ModeHostContext): EditorModeInsta
       panel = mountConfigInspectorPanel(host, doc.text ?? '', format, {
         notify: (msg, kind) => ctx.notify(msg, kind)
       })
-      const items = h('div', 'ed-status-items')
-      items.append(h('span', 'ed-status-item ed-status-lang', `Config Inspector (${format.toUpperCase()})`))
-      nextSlots.status.replaceChildren(items)
+      updateStatus()
     },
 
     unmount(): void {
@@ -336,6 +380,10 @@ export function createConfigInspectorMode(ctx: ModeHostContext): EditorModeInsta
     getSelectionRange: (): SelectionRangeInfo | null => null,
     getCommands: (): ModeCommand[] => [],
     configure(_settings: EditorSettings, _dark: boolean): void {},
+    refreshLocale(): void {
+      panel?.refreshLocale()
+      updateStatus()
+    },
     dispose(): void {
       if (disposed) return
       disposed = true

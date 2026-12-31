@@ -1,4 +1,5 @@
 import type { GitOperationState, GitState, IntegrationStatus } from '../../shared/api'
+import { onUiLocaleChange, t } from '../../shared/i18n/index.ts'
 import type { PackStatus } from '../../shared/packs'
 import { api, h } from './bridge'
 import { openBranchSwitcherPopover } from './git-panel'
@@ -24,12 +25,19 @@ export interface StatusBarFormatState {
   canChangeEncoding: boolean
 }
 
-const OP_BADGE_LABELS: Record<GitOperationState, string> = {
-  merging: 'MERGING',
-  rebasing: 'REBASING',
-  'cherry-picking': 'CHERRY-PICKING',
-  reverting: 'REVERTING',
-  bisecting: 'BISECTING'
+function opBadgeLabel(op: GitOperationState): string {
+  switch (op) {
+    case 'merging':
+      return t('workbench.gitOp.merging')
+    case 'rebasing':
+      return t('workbench.gitOp.rebasing')
+    case 'cherry-picking':
+      return t('workbench.gitOp.cherryPicking')
+    case 'reverting':
+      return t('workbench.gitOp.reverting')
+    case 'bisecting':
+      return t('workbench.gitOp.bisecting')
+  }
 }
 
 /**
@@ -51,7 +59,11 @@ export class StatusBar {
   private packsBtn: HTMLButtonElement
 
   private lastGit: GitState | null = null
+  private lastChangeCount = 0
   private lastFormat: StatusBarFormatState | null = null
+  private lastElevated = { activePaneElevated: false, processElevated: false, activeIsWsl: false }
+  private lastIntegrationStatus: IntegrationStatus | null = null
+  private lastPacks: PackStatus[] = []
   private editorVisible = false
   private syncing = false
 
@@ -65,7 +77,7 @@ export class StatusBar {
     this.adminBtn = h('button', 'sb-item sb-admin')
     this.adminBtn.type = 'button'
     this.adminBtn.hidden = true
-    this.adminBtn.append(svgIcon('shield', 'sb-ic'), h('span', '', 'Admin'))
+    this.adminBtn.append(svgIcon('shield', 'sb-ic'), h('span', '', t('terminal.roleAdmin')))
     this.adminBtn.addEventListener('click', () => {
       this.actions.onOpenAdminMenu?.(this.adminBtn)
     })
@@ -113,8 +125,8 @@ export class StatusBar {
     this.eolBtn.id = 'sb-eol-btn'
     this.eolBtn.type = 'button'
     this.eolBtn.hidden = true
-    this.eolBtn.title = 'Select End of Line Sequence'
-    this.eolBtn.setAttribute('aria-label', 'Select End of Line Sequence')
+    this.eolBtn.title = t('workbench.selectEol')
+    this.eolBtn.setAttribute('aria-label', t('workbench.selectEol'))
     this.eolBtn.addEventListener('click', () => {
       this.actions.onChangeEol?.(this.eolBtn)
     })
@@ -123,8 +135,8 @@ export class StatusBar {
     this.encodingBtn.id = 'sb-encoding-btn'
     this.encodingBtn.type = 'button'
     this.encodingBtn.hidden = true
-    this.encodingBtn.title = 'Select Encoding (Reopen / Save with Encoding)'
-    this.encodingBtn.setAttribute('aria-label', 'Select File Encoding')
+    this.encodingBtn.title = t('workbench.selectEncodingTitle')
+    this.encodingBtn.setAttribute('aria-label', t('workbench.selectEncodingAria'))
     this.encodingBtn.addEventListener('click', () => {
       this.actions.onChangeEncoding?.(this.encodingBtn)
     })
@@ -141,6 +153,22 @@ export class StatusBar {
     el.replaceChildren(left, right)
 
     this.setPacks([])
+
+    onUiLocaleChange(() => {
+      this.eolBtn.title = t('workbench.selectEol')
+      this.eolBtn.setAttribute('aria-label', t('workbench.selectEol'))
+      this.encodingBtn.title = t('workbench.selectEncodingTitle')
+      this.encodingBtn.setAttribute('aria-label', t('workbench.selectEncodingAria'))
+      this.syncFormatButtons()
+      this.setElevated(
+        this.lastElevated.activePaneElevated,
+        this.lastElevated.processElevated,
+        this.lastElevated.activeIsWsl
+      )
+      this.setGit(this.lastGit, this.lastChangeCount)
+      this.setIntegrationStatus(this.lastIntegrationStatus)
+      this.setPacks(this.lastPacks)
+    })
   }
 
   private deduplicateEditorSlotFormat(): void {
@@ -188,8 +216,8 @@ export class StatusBar {
     if (info.canChangeEol) {
       const eolLabel = info.eol === '\r\n' ? 'CRLF' : info.eol === '\r' ? 'CR' : 'LF'
       this.eolBtn.textContent = eolLabel
-      this.eolBtn.title = `End of Line Sequence: ${eolLabel} — Click to change`
-      this.eolBtn.setAttribute('aria-label', `End of Line Sequence: ${eolLabel}`)
+      this.eolBtn.title = t('workbench.eolTooltip', { eol: eolLabel })
+      this.eolBtn.setAttribute('aria-label', t('workbench.eolAria', { eol: eolLabel }))
       this.eolBtn.hidden = false
     } else {
       this.eolBtn.hidden = true
@@ -197,8 +225,8 @@ export class StatusBar {
 
     if (info.canChangeEncoding) {
       this.encodingBtn.textContent = info.encodingLabel
-      this.encodingBtn.title = `Encoding: ${info.encodingLabel} — Click to Reopen or Save with Encoding`
-      this.encodingBtn.setAttribute('aria-label', `File Encoding: ${info.encodingLabel}`)
+      this.encodingBtn.title = t('workbench.encodingTooltip', { encoding: info.encodingLabel })
+      this.encodingBtn.setAttribute('aria-label', t('workbench.encodingAria', { encoding: info.encodingLabel }))
       this.encodingBtn.hidden = false
     } else {
       this.encodingBtn.hidden = true
@@ -247,25 +275,25 @@ export class StatusBar {
       if (behind > 0 && ahead > 0) {
         await api.git.pull(git.root, false)
         const out = await api.git.push(git.root, !git.upstream)
-        showToast('Synced with remote (pulled & pushed)', 'success', {
+        showToast(t('workbench.gitSynced'), 'success', {
           detail: out.trim() || undefined,
           durationMs: 2400
         })
       } else if (behind > 0) {
         const out = await api.git.pull(git.root, false)
-        showToast(`Pulled ${behind} commit${behind === 1 ? '' : 's'}`, 'success', {
+        showToast(t('workbench.gitPulled', { count: behind }), 'success', {
           detail: out.trim() || undefined,
           durationMs: 2400
         })
       } else if (ahead > 0) {
         const out = await api.git.push(git.root, !git.upstream)
-        showToast(`Pushed ${ahead} commit${ahead === 1 ? '' : 's'}`, 'success', {
+        showToast(t('workbench.gitPushed', { count: ahead }), 'success', {
           detail: out.trim() || undefined,
           durationMs: 2400
         })
       } else {
         const out = await api.git.fetch(git.root)
-        showToast('Fetched remote updates', 'success', {
+        showToast(t('workbench.gitFetched'), 'success', {
           detail: out.trim() || undefined,
           durationMs: 2000
         })
@@ -273,7 +301,7 @@ export class StatusBar {
       this.actions.onGitMutated?.()
       window.dispatchEvent(new CustomEvent('byndery:git-mutated'))
     } catch (err) {
-      showToast('Git sync failed', 'error', { detail: String(err) })
+      showToast(t('workbench.gitSyncFailed'), 'error', { detail: String(err) })
     } finally {
       this.syncing = false
       this.renderSyncButton()
@@ -307,19 +335,20 @@ export class StatusBar {
     }
 
     const actionHint = this.syncing
-      ? 'Syncing with remote…'
+      ? t('workbench.gitSyncing')
       : behind > 0 && ahead > 0
-        ? `Sync Changes (${behind}↓ ${ahead}↑)`
+        ? t('workbench.gitSyncChanges', { behind, ahead })
         : behind > 0
-          ? `Pull ${behind} incoming commit${behind === 1 ? '' : 's'}`
+          ? t('workbench.gitPullIncoming', { count: behind })
           : ahead > 0
-            ? `Push ${ahead} outgoing commit${ahead === 1 ? '' : 's'}`
-            : 'Fetch from remote'
+            ? t('workbench.gitPushOutgoing', { count: ahead })
+            : t('workbench.gitFetchRemote')
     this.syncBtn.title = actionHint
     this.syncBtn.setAttribute('aria-label', actionHint)
   }
 
   setElevated(activePaneElevated: boolean, processElevated = false, activeIsWsl = false): void {
+    this.lastElevated = { activePaneElevated, processElevated, activeIsWsl }
     const show = activePaneElevated || processElevated
     this.adminBtn.hidden = !show
     if (!show) return
@@ -328,18 +357,18 @@ export class StatusBar {
 
     if (activePaneElevated) {
       const isRoot = api.platform !== 'win32' || activeIsWsl
-      const label = isRoot ? 'Root' : 'Admin'
+      const label = isRoot ? t('terminal.roleRoot') : t('terminal.roleAdmin')
       this.adminBtn.replaceChildren(svgIcon('shield', 'sb-ic'), h('span', '', label))
       const detail = activeIsWsl
-        ? 'Active WSL tab is running as root'
+        ? t('workbench.elevatedWslDetail')
         : api.platform === 'win32'
-          ? 'Active terminal tab is running as Administrator'
-          : 'Active terminal tab is running as root'
+          ? t('workbench.elevatedWinDetail')
+          : t('workbench.elevatedUnixDetail')
       this.adminBtn.title = detail
       this.adminBtn.setAttribute('aria-label', detail)
     } else {
-      this.adminBtn.replaceChildren(svgIcon('terminal', 'sb-ic'), h('span', '', 'Standard'))
-      const detail = 'Standard-privilege tab inside an Administrator window'
+      this.adminBtn.replaceChildren(svgIcon('terminal', 'sb-ic'), h('span', '', t('terminal.roleStandard')))
+      const detail = t('workbench.elevatedStandardDetail')
       this.adminBtn.title = detail
       this.adminBtn.setAttribute('aria-label', detail)
     }
@@ -347,6 +376,7 @@ export class StatusBar {
 
   setGit(git: GitState | null, changeCount = 0): void {
     this.lastGit = git
+    this.lastChangeCount = changeCount
 
     const inRepo = !!git?.root && !git?.error
     if (!inRepo && changeCount <= 0) {
@@ -361,22 +391,24 @@ export class StatusBar {
       const branchLabel = git.branch
         ? git.branch
         : git.unborn
-          ? 'Unborn HEAD'
+          ? t('workbench.gitUnbornHead')
           : git.headOid
-            ? `Detached @${git.headOid.slice(0, 7)}`
-            : 'Detached HEAD'
+            ? t('workbench.gitDetachedAt', { oid: git.headOid.slice(0, 7) })
+            : t('workbench.gitDetachedHead')
 
       this.branchBtn.replaceChildren(
         svgIcon('gitBranch', 'sb-ic'),
         h('span', 'sb-label sb-branch-name', branchLabel)
       )
 
-      if (git.operation) {
-        this.branchBtn.append(h('span', 'sb-op-badge', OP_BADGE_LABELS[git.operation]))
+      const opLabel = git.operation ? opBadgeLabel(git.operation) : ''
+      if (opLabel) {
+        this.branchBtn.append(h('span', 'sb-op-badge', opLabel))
       }
 
-      const opHint = git.operation ? ` [${OP_BADGE_LABELS[git.operation]}]` : ''
-      const tip = `Checkout branch — ${branchLabel}${opHint}`
+      const tip = opLabel
+        ? t('workbench.gitCheckoutBranchOp', { branch: branchLabel, operation: opLabel })
+        : t('workbench.gitCheckoutBranch', { branch: branchLabel })
       this.branchBtn.title = tip
       this.branchBtn.setAttribute('aria-label', tip)
 
@@ -388,7 +420,7 @@ export class StatusBar {
           svgIcon('diff', 'sb-ic'),
           h('span', 'sb-count', changeCount > 99 ? '99+' : String(changeCount))
         )
-        const changeTip = `${changeCount} changed file${changeCount === 1 ? '' : 's'} — Open Source Control`
+        const changeTip = t('workbench.gitChangedFilesOpen', { count: changeCount })
         this.changesBtn.title = changeTip
         this.changesBtn.setAttribute('aria-label', changeTip)
       } else {
@@ -400,13 +432,14 @@ export class StatusBar {
     this.syncBtn.hidden = true
     this.changesBtn.hidden = true
     this.branchBtn.hidden = false
-    const label = changeCount === 1 ? '1 change' : `${changeCount} changes`
+    const label = t('workbench.sessionChangesCount', { count: changeCount })
     this.branchBtn.replaceChildren(svgIcon('diff', 'sb-ic'), h('span', 'sb-label', label))
-    this.branchBtn.title = `${label} in this session — Open Source Control`
-    this.branchBtn.setAttribute('aria-label', `${label} in this session`)
+    this.branchBtn.title = t('workbench.sessionChangesOpen', { count: changeCount })
+    this.branchBtn.setAttribute('aria-label', t('workbench.sessionChangesAria', { count: changeCount }))
   }
 
   setIntegrationStatus(status: IntegrationStatus | null): void {
+    this.lastIntegrationStatus = status
     if (!status) {
       this.bridgeBtn.hidden = true
       return
@@ -414,19 +447,22 @@ export class StatusBar {
 
     this.bridgeBtn.hidden = false
     this.bridgeBtn.replaceChildren()
-    let label = 'Bridge Off'
-    let title = 'Integrations disabled'
+    let label = t('workbench.bridgeOff')
+    let title = t('workbench.integrationsDisabled')
     let live = false
 
     if (status.claudeClients > 0) {
       live = true
-      label = status.claudeClients === 1 ? 'Claude' : `Claude (${status.claudeClients})`
-      title = `Claude IDE Bridge active on :${status.claudeBridgePort ?? '?'} (${status.claudeClients} connected)`
+      label = status.claudeClients === 1 ? 'Claude' : t('workbench.bridgeClaudeCount', { count: status.claudeClients })
+      title = t('workbench.bridgeClaudeActive', {
+        port: status.claudeBridgePort ?? '?',
+        count: status.claudeClients
+      })
     } else if (status.claudeBridgePort || status.mcpServerPort) {
       const parts: string[] = []
       if (status.claudeBridgePort) parts.push(`Claude :${status.claudeBridgePort}`)
       if (status.mcpServerPort) parts.push(`MCP :${status.mcpServerPort}`)
-      label = status.claudeBridgePort && status.mcpServerPort ? 'Bridge' : parts[0]
+      label = status.claudeBridgePort && status.mcpServerPort ? t('workbench.bridge') : parts[0]
       title = parts.join(' · ')
     }
 
@@ -436,19 +472,27 @@ export class StatusBar {
   }
 
   setPacks(packs: PackStatus[]): void {
+    this.lastPacks = packs
     const installed = packs.filter((p) => p.installed)
     const updates = installed.filter((p) => p.updateAvailable).length
     const unhealthy = installed.filter((p) => !p.healthy).length
     this.packsBtn.replaceChildren(svgIcon('extensions', 'sb-ic'))
 
-    let text = installed.length === 0 ? 'Extensions' : `${installed.length}`
-    if (unhealthy > 0) text += ' · repair'
-    else if (updates > 0) text += ` · ${updates}↑`
+    let text: string
+    if (installed.length === 0) {
+      text = t('workbench.extensions')
+    } else if (unhealthy > 0) {
+      text = t('workbench.packsCountRepair', { count: installed.length })
+    } else if (updates > 0) {
+      text = t('workbench.packsCountUpdates', { count: installed.length, updates })
+    } else {
+      text = String(installed.length)
+    }
     this.packsBtn.append(h('span', '', text))
 
-    const srParts: string[] = [`${installed.length} ${installed.length === 1 ? 'extension' : 'extensions'} installed`]
-    if (unhealthy > 0) srParts.push(`${unhealthy} ${unhealthy === 1 ? 'needs' : 'need'} repair`)
-    else if (updates > 0) srParts.push(`${updates} ${updates === 1 ? 'update' : 'updates'} available`)
+    const srParts: string[] = [t('workbench.packsInstalled', { count: installed.length })]
+    if (unhealthy > 0) srParts.push(t('workbench.packsNeedRepair', { count: unhealthy }))
+    else if (updates > 0) srParts.push(t('workbench.packsUpdatesAvailable', { count: updates }))
     this.packsBtn.setAttribute('aria-label', srParts.join(', '))
     this.packsBtn.title = srParts.join(' · ')
   }

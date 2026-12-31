@@ -1,5 +1,6 @@
 import type { DetectedIde, GitState, IntegrationStatus } from '../../shared/api'
 import type { HistoryEntry } from '../../shared/history'
+import { onUiLocaleChange, t, type MessageKey } from '../../shared/i18n/index.ts'
 import type { PackStatus } from '../../shared/packs'
 import { normalize } from '../../shared/paths'
 import { DEFAULT_SETTINGS, type SettingsState } from '../../shared/settings'
@@ -36,13 +37,13 @@ export interface SidebarOptions extends FileTreeOptions {
   onConfirmDiscard?: (title: string, detail: string) => Promise<boolean>
 }
 
-const VIEW_TITLES: Record<SidebarTab, string> = {
-  files: 'Explorer',
-  search: 'Search',
-  changes: 'Source Control',
-  history: 'Command History',
-  extensions: 'Extensions',
-  integrations: 'Integrations'
+const VIEW_TITLE_KEYS: Record<SidebarTab, MessageKey> = {
+  files: 'explorer.view.explorer',
+  search: 'explorer.view.search',
+  changes: 'git.sourceControl',
+  history: 'explorer.view.history',
+  extensions: 'explorer.view.extensions',
+  integrations: 'explorer.view.integrations'
 }
 
 /**
@@ -101,7 +102,8 @@ export class Sidebar {
     private el: HTMLElement,
     private opts: SidebarOptions = {}
   ) {
-    this.titleEl = (el.querySelector('#sidebar-title') as HTMLElement) ?? h('span', 'sidebar-title', 'EXPLORER')
+    this.titleEl =
+      (el.querySelector('#sidebar-title') as HTMLElement) ?? h('span', 'sidebar-title', t('explorer.view.explorer'))
     this.actionsHost = (el.querySelector('#sidebar-actions-host') as HTMLElement) ?? h('div', 'sidebar-actions')
 
     const filesPane = el.querySelector('#sidebar-files-pane') as HTMLDivElement
@@ -227,6 +229,7 @@ export class Sidebar {
     integrationsPane.append(this.integrationsView.el)
 
     this.applyTabUI()
+    onUiLocaleChange(() => this.applyTabUI())
   }
 
   private makePane(parent: HTMLElement, id: string): HTMLDivElement {
@@ -275,29 +278,29 @@ export class Sidebar {
     switch (this.activeTab) {
       case 'files':
         this.actionsHost.append(
-          this.makeActionBtn('filePlus', 'New File', () => void this.tree.createFile()),
-          this.makeActionBtn('folderPlus', 'New Folder', () => void this.tree.createFolder()),
-          this.makeActionBtn('refresh', 'Refresh Explorer', () => {
+          this.makeActionBtn('filePlus', t('explorer.action.newFile'), () => void this.tree.createFile()),
+          this.makeActionBtn('folderPlus', t('explorer.action.newFolder'), () => void this.tree.createFolder()),
+          this.makeActionBtn('refresh', t('explorer.action.refreshExplorer'), () => {
             void this.tree.refresh()
             this.onRefreshFiles.emit()
             this.onRefreshGit.emit()
           }),
-          this.makeActionBtn('collapseAll', 'Collapse Folders', () => this.tree.collapseAll()),
+          this.makeActionBtn('collapseAll', t('explorer.action.collapseFolders'), () => this.tree.collapseAll()),
           ...(this.opts.onOpenFolder
-            ? [this.makeActionBtn('folderOpen', 'Open Folder…', () => this.opts.onOpenFolder?.())]
+            ? [this.makeActionBtn('folderOpen', t('explorer.action.openFolder'), () => this.opts.onOpenFolder?.())]
             : [])
         )
         break
       case 'search':
         this.actionsHost.append(
-          this.makeActionBtn('refresh', 'Refresh Search', () => this.searchView.refresh()),
-          this.makeActionBtn('close', 'Clear Search Results', () => this.searchView.clear()),
-          this.makeActionBtn('collapseAll', 'Collapse All', () => this.searchView.collapseAll())
+          this.makeActionBtn('refresh', t('explorer.search.refresh'), () => this.searchView.refresh()),
+          this.makeActionBtn('close', t('explorer.search.clearResults'), () => this.searchView.clear()),
+          this.makeActionBtn('collapseAll', t('explorer.search.collapseAll'), () => this.searchView.collapseAll())
         )
         break
       case 'changes':
         this.actionsHost.append(
-          this.makeActionBtn('refresh', 'Refresh Source Control', () => {
+          this.makeActionBtn('refresh', t('git.action.refreshSourceControl'), () => {
             this.onRefreshGit.emit()
             void this.gitPanel.refreshChanges()
           })
@@ -305,22 +308,22 @@ export class Sidebar {
         break
       case 'history':
         this.actionsHost.append(
-          this.makeActionBtn('refresh', 'Refresh History', () => void this.historyView.refresh()),
-          this.makeActionBtn('trash', 'Clear Command History', () => void this.historyView.clearHistory())
+          this.makeActionBtn('refresh', t('explorer.history.refresh'), () => void this.historyView.refresh()),
+          this.makeActionBtn('trash', t('explorer.history.clear'), () => void this.historyView.clearHistory())
         )
         break
       case 'extensions':
         this.actionsHost.append(
-          this.makeActionBtn('refresh', 'Refresh Extensions', () => void this.extensionsView.load(true)),
-          this.makeActionBtn('sliders', 'Extension Mirrors & Sources…', () => {
+          this.makeActionBtn('refresh', t('explorer.extensions.refresh'), () => void this.extensionsView.load(true)),
+          this.makeActionBtn('sliders', t('explorer.extensions.mirrorsAndSources'), () => {
             this.opts.onOpenVirtualTab?.('byndery://settings', { pin: true, section: 'integrations-mirrors' })
           })
         )
         break
       case 'integrations':
         this.actionsHost.append(
-          this.makeActionBtn('refresh', 'Refresh Integrations', () => void this.integrationsView.refresh(true)),
-          this.makeActionBtn('gear', 'Open Integrations Settings', () => {
+          this.makeActionBtn('refresh', t('explorer.integrations.refresh'), () => void this.integrationsView.refresh(true)),
+          this.makeActionBtn('gear', t('explorer.integrations.openSettings'), () => {
             this.opts.onOpenVirtualTab?.('byndery://settings', { pin: true, section: 'integrations-mirrors' })
           })
         )
@@ -329,7 +332,7 @@ export class Sidebar {
   }
 
   private applyTabUI(): void {
-    this.titleEl.textContent = VIEW_TITLES[this.activeTab]
+    this.titleEl.textContent = t(VIEW_TITLE_KEYS[this.activeTab])
     this.renderHeaderActions()
     for (const [id, pane] of this.panes) {
       pane.hidden = id !== this.activeTab

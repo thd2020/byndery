@@ -4,6 +4,7 @@
 // sortable result table with NULL/BLOB styling, and Prev/Next pagination.
 
 import type { SqliteObject, SqliteOverview, SqliteQueryResult } from '../../../../../shared/api'
+import { formatBytes, formatNumber, t } from '../../../../../shared/i18n/index.ts'
 import type { EditorSettings } from '../../../../../shared/settings'
 import { api, h } from '../../../bridge'
 import { svgIcon } from '../../../icons'
@@ -28,11 +29,9 @@ interface StashedSqliteState {
   offset: number
 }
 
-function formatBytes(bytes: number | undefined): string {
+function formatOptionalBytes(bytes: number | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return formatBytes(bytes)
 }
 
 function quoteIdent(name: string): string {
@@ -85,6 +84,8 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
   let railBtnEl: HTMLButtonElement | null = null
   let limitSelEl: HTMLSelectElement | null = null
   let runBtnEl: HTMLButtonElement | null = null
+  let runBtnLabelEl: HTMLSpanElement | null = null
+  let resetBtnEl: HTMLButtonElement | null = null
 
   async function loadOverview(preserveQuery = false): Promise<void> {
     const seq = ++loadSeq
@@ -213,7 +214,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     if (!tableWrapEl) return
 
     if (loadingOverview) {
-      tableWrapEl.replaceChildren(h('div', 'pv-center-state', 'Inspecting SQLite database…'))
+      tableWrapEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.sqlite.inspecting')))
       updateFooter()
       return
     }
@@ -222,7 +223,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('alertCircle'),
-        h('div', 'pv-center-title', 'Could not open SQLite database'),
+        h('div', 'pv-center-title', t('modes.preview.sqlite.openErrorTitle')),
         h('div', 'pv-center-sub', inspectError)
       )
       tableWrapEl.replaceChildren(box)
@@ -231,7 +232,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     }
 
     if (loadingQuery && !result) {
-      tableWrapEl.replaceChildren(h('div', 'pv-center-state', 'Running query…'))
+      tableWrapEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.sqlite.runningQuery')))
       updateFooter()
       return
     }
@@ -240,8 +241,14 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       const box = h('div', 'pv-center-state')
       box.append(
         svgIcon('fileDb'),
-        h('div', 'pv-center-title', overview && overview.objects.length === 0 ? 'Empty database' : 'Select a table or run a SELECT query'),
-        h('div', 'pv-center-sub', 'Use the Schema rail on the right or press Ctrl+Enter to execute a read-only SQL query.')
+        h(
+          'div',
+          'pv-center-title',
+          overview && overview.objects.length === 0
+            ? t('modes.preview.sqlite.emptyDatabase')
+            : t('modes.preview.sqlite.selectTableTitle')
+        ),
+        h('div', 'pv-center-sub', t('modes.preview.sqlite.selectTableHint'))
       )
       tableWrapEl.replaceChildren(box)
       updateFooter()
@@ -249,7 +256,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     }
 
     if (result.columns.length === 0) {
-      tableWrapEl.replaceChildren(h('div', 'pv-center-state', 'Query returned no columns.'))
+      tableWrapEl.replaceChildren(h('div', 'pv-center-state', t('modes.preview.sqlite.noColumns')))
       updateFooter()
       return
     }
@@ -310,7 +317,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
         if (val === null || val === undefined) {
           td.append(h('span', 'pv-sql-null', 'NULL'))
           copyStr = 'NULL'
-          td.title = 'NULL (click to copy)'
+          td.title = t('modes.preview.sqlite.nullCopyTooltip')
         } else if (typeof val === 'boolean') {
           td.append(h('span', 'pv-sql-bool', String(val)))
           copyStr = String(val)
@@ -319,7 +326,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
           td.classList.add('is-num')
           copyStr = String(val)
           td.textContent = copyStr
-          td.title = `${copyStr} (click to copy)`
+          td.title = t('modes.preview.sqlite.valueCopyTooltip', { value: copyStr })
         } else {
           const str = String(val)
           copyStr = str
@@ -328,14 +335,16 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
           } else {
             td.textContent = str
           }
-          td.title = str ? `${str}\n(Click to copy)` : 'Empty string'
+          td.title = str
+            ? t('modes.preview.sqlite.stringCopyTooltip', { value: str })
+            : t('modes.preview.sqlite.emptyString')
         }
 
         td.addEventListener('click', () => {
           api.clipboard.write(copyStr)
           td.classList.add('is-copied')
           window.setTimeout(() => td.classList.remove('is-copied'), 420)
-          ctx.notify('Copied cell value', 'info')
+          ctx.notify(t('modes.preview.sqlite.copiedCell'), 'info')
         })
         tr.append(td)
       }
@@ -350,7 +359,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       emptyTd.style.textAlign = 'center'
       emptyTd.style.padding = '20px'
       emptyTd.style.color = 'var(--text-3)'
-      emptyTd.textContent = 'Query returned 0 rows.'
+      emptyTd.textContent = t('modes.preview.sqlite.zeroRows')
       emptyTr.append(emptyTd)
       tbody.append(emptyTr)
     }
@@ -363,7 +372,9 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
   function updateFooter(): void {
     if (elapsedBadgeEl) {
       if (result) {
-        elapsedBadgeEl.textContent = `${result.elapsedMs.toFixed(1)} ms`
+        elapsedBadgeEl.textContent = t('modes.preview.sqlite.elapsedMs', {
+          ms: formatNumber(result.elapsedMs, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+        })
         elapsedBadgeEl.hidden = false
       } else {
         elapsedBadgeEl.hidden = true
@@ -376,12 +387,17 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
 
     if (pageInfoEl) {
       if (!result) {
-        pageInfoEl.textContent = 'Ready (read-only)'
+        pageInfoEl.textContent = t('modes.preview.sqlite.readyReadOnly')
       } else {
         const start = rowCount === 0 ? 0 : offset + 1
         const end = offset + rowCount
-        const totalTxt = total != null ? ` of ${total.toLocaleString()}` : result.truncated ? '+' : ''
-        pageInfoEl.textContent = `Rows ${start.toLocaleString()}–${end.toLocaleString()}${totalTxt}`
+        if (total != null) {
+          pageInfoEl.textContent = t('modes.preview.sqlite.rowsRangeOfTotal', { start, end, total })
+        } else if (result.truncated) {
+          pageInfoEl.textContent = t('modes.preview.sqlite.rowsRangeMore', { start, end })
+        } else {
+          pageInfoEl.textContent = t('modes.preview.sqlite.rowsRange', { start, end })
+        }
       }
     }
     if (prevBtnEl) prevBtnEl.disabled = offset <= 0 || loadingQuery
@@ -402,16 +418,16 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     const panel = h('div', 'pv-rail')
     const head = h('div', 'pv-rail-head')
     const title = h('div', 'pv-rail-title')
-    title.append(svgIcon('fileDb', 'pv-ic'), h('span', '', 'Schema'))
+    title.append(svgIcon('fileDb', 'pv-ic'), h('span', '', t('modes.preview.sqlite.schemaTitle')))
     const acts = h('div', 'pv-sql-actions')
     const refBtn = h('button', 'pv-icon-btn')
     refBtn.type = 'button'
-    refBtn.title = 'Refresh Schema'
+    refBtn.title = t('modes.preview.sqlite.refreshSchema')
     refBtn.append(svgIcon('refresh', 'pv-ic-xs'))
     refBtn.addEventListener('click', () => void loadOverview(true))
     const closeBtn = h('button', 'pv-icon-btn')
     closeBtn.type = 'button'
-    closeBtn.title = 'Hide Schema Rail'
+    closeBtn.title = t('modes.preview.sqlite.hideSchemaRail')
     closeBtn.append(svgIcon('close', 'pv-ic-xs'))
     closeBtn.addEventListener('click', () => toggleRail())
     acts.append(refBtn, closeBtn)
@@ -419,13 +435,19 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
 
     const body = h('div', 'pv-rail-body')
     if (!overview) {
-      body.append(h('div', 'pv-eyedrop-hint', loadingOverview ? 'Loading schema…' : 'No schema available.'))
+      body.append(
+        h(
+          'div',
+          'pv-eyedrop-hint',
+          loadingOverview ? t('modes.preview.sqlite.loadingSchema') : t('modes.preview.sqlite.noSchema')
+        )
+      )
     } else {
       const groups: { kind: SqliteObject['kind']; title: string }[] = [
-        { kind: 'table', title: 'Tables' },
-        { kind: 'view', title: 'Views' },
-        { kind: 'index', title: 'Indexes' },
-        { kind: 'trigger', title: 'Triggers' }
+        { kind: 'table', title: t('modes.preview.sqlite.groupTables') },
+        { kind: 'view', title: t('modes.preview.sqlite.groupViews') },
+        { kind: 'index', title: t('modes.preview.sqlite.groupIndexes') },
+        { kind: 'trigger', title: t('modes.preview.sqlite.groupTriggers') }
       ]
 
       for (const grp of groups) {
@@ -433,7 +455,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
         if (items.length === 0) continue
         const sec = h('div', 'pv-rail-section')
         const st = h('div', 'pv-rail-section-title')
-        st.append(h('span', '', grp.title), h('span', 'pv-badge', String(items.length)))
+        st.append(h('span', '', grp.title), h('span', 'pv-badge', formatNumber(items.length)))
         sec.append(st)
 
         for (const obj of items) {
@@ -442,10 +464,13 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
           if (selectedObj && selectedObj.name === obj.name && selectedObj.kind === obj.kind) {
             btn.classList.add('is-active')
           }
-          btn.title = obj.kind === 'table' || obj.kind === 'view' ? `Browse ${obj.name}` : `Inspect DDL for ${obj.name}`
+          btn.title =
+            obj.kind === 'table' || obj.kind === 'view'
+              ? t('modes.preview.sqlite.browseObjectTooltip', { name: obj.name })
+              : t('modes.preview.sqlite.inspectDdlTooltip', { name: obj.name })
           btn.append(h('span', 'pv-schema-name', obj.name))
           if (obj.rowCount != null) {
-            btn.append(h('span', 'pv-badge', obj.rowCount.toLocaleString()))
+            btn.append(h('span', 'pv-badge', formatNumber(obj.rowCount)))
           }
           btn.addEventListener('click', () => selectObject(obj))
           sec.append(btn)
@@ -454,7 +479,7 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       }
 
       if (overview.objects.length === 0) {
-        body.append(h('div', 'pv-eyedrop-hint', 'No tables or schema objects found.'))
+        body.append(h('div', 'pv-eyedrop-hint', t('modes.preview.sqlite.noObjects')))
       }
     }
 
@@ -464,15 +489,15 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     if (selectedObj?.sql) {
       const ddlBox = h('div', 'pv-ddl-box')
       const ddlHead = h('div', 'pv-rail-section-title')
-      ddlHead.append(h('span', '', `DDL · ${selectedObj.name}`))
+      ddlHead.append(h('span', '', t('modes.preview.sqlite.ddlHeading', { name: selectedObj.name })))
       const copyBtn = h('button', 'pv-icon-btn')
       copyBtn.type = 'button'
-      copyBtn.title = 'Copy DDL'
+      copyBtn.title = t('modes.preview.sqlite.copyDdl')
       copyBtn.append(svgIcon('copy', 'pv-ic-xs'))
       const ddlText = selectedObj.sql
       copyBtn.addEventListener('click', () => {
         api.clipboard.write(ddlText)
-        ctx.notify('Copied DDL', 'info')
+        ctx.notify(t('modes.preview.sqlite.copiedDdl'), 'info')
       })
       ddlHead.append(copyBtn)
       const pre = h('pre', 'pv-ddl-code', ddlText)
@@ -494,8 +519,9 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
 
     const schemaBtn = h('button', 'ed-tb-btn ed-tb-icon')
     schemaBtn.type = 'button'
-    schemaBtn.title = 'Toggle Schema Rail'
-    schemaBtn.setAttribute('aria-label', 'Toggle Schema Rail')
+    const toggleSchemaLabel = t('modes.preview.sqlite.toggleSchemaRail')
+    schemaBtn.title = toggleSchemaLabel
+    schemaBtn.setAttribute('aria-label', toggleSchemaLabel)
     schemaBtn.setAttribute('aria-pressed', String(railOpen))
     schemaBtn.append(svgIcon('sidebar', 'ed-tb-ic'))
     schemaBtn.addEventListener('click', () => toggleRail())
@@ -503,15 +529,17 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
 
     const refBtn = h('button', 'ed-tb-btn ed-tb-icon')
     refBtn.type = 'button'
-    refBtn.title = 'Reload Database'
-    refBtn.setAttribute('aria-label', 'Reload Database')
+    const reloadDbLabel = t('modes.preview.sqlite.reloadDatabase')
+    refBtn.title = reloadDbLabel
+    refBtn.setAttribute('aria-label', reloadDbLabel)
     refBtn.append(svgIcon('refresh', 'ed-tb-ic'))
     refBtn.addEventListener('click', () => void loadOverview(true))
 
     const extBtn = h('button', 'ed-tb-btn ed-tb-icon')
     extBtn.type = 'button'
-    extBtn.title = 'Open Externally'
-    extBtn.setAttribute('aria-label', 'Open Externally')
+    const openExtLabel = t('modes.preview.sqlite.openExternally')
+    extBtn.title = openExtLabel
+    extBtn.setAttribute('aria-label', openExtLabel)
     extBtn.append(svgIcon('external', 'ed-tb-ic'))
     extBtn.addEventListener('click', () => ctx.openExternal(doc.path))
 
@@ -521,17 +549,37 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
   function updateStatus(): void {
     if (!slots) return
     const items = h('div', 'ed-status-items')
-    items.append(h('span', 'ed-status-item ed-status-lang', 'SQLite 3'))
+    items.append(h('span', 'ed-status-item ed-status-lang', t('modes.preview.sqlite.statusEngine')))
     if (overview) {
       const tableCount = overview.objects.filter((o) => o.kind === 'table').length
       items.append(
-        h('span', 'ed-status-item', `${tableCount} ${tableCount === 1 ? 'table' : 'tables'}`),
-        h('span', 'ed-status-item', `${overview.pageSize} B`),
+        h('span', 'ed-status-item', t('modes.preview.sqlite.tablesCount', { count: tableCount })),
+        h('span', 'ed-status-item', t('modes.preview.sqlite.pageSizeBytes', { size: overview.pageSize })),
         h('span', 'ed-status-item', overview.journalMode)
       )
     }
-    items.append(h('span', 'ed-status-item', formatBytes(doc.size ?? doc.probe?.size)))
+    items.append(h('span', 'ed-status-item', formatOptionalBytes(doc.size ?? doc.probe?.size)))
     slots.status.replaceChildren(items)
+  }
+
+  function syncStaticChromeLocale(): void {
+    if (sqlInputEl) sqlInputEl.placeholder = t('modes.preview.sqlite.queryPlaceholder')
+    if (runBtnEl) runBtnEl.title = t('modes.preview.sqlite.runQueryTooltip')
+    if (runBtnLabelEl) runBtnLabelEl.textContent = t('modes.preview.sqlite.run')
+    if (resetBtnEl) {
+      resetBtnEl.textContent = t('common.reset')
+      resetBtnEl.title = t('modes.preview.sqlite.resetQueryTooltip')
+    }
+    if (limitSelEl) {
+      limitSelEl.title = t('modes.preview.sqlite.rowsPerPageTooltip')
+      for (let i = 0; i < limitSelEl.options.length; i++) {
+        const opt = limitSelEl.options[i]
+        const sz = Number(opt.value)
+        opt.textContent = t('modes.preview.sqlite.limitOption', { count: sz })
+      }
+    }
+    if (prevBtnEl) prevBtnEl.textContent = t('modes.preview.sqlite.prev')
+    if (nextBtnEl) nextBtnEl.textContent = t('common.next')
   }
 
   const instance: EditorModeInstance = {
@@ -550,7 +598,6 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       const ta = h('textarea', 'pv-sql-input')
       ta.rows = 2
       ta.spellcheck = false
-      ta.placeholder = 'SELECT * FROM "table" LIMIT 200  (Ctrl+Enter to run read-only query)'
       ta.value = sqlText
       ta.setAttribute('data-own-keys', '1')
       ta.addEventListener('keydown', (e) => {
@@ -564,23 +611,22 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       const acts = h('div', 'pv-sql-actions')
       const runBtn = h('button', 'pv-btn pv-btn-primary')
       runBtn.type = 'button'
-      runBtn.title = 'Run read-only SQL query (Ctrl+Enter)'
-      runBtn.append(svgIcon('play', 'pv-ic-xs'), h('span', '', 'Run'))
+      const runLabel = h('span', '', '')
+      runBtn.append(svgIcon('play', 'pv-ic-xs'), runLabel)
       runBtn.addEventListener('click', () => void runQuery(0))
       runBtnEl = runBtn
+      runBtnLabelEl = runLabel
 
-      const resetBtn = h('button', 'pv-btn', 'Reset')
+      const resetBtn = h('button', 'pv-btn', '')
       resetBtn.type = 'button'
-      resetBtn.title = 'Reset query to active table'
       resetBtn.addEventListener('click', () => resetQuery())
+      resetBtnEl = resetBtn
 
       const limitSel = h('select', 'pv-select')
-      limitSel.title = 'Rows per page'
       limitSel.setAttribute('data-own-keys', '1')
       for (const sz of PAGE_SIZES) {
         const opt = document.createElement('option')
         opt.value = String(sz)
-        opt.textContent = `Limit ${sz}`
         if (sz === limit) opt.selected = true
         limitSel.append(opt)
       }
@@ -608,16 +654,16 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
 
       // Pagination footer
       const footer = h('div', 'pv-footer')
-      const info = h('span', '', 'Ready (read-only)')
+      const info = h('span', '', t('modes.preview.sqlite.readyReadOnly'))
       pageInfoEl = info
       const nav = h('div', 'pv-sql-actions')
-      const prev = h('button', 'pv-btn', 'Prev')
+      const prev = h('button', 'pv-btn', '')
       prev.type = 'button'
       prev.disabled = true
       prev.addEventListener('click', () => {
         if (offset > 0) void runQuery(Math.max(0, offset - limit))
       })
-      const next = h('button', 'pv-btn', 'Next')
+      const next = h('button', 'pv-btn', '')
       next.type = 'button'
       next.disabled = true
       next.addEventListener('click', () => void runQuery(offset + limit))
@@ -625,6 +671,8 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       nextBtnEl = next
       nav.append(prev, next)
       footer.append(info, nav)
+
+      syncStaticChromeLocale()
 
       root.append(sqlBar, errBanner, wrap, footer)
       host.replaceChildren(root)
@@ -652,6 +700,8 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
       railBtnEl = null
       limitSelEl = null
       runBtnEl = null
+      runBtnLabelEl = null
+      resetBtnEl = null
       if (slots) {
         slots.toolbar.replaceChildren()
         slots.status.replaceChildren()
@@ -711,15 +761,25 @@ export function createSqlitePreviewMode(ctx: ModeHostContext): EditorModeInstanc
     },
 
     getCommands(): ModeCommand[] {
+      const category = t('modes.preview.sqlite.commandCategory')
       return [
-        { id: 'sqlite.run', label: 'SQLite: Run Read-Only Query', category: 'Preview', shortcut: 'Mod+Enter', run: () => void runQuery(0) },
-        { id: 'sqlite.reset', label: 'SQLite: Reset Query', category: 'Preview', run: () => resetQuery() },
-        { id: 'sqlite.toggleSchema', label: 'SQLite: Toggle Schema Rail', category: 'Preview', run: () => toggleRail() },
-        { id: 'sqlite.reload', label: 'SQLite: Reload Database', category: 'Preview', run: () => void loadOverview(true) }
+        { id: 'sqlite.run', label: t('modes.preview.sqlite.cmdRun'), category, shortcut: 'Mod+Enter', run: () => void runQuery(0) },
+        { id: 'sqlite.reset', label: t('modes.preview.sqlite.cmdReset'), category, run: () => resetQuery() },
+        { id: 'sqlite.toggleSchema', label: t('modes.preview.sqlite.cmdToggleSchema'), category, run: () => toggleRail() },
+        { id: 'sqlite.reload', label: t('modes.preview.sqlite.cmdReload'), category, run: () => void loadOverview(true) }
       ]
     },
 
     configure(_settings: EditorSettings, _dark: boolean): void {},
+
+    refreshLocale(): void {
+      syncStaticChromeLocale()
+      if (slots) renderToolbar(slots.toolbar)
+      renderRail()
+      renderBodyState()
+      updateStatus()
+      if (slots) ctx.onCommandsChange()
+    },
 
     dispose(): void {
       if (disposed) return
