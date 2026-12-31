@@ -1,8 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-31
 
-- **Fix Windows `0xc00000fd` stack overflow on Check for Updates & Extension Install/Repair (`updater.rs`, `packs.rs`, `inspect.rs`, `lib.rs`):** Moved 64 KB `sha256_file_async` / `copy_bounded` / `compute_sha256` read buffers from the stack to the heap (`vec![0u8; 64 * 1024]`) so nested async Tauri command futures stay under 4 KB on Windows' 1 MB UI/IPC thread stack instead of expanding to ~807 KB under `panic = "unwind"`, and enabled `#![warn(clippy::large_futures)]` so Clippy fails CI on any future ≥16 KB.
+Hotfix release resolving a Windows UI-thread stack overflow on Check for Updates and Extension installs, plus active top-right update notifications.
+
+- **Fix Windows `0xc00000fd` stack overflow on Check for Updates and Extension Install/Repair (`updater.rs`, `packs.rs`, `inspect.rs`, `lib.rs`):** Moved 64 KB `sha256_file_async`, `copy_bounded`, and `compute_sha256` buffers from the stack to the heap (`vec![0u8; 64 * 1024]`) so nested async Tauri commands stay under 4 KB on Windows' 1 MB UI thread instead of expanding to ~807 KB under `panic = "unwind"`, and enabled `#![warn(clippy::large_futures)]` across the backend. *(Windows users already on `v0.3.0` receive `v0.3.1` automatically in the background and apply it cleanly when closing Byndery normally, or can run the `v0.3.1` installer directly.)*
+- **Active update notifications (`shared/api.ts`, `main.ts`):** Background updates now surface a top-right Notification Center toast with a direct action (**Restart & Update** once verified and ready, **Download & Install** when auto-download is off, or **Release Notes** on macOS, `.deb`, and `.rpm`), and manual update checks report network errors accurately instead of saying the app is up to date.
 
 ## [0.3.0] - 2026-12-31
 
