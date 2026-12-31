@@ -44,8 +44,6 @@
 
 </div>
 
-> **2026-12-31 (`v0.3.0`):** Fluent 2 workbench refresh, native drag-and-drop, encoding pickers, steadier Quick Docs with mouse Back and Forward navigation, expanded XML and language linting, and seven new format viewers. Full notes in [`CHANGELOG.md`](CHANGELOG.md).
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/design.assets/overview-dark.png">

@@ -44,8 +44,6 @@
 
 </div>
 
-> **2026-12-31（`v0.3.0`）：** Fluent 2 界面重做、原生拖拽和永久删除、16 种文本编码切换、支持鼠标侧键前进后退的文档浮卡、自定义 XML 与多语言静态检查，以及 7 种新文件查看器。完整记录见 [`CHANGELOG.md`](CHANGELOG.md)。
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/design.assets/overview-dark.png">
