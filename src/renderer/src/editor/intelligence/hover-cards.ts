@@ -11,8 +11,23 @@
 //   Tier 4: Formal Curated Standard Library, Standard Type & Contextual CLI Reference Catalog
 
 import { forEachDiagnostic, type Action, type Diagnostic } from '@codemirror/lint'
-import type { EditorState, Extension, Text } from '@codemirror/state'
-import { EditorView, closeHoverTooltips, hoverTooltip, type Tooltip } from '@codemirror/view'
+import {
+  MapMode,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Text
+} from '@codemirror/state'
+import {
+  EditorView,
+  ViewPlugin,
+  closeHoverTooltips,
+  showTooltip,
+  type Tooltip,
+  type TooltipView,
+  type ViewUpdate
+} from '@codemirror/view'
 import type { ExternalSymbolDoc, ExternalSymbolParam, WorkspaceSymbolMatch } from '../../../../shared/api.ts'
 import { basename } from '../../../../shared/paths.ts'
 import {
@@ -37,6 +52,7 @@ import {
   type BuiltinHoverParam
 } from './builtin-hover-catalog.ts'
 import {
+  closeQuickDocEffect,
   goToDefinitionAt,
   openInlineRenameAt,
   openPeekAt,
@@ -4280,7 +4296,8 @@ function copyText(text: string, opts: HoverCardsOptions): void {
 function appendInlineMarkdown(
   parent: HTMLElement,
   text: string,
-  opts?: HoverCardsOptions
+  opts?: HoverCardsOptions,
+  onEngage?: () => void
 ): void {
   const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(?<![A-Za-z0-9\\])\*([^*\n]+)\*(?![A-Za-z0-9])|(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_]))/g
   let last = 0
@@ -4299,9 +4316,14 @@ function appendInlineMarkdown(
       a.href = m[3]
       a.title = m[3]
       const url = m[3]
+      a.addEventListener('mousedown', (e) => {
+        if (e.button === 0) onEngage?.()
+        e.stopPropagation()
+      })
       a.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
+        onEngage?.()
         if (opts?.openExternal) opts.openExternal(url)
         else window.open(url, '_blank', 'noopener,noreferrer')
       })
@@ -4355,7 +4377,8 @@ function renderHighlightedCodeBlock(
 function renderRichMarkdown(
   raw: string,
   defaultLang: string,
-  opts: HoverCardsOptions
+  opts: HoverCardsOptions,
+  onEngage?: () => void
 ): HTMLElement {
   const wrap = dom('div', 'ci-doc-text')
   const lines = raw.replace(/\r\n/g, '\n').split('\n')
@@ -4374,7 +4397,7 @@ function renderRichMarkdown(
       if (!trimmed) continue
       if (acc) {
         if (hardBreak) {
-          appendInlineMarkdown(p, acc, opts)
+          appendInlineMarkdown(p, acc, opts, onEngage)
           p.append(document.createElement('br'))
           acc = trimmed
         } else {
@@ -4384,12 +4407,12 @@ function renderRichMarkdown(
         acc = trimmed
       }
       if (hardBreak && k < paraBuf.length - 1) {
-        appendInlineMarkdown(p, acc, opts)
+        appendInlineMarkdown(p, acc, opts, onEngage)
         p.append(document.createElement('br'))
         acc = ''
       }
     }
-    if (acc) appendInlineMarkdown(p, acc, opts)
+    if (acc) appendInlineMarkdown(p, acc, opts, onEngage)
     if (p.childNodes.length > 0) wrap.append(p)
     paraBuf = []
   }
@@ -4439,7 +4462,7 @@ function renderRichMarkdown(
       const htr = dom('tr')
       for (const hCell of headers) {
         const th = dom('th')
-        appendInlineMarkdown(th, hCell, opts)
+        appendInlineMarkdown(th, hCell, opts, onEngage)
         htr.append(th)
       }
       thead.append(htr)
@@ -4449,7 +4472,7 @@ function renderRichMarkdown(
         const tr = dom('tr')
         for (const cell of parseRow(lines[i].trim())) {
           const td = dom('td')
-          appendInlineMarkdown(td, cell, opts)
+          appendInlineMarkdown(td, cell, opts, onEngage)
           tr.append(td)
         }
         tbody.append(tr)
@@ -4469,7 +4492,7 @@ function renderRichMarkdown(
         qLines.push(lines[i].trim().replace(/^>\s?/, ''))
         i++
       }
-      appendInlineMarkdown(bq, qLines.join(' '), opts)
+      appendInlineMarkdown(bq, qLines.join(' '), opts, onEngage)
       wrap.append(bq)
       continue
     }
@@ -4485,7 +4508,7 @@ function renderRichMarkdown(
     if (headMatch) {
       flushParagraph()
       const h = dom('div', 'ci-md-h')
-      appendInlineMarkdown(h, headMatch[1].trim(), opts)
+      appendInlineMarkdown(h, headMatch[1].trim(), opts, onEngage)
       wrap.append(h)
       i++
       continue
@@ -4497,7 +4520,7 @@ function renderRichMarkdown(
       while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
         const itemText = lines[i].trim().replace(/^[-*•]\s+/, '')
         const li = dom('li', 'ci-md-li')
-        appendInlineMarkdown(li, itemText, opts)
+        appendInlineMarkdown(li, itemText, opts, onEngage)
         ul.append(li)
         i++
       }
@@ -4511,7 +4534,7 @@ function renderRichMarkdown(
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         const itemText = lines[i].trim().replace(/^\d+\.\s+/, '')
         const li = dom('li', 'ci-md-li')
-        appendInlineMarkdown(li, itemText, opts)
+        appendInlineMarkdown(li, itemText, opts, onEngage)
         ol.append(li)
         i++
       }
@@ -4527,15 +4550,189 @@ function renderRichMarkdown(
   return wrap
 }
 
+// ── Lookup Card Registry & Mouse Side-Button (Back/Forward) Navigation ───────
+
+export interface LookupNavController {
+  element: HTMLElement
+  isPinned: boolean
+  isPointerOver: () => boolean
+  isEngaged: () => boolean
+  engage: () => void
+  onBack: () => boolean
+  onForward: () => boolean
+}
+
+const lookupNavStack: LookupNavController[] = []
+let lookupNavListenersInstalled = false
+let nativeMouseNavUnsub: (() => void) | null = null
+let lastDomMouseNavAt = 0
+let lastMouseNavHandledAt = 0
+
+function promoteLookupNavController(ctrl: LookupNavController): void {
+  const idx = lookupNavStack.indexOf(ctrl)
+  if (idx >= 0 && idx < lookupNavStack.length - 1) {
+    lookupNavStack.splice(idx, 1)
+    lookupNavStack.push(ctrl)
+  }
+}
+
+function findTargetLookupController(eventTarget?: EventTarget | null): LookupNavController | null {
+  if (lookupNavStack.length === 0) return null
+  const node = typeof Node !== 'undefined' && eventTarget instanceof Node ? eventTarget : null
+
+  // 1. Direct DOM hit on an active hover or pinned lookup card (newest first)
+  if (node) {
+    for (let i = lookupNavStack.length - 1; i >= 0; i--) {
+      if (lookupNavStack[i].element.contains(node)) return lookupNavStack[i]
+    }
+  }
+
+  // 2. Card currently under the mouse pointer
+  for (let i = lookupNavStack.length - 1; i >= 0; i--) {
+    if (lookupNavStack[i].isPointerOver()) return lookupNavStack[i]
+  }
+
+  // 3. Card containing keyboard focus
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+  if (activeEl) {
+    for (let i = lookupNavStack.length - 1; i >= 0; i--) {
+      if (lookupNavStack[i].element.contains(activeEl)) return lookupNavStack[i]
+    }
+  }
+
+  // 4. Engaged unpinned hover card, then topmost active lookup card
+  for (let i = lookupNavStack.length - 1; i >= 0; i--) {
+    if (lookupNavStack[i].isEngaged()) return lookupNavStack[i]
+  }
+  return lookupNavStack[lookupNavStack.length - 1] ?? null
+}
+
+/** Routes mouse Back/Forward (Mouse 4 / Mouse 5) or native `win:mouse-nav` to the active lookup card. */
+export function dispatchLookupCardNav(
+  direction: 'back' | 'forward',
+  eventTarget?: EventTarget | null
+): boolean {
+  const ctrl = findTargetLookupController(eventTarget)
+  if (!ctrl) return false
+  ctrl.engage()
+  const moved = direction === 'back' ? ctrl.onBack() : ctrl.onForward()
+  return moved || true
+}
+
+function onWindowMouseNavDown(e: MouseEvent): void {
+  if (e.button !== 3 && e.button !== 4) return
+  if (lookupNavStack.length === 0) return
+  const ctrl = findTargetLookupController(e.target)
+  if (!ctrl) return
+  e.preventDefault()
+  e.stopPropagation()
+  e.stopImmediatePropagation()
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  lastDomMouseNavAt = now
+  lastMouseNavHandledAt = now
+  ctrl.engage()
+  if (e.button === 3) ctrl.onBack()
+  else ctrl.onForward()
+}
+
+function onWindowMouseNavUpOrAux(e: MouseEvent): void {
+  if (e.button !== 3 && e.button !== 4) return
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (lookupNavStack.length === 0 && now - lastMouseNavHandledAt > 400) return
+  e.preventDefault()
+  e.stopPropagation()
+  e.stopImmediatePropagation()
+}
+
+function onWindowLookupKeyNav(e: KeyboardEvent): void {
+  if (lookupNavStack.length === 0) return
+  let dir: 'back' | 'forward' | null = null
+  if (e.key === 'BrowserBack' || (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft')) {
+    dir = 'back'
+  } else if (
+    e.key === 'BrowserForward' ||
+    (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowRight')
+  ) {
+    dir = 'forward'
+  }
+  if (!dir) return
+  const target = findTargetLookupController(e.target)
+  if (!target) return
+  // For Alt+Left/Right, require the pointer/focus/engagement on the lookup card so editor shortcuts aren't stolen
+  if (
+    e.altKey &&
+    !target.isPointerOver() &&
+    !target.isEngaged() &&
+    !(document.activeElement && target.element.contains(document.activeElement))
+  ) {
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  target.engage()
+  if (dir === 'back') target.onBack()
+  else target.onForward()
+}
+
+function syncLookupNavListeners(opts?: HoverCardsOptions): void {
+  if (typeof window === 'undefined') return
+  if (lookupNavStack.length > 0 && !lookupNavListenersInstalled) {
+    lookupNavListenersInstalled = true
+    window.addEventListener('mousedown', onWindowMouseNavDown, true)
+    window.addEventListener('mouseup', onWindowMouseNavUpOrAux, true)
+    window.addEventListener('auxclick', onWindowMouseNavUpOrAux, true)
+    window.addEventListener('keydown', onWindowLookupKeyNav, true)
+  } else if (lookupNavStack.length === 0 && lookupNavListenersInstalled) {
+    lookupNavListenersInstalled = false
+    window.removeEventListener('mousedown', onWindowMouseNavDown, true)
+    window.removeEventListener('mouseup', onWindowMouseNavUpOrAux, true)
+    window.removeEventListener('auxclick', onWindowMouseNavUpOrAux, true)
+    window.removeEventListener('keydown', onWindowLookupKeyNav, true)
+  }
+
+  if (lookupNavStack.length > 0 && !nativeMouseNavUnsub && opts?.bridge?.onMouseNav) {
+    nativeMouseNavUnsub = opts.bridge.onMouseNav((dir) => {
+      if (lookupNavStack.length === 0) return
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      // Deduplicate against DOM mousedown button 3/4 when both fire for the same physical click
+      if (now - lastDomMouseNavAt < 180) return
+      dispatchLookupCardNav(dir)
+    })
+  } else if (lookupNavStack.length === 0 && nativeMouseNavUnsub) {
+    nativeMouseNavUnsub()
+    nativeMouseNavUnsub = null
+  }
+}
+
+export function registerLookupNavController(
+  ctrl: LookupNavController,
+  opts?: HoverCardsOptions
+): () => void {
+  lookupNavStack.push(ctrl)
+  syncLookupNavListeners(opts)
+  return () => {
+    const idx = lookupNavStack.indexOf(ctrl)
+    if (idx >= 0) lookupNavStack.splice(idx, 1)
+    syncLookupNavListeners(opts)
+  }
+}
+
 // ── Pinned Persistent Floating Quick Doc Cards ───────────────────────────────
 
 const pinnedCards = new Set<HTMLElement>()
+const pinnedCleanups = new Map<HTMLElement, () => void>()
 
 export function closePinnedHoverCards(): void {
   for (const el of [...pinnedCards]) {
+    pinnedCleanups.get(el)?.()
+    pinnedCleanups.delete(el)
     el.remove()
   }
   pinnedCards.clear()
+}
+
+export function closeHoverCards(view: EditorView): void {
+  view.dispatch({ effects: [closeHoverTooltips, closeQuickDocEffect.of(null)] })
 }
 
 function makePinnedCardDraggable(card: HTMLElement, handle: HTMLElement): void {
@@ -4574,9 +4771,10 @@ interface CardRenderCtx {
   historyIndex: number
   container: HTMLElement
   onNavigateBundle: (next: HoverCardBundle) => void
-  onBack: () => void
-  onForward: () => void
+  onBack: () => boolean
+  onForward: () => boolean
   onPinToggle: () => void
+  onEngage?: () => void
   onClosePinned?: () => void
 }
 
@@ -4701,7 +4899,7 @@ function renderCardHeader(
       provBtn.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
-        if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
+        if (!rctx.isPinned) closeHoverCards(rctx.view)
         if (loc.path === rctx.opts.getPath()) {
           void goToDefinitionAt(rctx.view, cfg.bundleFrom, rctx.opts)
         } else {
@@ -4723,22 +4921,24 @@ function renderCardHeader(
   if (rctx.history.length > 1) {
     const backBtn = dom('button', 'ci-tool-btn')
     backBtn.type = 'button'
-    backBtn.title = 'Back'
+    backBtn.title = 'Back (Mouse Back / Alt+←)'
     backBtn.disabled = rctx.historyIndex <= 0
     backBtn.append(makeMsIcon(16, '', MS_PATHS.back))
     backBtn.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
+      rctx.onEngage?.()
       rctx.onBack()
     })
     const fwdBtn = dom('button', 'ci-tool-btn')
     fwdBtn.type = 'button'
-    fwdBtn.title = 'Forward'
+    fwdBtn.title = 'Forward (Mouse Forward / Alt+→)'
     fwdBtn.disabled = rctx.historyIndex >= rctx.history.length - 1
     fwdBtn.append(makeMsIcon(16, '', MS_PATHS.forward))
     fwdBtn.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
+      rctx.onEngage?.()
       rctx.onForward()
     })
     tools.append(backBtn, fwdBtn)
@@ -4832,7 +5032,7 @@ function renderDiagnosticsBanner(
         btn.addEventListener('click', (ev) => {
           ev.preventDefault()
           ev.stopPropagation()
-          if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
+          if (!rctx.isPinned) closeHoverCards(rctx.view)
           act.apply(rctx.view, d.from, d.to)
           rctx.view.focus()
         })
@@ -5132,12 +5332,12 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         label: 'Open Link',
         iconPath: MS_PATHS.openInNew,
         run: () => {
-          if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
+          rctx.onEngage?.()
           if (rctx.opts.openExternal) rctx.opts.openExternal(c.url)
           else window.open(c.url, '_blank', 'noopener,noreferrer')
         }
       },
-      { label: 'Copy URL', run: (btn) => { copyText(c.url, rctx.opts); flashCopiedButton(btn, 'Copy URL') } }
+      { label: 'Copy URL', run: (btn) => { rctx.onEngage?.(); copyText(c.url, rctx.opts); flashCopiedButton(btn, 'Copy URL') } }
     ])
     if (footer) root.append(footer)
     return
@@ -5235,7 +5435,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     }
 
     if (c.docSummary) {
-      body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts))
+      body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts, rctx.onEngage))
     }
 
     if (c.exampleCode) {
@@ -5264,6 +5464,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
               label: 'Docs',
               iconPath: MS_PATHS.openInNew,
               run: () => {
+                rctx.onEngage?.()
                 if (rctx.opts.openExternal) rctx.opts.openExternal(docsUrl)
                 else window.open(docsUrl, '_blank', 'noopener,noreferrer')
               }
@@ -5361,7 +5562,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   }
 
   if (c.docSummary) {
-    body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts))
+    body.append(renderRichMarkdown(c.docSummary, bundle.langId, rctx.opts, rctx.onEngage))
   }
 
   // Structured Parameters Grid
@@ -5377,7 +5578,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
 
       const descCell = dom('div', 'ci-param-desc')
       if (p.doc) {
-        appendInlineMarkdown(descCell, p.doc, rctx.opts)
+        appendInlineMarkdown(descCell, p.doc, rctx.opts, rctx.onEngage)
       } else {
         descCell.append(dom('span', 'ci-param-nodoc', '—'))
       }
@@ -5393,7 +5594,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     const retRow = dom('div', 'ci-spec-row')
     retRow.append(dom('span', 'ci-spec-label', isParamLike ? 'Type' : 'Returns'))
     const retTxt = dom('span', 'ci-spec-txt')
-    appendInlineMarkdown(retTxt, c.returnsDoc, rctx.opts)
+    appendInlineMarkdown(retTxt, c.returnsDoc, rctx.opts, rctx.onEngage)
     retRow.append(retTxt)
     body.append(retRow)
   }
@@ -5402,7 +5603,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
     const thrRow = dom('div', 'ci-spec-row')
     thrRow.append(dom('span', 'ci-spec-label is-throws', 'Raises'))
     const thrTxt = dom('span', 'ci-spec-txt')
-    appendInlineMarkdown(thrTxt, c.throwsDoc, rctx.opts)
+    appendInlineMarkdown(thrTxt, c.throwsDoc, rctx.opts, rctx.onEngage)
     thrRow.append(thrTxt)
     body.append(thrRow)
   }
@@ -5432,6 +5633,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
       row.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
+        rctx.onEngage?.()
         void drillIntoExportItem(bundle, c, ex, rctx)
       })
       list.append(row)
@@ -5489,7 +5691,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         label: 'Definition',
         shortcut: 'F12',
         run: () => {
-          if (!rctx.isPinned) rctx.view.dispatch({ effects: closeHoverTooltips })
+          if (!rctx.isPinned) closeHoverCards(rctx.view)
           void rctx.opts.openFile?.(loc.path, { line: loc.line, col: loc.col, pin: false })
         }
       })
@@ -5500,6 +5702,7 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
         label: 'Docs',
         iconPath: MS_PATHS.openInNew,
         run: () => {
+          rctx.onEngage?.()
           if (rctx.opts.openExternal) rctx.opts.openExternal(docsUrl)
           else window.open(docsUrl, '_blank', 'noopener,noreferrer')
         }
@@ -5556,6 +5759,11 @@ function renderBundleIntoContainer(bundle: HoverCardBundle, rctx: CardRenderCtx)
   if (footer) root.append(footer)
 }
 
+export interface HoverBundleDomHooks {
+  onEngage?: () => void
+  onBindNav?: (api: { onBack: () => boolean; onForward: () => boolean }) => void
+}
+
 export function renderHoverBundleDom(
   initialBundle: HoverCardBundle,
   view: EditorView,
@@ -5564,7 +5772,8 @@ export function renderHoverBundleDom(
     history?: HoverCardBundle[]
     historyIndex?: number
     onClosePinned?: () => void
-  }
+  },
+  hooks?: HoverBundleDomHooks
 ): HTMLElement {
   const isPinned = !!pinnedInit
   const container = dom('div', isPinned ? 'ci-hover-stack is-pinned-body' : 'ci-hover-stack')
@@ -5573,16 +5782,47 @@ export function renderHoverBundleDom(
     : [initialBundle]
   let historyIndex = pinnedInit?.historyIndex ?? 0
 
+  const lockStableWidthOnNav = (): void => {
+    if (isPinned) return
+    const host = container.closest<HTMLElement>('.cm-tooltip-hover') ?? container
+    const rect = host.getBoundingClientRect()
+    if (rect.width >= 310) {
+      const prevMin = Number.parseFloat(host.style.minWidth) || 0
+      const target = Math.round(Math.min(560, Math.max(prevMin, rect.width)))
+      host.style.minWidth = `${target}px`
+    }
+  }
+
   const renderCurrent = (): void => {
     const cur = history[historyIndex]
     if (!cur) return
     renderBundleIntoContainer(cur, rctx)
+    const scrollEl = container.querySelector<HTMLElement>('.ci-card-scroll')
+    if (scrollEl) scrollEl.scrollTop = 0
     if (isPinned) {
       const head = container.querySelector<HTMLElement>('.ci-card-head')
       const shell = container.closest<HTMLElement>('.ci-pinned-card')
       if (head && shell) makePinnedCardDraggable(shell, head)
     }
   }
+
+  const doBack = (): boolean => {
+    if (historyIndex <= 0) return false
+    lockStableWidthOnNav()
+    historyIndex--
+    renderCurrent()
+    return true
+  }
+
+  const doForward = (): boolean => {
+    if (historyIndex >= history.length - 1) return false
+    lockStableWidthOnNav()
+    historyIndex++
+    renderCurrent()
+    return true
+  }
+
+  hooks?.onBindNav?.({ onBack: doBack, onForward: doForward })
 
   const rctx: CardRenderCtx = {
     view,
@@ -5593,30 +5833,23 @@ export function renderHoverBundleDom(
       return historyIndex
     },
     container,
+    onEngage: hooks?.onEngage,
     onNavigateBundle: (next) => {
+      hooks?.onEngage?.()
+      lockStableWidthOnNav()
       history.splice(historyIndex + 1)
       history.push(next)
       historyIndex = history.length - 1
       renderCurrent()
     },
-    onBack: () => {
-      if (historyIndex > 0) {
-        historyIndex--
-        renderCurrent()
-      }
-    },
-    onForward: () => {
-      if (historyIndex < history.length - 1) {
-        historyIndex++
-        renderCurrent()
-      }
-    },
+    onBack: doBack,
+    onForward: doForward,
     onPinToggle: () => {
       if (isPinned) {
         pinnedInit?.onClosePinned?.()
         return
       }
-      // Promote transient tooltip into a floating draggable/resizable Acrylic × M3 Quick Doc window!
+      // Promote transient tooltip into a floating draggable/resizable Fluent Quick Doc window
       const rect = container.getBoundingClientRect()
       const shell = dom('div', 'ci-pinned-card')
       shell.setAttribute('role', 'dialog')
@@ -5630,10 +5863,46 @@ export function renderHoverBundleDom(
       shell.style.top = `${Math.round(top)}px`
       if (rect.width >= 300) shell.style.width = `${Math.round(Math.min(560, rect.width))}px`
 
+      let pinnedPointerOver = false
+      let pinnedNav: { onBack: () => boolean; onForward: () => boolean } = {
+        onBack: () => false,
+        onForward: () => false
+      }
+      const navCtrl: LookupNavController = {
+        element: shell,
+        isPinned: true,
+        isPointerOver: () => pinnedPointerOver,
+        isEngaged: () => true,
+        engage: () => promoteLookupNavController(navCtrl),
+        onBack: () => pinnedNav.onBack(),
+        onForward: () => pinnedNav.onForward()
+      }
+      const unregNav = registerLookupNavController(navCtrl, opts)
+      const onEnter = (): void => { pinnedPointerOver = true }
+      const onLeave = (): void => { pinnedPointerOver = false }
+      const onFocusOrDown = (): void => { promoteLookupNavController(navCtrl) }
+      shell.addEventListener('pointerenter', onEnter)
+      shell.addEventListener('pointerleave', onLeave)
+      shell.addEventListener('pointerdown', onFocusOrDown, true)
+      shell.addEventListener('focusin', onFocusOrDown)
+
       const closePinned = (): void => {
+        unregNav()
+        shell.removeEventListener('pointerenter', onEnter)
+        shell.removeEventListener('pointerleave', onLeave)
+        shell.removeEventListener('pointerdown', onFocusOrDown, true)
+        shell.removeEventListener('focusin', onFocusOrDown)
+        pinnedCleanups.delete(shell)
         shell.remove()
         pinnedCards.delete(shell)
       }
+      pinnedCleanups.set(shell, () => {
+        unregNav()
+        shell.removeEventListener('pointerenter', onEnter)
+        shell.removeEventListener('pointerleave', onLeave)
+        shell.removeEventListener('pointerdown', onFocusOrDown, true)
+        shell.removeEventListener('focusin', onFocusOrDown)
+      })
       shell.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           e.preventDefault()
@@ -5643,11 +5912,21 @@ export function renderHoverBundleDom(
         }
       })
 
-      const inner = renderHoverBundleDom(history[historyIndex], view, opts, {
-        history,
-        historyIndex,
-        onClosePinned: closePinned
-      })
+      const inner = renderHoverBundleDom(
+        history[historyIndex],
+        view,
+        opts,
+        {
+          history,
+          historyIndex,
+          onClosePinned: closePinned
+        },
+        {
+          onBindNav: (navApi) => {
+            pinnedNav = navApi
+          }
+        }
+      )
       shell.append(inner)
       document.body.append(shell)
       pinnedCards.add(shell)
@@ -5655,7 +5934,7 @@ export function renderHoverBundleDom(
       const head = inner.querySelector<HTMLElement>('.ci-card-head')
       if (head) makePinnedCardDraggable(shell, head)
 
-      view.dispatch({ effects: closeHoverTooltips })
+      closeHoverCards(view)
       shell.focus()
     },
     onClosePinned: pinnedInit?.onClosePinned
@@ -5665,26 +5944,406 @@ export function renderHoverBundleDom(
   return container
 }
 
-// ── CodeMirror 6 `hoverTooltip` Extension ────────────────────────────────────
+// ── Rock-Steady `showTooltip`-Backed Quick Documentation Extension ───────────
 
+const QUICKDOC_HOVER_TIME_MS = 240
+const QUICKDOC_LEAVE_GRACE_MS = 260
+const QUICKDOC_TOOLTIP_MARGIN_PX = 14
+
+function isNearRect(rect: DOMRect, x: number, y: number, margin: number): boolean {
+  return (
+    x >= rect.left - margin &&
+    x <= rect.right + margin &&
+    y >= rect.top - margin &&
+    y <= rect.bottom + margin
+  )
+}
+
+function isPointerOverRange(view: EditorView, from: number, to: number, x: number, y: number): boolean {
+  const rect = view.scrollDOM.getBoundingClientRect()
+  if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false
+  const pos = view.posAtCoords({ x, y }, false)
+  if (pos === null) return false
+  return pos >= from && pos <= Math.max(from, to)
+}
+
+/**
+ * Interactive Quick Documentation hover extension built directly on CodeMirror's `showTooltip`.
+ *
+ * Unlike default `hoverTooltip` (which uses a 0ms `mouseleave` listener and dismisses
+ * immediately on DOM reflows, external link window blurs, or selection ticks), this controller:
+ * - Bridges pointer movement smoothly from the hovered token to the card (`260ms` grace timer)
+ * - Locks steady (`engaged = true`) as soon as the user clicks anywhere inside the card
+ *   (hyperlinks, member drill-downs, Back/Forward, Copy, text selection, or scrollbar)
+ * - Supports Mouse 4 (Back) & Mouse 5 (Forward) side buttons plus `Alt+←`/`Alt+→`
+ * - Dismisses cleanly on outside click, `Escape`, editor scroll, document edit, or F12/Peek/Rename
+ */
 export function intelligenceHoverExtension(opts: HoverCardsOptions): Extension {
-  return hoverTooltip(
-    async (view: EditorView, pos: number): Promise<Tooltip | null> => {
-      if (opts.enableHoverCards && !opts.enableHoverCards()) return null
-      const bundle = await buildHoverCardData(view.state, pos, opts)
-      if (!bundle) return null
-      return {
-        pos: bundle.from,
-        end: bundle.to > bundle.from ? bundle.to : undefined,
-        above: true,
-        create() {
-          return { dom: renderHoverBundleDom(bundle, view, opts) }
+  const setQuickDoc = StateEffect.define<Tooltip | null>()
+
+  const quickDocField = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(value, tr) {
+      let next = value
+      if (next && tr.docChanged) {
+        next = null
+      }
+      for (const eff of tr.effects) {
+        if (eff.is(setQuickDoc)) {
+          next = eff.value
+        } else if (eff.is(closeQuickDocEffect)) {
+          next = null
         }
       }
+      if (next && tr.docChanged) {
+        const mapped = tr.changes.mapPos(next.pos, -1, MapMode.TrackDel)
+        next = mapped === null ? null : { ...next, pos: mapped }
+      }
+      return next
     },
-    {
-      hoverTime: 240,
-      hideOnChange: true
+    provide: (f) => showTooltip.from(f)
+  })
+
+  const quickDocPlugin = ViewPlugin.fromClass(
+    class {
+      private hoverTimer = -1
+      private leaveTimer = -1
+      private pendingToken = 0
+      private lastMove = { x: 0, y: 0, target: null as EventTarget | null, time: 0 }
+      private activeRange: { from: number; to: number } | null = null
+      private tooltipHost: HTMLElement | null = null
+      private pointerInTooltip = false
+      private engaged = false
+      private unregNav: (() => void) | null = null
+      private navApi: { onBack: () => boolean; onForward: () => boolean } = {
+        onBack: () => false,
+        onForward: () => false
+      }
+
+      private readonly view: EditorView
+
+      constructor(view: EditorView) {
+        this.view = view
+        this.view.dom.addEventListener('mousemove', this.onEditorMouseMove)
+        this.view.dom.addEventListener('mouseleave', this.onEditorMouseLeave)
+        this.view.dom.addEventListener('mousedown', this.onEditorMouseDown)
+        this.view.scrollDOM.addEventListener('scroll', this.onEditorScroll, { passive: true })
+        if (typeof window !== 'undefined') {
+          window.addEventListener('pointerdown', this.onWindowPointerDown, true)
+          window.addEventListener('keydown', this.onWindowKeyDown, true)
+        }
+      }
+
+      private hasActiveTooltip(): boolean {
+        return this.view.state.field(quickDocField, false) !== null
+      }
+
+      private clearHoverTimer(): void {
+        if (this.hoverTimer !== -1) {
+          window.clearTimeout(this.hoverTimer)
+          this.hoverTimer = -1
+        }
+      }
+
+      private clearLeaveTimer(): void {
+        if (this.leaveTimer !== -1) {
+          window.clearTimeout(this.leaveTimer)
+          this.leaveTimer = -1
+        }
+      }
+
+      private engageTooltip = (): void => {
+        if (!this.hasActiveTooltip()) return
+        this.engaged = true
+        this.clearLeaveTimer()
+        this.tooltipHost?.classList.add('is-engaged')
+      }
+
+      private closeTooltipNow(): void {
+        this.pendingToken++
+        this.clearHoverTimer()
+        this.clearLeaveTimer()
+        this.engaged = false
+        this.pointerInTooltip = false
+        this.activeRange = null
+        if (this.hasActiveTooltip()) {
+          this.view.dispatch({ effects: setQuickDoc.of(null) })
+        }
+      }
+
+      private scheduleLeaveClose(): void {
+        if (this.engaged || this.pointerInTooltip || !this.hasActiveTooltip()) return
+        if (this.leaveTimer !== -1) return
+        this.leaveTimer = window.setTimeout(() => {
+          this.leaveTimer = -1
+          if (this.engaged || this.pointerInTooltip || !this.hasActiveTooltip()) return
+          if (this.tooltipHost && isNearRect(this.tooltipHost.getBoundingClientRect(), this.lastMove.x, this.lastMove.y, QUICKDOC_TOOLTIP_MARGIN_PX)) {
+            return
+          }
+          if (
+            this.activeRange &&
+            isPointerOverRange(this.view, this.activeRange.from, this.activeRange.to, this.lastMove.x, this.lastMove.y)
+          ) {
+            return
+          }
+          this.closeTooltipNow()
+        }, QUICKDOC_LEAVE_GRACE_MS)
+      }
+
+      private readonly onEditorMouseMove = (e: MouseEvent): void => {
+        this.lastMove = { x: e.clientX, y: e.clientY, target: e.target, time: Date.now() }
+
+        // If the user clicked into the card to read / click links / drill down, keep it rock-steady!
+        if (this.engaged && this.hasActiveTooltip()) {
+          return
+        }
+
+        // Ignore hover triggers while dragging / selecting text
+        if (e.buttons !== 0) {
+          this.clearHoverTimer()
+          return
+        }
+
+        if (this.hasActiveTooltip()) {
+          const overTip =
+            this.pointerInTooltip ||
+            (this.tooltipHost !== null &&
+              isNearRect(this.tooltipHost.getBoundingClientRect(), e.clientX, e.clientY, QUICKDOC_TOOLTIP_MARGIN_PX))
+          const overRange =
+            this.activeRange !== null &&
+            isPointerOverRange(this.view, this.activeRange.from, this.activeRange.to, e.clientX, e.clientY)
+
+          if (overTip || overRange) {
+            this.clearLeaveTimer()
+            return
+          }
+          this.scheduleLeaveClose()
+        }
+
+        if (this.hoverTimer === -1) {
+          this.hoverTimer = window.setTimeout(this.checkHover, QUICKDOC_HOVER_TIME_MS)
+        }
+      }
+
+      private readonly onEditorMouseLeave = (e: MouseEvent): void => {
+        this.clearHoverTimer()
+        if (!this.hasActiveTooltip() || this.engaged) return
+        const rel = e.relatedTarget
+        if (rel instanceof Node && this.tooltipHost?.contains(rel)) {
+          this.pointerInTooltip = true
+          this.clearLeaveTimer()
+          return
+        }
+        this.scheduleLeaveClose()
+      }
+
+      private readonly onEditorMouseDown = (e: MouseEvent): void => {
+        if (e.button === 3 || e.button === 4) return
+        this.clearHoverTimer()
+        if (this.hasActiveTooltip()) {
+          const target = e.target
+          if (!(target instanceof Node && this.tooltipHost?.contains(target))) {
+            this.closeTooltipNow()
+          }
+        }
+      }
+
+      private readonly onEditorScroll = (): void => {
+        this.clearHoverTimer()
+        if (this.hasActiveTooltip()) {
+          this.closeTooltipNow()
+        }
+      }
+
+      private readonly onWindowPointerDown = (e: PointerEvent): void => {
+        if (!this.hasActiveTooltip()) return
+        // Mouse Back / Forward side buttons navigate card history instead of dismissing it!
+        if (e.button === 3 || e.button === 4) return
+        const target = e.target
+        if (target instanceof Node && this.tooltipHost?.contains(target)) {
+          this.engageTooltip()
+          return
+        }
+        this.closeTooltipNow()
+      }
+
+      private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
+        if (!this.hasActiveTooltip()) return
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          this.closeTooltipNow()
+          this.view.focus()
+        }
+      }
+
+      private readonly checkHover = (): void => {
+        this.hoverTimer = -1
+        if (this.engaged && this.hasActiveTooltip()) return
+        if (this.pointerInTooltip) return
+        const elapsed = Date.now() - this.lastMove.time
+        if (elapsed < QUICKDOC_HOVER_TIME_MS) {
+          this.hoverTimer = window.setTimeout(this.checkHover, QUICKDOC_HOVER_TIME_MS - elapsed)
+          return
+        }
+        void this.startHover()
+      }
+
+      private async startHover(): Promise<void> {
+        if (opts.enableHoverCards && !opts.enableHoverCards()) return
+        if (this.engaged && this.hasActiveTooltip()) return
+        const { x, y } = this.lastMove
+        const pos = this.view.posAtCoords({ x, y })
+        if (pos === null) return
+        const coords = this.view.coordsAtPos(pos)
+        if (
+          !coords ||
+          y < coords.top - 2 ||
+          y > coords.bottom + 2 ||
+          x < coords.left - this.view.defaultCharacterWidth ||
+          x > coords.right + this.view.defaultCharacterWidth
+        ) {
+          return
+        }
+
+        // If the same token's card is already open, keep it instead of flickering!
+        if (
+          this.hasActiveTooltip() &&
+          this.activeRange &&
+          pos >= this.activeRange.from &&
+          pos <= Math.max(this.activeRange.from, this.activeRange.to)
+        ) {
+          this.clearLeaveTimer()
+          return
+        }
+
+        const token = ++this.pendingToken
+        const bundle = await buildHoverCardData(this.view.state, pos, opts)
+        if (token !== this.pendingToken) return
+        if ((this.view as unknown as { destroyed?: boolean }).destroyed) return
+        if (this.engaged && this.hasActiveTooltip()) return
+        if (!bundle) {
+          if (this.hasActiveTooltip() && !this.pointerInTooltip) {
+            this.closeTooltipNow()
+          }
+          return
+        }
+
+        this.activeRange = { from: bundle.from, to: Math.max(bundle.from, bundle.to) }
+        this.engaged = false
+        this.clearLeaveTimer()
+
+        const tooltip: Tooltip = {
+          pos: bundle.from,
+          end: bundle.to > bundle.from ? bundle.to : undefined,
+          above: true,
+          create: (): TooltipView => {
+            const host = dom('div', 'cm-tooltip-hover ci-quickdoc-host')
+            const stack = renderHoverBundleDom(bundle, this.view, opts, undefined, {
+              onEngage: this.engageTooltip,
+              onBindNav: (navApi) => {
+                this.navApi = navApi
+              }
+            })
+            stack.classList.add('cm-tooltip-section')
+            host.append(stack)
+
+            const onTipEnter = (): void => {
+              this.pointerInTooltip = true
+              this.clearLeaveTimer()
+            }
+            const onTipLeave = (): void => {
+              this.pointerInTooltip = false
+              if (!this.engaged) {
+                this.scheduleLeaveClose()
+              }
+            }
+            const onTipPointerDown = (ev: PointerEvent): void => {
+              if (ev.button === 3 || ev.button === 4) {
+                ev.preventDefault()
+                ev.stopPropagation()
+                return
+              }
+              this.engageTooltip()
+              ev.stopPropagation()
+            }
+            const onTipMouseDown = (ev: MouseEvent): void => {
+              if (ev.button === 3 || ev.button === 4) {
+                ev.preventDefault()
+                ev.stopPropagation()
+                return
+              }
+              this.engageTooltip()
+              ev.stopPropagation()
+            }
+
+            host.addEventListener('pointerenter', onTipEnter)
+            host.addEventListener('pointerleave', onTipLeave)
+            host.addEventListener('pointerdown', onTipPointerDown)
+            host.addEventListener('mousedown', onTipMouseDown)
+
+            this.tooltipHost = host
+            this.unregNav?.()
+            const navCtrl: LookupNavController = {
+              element: host,
+              isPinned: false,
+              isPointerOver: () => this.pointerInTooltip,
+              isEngaged: () => this.engaged,
+              engage: this.engageTooltip,
+              onBack: () => this.navApi.onBack(),
+              onForward: () => this.navApi.onForward()
+            }
+            this.unregNav = registerLookupNavController(navCtrl, opts)
+
+            return {
+              dom: host,
+              destroy: () => {
+                host.removeEventListener('pointerenter', onTipEnter)
+                host.removeEventListener('pointerleave', onTipLeave)
+                host.removeEventListener('pointerdown', onTipPointerDown)
+                host.removeEventListener('mousedown', onTipMouseDown)
+                if (this.tooltipHost === host) {
+                  this.tooltipHost = null
+                  this.pointerInTooltip = false
+                  this.engaged = false
+                  this.unregNav?.()
+                  this.unregNav = null
+                }
+              }
+            }
+          }
+        }
+
+        this.view.dispatch({ effects: setQuickDoc.of(tooltip) })
+      }
+
+      update(update: ViewUpdate): void {
+        if (update.docChanged) {
+          this.pendingToken++
+          this.clearHoverTimer()
+          this.clearLeaveTimer()
+          this.engaged = false
+          this.activeRange = null
+        }
+      }
+
+      destroy(): void {
+        this.pendingToken++
+        this.clearHoverTimer()
+        this.clearLeaveTimer()
+        this.unregNav?.()
+        this.unregNav = null
+        this.view.dom.removeEventListener('mousemove', this.onEditorMouseMove)
+        this.view.dom.removeEventListener('mouseleave', this.onEditorMouseLeave)
+        this.view.dom.removeEventListener('mousedown', this.onEditorMouseDown)
+        this.view.scrollDOM.removeEventListener('scroll', this.onEditorScroll)
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('pointerdown', this.onWindowPointerDown, true)
+          window.removeEventListener('keydown', this.onWindowKeyDown, true)
+        }
+      }
     }
   )
+
+  return [quickDocField, quickDocPlugin]
 }

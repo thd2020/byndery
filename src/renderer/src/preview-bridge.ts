@@ -882,6 +882,7 @@ export function createBrowserPreviewBridge(): Bridge {
       onMaximized: () => {},
       onFocusChange: () => {},
       onCloseRequested: () => () => {},
+      onMouseNav: () => () => {},
       onDragDrop: () => {},
       ready: () => {}
     },

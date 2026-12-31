@@ -102,6 +102,7 @@ function createTauriBridge(): Bridge {
       onMaximized: (cb) => on<boolean>('win:maximized', cb),
       onFocusChange: (cb) => on<boolean>('win:focus', cb),
       onCloseRequested: (cb) => listen<void>('win:close-requested', () => cb()),
+      onMouseNav: (cb) => listen<'back' | 'forward'>('win:mouse-nav', cb),
       onDragDrop: (cb) => {
         void me.onDragDropEvent((ev) => {
           const p = ev.payload

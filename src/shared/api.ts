@@ -801,6 +801,7 @@ export interface Bridge {
     onMaximized(cb: (max: boolean) => void): void
     onFocusChange(cb: (focused: boolean) => void): void
     onCloseRequested(cb: () => void): () => void
+    onMouseNav?(cb: (dir: 'back' | 'forward') => void): () => void
     onDragDrop(cb: (ev: { type: 'enter' | 'over' | 'drop' | 'leave'; paths: string[]; x: number; y: number }) => void): void
     ready(): void
   }

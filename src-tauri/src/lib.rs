@@ -1002,6 +1002,8 @@ thread_local! {
     static WORKAREA_STRIPPED_CAPTION: std::cell::RefCell<HashSet<isize>> =
         std::cell::RefCell::new(HashSet::new());
     static WORKAREA_CLAMPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WORKAREA_WINDOWS: std::cell::RefCell<HashMap<isize, WebviewWindow>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 #[cfg(windows)]
@@ -1602,12 +1604,45 @@ unsafe extern "system" fn maximized_workarea_subclass_proc(
             }
             res
         }
+        0x0319 /* WM_APPCOMMAND */ => {
+            const APPCOMMAND_BROWSER_BACKWARD: u32 = 1;
+            const APPCOMMAND_BROWSER_FORWARD: u32 = 2;
+            let cmd = (((lparam as usize) >> 16) & 0x0FFF) as u32;
+            if cmd == APPCOMMAND_BROWSER_BACKWARD || cmd == APPCOMMAND_BROWSER_FORWARD {
+                let win = WORKAREA_WINDOWS.with(|m| m.borrow().get(&(hwnd as isize)).cloned());
+                if let Some(w) = win {
+                    let dir = if cmd == APPCOMMAND_BROWSER_BACKWARD {
+                        "back"
+                    } else {
+                        "forward"
+                    };
+                    let _ = w.emit("win:mouse-nav", dir);
+                    return 1;
+                }
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        0x020B /* WM_XBUTTONDOWN */ => {
+            let xbtn = (((wparam) >> 16) & 0xFFFF) as u32;
+            if xbtn == 1 || xbtn == 2 {
+                let win = WORKAREA_WINDOWS.with(|m| m.borrow().get(&(hwnd as isize)).cloned());
+                if let Some(w) = win {
+                    let dir = if xbtn == 1 { "back" } else { "forward" };
+                    let _ = w.emit("win:mouse-nav", dir);
+                    return 1;
+                }
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
         WM_NCDESTROY => {
             WORKAREA_IN_SIZEMOVE.with(|s| {
                 s.borrow_mut().remove(&(hwnd as isize));
             });
             WORKAREA_STRIPPED_CAPTION.with(|s| {
                 s.borrow_mut().remove(&(hwnd as isize));
+            });
+            WORKAREA_WINDOWS.with(|m| {
+                m.borrow_mut().remove(&(hwnd as isize));
             });
             let _ = RemoveWindowSubclass(hwnd, Some(maximized_workarea_subclass_proc), uid_subclass);
             DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -1622,6 +1657,9 @@ fn install_maximized_workarea_subclass(window: &WebviewWindow) {
         return;
     }
     let Ok(hwnd) = window.hwnd() else { return };
+    WORKAREA_WINDOWS.with(|m| {
+        m.borrow_mut().insert(hwnd.0 as isize, window.clone());
+    });
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     unsafe {
         let _ = SetWindowSubclass(

@@ -31,7 +31,10 @@ import {
   type SymbolBinding
 } from './scope-analyzer.ts'
 
+export const closeQuickDocEffect = StateEffect.define<null>()
+
 export interface ExtendedIntelligenceBridge extends IntelligenceBridge {
+  onMouseNav?: (cb: (dir: 'back' | 'forward') => void) => () => void
   lsp?: IntelligenceBridge['lsp'] & {
     getServerInfo?(path: string): { label: string; command: string } | null
   }
@@ -1139,7 +1142,7 @@ function jumpInView(view: EditorView, line: number, col = 1): void {
   const pos = Math.min(lineObj.from + Math.max(0, Math.floor(col || 1) - 1), lineObj.to)
   view.dispatch({
     selection: EditorSelection.cursor(pos),
-    effects: [closeHoverTooltips, EditorView.scrollIntoView(pos, { y: 'center' })]
+    effects: [closeHoverTooltips, closeQuickDocEffect.of(null), EditorView.scrollIntoView(pos, { y: 'center' })]
   })
   view.focus()
 }
@@ -1151,7 +1154,7 @@ export async function goToDefinitionAt(
 ): Promise<boolean> {
   const res = await collectDefinitionLocations(view.state, pos, opts)
   if (res.externalUrl) {
-    view.dispatch({ effects: closeHoverTooltips })
+    view.dispatch({ effects: [closeHoverTooltips, closeQuickDocEffect.of(null)] })
     opts.openExternal?.(res.externalUrl)
     return true
   }
@@ -1167,7 +1170,7 @@ export async function goToDefinitionAt(
     if (target.isCurrentBuffer || isSamePath(target.path, opts.getPath(), opts.bridge?.platform)) {
       jumpInView(view, target.line, target.col)
     } else if (opts.openFile && target.path) {
-      view.dispatch({ effects: closeHoverTooltips })
+      view.dispatch({ effects: [closeHoverTooltips, closeQuickDocEffect.of(null)] })
       await opts.openFile(target.path, { line: target.line, col: target.col, pin: false })
     }
     return true
@@ -1178,6 +1181,7 @@ export async function goToDefinitionAt(
   view.dispatch({
     effects: [
       closeHoverTooltips,
+      closeQuickDocEffect.of(null),
       setPeekOptionsEffect.of(opts),
       setPeekWidgetEffect.of({
         anchorLine,
@@ -1218,6 +1222,7 @@ export async function openPeekAt(
   view.dispatch({
     effects: [
       closeHoverTooltips,
+      closeQuickDocEffect.of(null),
       setPeekOptionsEffect.of(opts),
       setPeekWidgetEffect.of({
         anchorLine,
@@ -1253,7 +1258,7 @@ export function openInlineRenameAt(
     return false
   }
 
-  view.dispatch({ effects: closeHoverTooltips })
+  view.dispatch({ effects: [closeHoverTooltips, closeQuickDocEffect.of(null)] })
 
   const coords = view.coordsAtPos(resolved.from)
   if (!coords) return false

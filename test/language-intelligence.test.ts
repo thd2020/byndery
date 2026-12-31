@@ -9,11 +9,13 @@ import { EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   buildHoverCardData,
+  dispatchLookupCardNav,
   distillExternalDocstring,
   extractDocumentImportMap,
   extractMemberChainAt,
   parseCommandLineContextAt,
-  probeImportContextAt
+  probeImportContextAt,
+  registerLookupNavController
 } from '../src/renderer/src/editor/intelligence/hover-cards.ts'
 import {
   computeInlayHintsForRanges,
@@ -1967,4 +1969,55 @@ test('Wave 2 #11: contextual PowerShell, Batch, and Shell parser resolves ALL 4 
 
   const tarFlagsCard = await buildHoverCardData(shState, shSrc.indexOf('-czf') + 2, shOpts)
   assert.ok(tarFlagsCard?.card && tarFlagsCard.card.cardType === 'definition' && tarFlagsCard.card.parameters.length >= 2)
+})
+
+test('lookup card mouse Back/Forward routing and steady click invariants', () => {
+  let backCalls = 0
+  let forwardCalls = 0
+  let engaged = false
+  const fakeEl = { contains: () => false } as unknown as HTMLElement
+
+  const unregister = registerLookupNavController({
+    element: fakeEl,
+    isPinned: false,
+    isPointerOver: () => true,
+    isEngaged: () => engaged,
+    engage: () => {
+      engaged = true
+    },
+    onBack: () => {
+      backCalls++
+      return true
+    },
+    onForward: () => {
+      forwardCalls++
+      return true
+    }
+  })
+
+  try {
+    assert.equal(dispatchLookupCardNav('back'), true)
+    assert.equal(backCalls, 1)
+    assert.equal(engaged, true, 'mouse navigation should engage and stabilize the lookup card')
+
+    assert.equal(dispatchLookupCardNav('forward'), true)
+    assert.equal(forwardCalls, 1)
+  } finally {
+    unregister()
+  }
+
+  assert.equal(dispatchLookupCardNav('back'), false, 'unregistered lookup card must not receive mouse nav')
+
+  // Verify static invariants in hover-cards.ts & Rust Win32 WM_APPCOMMAND/WM_XBUTTONDOWN bridge
+  const hoverSrc = readFileSync('src/renderer/src/editor/intelligence/hover-cards.ts', 'utf8')
+  assert.ok(hoverSrc.includes('showTooltip.from(f)'), 'lookup card must use showTooltip controller for steady clicks')
+  assert.ok(hoverSrc.includes('e.button !== 3 && e.button !== 4'), 'mouse side buttons 3/4 must map to Back/Forward')
+  assert.ok(hoverSrc.includes("label: 'Open Link'"), 'URL Open Link action should exist')
+  const openLinkIdx = hoverSrc.indexOf("label: 'Open Link'")
+  const openLinkBlock = hoverSrc.slice(openLinkIdx, openLinkIdx + 260)
+  assert.ok(!openLinkBlock.includes('closeHover'), 'clicking Open Link must not close the lookup card')
+  assert.ok(openLinkBlock.includes('onEngage'), 'clicking Open Link must engage the lookup card')
+
+  const rustSrc = readFileSync('src-tauri/src/lib.rs', 'utf8')
+  assert.ok(rustSrc.includes('WM_APPCOMMAND') && rustSrc.includes('win:mouse-nav'), 'Win32 subclass must bridge mouse Back/Forward to renderer')
 })

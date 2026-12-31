@@ -331,6 +331,10 @@ body .cm-editor .cm-tooltip.cm-tooltip-hover {
   animation: ci-card-enter var(--dur-fast, 100ms) var(--ease-emphasized, cubic-bezier(0.05, 0.7, 0.1, 1));
 }
 
+.cm-tooltip.cm-tooltip-hover.is-engaged {
+  border-color: color-mix(in srgb, var(--ci-accent) 30%, var(--ci-card-border));
+}
+
 .ci-pinned-card {
   position: fixed;
   z-index: 9485;

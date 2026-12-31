@@ -98,6 +98,10 @@ export interface LanguageIntelligenceController {
 function createRuntimeBridge(): ExtendedIntelligenceBridge {
   return {
     platform: api?.platform,
+    onMouseNav:
+      typeof api?.win?.onMouseNav === 'function'
+        ? (cb) => api.win.onMouseNav!(cb)
+        : undefined,
     clipboard: {
       write: (text: string) => {
         try {
