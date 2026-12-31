@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Full 10-language interface internationalization & multilingual READMEs (`src/shared/i18n/`, `default-settings.json`, `index.html`, all UI & editor modes, `README.*.md`):** Added a lightweight, type-safe i18n runtime with lazy code-split locale bundles across 10 languages (**English**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Español**, **Français**, **Deutsch**, **Русский**, **Português (Brasil)**), automatic system-language detection (`general.language: "system"`), a native-named **Language** selector at the top of Settings, instant live in-place switching without killing running terminals or losing unsaved edits, `Intl.PluralRules` CLDR pluralization and locale-aware number/date/byte formatting across 4,058 UI keys, automated catalog parity tests (`test/i18n-catalog.test.ts`), and synchronized README translations in all 10 languages.
+
 ## [0.3.1] - 2026-12-31
 
 Hotfix release resolving a Windows UI-thread stack overflow on Check for Updates and Extension installs, plus active top-right update notifications.

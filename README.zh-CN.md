@@ -1,6 +1,6 @@
 <div align="center">
 
-[English](README.md) &middot; **简体中文**
+[English](README.md) &middot; **简体中文** &middot; [繁體中文](README.zh-TW.md) &middot; [日本語](README.ja.md) &middot; [한국어](README.ko.md) &middot; [Español](README.es.md) &middot; [Français](README.fr.md) &middot; [Deutsch](README.de.md) &middot; [Русский](README.ru.md) &middot; [Português (Brasil)](README.pt-BR.md)
 
 <img src="README.assets/byndery-icon.png" width="96" alt="Byndery 图标">
 
